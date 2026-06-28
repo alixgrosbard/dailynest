@@ -438,6 +438,120 @@ def is_marketing_domain_strict(sender: Optional[str]) -> bool:
 
 
 # =================================================================
+# RETAIL / PROMO LEAK DETECTOR  (MARKETING_LEAK_FIX, default-OFF)
+# =================================================================
+# Born from the 2026-06-28 founder leak report: a Dick's Sporting Goods
+# golf-ball promo led the AI narrative on two digests AND rendered as a
+# "General School" item; an Instacart "$10 off" coupon led another digest;
+# a "Tordre" clothing-brand email rendered as a fabricated "Family" event
+# at "4 pm". None were caught because (a) the sending domains aren't in
+# _MARKETING_DOMAINS, and (b) the EXTRACTED item titles ("Tordre", a bare
+# brand name) carried no promo token for the downstream content guard.
+#
+# This is a HIGH-PRECISION, PRE-AI drop signal, used by the scanner ONLY
+# behind a default-OFF env flag (the caller owns the flag — this function
+# reads no env). It is deliberately conservative: two independent
+# high-confidence signals, school + camp senders always exempt, and the
+# scanner only consults it on the RESIDUE that no positive auto-include
+# tier (school token, kid name, AUTO_INCLUDE keyword, learned-positive,
+# camp force-include) wanted. The 945-item over-suppression incident is
+# why it is narrow + flag-gated.
+
+# Registrable roots of national RETAIL brands that mass-blast promos to
+# parents. Subdomain-tolerant (e.dickssportinggoods.com -> root match).
+# Curated — NOT "any .com". Add only verified retail-promo brands.
+_RETAIL_BRAND_ROOTS = frozenset({
+    # --- the three founder specimens (2026-06-28) ---
+    'dickssportinggoods.com', 'dcsg.com',   # Dick's Sporting Goods + its ESP root
+    'instacart.com',                         # Instacart coupon blasts
+    'tordre.com',                            # Tordre apparel
+    # --- sporting goods / athletic apparel ---
+    'nike.com', 'adidas.com', 'underarmour.com', 'lululemon.com',
+    'athleta.com', 'reebok.com', 'newbalance.com', 'footlocker.com',
+    'academy.com', 'rei.com',
+    # --- general apparel / fashion retail ---
+    'gap.com', 'oldnavy.com', 'bananarepublic.com', 'jcrew.com',
+    'jcrewfactory.com', 'hm.com', 'zara.com', 'uniqlo.com', 'nordstrom.com',
+    'macys.com', 'kohls.com', 'gymboree.com', 'carters.com', 'oshkosh.com',
+    'childrensplace.com', 'justice.com', 'aeropostale.com', 'pacsun.com',
+    # --- big-box / general merchandise / home ---
+    'target.com', 'walmart.com', 'bestbuy.com', 'wayfair.com',
+    'overstock.com', 'bedbathandbeyond.com', 'kohlsemail.com',
+    # --- grocery / food delivery / coupons ---
+    'instacartemail.com', 'gopuff.com', 'shipt.com', 'misfitsmarket.com',
+    # --- drug / pharmacy / beauty retail ---
+    'cvs.com', 'walgreens.com', 'sephora.com', 'ulta.com', 'bathandbodyworks.com',
+    # --- pet / hobby retail ---
+    'chewy.com', 'petsmart.com', 'petco.com', 'michaels.com', 'joann.com',
+})
+
+# HIGH-PRECISION promo SUBJECT tells. Each alternative on its own is a
+# near-certain marketing signal. Superset-of-intent vs the scanner's
+# existing _SUBJECT_PROMO_REGEX: adds the phrasings the founder specimens
+# used that the old regex missed ("expires tonight", "Buy 2 for $100",
+# bare "coupon"). Only consulted for NON-school senders (the caller and
+# marketing_leak_drop both guard .edu/.org).
+_LEAK_SUBJECT_PROMO_RE = re.compile(
+    r'\b\d{1,3}\s*%\s*off\b'                              # 20% off
+    r'|\b(?:up\s+to|extra)\s+\d{1,3}\s*%\b'              # up to 50% / extra 25%
+    r'|\bbogo\b|\bbuy\s+one\s+get\s+one\b'                # BOGO
+    r'|\bbuy\s+\d+\s+(?:for|get)\b'                       # "Buy 2 for $100" / "buy 2 get 1"
+    r'|\$\s?\d+(?:\.\d{1,2})?\s*off\b'                    # $10 off
+    r'|\bsave\s*\$\s?\d+\b'                               # save $50
+    r'|\bsitewide\b|\bclearance\b|\bflash\s+sale\b'       # sitewide / clearance / flash sale
+    r'|\b(?:sale|offer|deal|coupon|discount)s?\s+(?:ends?|expires?)\b'  # sale ends / coupon expires
+    r'|\bexpires?\s+(?:tonight|today|soon|midnight|at\s+\d)'  # expires tonight 11:59PM
+    r'|\bends\s+(?:tonight|today|midnight|soon)\b'         # ends tonight
+    r'|\bcoupons?\b|\bpromo\s+code\b|\bdiscount\s+code\b'  # coupon / promo code
+    r'|\bfree\s+shipping\b'                                # free shipping
+    r'|\b(?:last|final)\s+(?:day|chance|hours?)\s+to\s+(?:save|shop|buy|order|grab)\b'
+    r'|\blimited[\s-]time\s+offer\b',                      # limited-time offer
+    re.IGNORECASE,
+)
+
+
+def marketing_leak_drop(sender: Optional[str], subject: str = '') -> bool:
+    """HIGH-CONFIDENCE retail/promo leak detector. True = drop the email
+    pre-extraction. Two independent signals, each sufficient on its own:
+
+      (1) the sender's registrable root is a known national RETAIL brand
+          (subdomain-tolerant), OR
+      (2) the SUBJECT carries an unambiguous promo tell AND the sender is
+          NOT a school/non-profit (.edu / .org).
+
+    Conservative guards (always return False — never drop):
+      - school / non-profit sender (.edu / .org) — never touch school mail,
+        even with a promo-looking subject (book fairs, spirit-wear sales);
+      - camp / activity booking-platform root — real camp logistics ride
+        those mail./email. subdomains.
+
+    Pure + deterministic; reads NO env var. The caller (smart_scanner) owns
+    the MARKETING_LEAK_FIX_ENABLED flag and only consults this on the residue
+    that no positive auto-include tier wanted, so a real kid/school email has
+    already been rescued before this is ever asked.
+    """
+    domain = _domain_of(sender)
+    if not domain:
+        return False
+    root = '.'.join(domain.split('.')[-2:])
+    # Never drop a camp/activity platform's mail (real logistics ride these).
+    if root in _CAMP_PLATFORM_ROOTS:
+        return False
+    # Signal 1: known retail brand by registrable root (subdomain-tolerant).
+    if root in _RETAIL_BRAND_ROOTS or any(
+            domain == b or domain.endswith('.' + b) for b in _RETAIL_BRAND_ROOTS):
+        return True
+    # School / non-profit senders are exempt from the subject-tell path —
+    # a legit "Spirit Wear sale ends Friday" from a school must never drop.
+    if domain.endswith('.edu') or domain.endswith('.org'):
+        return False
+    # Signal 2: high-precision promo subject from a non-school sender.
+    if subject and _LEAK_SUBJECT_PROMO_RE.search(str(subject)):
+        return True
+    return False
+
+
+# =================================================================
 # REGISTERED-SCHOOLS HELPER (used by the parser to detect when
 # multiple kids share a school — defaults routing to Family rather
 # than picking one kid)

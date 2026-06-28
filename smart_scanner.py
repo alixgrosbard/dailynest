@@ -98,6 +98,20 @@ def _promotions_hard_suppress_enabled() -> bool:
     )
 
 
+def _marketing_leak_fix_enabled() -> bool:
+    """Default-OFF kill switch for the retail/promo LEAK pre-AI drop tier
+    (2026-06-28 founder leak report: Dick's golf-ball promo, Instacart $10-off
+    coupon, Tordre apparel leaked into digests as events + the AI narrative).
+    When on, the scanner drops residue mail from known national retail brands
+    or with a high-precision promo subject (non-school senders only) BEFORE the
+    AI classifier — so these never become events / narrative / General School.
+    OFF by default; flip MARKETING_LEAK_FIX_ENABLED=1 in Render to enable.
+    Read at call time so the flip applies on the next scan, no redeploy."""
+    return os.environ.get('MARKETING_LEAK_FIX_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on',
+    )
+
+
 def _capture_log_enabled() -> bool:
     """Whether the scanner records its per-email drop/capture verdicts into
     capture_log (the feed for the recall drop-review net). Default ON — the
@@ -1691,6 +1705,39 @@ Return ONLY the JSON, no other text."""
                     _record_verdict(email, 'dropped', 'promotions_subject',
                                     'promo subject regex')
                     continue
+
+            # Tier 6.7 — Retail/promo LEAK drop (MARKETING_LEAK_FIX, default OFF).
+            # End-of-cascade, like Tier 6: an email reaching this point was wanted
+            # by NO positive auto-include tier (school token, kid name, AUTO_INCLUDE
+            # keyword, learned-positive, camp force-include), so dropping a known
+            # national retail brand (Dick's, Instacart, Tordre) or a high-precision
+            # promo SUBJECT from a non-school sender is safe. Closes the 2026-06-28
+            # leak where these became digest EVENTS, led the AI narrative, and
+            # showed as "General School" — none of the downstream sender/content
+            # guards caught them because the domain wasn't listed and the extracted
+            # title carried no promo token. Stops them before the parser ever sees
+            # them, so the fix covers ALL three render surfaces at the source.
+            # Conservative by construction: .edu/.org + camp-platform senders are
+            # exempt inside marketing_leak_drop, and this only runs on the residue.
+            # Fully fail-open: any error falls through to the AI classifier (keeps
+            # the email). Gated on MARKETING_LEAK_FIX_ENABLED only (NOT the
+            # promotions allowlist) so a single Render flip ramps it fleet-wide;
+            # read at call time so the flip applies on the next scan, no redeploy.
+            if _marketing_leak_fix_enabled():
+                try:
+                    from attribution_rules import marketing_leak_drop as _leak_drop
+                    if _leak_drop(sender, email.get('subject', '') or ''):
+                        print(
+                            f"[MarketingLeakFix] drop "
+                            f"user={(self.user_id or '')[:8]} "
+                            f"sender={sender[:60]!r} "
+                            f"subject={(email.get('subject') or '')[:50]!r}"
+                        )
+                        _record_verdict(email, 'dropped', 'marketing_leak',
+                                        'retail brand / promo subject')
+                        continue
+                except Exception as _leak_e:
+                    print(f"[MarketingLeakFix] check failed (non-fatal): {_leak_e}")
 
             # Else: send to AI classifier. The verdict for these is finalized
             # in scan() once the AI returns (captured if kid-related, else
