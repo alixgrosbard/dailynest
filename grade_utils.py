@@ -212,6 +212,32 @@ def _rank_to_token(rank: int) -> Optional[str]:
     return None
 
 
+def _age_band_veto_enabled() -> bool:
+    """Age-band veto (camp readiness, 2026-06-27). DEFAULT OFF — flip on with
+    GRADE_AGE_VETO_ENABLED=1/true/yes/on. Read at call time so a Render env flip
+    takes effect on the next digest with no redeploy. When on, a numeric range
+    that is really an AGE band ("Ages 3-7", "3-7 yrs") is NOT expanded into
+    grades, so real camp items stop being grade-filtered off in-range kids."""
+    return os.environ.get('GRADE_AGE_VETO_ENABLED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def _is_age_band_match(title: str, start: int, end: int) -> bool:
+    """True when a numeric-range match looks like an AGE band, not a grade range.
+    Signal: the ~8 chars before contain 'age'/'ages', OR the ~6 chars after
+    contain 'yr'/'yrs'/'year'/'yo'. ("Ages 3-7", "3-7 yrs", "3-7yo")."""
+    try:
+        before = title[max(0, start - 8):start].lower()
+        after = title[end:end + 6].lower()
+        if 'age' in before:
+            return True
+        if any(tok in after for tok in ('yr', 'year', 'yo')):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def _all_grades_in_title(title: Optional[str]) -> List[str]:
     """Return EVERY grade a title names or spans, so the guard can check whether
     ANY matches the family.
@@ -226,6 +252,7 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
     if not title or not isinstance(title, str):
         return []
     grades = set()
+    age_veto = _age_band_veto_enabled()
     # (A) Grade RANGES — expand to every grade spanned, independent of a single
     # primary grade. The END endpoint must be a DIGIT so "3-K" (a single pre-K
     # token) is never mis-read as a 3->K range; "K-12"/"K-5"/"1st-3rd"/"6 to 8"
@@ -235,6 +262,10 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
         r'(\d{1,2})(?:st|nd|rd|th)?\b',
         title, re.IGNORECASE,
     ):
+        # Age-band veto: "Ages 3-7" / "3-7 yrs" is an AGE range, not a grade
+        # range. Expanding it would hide real camp items off in-range kids.
+        if age_veto and _is_age_band_match(title, rm.start(), rm.end()):
+            continue
         lo_r, hi_r = _endpoint_rank(rm.group(1)), _endpoint_rank(rm.group(2))
         if lo_r is None or hi_r is None:
             continue
