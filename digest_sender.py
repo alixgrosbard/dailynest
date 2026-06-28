@@ -12901,6 +12901,52 @@ class DigestSender:
             cleaned.append(keep)
         return (*cleaned, general)
 
+    def _v2_is_hidden_or_marketing(self, item) -> bool:
+        """True when this in-memory render item must surface NOWHERE — not the
+        General School section, not a normal row. Two signals:
+          - it's been MARKED HIDDEN (a recoverable guard set hidden_at, or a
+            _hidden flag, on the in-memory dict this run) — mirror the row
+            renderers' hidden detection (`not it.get('hidden_at')`).
+          - its sender is a known retail/promo leak per attribution_rules.
+            marketing_leak_drop — sender-DOMAIN only (.edu/.org + camp
+            platforms exempt), so it can NEVER catch a real school/camp item.
+        Pure + fail-open: any error returns False (keep the item)."""
+        try:
+            if not isinstance(item, dict):
+                return False
+            if item.get('hidden_at') or item.get('_hidden'):
+                return True
+            from attribution_rules import marketing_leak_drop
+            sender = (item.get('source_sender') or item.get('sender') or '')
+            subject = (item.get('source_subject_full')
+                       or item.get('source_subject') or '')
+            if sender and marketing_leak_drop(sender, subject):
+                return True
+        except Exception:
+            return False
+        return False
+
+    def _v2_strip_hidden_marketing(self, *lists):
+        """Drop every hidden / retail-promo-leak item from each list entirely
+        (it must render NOWHERE — General School OR a normal row). The
+        General-School partition runs AFTER this, so a leak can't be pulled
+        into the school-wide bucket; the normal-row HTML is re-rendered by the
+        caller from the cleaned lists. Exclude-only (never adds): the worst it
+        can do is remove a marketing/hidden row. Returns the cleaned lists in
+        order. Fail-open per item."""
+        out = []
+        for lst in lists:
+            keep = []
+            for it in (lst or []):
+                try:
+                    if self._v2_is_hidden_or_marketing(it):
+                        continue
+                except Exception:
+                    pass
+                keep.append(it)
+            out.append(keep)
+        return out
+
     def _v2_school_short_label(self, school: str) -> str:
         """A short, recognizable section label from a full school name:
         'The Dalton School' -> 'Dalton'; 'Ethical Culture Fieldston School' ->
@@ -14048,6 +14094,29 @@ class DigestSender:
             coming_up_html = ''.join(self._v2_render_event_row(e) for e in coming_up_capped)
         except Exception as _fc_e:
             print(f"[v2 final family-collapse] skipped (non-fatal): {_fc_e}")
+
+        # Hidden + retail/promo-leak exclusion (2026-06-28). A guard may have
+        # marked a row hidden (hidden_at) without it being dropped from the
+        # in-memory render lists, and a retail-domain leak (a Dick's golf-ball
+        # clearance blast) can otherwise be pulled into the General School
+        # bucket even though its DB row is hidden. Strip both from EVERY render
+        # surface below — General School AND the normal rows — BEFORE the
+        # General-School partition runs, then rebuild the normal-row HTML from
+        # the cleaned lists so a stripped item leaves no trace anywhere.
+        # marketing_leak_drop is sender-domain only (.edu/.org + camp exempt),
+        # so it can never remove a real school/camp item. Exclude-only,
+        # fail-open: any error leaves the lists (and their HTML) untouched.
+        try:
+            today_actions, today_events, rest_actions, rest_this_week, \
+                coming_up_capped = self._v2_strip_hidden_marketing(
+                    today_actions, today_events, rest_actions,
+                    rest_this_week, coming_up_capped)
+            today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
+            rest_html = self._v2_render_sorted_rows(rest_actions, rest_this_week)
+            coming_up_html = ''.join(
+                self._v2_render_event_row(e) for e in coming_up_capped)
+        except Exception as _hm_e:
+            print(f"[v2 hidden/marketing strip] skipped (non-fatal): {_hm_e}")
 
         # VISIBLE "General School" section (founder-gated). Pull school-wide
         # items naming no specific kid out of the FINAL post-floor lists (so the

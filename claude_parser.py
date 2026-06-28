@@ -5071,6 +5071,41 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
                 results, local_now(self.timezone))
         except Exception as _fe:
             print(f"[summary] elapsed-item filter skipped (non-fatal): {_fe}")
+        # Marketing/hidden leak guard (2026-06-28). The narrative is built
+        # BEFORE main.py's family-noise / membership guards run, so a retail-
+        # promo leak (a Dick's golf-ball clearance blast) or an already-hidden
+        # row could otherwise LEAD the intro ("Dick's has a buy 2 for $100
+        # deal..."). Drop those from the SUMMARY INPUT ONLY — a shallow copy,
+        # so the rendered digest is untouched; we only narrow what the model is
+        # told about. marketing_leak_drop is sender-DOMAIN only (.edu/.org +
+        # camp platforms exempt), so it can never drop a real school/camp item.
+        # If filtering empties the lists, the summary handles total==0 cleanly.
+        # Fail-open: any error leaves the input as-is.
+        try:
+            from attribution_rules import marketing_leak_drop as _mld
+
+            def _summary_is_leak(it):
+                try:
+                    if not isinstance(it, dict):
+                        return False
+                    if it.get('hidden_at') or it.get('_hidden'):
+                        return True
+                    snd = (it.get('source_sender') or it.get('sender') or '')
+                    subj = (it.get('source_subject_full')
+                            or it.get('source_subject') or '')
+                    return bool(snd and _mld(snd, subj))
+                except Exception:
+                    return False
+
+            _filtered = dict(results)
+            for _lk in ('events', 'action_items', 'schedule_changes',
+                        'items_to_bring'):
+                _lst = results.get(_lk)
+                if isinstance(_lst, list) and _lst:
+                    _filtered[_lk] = [x for x in _lst if not _summary_is_leak(x)]
+            results = _filtered
+        except Exception as _ml:
+            print(f"[summary] marketing/hidden leak filter skipped (non-fatal): {_ml}")
         events = results.get('events', [])
         actions = results.get('action_items', [])
         changes = results.get('schedule_changes', [])
