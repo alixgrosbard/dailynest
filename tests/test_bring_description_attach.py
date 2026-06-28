@@ -94,3 +94,30 @@ def test_different_day_does_not_fold():
     actions = [_bring('Coziest pajamas', 'Lucie', '2026-06-09')]
     remaining, _ = ds._v2_attach_brings_to_events(actions, events)
     assert len(remaining) == 1
+
+
+def test_unknown_bring_folds_into_family_event():
+    """The parser's can't-tell default changed 'Family' -> 'Unknown'. A bring
+    stamped child='Unknown' must still fold into a same-day event the parser
+    couldn't attribute (keyed under 'family'), exactly as the old 'Family'
+    default did. Without normalizing the sentinel on the bring side, the event
+    keys under 'family' but the bring keys under 'unknown', the broadening gate
+    never fires, and the bring renders as a duplicate card."""
+    ds = _ds()
+    events = [_ev('Camp Wildwood Beach Day', 'Family', '2026-07-06',
+                  'Wear a swimsuit and bring a towel for beach day')]
+    actions = [_bring('Beach towel', 'Unknown', '2026-07-06')]
+    remaining, out_events = ds._v2_attach_brings_to_events(actions, events)
+    assert remaining == [], "Unknown-attributed bring must fold like the old Family default"
+    assert out_events[0].get('_attached_brings') == ['Beach towel']
+
+
+def test_both_bring_folds_into_family_event():
+    """Same as above for the 'Both' sentinel — also generic, also normalizes."""
+    ds = _ds()
+    events = [_ev('Camp Wildwood Beach Day', 'Family', '2026-07-06',
+                  'Wear a swimsuit and bring a towel for beach day')]
+    actions = [_bring('Beach towel', 'Both', '2026-07-06')]
+    remaining, out_events = ds._v2_attach_brings_to_events(actions, events)
+    assert remaining == []
+    assert out_events[0].get('_attached_brings') == ['Beach towel']

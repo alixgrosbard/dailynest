@@ -8557,7 +8557,8 @@ def admin_judge_dry_run_live():
                         desc = (row.get('description') or row.get('title') or '')
                         date = (row.get('start_time') or row.get('deadline') or '')
                         bkids = [row['child_name']] if row.get('child_name') and \
-                            row.get('child_name') not in ('Family', '') else []
+                            (row.get('child_name') or '').strip().lower() \
+                            not in ('family', 'unknown', 'both', '') else []
                         before = {'title': title, 'date': (date or '')[:10],
                                   'kids': bkids, 'kind': kind}
                         v = _verds[_idx]

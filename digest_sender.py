@@ -1237,6 +1237,28 @@ def _subject_lead_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _program_prefix_enabled() -> bool:
+    """CHANGE 1 — program name in the headline. DEFAULT OFF. Read at call time
+    so a Render env-var flip takes effect on the next render with no redeploy.
+    ON only when PROGRAM_PREFIX_ENABLED is a truthy string
+    ('1'/'true'/'yes'/'on'). When OFF, _v2_prefix_program reproduces the legacy
+    camp + promo prefix helpers at the event-row site, so the rollback is a
+    byte-identical no-op."""
+    v = (os.environ.get('PROGRAM_PREFIX_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _blank_attribution_enabled() -> bool:
+    """CHANGE 2 — blank attribution when the kid is unclear. DEFAULT OFF, and
+    GATED BEHIND CHANGE 1: the pill-less path needs the program name to be in
+    the title, so this is a no-op unless PROGRAM_PREFIX_ENABLED is also on.
+    Read at call time. ON only when BOTH flags are truthy."""
+    if not _program_prefix_enabled():
+        return False
+    v = (os.environ.get('BLANK_ATTRIBUTION_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
 # mechanical garbage that the parser passes through verbatim.
@@ -3229,7 +3251,7 @@ class DigestSender:
             self, '_v2_rendered_count_available', False))
         rendered_count = int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
 
-        def _clean(text: str, kid: str) -> str:
+        def _clean(text: str, kid: str, item=None) -> str:
             t = self._v2_strip_trailing_date((text or '').strip())
             # Strip ONLY a leading "<Name> <separator> " prefix that is pure
             # render noise (e.g. "Benny -- Crazy Hat Day", "Family: Closing
@@ -3244,6 +3266,13 @@ class DigestSender:
                 pass
             # Emoji / em-dash / SHOUT / address garbage at the single chokepoint.
             t = self._v2_sanitize_title(t)
+            # CHANGE 1 (PROGRAM_PREFIX_ENABLED): apply the SAME program-name
+            # prefix as the body rows so the subject lead / preheader read
+            # identically. Runs AFTER sanitize so the "Org: title" colon prefix
+            # is applied last. off_passthrough=True: the subject applied no
+            # prefix before this change, so a dark flag is a true no-op.
+            t = self._v2_prefix_program(t, text, item or {}, kid=kid,
+                                        off_passthrough=True)
             return (t or '').strip()
 
         def _is_real_kid(kid: str) -> bool:
@@ -3324,7 +3353,7 @@ class DigestSender:
         for da, _rank, _o, raw, kid, iso, src in candidates:
             if self._subject_lead_blocked(raw, src):
                 continue
-            cleaned = self._v2_strip_session_qualifier(_clean(raw, kid))
+            cleaned = self._v2_strip_session_qualifier(_clean(raw, kid, src))
             if not cleaned:
                 continue
             # DOLLAR SANITY GUARD (Class I incident: a garbled "$35,771.09"
@@ -3701,7 +3730,7 @@ class DigestSender:
                 name = parts[0]
             else:
                 name = 'Family'
-        if name.lower() in ('', 'unknown'):
+        if name.lower() in ('', 'unknown', 'both'):
             name = 'Family'
         colors = self._v2_kid_pill_colors(name)
         return (
@@ -4997,6 +5026,127 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 org-prefix] skipped (non-fatal): {e}")
             return title
+
+    def _v2_org_in_title(self, org: str, title: str) -> bool:
+        """Shared no-double-prefix / program-present check used by BOTH CHANGE 1
+        (skip prefixing when the org already appears in the title) and CHANGE 2
+        (a row may go pill-less only when the program name carries the 'who').
+        Mirrors the token-overlap test inside _v2_org_prefix_promo_title:
+        distinctive org tokens (>= 3 chars, not a stopword) matched whole-word
+        against the normalized title. Fail-safe to False (= 'not present')."""
+        try:
+            t = (title or '').strip()
+            if not org or not t:
+                return False
+            org_words = [w for w in re.split(r'[^A-Za-z0-9]+', org)
+                         if len(w) >= 3
+                         and w.lower() not in self._ORG_PREFIX_STOPWORDS]
+            if not org_words:
+                return False
+            t_norm = ' ' + re.sub(r'[^a-z0-9]+', ' ', t.lower()).strip() + ' '
+            return any(f' {w.lower()} ' in t_norm for w in org_words)
+        except Exception:
+            return False
+
+    def _v2_prefix_program(self, title: str, raw_title: str, item: dict,
+                           kid: str = None,
+                           off_passthrough: bool = False) -> str:
+        """CHANGE 1 — prefix the sender's org/program name onto a title so a
+        parent whose kids span multiple programs can tell rows apart at a glance
+        ("order duffel bag" -> "Camp Wildwood: order duffel bag").
+
+        SUBSUMES the two older prefix helpers (activity_normalize.enrich_camp_title
+        + self._v2_org_prefix_promo_title): when PROGRAM_PREFIX_ENABLED is ON this
+        is the ONLY title-prefix applied — it is NOT stacked on the legacy two.
+
+        Flag default OFF, read at call time. When OFF the change is invisible:
+          - event-row site (off_passthrough=False): reproduce the legacy
+            two-helper pipeline exactly, so the rollback is byte-identical.
+          - action-row + subject-lead sites (off_passthrough=True): return the
+            title unchanged — those sites applied no prefix before this change.
+
+        Org name comes from _v2_extract_org_name, which returns '' for
+        generic/automated/bulk/bare senders, so forwarded + bulk senders
+        self-exclude (no prefix). Fail-open to the unchanged title."""
+        item = item or {}
+        if not _program_prefix_enabled():
+            if off_passthrough:
+                return title
+            # Legacy event-row pipeline, preserved verbatim for a dark rollback.
+            try:
+                from activity_normalize import enrich_camp_title
+                title = enrich_camp_title(title, item.get('source_sender'))
+            except Exception:
+                pass
+            try:
+                title = self._v2_org_prefix_promo_title(
+                    title, raw_title, item.get('source_sender') or '', kid=kid)
+            except Exception:
+                pass
+            return title
+        # Flag ON: single uniform "Org: title" prefix. Colon separator, never an
+        # em-dash (universal no-em-dash rule — em-dashes read as AI-generated).
+        try:
+            t = (title or '').strip()
+            if not t:
+                return title
+            org = self._v2_extract_org_name(item.get('source_sender') or '')
+            if not org:
+                return title          # generic/bulk/bare sender self-excludes
+            if self._v2_org_in_title(org, t):
+                return title          # no-double-prefix guard
+            return f"{org}: {t}"
+        except Exception as e:
+            print(f"[v2 program-prefix] skipped (non-fatal): {e}")
+            return title
+
+    def _v2_log_pill_decision(self, item: dict, decision, reason: str) -> None:
+        """Shadow telemetry for CHANGE 2 — one line per resolver decision so the
+        kid / Family / pill-less split can be audited on real inboxes before the
+        suppression is trusted. Fail-silent; no PII beyond what is already
+        printed by adjacent render-time logs (sender/title)."""
+        try:
+            it = item or {}
+            print(f"[blank-attr] decision={decision!r} reason={reason} "
+                  f"child={(it.get('child') or '')!r} "
+                  f"sender={(it.get('source_sender') or '')!r}")
+        except Exception:
+            pass
+
+    def _v2_resolve_pill(self, item: dict, title: str = None):
+        """CHANGE 2 — resolve the attribution pill for a row. Returns one of:
+            a kid name (confident attribution),
+            'Family'   (genuine whole-family content, or the safe fallback), or
+            None       (render NO pill).
+
+        Replaces the scattered `item.get('child') or 'Family'` fallbacks and the
+        forced Unknown->Family coercion. When BLANK_ATTRIBUTION_ENABLED is OFF
+        (the default — and whenever CHANGE 1 is off) it returns `child or
+        'Family'`, byte-identical to the prior render.
+
+        When ON, an Unknown/blank attribution renders PILL-LESS only when the
+        program/org name is already in the (post-CHANGE-1) title, so the org
+        carries the 'who'; otherwise it falls back to the Family pill so a row
+        is NEVER an orphan. CHANGE 1 must run BEFORE this. Shadow-logs each
+        decision."""
+        item = item or {}
+        raw = (item.get('child') or '').strip()
+        if not _blank_attribution_enabled():
+            return raw or 'Family'
+        low = raw.lower()
+        if low and low not in ('family', 'unknown', 'both'):
+            self._v2_log_pill_decision(item, raw, 'kid')
+            return raw
+        if low in ('family', 'both'):
+            self._v2_log_pill_decision(item, 'Family', 'family:genuine')
+            return 'Family'
+        # Unknown / blank attribution.
+        org = self._v2_extract_org_name(item.get('source_sender') or '')
+        if org and self._v2_org_in_title(org, title):
+            self._v2_log_pill_decision(item, None, 'pill-less:program-in-title')
+            return None
+        self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
+        return 'Family'
 
     @staticmethod
     def _v2_why_subtitle(item: dict, source_org: str = '',
@@ -6404,6 +6554,11 @@ class DigestSender:
         # deadline day) rewritten to agree with the render date. Defect 1,
         # 2026-06-12 spot-check.
         task = self._v2_resolve_relative_daywords(task, deadline)
+        # CHANGE 1 (PROGRAM_PREFIX_ENABLED): action rows get NO program name
+        # today — this closes that gap. off_passthrough=True, so a dark flag is
+        # a true no-op here (the legacy helpers never ran on action tasks).
+        task = self._v2_prefix_program(
+            task, raw_task, action_dict, kid=kid, off_passthrough=True)
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
         gmail_id = action_dict.get('gmail_id', '')
         source_url = self._v2_source_url(gmail_id)
@@ -6506,6 +6661,10 @@ class DigestSender:
         # is not consistently honored by table-rendering engines).
         # Trade-off accepted: minor desktop-aesthetic loss for fully
         # reliable mobile rendering across all clients.
+        # CHANGE 2 (BLANK_ATTRIBUTION_ENABLED): resolve the pill AFTER CHANGE 1.
+        # None -> no pill. Flag OFF -> `child or 'Family'`, byte-identical.
+        _pill = self._v2_resolve_pill(action_dict, task)
+        _pill_html = self._v2_kid_pill(_pill) if _pill else ''
         return (
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
@@ -6516,7 +6675,7 @@ class DigestSender:
             f'{_esc(date_label)}</div>'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-            f'{self._v2_kid_pill(kid)}{_esc(task)}</div>'
+            f'{_pill_html}{_esc(task)}</div>'
             f'{self._v2_sublines_html(action_dict)}'
             f'{self._v2_attached_actions_html(action_dict)}'
             f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])])}'
@@ -6754,15 +6913,6 @@ class DigestSender:
         # (defect 1, 2026-06-12 spot-check) — same chokepoint as action rows.
         title = self._v2_resolve_relative_daywords(
             title, event_dict.get('date') or '')
-        # Part 3 (2026-06-05): prefix the camp's name on a bare theme-day title
-        # ("World Cup Jersey Day" -> "Hampton Country Day World Cup Jersey Day") so
-        # a parent with kids at multiple camps knows which is which. No-op for
-        # non-camp senders and titles that already name the camp. Render-only.
-        try:
-            from activity_normalize import enrich_camp_title
-            title = enrich_camp_title(title, event_dict.get('source_sender'))
-        except Exception:
-            pass
         # Party-first RSVP promotion (2026-06-11 founder feedback): an EVENT
         # row whose title is an imperative RSVP nag naming an honoree party
         # ("RSVP for Daniel's 4th Birthday Party if you haven't done so yet")
@@ -6786,13 +6936,12 @@ class DigestSender:
                     _desc_for_loc if isinstance(_desc_for_loc, str) else '')
         except Exception as _rsvp_e:
             print(f"[v2 rsvp-promote] skipped (non-fatal): {_rsvp_e}")
-        # Org-prefix for generic promo-shaped titles (2026-06-11 founder
-        # feedback): "Classes for 9 Months & Up This Summer!" says nothing
-        # without WHO — prefix the sender org's display name when the title
-        # is promo-shaped and doesn't already carry the org. Render-only,
-        # conservative, fail-open inside the helper.
-        title = self._v2_org_prefix_promo_title(
-            title, raw_title, event_dict.get('source_sender') or '', kid=kid)
+        # CHANGE 1 (PROGRAM_PREFIX_ENABLED): single program-name prefix at the
+        # END of the title pipeline. Subsumes the legacy camp + promo prefix
+        # helpers — when the flag is OFF this call reproduces them exactly
+        # (off_passthrough=False), so the rollback is byte-identical here.
+        title = self._v2_prefix_program(
+            title, raw_title, event_dict, kid=kid, off_passthrough=False)
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
@@ -7224,6 +7373,11 @@ class DigestSender:
         # and DROPPED the run is also removed, so those events now just show (bounded
         # by time-distance clipping). Always '' even if a stale tag survives.
         group_more_html = ''
+        # CHANGE 2 (BLANK_ATTRIBUTION_ENABLED): resolve the pill AFTER CHANGE 1
+        # has finalized the title. None -> render no pill. Flag OFF -> returns
+        # `child or 'Family'`, byte-identical to the prior `_v2_kid_pill(kid)`.
+        _pill = self._v2_resolve_pill(event_dict, title)
+        _pill_html = self._v2_kid_pill(_pill) if _pill else ''
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
@@ -7234,7 +7388,7 @@ class DigestSender:
             f'{_esc(date_label)}</div>'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-            f'{self._v2_kid_pill(kid)}{_esc(title)}{time_html}</div>'
+            f'{_pill_html}{_esc(title)}{time_html}</div>'
             f'{honoree_subtitle_html}'
             f'{why_subtitle_html}'
             f'{folded_lines_html}'
@@ -8698,6 +8852,15 @@ class DigestSender:
                 remaining_actions.append(a)
                 continue
             kid = ((a.get('child') or '') or 'family').lower()
+            # Normalize the generic sentinels to 'family' so the broadening
+            # gate below fires for an "Unknown"-attributed bring exactly as it
+            # did for the old 'Family' default. Mirrors _v2_effective_kid
+            # (line ~10114), which keys every can't-attribute EVENT under
+            # 'family'; without this, a bring stamped child='Unknown' (the new
+            # parser default) would never match any event key and would render
+            # as a duplicate card — the exact regression this helper kills.
+            if kid in ('unknown', 'both'):
+                kid = 'family'
             candidate_keys = [(date, kid)]
             if kid == 'family':
                 for d_kid in by_date_kid.keys():
@@ -11369,6 +11532,10 @@ class DigestSender:
         ml_by_kid = defaultdict(list)
         for ml in (media_links or []):
             kid = (ml.get('child') or '').strip() or 'Family'
+            # Generic sentinels all key under 'Family' so the get('Family')
+            # fallback below catches them (the parser may now stamp 'Unknown').
+            if kid.lower() in ('unknown', 'both'):
+                kid = 'Family'
             ml_by_kid[kid].append(ml)
 
         # Photo-album callout — render the most recent album (last item

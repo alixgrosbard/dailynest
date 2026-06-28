@@ -2963,7 +2963,14 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
             # Stamp source metadata on each result so the routing /
             # dedup validators have what they need.
             for ev in events:
-                ev.setdefault('child', 'Family')
+                # CHANGE 2 (blank-attribution): default the can't-tell case to
+                # 'Unknown', not 'Family'. 'Family' must mean genuine
+                # whole-family content (the deterministic all-school router still
+                # mints it); 'Unknown' is the explicit "we can't tell which kid"
+                # sentinel. Every reader normalizes 'unknown'/'both'/''->'family'
+                # (the few that didn't were fixed in the same change), so this is
+                # invisible until the BLANK_ATTRIBUTION_ENABLED render flag flips.
+                ev.setdefault('child', 'Unknown')
                 ev['gmail_id'] = email.get('id', '')
                 ev['source_subject'] = email.get('subject', '')
                 ev['source_subject_full'] = email.get('subject', '')
@@ -3151,7 +3158,9 @@ Return ONLY the JSON object. No commentary."""
             actions = data.get('action_items') or []
 
             def _stamp(item):
-                item.setdefault('child', 'Family')
+                # CHANGE 2 (blank-attribution): can't-tell defaults to 'Unknown',
+                # not 'Family'. See the matching note in the first-pass loop.
+                item.setdefault('child', 'Unknown')
                 item['gmail_id'] = email.get('id', '')
                 item['source_subject'] = email.get('subject', '')
                 item['source_subject_full'] = email.get('subject', '')
@@ -3681,6 +3690,7 @@ STRICT RULES:
 
 CHILD ASSIGNMENT (this matters — the parent went out of their way to enter each kid's school and details, so use them):
 {child_rule}
+- FAMILY vs UNKNOWN: use "Family" ONLY for genuinely whole-family / whole-household content (something that applies to every kid in the family, or to the household as a unit). When the content is clearly about a kid but you CANNOT tell WHICH kid, set child to "Unknown". Do NOT default to "Family". "Family" is a positive signal (this is for everyone), not a catch-all for ambiguity.
 - CHILD-ENUMERATION RULE: when the email lists MULTIPLE registered kids with PER-KID details (e.g. "Lucie: Flex 6 (Jun 29-Aug 21) ... Jack: Flex 7 (Jul 1-Aug 9)"), emit ONE event PER KID with that kid's own dates/details (child=<that kid>), NOT a single Family event — the per-kid breakdown means separate calendar commitments. Apply ONLY when (1) the sender is an institution (school/camp/activity provider, not a peer parent), (2) you can clearly identify 2+ registered kids by name, and (3) each has distinct dates/details. Do NOT apply when a kid is merely mentioned in passing.
 - SHARED-SCHOOL OVERRIDE: when 2+ of this family's registered kids attend the SAME school AND the
   email is about the WHOLE SCHOOL (school-wide events, all-grade announcements, parent committee

@@ -760,8 +760,12 @@ def _collapse_duplicate_actions_into_events(parsed_data: dict) -> dict:
         return any(w in el for w in a) or any(w in al for w in e)
 
     def _kid_ok(a, b):
+        # 'unknown'/'both' are generic sentinels == 'family' (can't-tell /
+        # whole-family). The parser now defaults the can't-tell case to
+        # 'Unknown'; treat it as compatible so those rows still collapse.
+        _generic = ('family', 'unknown', 'both', '')
         a, b = (a or 'family').lower(), (b or 'family').lower()
-        return a == b or a == 'family' or b == 'family'
+        return a == b or a in _generic or b in _generic
 
     for key, label, date_field in (('action_items', 'task', 'deadline'),
                                    ('items_to_bring', 'item', 'date_needed')):

@@ -43,9 +43,14 @@ def _kid(obj):
 
 
 def _kid_compatible(a_kid, b_kid):
+    # 'Unknown'/'Both' are generic sentinels equivalent to 'Family' (a can't-
+    # tell or whole-family attribution), so they're compatible with anything —
+    # same as the old 'Family' default. The parser now stamps 'Unknown' for the
+    # can't-tell case; without folding it in here, those rows would stop merging.
+    _generic = ('family', 'unknown', 'both', '')
     a = (a_kid or 'Family').strip().lower()
     b = (b_kid or 'Family').strip().lower()
-    return a == b or a == 'family' or b == 'family'
+    return a == b or a in _generic or b in _generic
 
 
 def _day(s):
