@@ -20749,6 +20749,141 @@ def admin_cleanse_transactional(email):
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/cleanse-marketing/<email>')
+def admin_cleanse_marketing(email):
+    """One-time retroactive cleanup of ALREADY-STORED retail/marketing items
+    (Dick's, Instacart, Tordre, Nike, etc.) that were extracted + stored BEFORE
+    the forward marketing-leak block shipped. DRY-RUN by default — lists exactly
+    what it WOULD hide, persists nothing. With &execute=1 it RECOVERABLE-HIDES
+    each match (mark_event_hidden / mark_action_hidden, reason='marketing_cleanup')
+    so items move to the digest's 'We hid…' footer — never deleted, fully
+    reversible.
+
+    MATCH RULE: attribution_rules.marketing_leak_drop(sender, subject), the
+    committed Signal-1 retail-brand-DOMAIN detector, applied to each stored
+    item's SENDER. It is sender-domain-only and exempts .edu/.org + camp/activity
+    booking platforms, so it cannot match a real school/camp sender.
+      - pending_events carry source_sender directly (primary path — the
+        golf-ball / Tordre specimens were events).
+      - action_items have no sender column; the sender is recovered via a LEFT
+        JOIN on processed_emails (source_email_id -> email_id, same user). If the
+        join can't recover a sender, the action is SKIPPED (never guessed).
+    Only touches currently-visible items (not dismissed / hidden / user-kept).
+
+      ?key=...&email=<one>                 -> single-user dry-run
+      ?key=...&email=<one>&execute=1       -> single-user recoverable-hide
+      /admin/cleanse-marketing/all?key=...            -> FLEET dry-run (counts)
+      /admin/cleanse-marketing/all?key=...&execute=1  -> FLEET recoverable-hide
+      &days=N  (default 90)  -> only items created in the last N days
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        from attribution_rules import marketing_leak_drop
+        execute_it = request.args.get('execute', '') in ('1', 'true', 'yes', 'on')
+        try:
+            days = max(1, min(365, int(request.args.get('days', '90'))))
+        except (TypeError, ValueError):
+            days = 90
+        db = Database()
+        fleet = (email or '').strip().lower() == 'all'
+
+        # Resolve the user_id set to scan.
+        with db._connection() as conn:
+            cur = conn.cursor()
+            if fleet:
+                cur.execute("SELECT id, email FROM users WHERE is_active = 1")
+                users = [(r[0], r[1]) for r in cur.fetchall()]
+            else:
+                u = db.get_user_by_email(email)
+                if not u:
+                    return {'error': f'User {email} not found'}, 404
+                users = [(u['id'], email)]
+
+        def _drop(sender, subject):
+            # Fail-open: any matcher error keeps the item (never hide on error).
+            try:
+                return bool(marketing_leak_drop(sender, subject or ''))
+            except Exception:
+                return False
+
+        hits, hidden, actions_no_sender = [], 0, 0
+        for uid, uemail in users:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                # Visible (not dismissed / hidden / user-kept) events in window.
+                # Events carry source_sender — match on that.
+                cur.execute(
+                    """SELECT event_id, title, source_subject, source_sender
+                       FROM pending_events
+                       WHERE user_id = ? AND dismissed_at IS NULL
+                         AND hidden_at IS NULL AND user_unhidden_at IS NULL
+                         AND created_at >= datetime('now', ?)""",
+                    (uid, f'-{days} days'))
+                for r in cur.fetchall():
+                    if _drop(r[3], r[2]):
+                        hits.append({'user': uemail, 'kind': 'event',
+                                     'id': r[0], 'title': r[1],
+                                     'subject': r[2], 'sender': r[3]})
+                # Actions have no sender column. Recover it via processed_emails
+                # (source_email_id -> email_id, same user). NULL sender = SKIP.
+                cur.execute(
+                    """SELECT ai.item_id, ai.task, ai.source_subject, pe.sender
+                       FROM action_items ai
+                       LEFT JOIN processed_emails pe
+                         ON pe.email_id = ai.source_email_id
+                        AND pe.user_id = ai.user_id
+                       WHERE ai.user_id = ? AND ai.dismissed_at IS NULL
+                         AND ai.hidden_at IS NULL AND ai.user_unhidden_at IS NULL
+                         AND ai.created_at >= datetime('now', ?)""",
+                    (uid, f'-{days} days'))
+                for r in cur.fetchall():
+                    sender = r[3]
+                    if not sender:
+                        actions_no_sender += 1
+                        continue
+                    if _drop(sender, r[2]):
+                        hits.append({'user': uemail, 'kind': 'action',
+                                     'id': r[0], 'title': r[1],
+                                     'subject': r[2], 'sender': sender})
+
+        if execute_it:
+            uid_by_email = {em: uid for uid, em in users}
+            for h in hits:
+                try:
+                    uid = uid_by_email.get(h['user'])
+                    done = (db.mark_event_hidden(uid, h['id'], 'marketing_cleanup')
+                            if h['kind'] == 'event'
+                            else db.mark_action_hidden(uid, h['id'], 'marketing_cleanup'))
+                    if done:
+                        hidden += 1
+                except Exception:
+                    # Per-item failure skips that item, never 500s the run.
+                    continue
+
+        return {
+            'mode': 'execute' if execute_it else 'dry-run',
+            'scope': 'fleet' if fleet else email,
+            'window_days': days,
+            'users_scanned': len(users),
+            'matches_found': len(hits),
+            'hidden': hidden if execute_it else 0,
+            'actions_skipped_no_sender': actions_no_sender,
+            'note': ('Recoverable-hide only (footer, reversible). Match = '
+                     'marketing_leak_drop on the item sender (retail-brand domain; '
+                     '.edu/.org + camp platforms exempt). Forward leak block already '
+                     'prevents NEW such items. Dry-run shows what execute=1 would hide.'),
+            'items': hits[:200],
+            'items_truncated': len(hits) > 200,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': str(e)}, 500
+
+
 @app.route('/admin/camp-transport-debug/<email>')
 def admin_camp_transport_debug(email):
     """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
