@@ -5299,9 +5299,18 @@ class DigestSender:
             t = (title or '').strip()
             if not org or not t:
                 return False
+            # Only DISTINCTIVE tokens prove the org is already named. Generic
+            # org-type / qualifier words ('Camp', 'Day', 'Country', 'School',
+            # 'Summer', ...) appear in countless titles ('Water Day', 'first day
+            # of camp'), so counting them made the no-double-prefix guard
+            # suppress the prefix on nearly every camp row (2026-06-28: 'Ramapo
+            # Country Day Camp' never prefixed because 'Camp'/'Day' are in the
+            # titles). Exclude them so only 'Ramapo' decides.
+            _generic = (self._ORG_PREFIX_STOPWORDS | self._ORG_NAME_TOKENS
+                        | {'country', 'day', 'summer', 'winter', 'spring',
+                           'fall', 'new', 'old', 'greater'})
             org_words = [w for w in re.split(r'[^A-Za-z0-9]+', org)
-                         if len(w) >= 3
-                         and w.lower() not in self._ORG_PREFIX_STOPWORDS]
+                         if len(w) >= 3 and w.lower() not in _generic]
             if not org_words:
                 return False
             t_norm = ' ' + re.sub(r'[^a-z0-9]+', ' ', t.lower()).strip() + ' '

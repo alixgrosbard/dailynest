@@ -207,3 +207,20 @@ class TestResolvePillRender:
         })
         assert "border-radius:100px" in html  # Family pill rendered
         assert ">Family<" in html
+
+
+def test_generic_orgtype_words_in_title_do_not_suppress_prefix(monkeypatch):
+    """2026-06-28 Ramapo: 'Ramapo Country Day Camp' never prefixed because the
+    no-double-prefix guard counted the generic words 'Camp'/'Day' as the org
+    already being present. Only the distinctive token 'Ramapo' should count."""
+    monkeypatch.setenv('PROGRAM_PREFIX_ENABLED', '1')
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    item = {'source_sender': 'Ramapo Country Day Camp <office@ramapocamp.com>'}
+    for title in ('Water Day (Week 3)', 'Camp Closed (July 4th observed)',
+                  'Send child to camp on the first day with a Ziploc bag'):
+        out = ds._v2_prefix_program(title, title, item, off_passthrough=False)
+        assert out == f'Ramapo Country Day Camp: {title}', title
+    # but a title that DOES carry the distinctive token is not double-prefixed
+    t2 = 'Set up the Ramapo Communication Portal app'
+    assert ds._v2_prefix_program(t2, t2, item, off_passthrough=False) == t2
