@@ -4948,12 +4948,54 @@ class DigestSender:
             f'{"".join(assigned_rows)}{nudge_html}</table></div>'
         )
 
+    # Positive evidence that a sender display name is an ORGANIZATION, not a
+    # person. A program/camp/school name almost always carries one of these
+    # tokens; a human's name ("David Cohen", "Becky Davis") carries none. We
+    # require this evidence before treating a display name as an org so we never
+    # label a row with the name of the person who happened to sign the email.
+    _ORG_NAME_TOKENS = frozenset({
+        'camp', 'school', 'academy', 'preschool', 'nursery', 'daycare',
+        'kindergarten', 'montessori', 'university', 'college', 'institute',
+        'temple', 'synagogue', 'church', 'parish', 'ministry', 'congregation',
+        'center', 'centre', 'club', 'studio', 'gym', 'gymnastics', 'dance',
+        'sports', 'league', 'soccer', 'baseball', 'basketball', 'tennis',
+        'swim', 'swimming', 'martial', 'karate', 'taekwondo', 'fitness',
+        'foundation', 'association', 'society', 'council', 'committee', 'pta',
+        'pto', 'ptsa', 'troop', 'scouts', 'ymca', 'ywca', 'jcc', 'museum',
+        'library', 'theater', 'theatre', 'orchestra', 'choir', 'conservatory',
+        'music', 'arts', 'education', 'learning', 'tutoring', 'enrichment',
+        'program', 'programs', 'summer', 'recreation', 'parks', 'district',
+        'department', 'office', 'team', 'group', 'studios', 'inc', 'llc',
+        'co', 'corp', 'company', 'services', 'clinic', 'dentistry', 'medical',
+        'pediatrics', 'pediatric', 'health', 'hospital', 'collective',
+        'cooperative', 'coop', 'gan', 'yeshiva', 'hebrew', 'sunday',
+    })
+
+    def _v2_display_name_is_org(self, name: str) -> bool:
+        """True only when a sender display name carries positive ORG evidence
+        (an _ORG_NAME_TOKENS word). A person's name or a bare brand has none, so
+        we err toward 'not an org' -> the caller skips labeling rather than
+        printing a human's name as the program. Conservative by design: a real
+        org with no generic token (e.g. 'Sacred Heart') is missed, which only
+        costs a prefix, never a wrong one."""
+        words = {w for w in re.split(r'[^a-z0-9]+', (name or '').lower()) if w}
+        # match a word or its singular form (Schools -> school, Academies ->
+        # academy) so plural org words still register.
+        for w in words:
+            if (w in self._ORG_NAME_TOKENS
+                    or w.rstrip('s') in self._ORG_NAME_TOKENS
+                    or (w.endswith('ies') and w[:-3] + 'y' in self._ORG_NAME_TOKENS)):
+                return True
+        return False
+
     def _v2_extract_org_name(self, source_sender: str) -> str:
         """Clean org/camp name from a sender, for labeling a standalone bring
-        item that has no other context. Returns the DISPLAY name
-        ("Packer Summer Camp <camp@...>" -> "Packer Summer Camp"); empty for
-        generic/automated senders or a bare email address (we never surface a
-        raw email as a label)."""
+        item or prefixing a title. Returns the DISPLAY name
+        ("Packer Summer Camp <camp@...>" -> "Packer Summer Camp") ONLY when it
+        looks like an organization; empty for generic/automated senders, a bare
+        email address, OR a personal name ("David Cohen <...>") / lone brand
+        ("Tordre <...>"). We never surface a raw email or a human's name as a
+        program label."""
         s = (source_sender or '').strip()
         if not s:
             return ''
@@ -4967,7 +5009,11 @@ class DigestSender:
         m = _re_org.match(r'^"?([^"<]+?)"?\s*<', s)
         if m:
             name = m.group(1).strip()
-            return name if (name and '@' not in name) else ''
+            if not name or '@' in name:
+                return ''
+            # Require positive org evidence: a person's name or a lone brand
+            # (no org token) returns '' so we never prefix a human's name.
+            return name if self._v2_display_name_is_org(name) else ''
         return ''   # bare email, no display name -> no label
 
     # Org-name tokens too generic to prove the org already appears in a title.

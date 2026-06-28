@@ -13,6 +13,31 @@ def test_org_name_extraction():
     assert ds._v2_extract_org_name('noreply@school.org') == ''         # generic
     assert ds._v2_extract_org_name('') == ''
 
+
+def test_org_name_rejects_person_names():
+    """A sender's PERSONAL name must never be returned as the org/program label
+    (the 2026-06-28 'David Cohen:'/'Becky Davis:' prefix bug). Only display
+    names with positive org evidence pass."""
+    ds = _ds()
+    for person in ('David Cohen <d@templesholom.com>',
+                   'Lori Baden <lori@templesholom.com>',
+                   'Toni Jones <t@greenwichschools.org>',
+                   'Becky Davis <becky@gmail.com>',
+                   'Kathleen Smith-Ramirez <k@x.org>',
+                   'Tordre <hello@tordre.com>'):            # lone brand, no org token
+        assert ds._v2_extract_org_name(person) == '', person
+
+
+def test_org_name_keeps_real_orgs():
+    ds = _ds()
+    for sender, exp in (
+        ('Mohawk Day Camp <hi@mohawk.com>', 'Mohawk Day Camp'),
+        ('Greenwich Public Schools <no@gps.org>', 'Greenwich Public Schools'),
+        ('Flip-Flop Gymnastics <i@ff.com>', 'Flip-Flop Gymnastics'),
+        ('Fountain Pediatric Dentistry <x@y.com>', 'Fountain Pediatric Dentistry'),
+    ):
+        assert ds._v2_extract_org_name(sender) == exp, sender
+
 def test_org_shows_for_any_context_poor_action():
     # bring, RSVP, form -> all show the source org when there's no description
     for task in ('Bring: Medications, EpiPens', 'RSVP to summer kickoff', 'Sign the medical form'):
