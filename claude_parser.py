@@ -5139,25 +5139,76 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             except Exception:
                 pass
             raw = response.content[0].text.strip()
-            # Strip code-fence wrappers if Claude added them
-            if raw.startswith('```'):
-                raw = raw.strip('`')
-                if raw.startswith('json\n'):
-                    raw = raw[5:]
-                elif raw.startswith('json'):
-                    raw = raw[4:]
-            try:
-                parsed = json.loads(raw)
-            except Exception:
-                # Claude returned non-JSON despite the instruction.
-                # Fall back to legacy: treat as narrative-only string.
-                return {'summary': raw}
-            return {
-                'summary': (parsed.get('narrative') or '').strip(),
-            }
+            narrative = self._extract_narrative_text(raw)
+            if narrative:
+                return {'summary': narrative}
+            # The model returned something we could not parse into a narrative
+            # (e.g. it "thought out loud" and emitted reasoning + multiple JSON
+            # blocks, 2026-06-28 Frances incident). NEVER surface raw model text
+            # to the customer — fall back to the deterministic summary.
+            return {'summary': self._generate_simple_summary(results)}
         except Exception:
             # Fallback to simple summary on any API/parse error
             return {'summary': self._generate_simple_summary(results)}
+
+    @staticmethod
+    def _extract_narrative_text(raw: str):
+        """Robustly pull the narrative string out of the model's response.
+
+        The happy path is a clean ``{"narrative": "..."}``. But the model can
+        also fence it (```json), wrap it in preamble, or — the 2026-06-28
+        Frances incident — emit its own reasoning plus SEVERAL JSON attempts
+        ("Wait, I need to avoid em-dashes. Let me fix that. ```json {...}").
+        A plain json.loads() fails on all of those and the old code then dumped
+        the entire raw blob (reasoning included) into the customer's digest.
+
+        Strategy: find every ``{...}`` object that has a "narrative" key, take
+        the LAST one that parses (the model's final, corrected answer), and fall
+        back to a regex on the last ``"narrative": "..."`` value. Returns the
+        cleaned narrative string, or None if nothing usable is present (caller
+        then uses the deterministic summary — never raw text). Em-dashes are
+        stripped (house style + the model was literally fighting them)."""
+        import re as _re
+        s = (raw or '').strip()
+        if not s:
+            return None
+
+        def _clean(v):
+            v = (v or '').strip()
+            # House style: no em-dashes anywhere in customer copy.
+            v = v.replace(' — ', ', ').replace('—', ', ').replace(' -- ', ', ')
+            return v.strip()
+
+        # 1) Every brace-object containing a "narrative" key; prefer the LAST
+        #    that parses (the model's final corrected version).
+        objs = _re.findall(r'\{[^{}]*?"narrative"\s*:\s*"(?:[^"\\]|\\.)*"[^{}]*?\}',
+                           s, _re.DOTALL)
+        for cand in reversed(objs):
+            try:
+                n = (json.loads(cand).get('narrative') or '').strip()
+                if n:
+                    return _clean(n)
+            except Exception:
+                continue
+        # 2) Whole-string parse (clean happy path, possibly fenced).
+        body = s
+        if body.startswith('```'):
+            body = body.strip('`')
+            body = _re.sub(r'^json\s*', '', body, flags=_re.I)
+        try:
+            n = (json.loads(body).get('narrative') or '').strip()
+            if n:
+                return _clean(n)
+        except Exception:
+            pass
+        # 3) Last resort: the last "narrative": "..." value via regex.
+        vals = _re.findall(r'"narrative"\s*:\s*"((?:[^"\\]|\\.)*)"', s, _re.DOTALL)
+        if vals:
+            try:
+                return _clean(json.loads('"' + vals[-1] + '"'))
+            except Exception:
+                return _clean(vals[-1])
+        return None
 
     def _generate_simple_summary(self, results: Dict) -> str:
         """Fallback summary if Claude call fails."""
