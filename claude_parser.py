@@ -1338,6 +1338,25 @@ _CAMP_NONSESSION_CUE_RE = re.compile(
 _CAMP_SESSION_ENUM_RE = re.compile(
     r'\b(?:session\s*\d+|session\s+[a-z]\b|week\s*\d+)\b', re.I)
 _CAMP_FIRST_DAY_RE = re.compile(r'\bfirst\s+day\b', re.I)
+# MILESTONE MULTI-MINT (red-team CRITICAL 1): financial / admin vocabulary that
+# marks a date as a tuition/registration/paperwork date, NOT a camp milestone.
+# The existing nonsession/commerce/deadline sets miss these. A date with ANY of
+# these between it and its label, or strictly closer than its label, is dropped.
+_CAMP_ADMIN_FINANCIAL_RE = re.compile(
+    r'\b(tuition|fees?|registration|register|cost|bill|billing|balance|'
+    r'charges?|paperwork|forms?|deposits?|refunds?|payment|invoice)\b', re.I)
+# All cue families that DISQUALIFY a date from being a milestone (used by the
+# milestone pass only — both the between-label-and-date check and the
+# strictly-closer tie-break).
+_CAMP_MILESTONE_NEG_RES = (
+    _CAMP_NONSESSION_CUE_RE, _CAMP_COMMERCE_NEG_RE, _CAMP_DEADLINE_CUE_RE,
+    _CAMP_ADMIN_FINANCIAL_RE)
+# MILESTONE MULTI-MINT (red-team HIGH 4): weekday / month abbreviations whose
+# trailing period must NOT be read as a sentence break ('First day is Sat. June
+# 28' is one sentence, so the date still binds to the label). Case-insensitive.
+_CAMP_ABBR_SET = frozenset({
+    'mon', 'tue', 'tues', 'wed', 'weds', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun',
+    'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec'})
 
 
 def _camp_range_firstday_enabled():
@@ -1360,6 +1379,29 @@ def _camp_cue_extend_enabled():
     time. Rollback: unset the env var."""
     import os as _os
     return (_os.environ.get('CAMP_CUE_EXTEND_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _camp_milestone_multimint_enabled():
+    """CAMP MILESTONE MULTI-MINT flag (default OFF). On = recover_camp_dates runs
+    the additive milestone pass (_recover_camp_milestones), minting ONE event per
+    (milestone-label, absolute-date) pair literally present in a camp email — so a
+    single email that names first day / visiting day / last day yields all three,
+    not just the first cue match. Off = recover_camp_dates behaves byte-identically
+    to its single-mint legacy. Read at call time. Rollback: unset the env var.
+
+    *** DO NOT FLIP THIS LIVE (2026-06-28). *** Two independent adversarial reviews
+    found this deterministic approach (proximity-nearest-label binding + an
+    admin-cue blocklist) cannot be made wrong-date-safe: far-side admin/financial
+    cues defeat the directional check regardless of vocabulary; deadline/session
+    phrasing is open-vocabulary; and a single email naming two kids' different
+    milestone dates stamps the union kid on both (cross-kid wrong date). Camp dates
+    have shipped wrong 3x — this would be the 4th. The code stays parked (OFF,
+    fail-open) preserving the scaffolding + 19 tests for a FUTURE approach that uses
+    the AI parser's semantic disambiguation rather than regex proximity. See
+    memory/camp-milestone-multimint-keep-off.md and OVERNIGHT_MORNING_FLIPLIST.md."""
+    import os as _os
+    return (_os.environ.get('CAMP_MILESTONE_MULTIMINT', '') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
 
@@ -1443,6 +1485,47 @@ def _camp_event_cue_wins(text, hit, event_cue_re, window=70):
         return False
     ns = _camp_min_cue_dist(text, hit, _CAMP_NONSESSION_CUE_RE, window)
     return ns is None or ev <= ns
+
+
+def _camp_neg_cue_closer(text, hit, label_gap, window=70):
+    """True iff a non-session / commerce / deadline / financial-admin cue sits
+    STRICTLY closer to the date `hit` than its paired milestone label does
+    (label_gap). The milestone multi-mint analog of _camp_event_cue_wins: an admin
+    date ('packet mailed June 1', 'pay tuition by July 1') has its admin cue
+    nearer than any milestone label, so it loses the tie and is not minted — while
+    a real milestone date whose nearest admin cue belongs to a DIFFERENT, farther
+    date is kept. The label wins ties (only strictly-closer admin cues reject),
+    matching _camp_event_cue_wins' `ev <= ns`. (red-team CRITICAL 1: the financial
+    vocab — tuition/fee/registration/... — is included so those no longer slip
+    through.)"""
+    for rx in _CAMP_MILESTONE_NEG_RES:
+        d = _camp_min_cue_dist(text, hit, rx, window)
+        if d is not None and d < label_gap:
+            return True
+    return False
+
+
+def _camp_sentence_spans(text):
+    """Sentence (start, end) spans for the milestone pass. Splits on .!?;\\n, but
+    a period DIRECTLY after a weekday/month abbreviation (_CAMP_ABBR_SET) is NOT a
+    break — so 'First day is Sat. June 28' stays one sentence and its date still
+    binds to its label (red-team HIGH 4). Pure / absolute-position."""
+    spans = []
+    start = 0
+    for mt in re.finditer(r'[.!?;\n]', text or ''):
+        pos = mt.start()
+        if text[pos] == '.':
+            k = pos - 1
+            while k >= 0 and text[k].isalpha():
+                k -= 1
+            word = text[k + 1:pos].lower()
+            if word in _CAMP_ABBR_SET:
+                continue                        # abbreviation, not a sentence end
+        spans.append((start, pos))
+        start = pos + 1
+    if start < len(text or ''):
+        spans.append((start, len(text)))
+    return spans
 
 
 def _camp_apply_range_firstday(ev, rng):
@@ -1706,7 +1789,208 @@ def recover_camp_dates(all_results, emails, known_children=None,
         events.append(ev)
         have_event.add(gid)
         added.append(ev)
+
+    # --- CAMP MILESTONE MULTI-MINT (flag CAMP_MILESTONE_MULTIMINT, default OFF).
+    # Additive pass: mint ONE event per (milestone-label, absolute-date) pair the
+    # single-mint path above misses (it stops at the FIRST cue match per email).
+    # Flag off = no-op, so recover_camp_dates is byte-identical to legacy. Fail-
+    # open: any exception leaves results untouched (the helper only commits its
+    # new events after its full loop succeeds).
+    if _camp_milestone_multimint_enabled():
+        try:
+            added.extend(_recover_camp_milestones(
+                all_results, emails, known_children, detected_camp_domains))
+        except Exception:
+            pass
     return added
+
+
+def _recover_camp_milestones(all_results, emails, known_children=None,
+                             detected_camp_domains=None):
+    """CAMP MILESTONE MULTI-MINT (gated by _camp_milestone_multimint_enabled).
+    ADDITIVE to recover_camp_dates' single-mint path: for each camp email, mint
+    ONE event per (milestone-label, absolute-date) pair literally present in the
+    source text. Surfaces the milestone days we currently lose (visiting day,
+    last day, color war, phone-call day, ...) when one email lists several.
+
+    Wrong-date safety (camp dates have produced wrong-date bugs 3x; hardened
+    after red-team round 1):
+      - ABSOLUTE dates only (date_reader.find_dates — never relative tokens,
+        ranges, session numbers, or arithmetic).
+      - SENTENCE-SCOPED LABEL<->DATE binding: a date binds only to the CLOSEST
+        milestone label IN ITS OWN SENTENCE (abbreviation-aware split, so
+        'first day is Sat. June 28' is one sentence — HIGH 4). Defeats
+        'packet mailed June 1. ... first day June 29' (June 1 has no label in its
+        sentence).
+      - ADMIN/FINANCIAL rejection (CRITICAL 1): the label must be the nearest
+        date-cue of ANY kind. A non-milestone cue (nonsession / commerce /
+        deadline / tuition-fee-registration-... financial vocab) BETWEEN the
+        label and date, or strictly closer to the date than the label, drops it.
+      - COORDINATE suppression (CRITICAL 2): a sentence with >=2 labels AND
+        >=2 dates ('Visiting Day and Family Day are July 12 and July 19') mints
+        NOTHING — distributive lists can't be safely aligned.
+      - SESSION-BLAST suppression (CRITICAL 3): an email with >=2 session/week
+        enumeration markers mints NOTHING (we can't pick the child's session).
+      - DEDUP: at most one milestone per (source gid, date) — never double-mints
+        the AI/single-mint output, never two labels on one date.
+
+    Appends to all_results['events'] only AFTER the full loop succeeds, so a
+    mid-loop exception leaves results untouched. Returns the events added."""
+    from link_fetcher import _looks_like_camp
+    import date_reader
+    events = all_results.setdefault('events', [])
+    # (gid, YYYY-MM-DD) already occupied BEFORE this pass (AI + single-mint).
+    pre_existing = {
+        ((e.get('gmail_id') or e.get('source_email_id')),
+         (e.get('date') or e.get('start_time') or '')[:10])
+        for e in events
+        if (e.get('gmail_id') or e.get('source_email_id'))
+        and (e.get('date') or e.get('start_time'))}
+    _det_domains = {(d or '').lower().lstrip('@') for d in (detected_camp_domains or [])}
+
+    def _sender_in_detected(sender_str):
+        if not _det_domains:
+            return False
+        m = re.search(r'@([a-z0-9.\-]+)', (sender_str or '').lower())
+        if not m:
+            return False
+        dom = m.group(1).rstrip('.>')
+        root = '.'.join(dom.split('.')[-2:])
+        return dom in _det_domains or root in _det_domains
+
+    new_events = []
+    # (gid, YYYY-MM-DD) occupied — seeded from pre-existing events, GROWN as we
+    # mint, so at most ONE milestone event per (source, date): no double-mint
+    # against the AI/single-mint output, and no two labels minting the same date.
+    occupied = set(pre_existing)
+    WINDOW = 70               # same proximity window as _camp_cue_near
+    for email in (emails or []):
+        try:
+            sender = email.get('sender') or email.get('from') or ''
+            subject = email.get('subject') or ''
+            body = email.get('body') or email.get('snippet') or ''
+            if not (_looks_like_camp(sender, subject, body)
+                    or _sender_in_detected(sender)):
+                continue
+            gid = email.get('id')
+            text = f"{subject}\n{body}"
+            anchor = _party_anchor(email)
+            hits = date_reader.find_dates(text, anchor=anchor)
+            if not hits:
+                continue
+            label_spans = [(m.start(), m.end(), m)
+                           for m in _CAMP_MILESTONE_LABEL_RE.finditer(text)]
+            if not label_spans:
+                continue
+            # red-team CRITICAL 3: a multi-session BLAST ('Session 1 first day
+            # 6/29. Session 2 first day 7/24. ...') can't be safely milestoned —
+            # we can't tell WHICH session a child is in, so a confident first-day
+            # mint risks the wrong session. Suppress the WHOLE email when >=2
+            # distinct session/week enumeration markers appear (mirrors the
+            # single-mint path's date-to-confirm degrade — here we mint nothing).
+            enum_markers = {mm.group(0).lower()
+                            for mm in _CAMP_SESSION_ENUM_RE.finditer(text)}
+            if len(enum_markers) >= 2:
+                print(f"[camp-milestone] SUPPRESS session-enum gid={gid} "
+                      f"markers={len(enum_markers)}")
+                continue
+            kid, _m = _camp_match_kids(known_children or [], sender, subject, body,
+                                       detected_camp_domains=detected_camp_domains)
+            # Sentence map: each date/label is bound only WITHIN its own sentence
+            # (abbreviation-aware split). A date's owning label is the CLOSEST
+            # label in the SAME sentence — correctly handling a date sandwiched
+            # between its own preceding label and the next sentence's label
+            # ('first day is June 29. Visiting Day is July 12' -> June 29<->first
+            # day, not Visiting Day).
+            sent_spans = _camp_sentence_spans(text)
+
+            def _sentence_of(pos, _spans=sent_spans):
+                for (s, e) in _spans:
+                    if s <= pos < e:
+                        return (s, e)
+                return None
+
+            labels_in = {}
+            for (ls, le, m) in label_spans:
+                sp = _sentence_of(ls)
+                if sp:
+                    labels_in.setdefault(sp, []).append((ls, le, m))
+            dates_in = {}
+            for h in hits:
+                sp = _sentence_of(h['start'])
+                if sp:
+                    dates_in.setdefault(sp, []).append(h)
+            # red-team CRITICAL 2: a distributive/coordinate list ('Visiting Day
+            # and Family Day are July 12 and July 19') has >=2 labels AND >=2
+            # dates in one sentence — we cannot safely align them, and minting a
+            # WRONG date is far worse than missing. Suppress every such sentence.
+            suppressed = set()
+            for sp, dts in dates_in.items():
+                if len(labels_in.get(sp, [])) >= 2 and len(dts) >= 2:
+                    suppressed.add(sp)
+                    print(f"[camp-milestone] SUPPRESS coordinate gid={gid} "
+                          f"labels={len(labels_in.get(sp, []))} dates={len(dts)}")
+
+            for h in hits:
+                date10 = (h.get('date') or '')[:10]
+                if not date10:
+                    continue
+                sp = _sentence_of(h['start'])
+                if sp is None or sp in suppressed:
+                    continue
+                hstart = h['start']
+                hend = h['start'] + len(h['raw'])
+                cand_labels = []
+                for (ls, le, m) in labels_in.get(sp, []):
+                    if le <= hstart:
+                        gap, between = hstart - le, text[le:hstart]
+                    elif ls >= hend:
+                        gap, between = ls - hend, text[hend:ls]
+                    else:
+                        gap, between = 0, ''
+                    if gap > WINDOW:
+                        continue
+                    cand_labels.append((gap, ls, m, between))
+                if not cand_labels:
+                    continue                    # no same-sentence label by this date
+                cand_labels.sort(key=lambda t: (t[0], t[1]))
+                gap, _ls, m, between = cand_labels[0]
+                # red-team CRITICAL 1: the label must be the NEAREST date-cue of
+                # ANY kind. An admin/financial/non-milestone cue BETWEEN the label
+                # and the date ('first day packet mailed June 1'), or STRICTLY
+                # closer to the date than the label ('pay tuition by July 1 before
+                # the first day'), means this is an admin date — drop it.
+                if any(rx.search(between) for rx in _CAMP_MILESTONE_NEG_RES):
+                    continue
+                if _camp_neg_cue_closer(text, h, gap):
+                    continue
+                if (gid, date10) in occupied:
+                    continue                    # an event already sits on this day
+                label_raw = re.sub(r'\s+', ' ', m.group(0)).strip()
+                label_text = label_raw.title()
+                camp_name = _camp_event_title(subject, h.get('raw'))
+                if label_text.lower() in (camp_name or '').lower():
+                    title = camp_name
+                elif camp_name and camp_name.lower() != 'camp':
+                    title = f"{camp_name}: {label_text}"
+                else:
+                    title = label_text
+                date_val = (f"{h['date']} {h['time']}"
+                            if h.get('time') else h['date'])
+                new_events.append({
+                    'title': title,
+                    'date': date_val,
+                    'child': kid or 'Family', 'child_name': kid or 'Family',
+                    'source_email_id': gid, 'gmail_id': gid,
+                    'source_subject': subject, 'source_sender': sender,
+                    'activity_type': 'camp', 'memory_type': 'durable',
+                    '_recovered_from': 'camp_milestone',
+                })
+                occupied.add((gid, date10))
+        except Exception:
+            continue                            # fail-open per email
+    events.extend(new_events)
+    return new_events
 
 
 def _sender_match_key(sender_raw: str) -> Dict[str, str]:
