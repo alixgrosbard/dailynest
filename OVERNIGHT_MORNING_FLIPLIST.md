@@ -91,6 +91,10 @@ So: the basics of junk removal are live and better. The specific "days that matt
 
 ---
 
+## After you merge — Notion logging
+
+These are still branch commits, so per our protocol they're not in the Production Log yet (branch WIP doesn't get logged until it's on main). Once you merge + deploy, tell me "log the overnight work" and I'll add the Production Log rows: program-prefix + blank-attribution (Fix shipped), date-provenance fleet-ramp enablement (Fix shipped), and the milestone KEEP-OFF (Diagnosis / Insight).
+
 ## What I could NOT verify (be aware)
 
 I don't have the admin key (correctly — I shouldn't), so I could not hit any `/admin/...` endpoint, run a real-inbox dry-run, or confirm live state tonight. Everything above is verified by code review, adversarial review, and the test suite — not by looking at a real rendered digest. The first thing to do after the flips is render one messy inbox and eyeball it.
