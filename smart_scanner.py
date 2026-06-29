@@ -838,6 +838,14 @@ Return ONLY the JSON, no other text."""
         # 2026 after Neha's digest extracted a Memorial Day sale promo
         # as a kid event.
         'mg.chuckecheese.com',
+        # Customer-support platform infrastructure — agent/assignment +
+        # conversation notifications are the parent's WORK, never kid-related
+        # (the OOO/contact text lives in the support thread body, so no
+        # subject-based detector catches them). Category infra shared by many
+        # businesses, not a bespoke single-business domain. Added Jun 29 2026
+        # after a Wave/Intercom "Fin assigned a conversation" wrapper minted
+        # "Follow up with <work contact> who is out of office" Family to-dos.
+        'intercom-mail.com',
     ]
 
     @staticmethod
