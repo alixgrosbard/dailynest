@@ -1124,7 +1124,8 @@ def _registered_names_in_text(text, first_names):
 _NAME_BEARING_FIELDS = ('title', 'task', 'change', 'description', 'honoree')
 
 
-def apply_explicit_name_attribution(parsed_data, known_children):
+def apply_explicit_name_attribution(parsed_data, known_children,
+                                    allow_specific_override=False):
     """Post-extraction validator: an explicit REGISTERED kid name written in an
     item's OWN text is the strongest attribution signal and WINS over guesses
     derived from sender/camp/school priors.
@@ -1140,14 +1141,23 @@ def apply_explicit_name_attribution(parsed_data, known_children):
         invited" when the item was Family/Unknown).
       * 0 registered names         -> leave untouched (no guessing).
 
+    NAMED-KID OVERRIDE (allow_specific_override=True; caller gates on
+    NAMED_KID_ATTR_OVERRIDE): relaxes the cardinal-sin guard for ONE narrow,
+    safe case — when the item's text names EXACTLY ONE registered kid X AND the
+    item currently carries a DIFFERENT registered kid Y (both on roster, X != Y),
+    correct Y -> X. This fixes the wrong-kid medical mis-tags (Hannah's-inhaler
+    -> tagged Lily, Bodie's-inhaler -> tagged Lyla, etc.). It STILL bails the
+    passing-mention case ("Bring Jack's cleats to Lucie's tryout" names TWO
+    registered kids -> len != 1 -> not "exactly one" -> left as-is) and never
+    touches a current tag that isn't itself a registered kid.
+
     HARD SAFETY (2026-06-28 adversarial review):
-      - NEVER override a CONFIDENT specific prior. If the item already carries a
-        specific kid, it is left ALONE — even if the text names a different kid.
-        This kills the cardinal-sin cases ("Per my note to Jack's coach" flipping
-        a Lucie item to Jack) and the passing-mention pollution ("Bring Jack's
-        cleats to Lucie's tryout" adding Jack). Cost: the wrong-specific case
-        (Eliana mis-tagged Ari) is NOT corrected here — that needs a stronger
-        signal than a name match and is deliberately deferred.
+      - With allow_specific_override=False (default), NEVER override a CONFIDENT
+        specific prior — the item is left ALONE even if the text names a
+        different kid (byte-identical to the original pass).
+      - The override only fires for an EXACTLY-ONE-registered-kid title that
+        currently carries a DIFFERENT REGISTERED kid. A two-kid title or a
+        non-registered current tag is never touched.
       - COMMON-WORD names (Will/Grace/June/Mark/...) require possessive or
         "for <name>" context (see _COMMON_WORD_NAMES) so ordinary words don't
         route.
@@ -1160,6 +1170,7 @@ def apply_explicit_name_attribution(parsed_data, known_children):
         first_names = _registered_first_names(known_children)
         if not first_names:
             return 0
+        registered_lowers = {lf for lf, _ in first_names}
         changed = 0
         for key in ('events', 'action_items', 'schedule_changes', 'coming_up'):
             items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
@@ -1168,13 +1179,30 @@ def apply_explicit_name_attribution(parsed_data, known_children):
             for it in items:
                 if not isinstance(it, dict):
                     continue
-                # GUARD: only fill a GENERIC attribution. A confident specific
-                # prior is never overridden (cardinal-sin protection).
-                cur = (it.get('child') or it.get('child_name') or '').strip().lower()
-                if cur and cur not in ('family', 'unknown', 'both'):
-                    continue
+                cur = (it.get('child') or it.get('child_name') or '').strip()
+                cur_l = cur.lower()
                 blob = ' '.join(str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
                 names = _registered_names_in_text(blob, first_names)
+                if cur_l and cur_l not in ('family', 'unknown', 'both'):
+                    # CONFIDENT specific prior. Default: leave alone
+                    # (cardinal-sin protection). Override: correct a WRONG
+                    # registered-kid tag ONLY when the text names exactly one
+                    # registered kid that differs from the current tag.
+                    if not allow_specific_override:
+                        continue
+                    if cur_l not in registered_lowers:
+                        continue  # current tag isn't a registered kid -> hands off
+                    if len(names) != 1:
+                        continue  # need EXACTLY one named registered kid
+                    x = names[0]
+                    if x.lower() == cur_l:
+                        continue  # already correct
+                    it['child'] = x
+                    it['child_name'] = x
+                    it['_routing_source'] = 'explicit_name_corrected'
+                    changed += 1
+                    continue
+                # GENERIC attribution: fill it in (original behavior).
                 if not names:
                     continue  # 0 registered names -> leave untouched, no guessing
                 value = names[0] if len(names) == 1 else ','.join(names)

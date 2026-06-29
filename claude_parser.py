@@ -278,9 +278,30 @@ def _explicit_name_attribution_enabled() -> bool:
     sender/camp/school priors (fixes "Eliana's bus tagged Ari" and
     "Ari and Isabelle invited" rendering only Ari). Wrong-kid attribution is the
     cardinal sin, so this ships dark. Read at call time so a Render env flip takes
-    effect on the next parse with no redeploy. OFF = byte-identical to today."""
+    effect on the next parse with no redeploy. OFF = byte-identical to today.
+
+    EITHER of two independent env flags enables the pass:
+      - EXPLICIT_NAME_ATTRIBUTION (original, GENERIC-fill behavior)
+      - NAMED_KID_ATTR_OVERRIDE  (named-kid floor: ALSO corrects a wrong
+        registered-kid tag Y->X when the text names exactly one registered kid X)
+    Whichever flag is set turns the pass on; the override-vs-fill behavior inside
+    apply_explicit_name_attribution is governed by NAMED_KID_ATTR_OVERRIDE."""
     import os as _os
-    return (_os.environ.get('EXPLICIT_NAME_ATTRIBUTION', '') or '').strip().lower() \
+    def _truthy(name):
+        return (_os.environ.get(name, '') or '').strip().lower() \
+            in ('1', 'true', 'yes', 'on')
+    return _truthy('EXPLICIT_NAME_ATTRIBUTION') or _truthy('NAMED_KID_ATTR_OVERRIDE')
+
+
+def _named_kid_attr_override_enabled() -> bool:
+    """Default-OFF flag (NAMED_KID_ATTR_OVERRIDE). On = the explicit-name pass
+    additionally CORRECTS a wrong registered-kid tag (Y->X) when an item's text
+    names exactly one registered kid X != the current registered kid Y. Fixes the
+    wrong-kid medical mis-tags (Hannah's-inhaler tagged Lily, Bodie's-inhaler
+    tagged Lyla, etc.). Higher-risk than the generic-fill, so it's a SEPARATE
+    flag from the hide floor. Read at call time. OFF = generic-fill only."""
+    import os as _os
+    return (_os.environ.get('NAMED_KID_ATTR_OVERRIDE', '') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
 
@@ -3117,7 +3138,8 @@ class ClaudeParser:
                 if _explicit_name_attribution_enabled():
                     from attribution_rules import apply_explicit_name_attribution
                     name_routed = apply_explicit_name_attribution(
-                        all_results, self.known_children or [])
+                        all_results, self.known_children or [],
+                        allow_specific_override=_named_kid_attr_override_enabled())
                     if name_routed:
                         print(f"[parser] explicit-name attribution: {name_routed} item(s) routed by name in text")
             except Exception as _name_e:

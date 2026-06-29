@@ -8297,6 +8297,272 @@ def admin_unhide_critic_falsepos():
     return jsonify(resp), 200
 
 
+@app.route('/admin/unhide-named-kid-floor')
+def admin_unhide_named_kid_floor():
+    """RECOVER named-kid false-positive hides for one user (PART 3 of the
+    named-kid floor foundation fix).
+
+    The NAMED_KID_HIDE_FLOOR veto only stops FUTURE wrong hides. This sweep
+    recovers rows ALREADY hidden under a FLOORED reason (grade_mismatch /
+    judge_relevance / critic_cleanup* / duplicate / dedup — NEVER marketing_sender
+    or family_noise) whose own title/task names EXACTLY ONE registered kid. A
+    named kid is the strongest attribution signal, so such a hide is a false
+    positive. Un-hide uses db.unhide_event / db.unhide_action, which stamp
+    user_unhidden_at so the row is recovery-proof.
+
+    Usage:
+      /admin/unhide-named-kid-floor?key=...&user=<email>            -> dry run
+      /admin/unhide-named-kid-floor?key=...&user=<email>&execute=1  -> apply
+
+    Fail-open per row (one failure doesn't abort). Fail-closed on a
+    missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    from database import _reason_is_floored, _names_exactly_one_registered_kid
+    children = db.get_user_children(uid)
+
+    import sqlite3 as _sq
+    candidates = []  # (kind, {sid, label, dt, reason})
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, start_time AS dt,
+                          hidden_reason AS reason
+                   FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND dismissed_at IS NULL""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('event', dict(r)))
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, deadline AS dt,
+                          hidden_reason AS reason
+                   FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND dismissed_at IS NULL""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('action', dict(r)))
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+
+    # Keep only FLOORED-reason rows whose own title/task names EXACTLY ONE
+    # registered kid -> a false-positive hide the floor would now refuse.
+    false_pos = []
+    for kind, row in candidates:
+        reason = row.get('reason') or ''
+        if not _reason_is_floored(reason):
+            continue
+        label = row.get('label') or ''
+        try:
+            if not _names_exactly_one_registered_kid(label, children):
+                continue
+        except Exception:         # noqa: BLE001 — fail-open per row
+            continue
+        false_pos.append((kind, row))
+
+    found = []
+    unhidden = 0
+    for kind, row in false_pos:
+        sid = row.get('sid')
+        entry = {
+            'kind': kind,
+            'id': sid,
+            'title': row.get('label'),
+            'date': row.get('dt'),
+            'reason': row.get('reason'),
+        }
+        if not execute:
+            entry['will_unhide'] = True
+            found.append(entry)
+            continue
+        try:
+            ok = (db.unhide_event(uid, sid) if kind == 'event'
+                  else db.unhide_action(uid, sid))
+            entry['before'] = {'hidden': True}
+            entry['after'] = {'hidden': not ok, 'unhidden': bool(ok)}
+            if ok:
+                unhidden += 1
+        except Exception as e:        # noqa: BLE001 — fail-open per row
+            entry['error'] = str(e)
+            entry['after'] = {'hidden': True, 'unhidden': False}
+        found.append(entry)
+
+    resp = {
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'found': len(false_pos),
+        'rows': found,
+    }
+    if execute:
+        resp['unhidden'] = unhidden
+    return jsonify(resp), 200
+
+
+@app.route('/admin/reattribute-named-kid')
+def admin_reattribute_named_kid():
+    """RETROACTIVE named-kid attribution correction (the medical fix).
+
+    PART 2 of the named-kid floor only fixes FUTURE parses; rows already stored
+    with the WRONG kid stay wrong (joshmohrer "Hannah's Inhaler Form" tagged
+    Lily, nehaleelaruch "Bodie's Inhaler" tagged Lyla, etc.). This walks a user's
+    STORED pending_events + action_items (non-dismissed) and, for any row whose
+    own title/task names EXACTLY ONE registered kid X while the current
+    child/child_name is a DIFFERENT registered kid Y (or a generic tag), corrects
+    it to X with an inline parameterized UPDATE scoped to that one row.
+
+    Reuses the exact same exactly-one detection PART 2 uses
+    (attribution_rules._registered_first_names + _registered_names_in_text), so a
+    two-kid title ("Bring Jack's cleats to Lucie's tryout"), a no-kid title, or a
+    row already tagged X is NEVER touched.
+
+    Usage:
+      /admin/reattribute-named-kid?key=...&user=<email>            -> dry run
+      /admin/reattribute-named-kid?key=...&user=<email>&execute=1  -> apply
+
+    The UPDATE is NOT auto-revertible — the dry run + per-row before_kid snapshot
+    in the response is the record to revert by hand. Fail-open per row. Fail-closed
+    on a missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    from attribution_rules import (
+        _registered_first_names, _registered_names_in_text)
+    children = db.get_user_children(uid)
+    first_names = _registered_first_names(children)
+    registered_lowers = {lf for lf, _ in first_names}
+
+    import sqlite3 as _sq
+    candidates = []  # (kind, {sid, label, cur})
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, child_name AS cur
+                   FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NULL""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('event', dict(r)))
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, child_name AS cur
+                   FROM action_items
+                   WHERE user_id = ? AND dismissed_at IS NULL""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('action', dict(r)))
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+
+    # Keep only rows that name EXACTLY ONE registered kid X whose current tag is a
+    # DIFFERENT kid (or generic). Same logic as the PART 2 explicit-name override.
+    to_fix = []
+    if first_names:
+        for kind, row in candidates:
+            label = row.get('label') or ''
+            try:
+                names = _registered_names_in_text(label, first_names)
+            except Exception:     # noqa: BLE001 — fail-open per row
+                continue
+            if len(names) != 1:
+                continue          # two-kid / no-kid titles never corrected
+            x = names[0]
+            cur_l = (row.get('cur') or '').strip().lower()
+            if cur_l == x.lower():
+                continue          # already correct -> skip
+            # current tag must be a different registered kid OR generic/blank.
+            if cur_l and cur_l not in registered_lowers \
+                    and cur_l not in ('family', 'both', 'unknown'):
+                continue          # an unknown non-roster tag -> hands off
+            to_fix.append((kind, row, x))
+
+    found = []
+    corrected = 0
+    for kind, row, x in to_fix:
+        sid = row.get('sid')
+        entry = {
+            'kind': kind,
+            'id': sid,
+            'title': row.get('label'),
+            'before_kid': row.get('cur'),
+            'after_kid': x,
+        }
+        if not execute:
+            entry['will_correct'] = True
+            found.append(entry)
+            continue
+        try:
+            with db._connection() as conn:
+                c = conn.cursor()
+                if kind == 'event':
+                    c.execute(
+                        """UPDATE pending_events SET child_name = ?
+                           WHERE user_id = ? AND event_id = ?""",
+                        (x, uid, sid))
+                else:
+                    c.execute(
+                        """UPDATE action_items SET child_name = ?
+                           WHERE user_id = ? AND item_id = ?""",
+                        (x, uid, sid))
+                conn.commit()
+                ok = c.rowcount > 0
+            entry['after'] = {'kid': x if ok else row.get('cur'),
+                              'corrected': bool(ok)}
+            if ok:
+                corrected += 1
+        except Exception as e:        # noqa: BLE001 — fail-open per row
+            entry['error'] = str(e)
+            entry['after'] = {'kid': row.get('cur'), 'corrected': False}
+        found.append(entry)
+
+    resp = {
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'not_auto_revertible': True,  # the UPDATE has no undo; keep before_kid
+        'found': len(to_fix),
+        'rows': found,
+    }
+    if execute:
+        resp['corrected'] = corrected
+    return jsonify(resp), 200
+
+
 _JUDGE_DRYRUN_JOBS = {}
 
 

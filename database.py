@@ -238,6 +238,55 @@ def _derive_camp_from_programs(programs) -> Optional[str]:
     return ', '.join(names) if names else None
 
 
+def _named_kid_hide_floor_enabled() -> bool:
+    """Default-OFF flag (NAMED_KID_HIDE_FLOOR). On = a recoverable hide under a
+    FLOORED reason (grade_mismatch / judge_relevance / critic_cleanup* /
+    duplicate / dedup) is REFUSED for an item whose own title/task names EXACTLY
+    ONE registered kid. A named kid is the strongest attribution signal; a
+    grade/judge/duplicate heuristic must never silently drop a row the parent can
+    see is about their child. Read at call time so a Render env flip takes effect
+    on the next hide with no redeploy. OFF = byte-identical to today.
+
+    Deliberately does NOT floor 'marketing_sender' or 'family_noise' — those are
+    sender/source-class hides; flooring them re-opens the B-13 / 945-incident
+    silent-drop class (a school newsletter that names a kid would force-render)."""
+    import os as _os
+    return (_os.environ.get('NAMED_KID_HIDE_FLOOR', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _reason_is_floored(reason: str) -> bool:
+    """A hide reason is FLOORED (subject to the named-kid floor) when it is a
+    grade/judge/duplicate/critic heuristic. EXCLUDES sender/source-class hides
+    ('marketing_sender', 'family_noise') by construction — those are never
+    floored. Mandatory exclusion per the foundation design."""
+    r = (reason or '').strip().lower()
+    if not r:
+        return False
+    if r in ('marketing_sender', 'family_noise'):
+        return False
+    if r in ('grade_mismatch', 'judge_relevance'):
+        return True
+    if r.startswith('critic_cleanup'):
+        return True
+    if 'duplicate' in r or 'dedup' in r:
+        return True
+    return False
+
+
+def _names_exactly_one_registered_kid(text: str, children) -> bool:
+    """True iff `text` (a title/task) names EXACTLY ONE registered first name.
+    Reuses attribution_rules' word-boundary + common-word-possessive detector so
+    'Ari' never matches 'Maria' and an unregistered sibling (not on roster) never
+    matches. Pure; fail-open is the caller's job."""
+    from attribution_rules import (
+        _registered_first_names, _registered_names_in_text)
+    first_names = _registered_first_names(children)
+    if not first_names:
+        return False
+    return len(_registered_names_in_text(text or '', first_names)) == 1
+
+
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
@@ -7475,7 +7524,29 @@ class Database:
         button (user_unhidden_at IS NOT NULL — V5). When fuzzy dedup
         matches such a row on a later scan, we must not resurface/re-hide
         it — the user already told us what they want. The WHERE clause
-        does this atomically; no separate check needed."""
+        does this atomically; no separate check needed.
+
+        NAMED-KID FLOOR (default-OFF, NAMED_KID_HIDE_FLOOR): when the flag is on
+        and `reason` is FLOORED (grade/judge/duplicate/critic — never marketing/
+        family_noise), an event whose title names EXACTLY ONE registered kid is
+        REFUSED the hide. Fail-open: any error falls through to the normal hide."""
+        if _named_kid_hide_floor_enabled() and _reason_is_floored(reason):
+            try:
+                with self._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT title FROM pending_events WHERE event_id = ? AND user_id = ?",
+                        (event_id, user_id))
+                    row = cur.fetchone()
+                title = (row[0] if row else '') or ''
+                if title and _names_exactly_one_registered_kid(
+                        title, self.get_user_children(user_id)):
+                    print(f"[named-kid-floor] refused {reason} hide "
+                          f"uid={user_id} id={event_id} title={title!r}")
+                    return False
+            except Exception as _floor_e:
+                # Fail-open: the floor must never block a normal hide on error.
+                print(f"[named-kid-floor] event floor check skipped (non-fatal): {_floor_e}")
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
@@ -7495,7 +7566,25 @@ class Database:
 
     def mark_action_hidden(self, user_id: str, item_id: str, reason: str) -> bool:
         """Action-side counterpart. Same dismiss-refusal + user-kept (V5)
-        semantics as mark_event_hidden."""
+        semantics as mark_event_hidden, plus the same NAMED-KID FLOOR
+        (default-OFF, NAMED_KID_HIDE_FLOOR): a floored-reason hide of an action
+        whose task names EXACTLY ONE registered kid is REFUSED. Fail-open."""
+        if _named_kid_hide_floor_enabled() and _reason_is_floored(reason):
+            try:
+                with self._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT task FROM action_items WHERE item_id = ? AND user_id = ?",
+                        (item_id, user_id))
+                    row = cur.fetchone()
+                task = (row[0] if row else '') or ''
+                if task and _names_exactly_one_registered_kid(
+                        task, self.get_user_children(user_id)):
+                    print(f"[named-kid-floor] refused {reason} hide "
+                          f"uid={user_id} id={item_id} title={task!r}")
+                    return False
+            except Exception as _floor_e:
+                print(f"[named-kid-floor] action floor check skipped (non-fatal): {_floor_e}")
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
