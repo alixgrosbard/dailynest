@@ -12,10 +12,19 @@ kid at random instead of BOTH. Two root causes:
      a camp-WIDE item (names no kid) to ALL attending siblings.
 """
 import copy
+import re
+
 import attribution_rules as ar
 
 
 RAMAPO_SENDER = "Ramapo Country Day Camp <office@ramapocamp.com>"
+
+
+def _tokens(raw):
+    # Build blob_tokens exactly the way apply_shared_camp_fanout does in
+    # production: a SET of word-boundary tokens (NOT a compressed substring
+    # blob), so these unit tests exercise the real word-boundary path.
+    return set(re.findall(r'[a-z0-9]+', (raw or '').lower()))
 
 
 def _two_kids_same_camp():
@@ -41,10 +50,12 @@ def _event(title, child=None, **extra):
 # --- Part A: distinctive-token matcher ---------------------------------------
 
 def test_distinctive_token_match_is_word_reversed_safe():
-    # 'Camp Ramapo' (registered) -> {'ramapo'} must match 'ramapocamp' in the
-    # sender, which the old compress-then-substring matcher could not.
-    blob = ar._camp_compress(RAMAPO_SENDER + " Water Day")
-    kids = ar._shared_camp_attending_kids(_two_kids_same_camp(), blob)
+    # 'Camp Ramapo' (registered) -> {'ramapo'} must match the whole token
+    # 'ramapo' in the sender ('Ramapo Country Day Camp'), which the old
+    # compress-then-substring matcher could not. Pass a token SET, the way
+    # production does, so this exercises the word-boundary path.
+    toks = _tokens(RAMAPO_SENDER + " Water Day")
+    kids = ar._shared_camp_attending_kids(_two_kids_same_camp(), toks)
     assert kids == ["Lucie", "Jack"]
 
 
@@ -53,8 +64,8 @@ def test_all_generic_camp_name_yields_no_match():
         {"name": "Lucie", "camp": "Summer Camp"},
         {"name": "Jack", "camp": "Summer Camp"},
     ]
-    blob = ar._camp_compress("Summer Day Camp <hi@summercamp.com> Water Day")
-    assert ar._shared_camp_attending_kids(kids, blob) == []
+    toks = _tokens("Summer Day Camp <hi@summercamp.com> Water Day")
+    assert ar._shared_camp_attending_kids(kids, toks) == []
 
 
 # --- Part B: the fan-out -----------------------------------------------------
@@ -131,6 +142,23 @@ def test_non_camp_email_untouched():
 def test_already_correct_value_is_noop():
     data = {"events": [_event("Water Day", child="Lucie,Jack")]}
     assert ar.apply_shared_camp_fanout(data, _two_kids_same_camp()) == 0
+
+
+def test_real_founder_sender_shape_fans_out_through_set_path():
+    # Pin the EXACT production sender shape end-to-end through the public
+    # apply_shared_camp_fanout (which builds the token SET internally). This is
+    # the real Camp Ramapo case: 'Ramapo Country Day Camp <office@ramapocamp.com>'
+    # + a 'Water Day' title + both kids registered 'Camp Ramapo' -> both kids.
+    data = {"events": [{
+        "title": "Water Day",
+        "child_name": "Lucie",
+        "source_sender": "Ramapo Country Day Camp <office@ramapocamp.com>",
+        "source_subject": "Water Day this Friday",
+        "description": "",
+    }]}
+    changed = ar.apply_shared_camp_fanout(data, _two_kids_same_camp())
+    assert changed == 1
+    assert data["events"][0]["child_name"] == "Lucie,Jack"
 
 
 def test_common_word_kid_name_does_not_count_as_named():
@@ -225,3 +253,41 @@ def test_founder_real_case_still_fans_out():
                      'source_sender': 'Ramapo Country Day Camp <office@ramapocamp.com>'}]}
     ar.apply_shared_camp_fanout(d, _k(('Lucie', 'Camp Ramapo'), ('Jack', 'Camp Ramapo')))
     assert d['events'][0]['child_name'] == 'Lucie,Jack'
+
+
+# ---- Part 1 (render-time): fan-out over the 'coming_up' key ------------------
+# main.py re-runs the fan-out over resurfaced stored events via
+# apply_shared_camp_fanout({'coming_up': coming_up}, kids). These pin that exact
+# invocation shape: a stored single-kid whole-camp Ramapo row becomes both kids,
+# a kid-named one is left alone.
+
+def _stored(title, child, **extra):
+    # Durable-store shape: start_time (no 'date'), source_sender/source_subject.
+    it = {
+        'title': title,
+        'child_name': child,
+        'source_sender': RAMAPO_SENDER,
+        'source_subject': title,
+        'start_time': '2026-07-15 10:00:00',
+        'activity_type': 'camp',
+    }
+    it.update(extra)
+    return it
+
+
+def test_coming_up_stored_whole_camp_event_fans_out_to_both_kids():
+    coming_up = [_stored('Water Day (Week 3)', 'Lucie')]
+    changed = ar.apply_shared_camp_fanout({'coming_up': coming_up},
+                                          _two_kids_same_camp())
+    assert changed == 1
+    assert coming_up[0]['child_name'] == 'Lucie,Jack'
+    assert coming_up[0]['_routing_source'] == 'shared_camp_fanout'
+
+
+def test_coming_up_stored_kid_named_event_left_alone():
+    coming_up = [_stored("Lucie's group leader meeting", 'Lucie')]
+    before = copy.deepcopy(coming_up)
+    changed = ar.apply_shared_camp_fanout({'coming_up': coming_up},
+                                          _two_kids_same_camp())
+    assert changed == 0
+    assert coming_up == before

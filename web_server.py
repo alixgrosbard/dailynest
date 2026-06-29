@@ -15109,6 +15109,203 @@ def admin_reattribute_existing():
 
             conn.commit()
 
+    # ---- Shared-camp stored-data corrections (gated on the EXISTING
+    # SHARED_CAMP_FANOUT flag, read at call time; default-OFF = these two
+    # sub-corrections are skipped entirely, endpoint behaves as before).
+    # (a) fan-out: a stored whole-camp event ('Water Day') from a camp 2+
+    #     registered kids attend gets ALL attending kids comma-joined.
+    # (b) ±1-day theme-day de-dup: the SAME camp theme day stored on two dates
+    #     within 1 calendar day -> keep the EARLIEST start_time row, union the
+    #     kids onto it, and DISMISS (reversible, dismissed_at) the later dup.
+    # Fail-open: any exception leaves stored data untouched and reports an error
+    # field; this admin pass must never raise.
+    camp_fanout = []
+    camp_dedup = []
+    camp_child_updated = 0
+    camp_dups_dismissed = 0
+    camp_corrections_error = None
+    camp_corrections_enabled = False
+    try:
+        from claude_parser import _shared_camp_fanout_enabled
+        camp_corrections_enabled = _shared_camp_fanout_enabled()
+        if camp_corrections_enabled:
+            import re as _re_camp
+            from datetime import datetime as _camp_dt
+            from attribution_rules import (
+                apply_shared_camp_fanout as _fanout,
+                _registered_first_names as _first_names_fn,
+            )
+            try:
+                from link_fetcher import _looks_like_camp as _llc
+            except Exception:
+                _llc = lambda *a, **k: False
+
+            kids = [c for c in (db.get_user_children(user_id) or []) if c.get('name')]
+            first_names = _first_names_fn(kids)
+
+            # Pull non-dismissed, non-hidden stored camp events in the window.
+            camp_items = []
+            with db._connection() as conn:
+                conn.row_factory = _sqlite3.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT event_id, title, child_name, source_sender,
+                              source_subject, start_time, activity_type, created_at
+                       FROM pending_events
+                       WHERE user_id = ? AND created_at >= ?
+                         AND dismissed_at IS NULL AND hidden_at IS NULL""",
+                    (user_id, cutoff_iso),
+                )
+                for r in cur.fetchall():
+                    is_camp = ((r['activity_type'] or '').lower() == 'camp'
+                               or _llc(r['source_sender'] or '', r['title'] or '', ''))
+                    if is_camp:
+                        camp_items.append({
+                            'event_id': r['event_id'],
+                            'title': r['title'] or '',
+                            'child_name': r['child_name'] or '',
+                            'source_sender': r['source_sender'] or '',
+                            'source_subject': r['source_subject'] or '',
+                            'start_time': r['start_time'] or '',
+                            'activity_type': r['activity_type'] or '',
+                            'created_at': str(r['created_at'] or ''),
+                        })
+
+            # Snapshot original kid before any in-memory mutation, for the diff.
+            orig_kid = {it['event_id']: it['child_name'] for it in camp_items}
+
+            # (a) Fan-out over the stored items (mutates child_name in place).
+            # NOTE: the child_name UPDATE this produces is NOT auto-revertible
+            # (unlike the dismiss in (b), which db.undismiss_event reverses).
+            # We therefore snapshot before_kid on every row so an operator can
+            # manually restore the prior value from the response JSON.
+            _fanout({'coming_up': camp_items}, kids)
+            for it in camp_items:
+                after = it.get('child_name') or ''
+                before = orig_kid.get(it['event_id'], '')
+                if after != before and it.get('_routing_source') == 'shared_camp_fanout':
+                    camp_fanout.append({
+                        'event_id': it['event_id'],
+                        'title': it['title'],
+                        'start_time': it['start_time'],
+                        'before_kid': before,  # manual-undo snapshot (UPDATE not auto-revertible)
+                        'after_kid': after,
+                    })
+
+            # (b) ±1-day same-theme-day de-dup. Title normalized = kid names
+            # stripped + whitespace collapsed + lowercased.
+            def _norm_title(t):
+                s = t or ''
+                for low, _disp in first_names:
+                    s = _re_camp.sub(r"\b" + _re_camp.escape(low) + r"(?:'s|’s)?\b",
+                                     ' ', s, flags=_re_camp.IGNORECASE)
+                return _re_camp.sub(r'\s+', ' ', s).strip().lower()
+
+            def _camp_identity(it):
+                # Camp identity for the group key: the sender's host/domain. Two
+                # rows only collapse when they share BOTH normalized title AND
+                # camp identity, so two DIFFERENT camps each running "Water Day"
+                # / "Color War" within a day (e.g. user 0ddd62f8: Oliver@Mohawk,
+                # Cody@Rodeph Sholom Camp) never cross-dismiss. Domain is the
+                # robust, cheap discriminator; missing-domain rows fall back to
+                # the raw sender string so they still can't collide with a
+                # different sender.
+                s = (it.get('source_sender') or '').lower()
+                m = _re_camp.search(r'@([a-z0-9.\-]+)', s)
+                if m:
+                    return m.group(1).rstrip('.>')
+                return s.strip()
+
+            def _date_of(it):
+                return (it.get('start_time') or '')[:10]
+
+            def _parse_d(d):
+                try:
+                    return _camp_dt.strptime(d, '%Y-%m-%d')
+                except Exception:
+                    return None
+
+            def _created_of(it):
+                # Earliest-created = the originally-parsed row; a re-scan dup is
+                # created later. Used only as a keeper tiebreak (see below).
+                return it.get('created_at') or ''
+
+            def _union_kids(a, b):
+                seen, out = set(), []
+                for k in [x.strip() for x in (a or '').split(',') if x.strip()] + \
+                         [x.strip() for x in (b or '').split(',') if x.strip()]:
+                    if k.lower() not in seen:
+                        seen.add(k.lower())
+                        out.append(k)
+                return ','.join(out)
+
+            # Group on (normalized title, camp identity) — NOT title alone.
+            groups = {}
+            for it in camp_items:
+                nt, d = _norm_title(it['title']), _date_of(it)
+                if nt and d and _parse_d(d):
+                    groups.setdefault((nt, _camp_identity(it)), []).append(it)
+
+            dismiss_ids = []
+            for _key, evs in groups.items():
+                if len(evs) < 2:
+                    continue
+                # Keeper heuristic (the dismiss is REVERSIBLE via
+                # db.undismiss_event, so this is a safe-to-be-wrong choice):
+                # keep the EARLIEST start_time; on a start_time tie, prefer the
+                # EARLIEST created_at (the originally-parsed row over a later
+                # re-scan fabrication). For the founder's case the real Jul 15
+                # row is both earliest-dated and earliest-parsed.
+                evs_sorted = sorted(
+                    evs, key=lambda e: (e.get('start_time') or '', _created_of(e)))
+                keeper = evs_sorted[0]
+                for dup in evs_sorted[1:]:
+                    kd, dd = _parse_d(_date_of(keeper)), _parse_d(_date_of(dup))
+                    if kd and dd and 0 < abs((dd - kd).days) <= 1:
+                        before = keeper.get('child_name') or ''
+                        unioned = _union_kids(before, dup.get('child_name') or '')
+                        keeper['child_name'] = unioned
+                        camp_dedup.append({
+                            'keeper_event_id': keeper['event_id'],
+                            'keeper_title': keeper['title'],
+                            'keeper_date': _date_of(keeper),
+                            'keeper_kid_before': before,
+                            'keeper_kid_after': unioned,
+                            'dismiss_event_id': dup['event_id'],
+                            'dismiss_title': dup['title'],
+                            'dismiss_date': _date_of(dup),
+                            'dismiss_kid': dup.get('child_name') or '',
+                        })
+                        dismiss_ids.append(dup['event_id'])
+                    else:
+                        keeper = dup
+
+            if execute:
+                dismiss_set = set(dismiss_ids)
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    for it in camp_items:
+                        eid = it['event_id']
+                        if eid in dismiss_set:
+                            continue
+                        final = it.get('child_name') or ''
+                        if final != orig_kid.get(eid, ''):
+                            cur.execute(
+                                """UPDATE pending_events SET child_name = ?
+                                   WHERE user_id = ? AND event_id = ?
+                                     AND dismissed_at IS NULL""",
+                                (final, user_id, eid),
+                            )
+                            camp_child_updated += cur.rowcount
+                    conn.commit()
+                # Reversible soft-dismiss of the later duplicates (existing CRUD).
+                for did in dismiss_set:
+                    if db.dismiss_event(user_id, did):
+                        camp_dups_dismissed += 1
+    except Exception as _camp_e:
+        camp_corrections_error = str(_camp_e)
+        print(f"[admin/reattribute] shared-camp corrections skipped (non-fatal): {_camp_e}")
+
     return {
         'mode': 'execute' if execute else 'dry-run',
         'user_id': user_id,
@@ -15120,9 +15317,23 @@ def admin_reattribute_existing():
             'all_school_events_updated': update_count_events,
             'all_school_actions_updated': update_count_actions,
             'marketing_events_hidden': update_count_marketing,
+            'shared_camp_corrections_enabled': camp_corrections_enabled,
+            'camp_fanout_found': len(camp_fanout),
+            'camp_dedup_found': len(camp_dedup),
+            'camp_child_names_updated': camp_child_updated,
+            'camp_duplicates_dismissed': camp_dups_dismissed,
+            'camp_corrections_error': camp_corrections_error,
         },
         'all_school_rerouted_sample': all_school_rerouted[:50],
         'marketing_hidden_sample': marketing_hidden[:50],
+        'camp_fanout_sample': camp_fanout[:50],
+        'camp_dedup_sample': camp_dedup[:50],
+        'camp_corrections_operator_note': (
+            'Reversibility: the ±1-day de-dup DISMISS is reversible via '
+            'db.undismiss_event(user_id, dismiss_event_id). The fan-out '
+            'child_name UPDATE is NOT auto-revertible — to undo, restore each '
+            'camp_fanout_sample row\'s before_kid onto its event_id.'
+        ),
     }, 200
 
 

@@ -2456,6 +2456,24 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         route_early_childhood(coming_up, kids_for_validator, item_kind='event')
                     except Exception as _e:
                         print(f"[Digest] Coming Up early-childhood routing skipped: {_e}")
+                    # Render-time shared-camp fan-out (default-OFF, SHARED_CAMP_FANOUT).
+                    # Stored whole-camp rows (e.g. a Camp Ramapo 'Water Day') were
+                    # parsed back before the flag/fan-out existed and tagged to ONE
+                    # kid at random. The fresh-parse fan-out never re-touches durable
+                    # coming_up rows, so re-run it here over the resurfaced list: a
+                    # camp-WIDE item from a camp that 2+ registered kids attend gets
+                    # ALL attending kids (comma-joined -> side-by-side pills). The
+                    # function leaves kid-named items alone and is fail-open inside.
+                    try:
+                        from claude_parser import _shared_camp_fanout_enabled
+                        if _shared_camp_fanout_enabled():
+                            from attribution_rules import apply_shared_camp_fanout
+                            _fanned = apply_shared_camp_fanout(
+                                {'coming_up': coming_up}, kids_for_validator)
+                            if _fanned:
+                                print(f"[Digest] Coming Up shared-camp fan-out: {_fanned} whole-camp event(s) attributed to all attending siblings")
+                    except Exception as _fe:
+                        print(f"[Digest] Coming Up shared-camp fan-out skipped: {_fe}")
             except Exception as e:
                 print(f"[Digest] Coming Up school-routing skipped: {e}")
 
