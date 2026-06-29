@@ -551,18 +551,19 @@ _CAMP_SEASON_SHAPED_RE = re.compile(
 
 
 def _camp_firstday_sender_bucket_enabled(user_email) -> bool:
-    """True when the camp first-day SENDER-bucket entry widening is active for
-    this recipient. Active when the email is in
-    CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST (founder), OR the env var
-    CAMP_FIRSTDAY_SENDER_BUCKET is truthy (1/true/yes/on) — the fleet-ramp
-    lever. Read at call time so a Render env flip takes effect on the next send
-    with no redeploy. Fail-open to False (the gate-OFF, byte-identical path)."""
+    """True when the camp first-day SENDER-bucket fold is active for this
+    recipient. FLEET-DEFAULT-ON as of 2026-06-29 (cross-inbox validated, no
+    regressions, over-fold guard confirmed): active for EVERYONE unless the env
+    var CAMP_FIRSTDAY_SENDER_BUCKET is set to an OFF value (0/false/no/off) —
+    that is now the KILL SWITCH. Read at call time so a Render flip disables it
+    fleet-wide on the next send with no redeploy. The allowlist + the prior
+    truthy-opt-in semantics are retired (allowlist kept only for reference).
+    Fail-open to False (the byte-identical pre-fold path) on any error."""
     try:
-        e = (user_email or '').lower().strip()
-        if e in CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST:
-            return True
-        return (os.environ.get('CAMP_FIRSTDAY_SENDER_BUCKET') or '').strip().lower() \
-            in ('1', 'true', 'yes', 'on')
+        _env = (os.environ.get('CAMP_FIRSTDAY_SENDER_BUCKET') or '').strip().lower()
+        if _env in ('0', 'false', 'no', 'off'):
+            return False
+        return True
     except Exception:
         return False
 
