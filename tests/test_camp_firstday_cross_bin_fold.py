@@ -273,7 +273,13 @@ def test_party_rows_take_precedence_over_camp_bucket():
     assert "gift" not in camp_sub.lower()
 
 
-def test_session_number_conflict_blocks_member_but_clock_times_do_not():
+def test_session_number_conflict_blocks_member_but_clock_times_do_not(monkeypatch):
+    # The session-number distinctive_conflict guard is the GATE-OFF contract:
+    # gate-ON intentionally relaxes it (bare digit-runs stripped so "8:00"/"79th"
+    # can't read as session numbers). Pin the kill switch so this asserts the
+    # gate-OFF behavior. (The default-ON flip in commit 09189bb left this test
+    # exercising the empty-email default-ON path; pinning it OFF restores intent.)
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")
     s = _sender()
     events = [
         {"title": ("First day of Session 1 at Ramapo Country Day Camp: label "

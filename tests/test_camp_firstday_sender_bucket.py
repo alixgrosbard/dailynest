@@ -223,7 +223,8 @@ def test_gate_on_canonical_render_one_card_dup_collapsed(temp_db):
 # GATE OFF — byte-identical to the historical (split) behavior
 # ===========================================================================
 
-def test_gate_off_is_the_old_split_result():
+def test_gate_off_is_the_old_split_result(monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")   # kill switch
     actions, events = _fold(NON_FOUNDER)
     # Old lexical behavior: only is_camp_firstday_prep rows ever entered, so a
     # partial card forms and the camp-identity-only rows scatter. This is the
@@ -246,7 +247,8 @@ def test_gate_off_is_the_old_split_result():
     assert len(actions) == 2
 
 
-def test_gate_off_canonical_render_is_a_split(temp_db):
+def test_gate_off_canonical_render_is_a_split(temp_db, monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")   # kill switch
     uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
                               uuid.uuid4().hex, "Alix")
     temp_db.update_user(uid, timezone="America/New_York")
@@ -299,18 +301,37 @@ def test_env_var_ramps_a_non_founder(monkeypatch):
     assert events[0]["title"] == "First day of camp at Ramapo Country Day Camp"
 
 
-def test_gate_helper_allowlist_env_and_fail_open(monkeypatch):
+def test_gate_helper_env_default_on_and_fail_open(monkeypatch):
+    # FLEET-DEFAULT-ON as of 2026-06-29. The helper returns True for EVERYONE
+    # by default; the env var is now the KILL SWITCH (returns False only on an
+    # off-value). The allowlist is retired/reference-only.
     monkeypatch.delenv("CAMP_FIRSTDAY_SENDER_BUCKET", raising=False)
-    assert FOUNDER in CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST
     assert _camp_firstday_sender_bucket_enabled(FOUNDER) is True
     assert _camp_firstday_sender_bucket_enabled("ALIXGROSBARD@GMAIL.COM ") is True
-    assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is False
-    assert _camp_firstday_sender_bucket_enabled(None) is False
-    for val in ("1", "true", "yes", "on", "ON"):
+    assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is True
+    assert _camp_firstday_sender_bucket_enabled(None) is True
+    # Truthy / unrelated values keep it ON (default-on; only off-values flip it).
+    for val in ("1", "true", "yes", "on", "ON", "anything"):
         monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", val)
         assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is True
-    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")
-    assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is False
+    # The kill switch: any off-value disables it fleet-wide.
+    for val in ("0", "false", "no", "off", "OFF"):
+        monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", val)
+        assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is False
+        assert _camp_firstday_sender_bucket_enabled(FOUNDER) is False
+
+    # Fail-open to False (the byte-identical pre-fold path) on a thrown lookup.
+    import digest_sender as _ds
+
+    class _Boom:
+        def get(self, *a, **k):
+            raise RuntimeError("env blew up")
+    _saved = _ds.os.environ
+    try:
+        _ds.os.environ = _Boom()
+        assert _camp_firstday_sender_bucket_enabled(FOUNDER) is False
+    finally:
+        _ds.os.environ = _saved
 
 
 # ===========================================================================
@@ -362,7 +383,8 @@ def test_env_var_ramps_calendar_for_non_founder(monkeypatch):
     assert "+ Calendar" in s._v2_event_subline_affordances(_bus_member())
 
 
-def test_gate_off_folded_event_subline_has_no_calendar():
+def test_gate_off_folded_event_subline_has_no_calendar(monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")   # kill switch
     # Gate OFF -> byte-identical to the historical Edit/Dismiss-only sub-line.
     s = _aff_sender(NON_FOUNDER)
     html = s._v2_event_subline_affordances(_bus_member())
@@ -480,7 +502,8 @@ def test_fix_a_union_does_not_invent_offmember_kids(temp_db):
     assert "Mia" not in events[0]["child"]
 
 
-def test_fix_a_gate_off_keeps_single_kid_else_family(temp_db):
+def test_fix_a_gate_off_keeps_single_kid_else_family(temp_db, monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")   # kill switch
     # Gate OFF: byte-identical to the honoree-fold rule. The lexically-admitted
     # partial card folds >1 specific kid -> "Family" (not a comma union).
     _a, events = _fold_with_roster(temp_db, email=NON_FOUNDER)
@@ -636,7 +659,8 @@ def test_fix_b_disposable_bag_renders_once_with_dismiss(temp_db):
     assert "Dismiss" in bag[0]
 
 
-def test_fix_b_gate_off_unchanged(temp_db):
+def test_fix_b_gate_off_unchanged(temp_db, monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")   # kill switch
     # Gate OFF: the keyless 'bring' line is NOT admitted (byte-identical to the
     # historical behavior) — it stays a standalone action, proving FIX B is
     # gate-scoped.
@@ -832,7 +856,7 @@ def test_gate_off_structural_cluster_does_not_fold(monkeypatch):
     # Gate OFF: a purely-structural cluster (no first-day text, not prep-shaped)
     # never enters the fold — the rows scatter exactly as before the
     # generalization. Proves CHANGE A is gate-scoped.
-    monkeypatch.delenv("CAMP_FIRSTDAY_SENDER_BUCKET", raising=False)
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")   # kill switch
     evs = _camp_cluster(RAMAQUOIS, GRACE_TITLES)
     actions, events = _fold(NON_FOUNDER, events=evs, actions=[])
     titles = sorted(e.get("title") or "" for e in events)
@@ -858,3 +882,134 @@ def test_camp_display_name_hardening_units():
     # is_first_day_claim accepts opening day; is_first_day_text does not.
     assert lg.is_first_day_claim("Opening Day at Camp Ramaquois") is True
     assert lg.is_first_day_text("Opening Day at Camp Ramaquois") is False
+
+
+# ===========================================================================
+# JOB 1 (2026-06-29 pm) — TO-DO-HEAVY CAMP FOLD (grace/josh). The structural
+# cluster trigger counted only EVENT rows with a camp SENDER. grace's & josh's
+# Camp Ramaquois logistics are TO-DOs (no source_sender -> _camp_sender_key is
+# None), so they never reached the >= 3 trigger and the wall persisted. The fix
+# counts a to-do toward a camp's same-date cluster when it DEMONSTRABLY belongs:
+# (a) its source email is a camp email, OR (b) its text carries the camp's
+# distinctive token. Over-fold guard: a to-do matching no camp is NEVER counted.
+# All under the default-ON gate; gate-OFF stays byte-identical.
+# ===========================================================================
+
+# Camp-named to-dos with NO source_sender — grace's & josh's Ramaquois wall.
+# The camp name in each task is the only camp signal (JOB 1 criterion (b)).
+RAMAQUOIS_TODO_TASKS = [
+    "Complete the Camp Ramaquois camper health form",
+    "Submit the Camp Ramaquois photo and emergency contact form",
+    "Review the Camp Ramaquois parent handbook",
+]
+
+
+def _camp_action_cluster(tasks, date=TODAY, child="Family", srcs=None):
+    """N to-do ACTIONS (no source_sender) on one date. Each gets its own source
+    email unless `srcs` pins one (used to exercise criterion (a))."""
+    out = []
+    for i, t in enumerate(tasks):
+        src = (srcs[i] if srcs else
+               f"{abs(hash((child, t))) % 10**9:09d}")
+        out.append({"task": t, "child": child, "deadline": date,
+                    "gmail_id": src, "source_email_id": src,
+                    "_action_id": f"ac-{src}-{i}", "item_type": "todo"})
+    return out
+
+
+def _todo(task, src, child="Family", date=TODAY):
+    return {"task": task, "child": child, "deadline": date, "gmail_id": src,
+            "source_email_id": src, "_action_id": src, "item_type": "todo"}
+
+
+def test_job1_grace_actions_only_folds_to_one_card():
+    # >= 3 Camp Ramaquois to-dos, no source_sender, NO event rows, default gate
+    # ON -> ONE "Camp Ramaquois: camp prep" card with the to-dos as sub-lines.
+    actions, events = _fold(NON_FOUNDER, events=[],
+                            actions=_camp_action_cluster(RAMAQUOIS_TODO_TASKS))
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert events[0]["title"] == f"Camp Ramaquois{PREP_SEP} camp prep"
+    assert actions == []
+    sub_texts = " || ".join(
+        (s.get("text") or "") for s in (events[0].get("_sublines") or []))
+    for t in RAMAQUOIS_TODO_TASKS:
+        assert t in sub_texts, t
+
+
+def test_job1_mixed_event_and_actions_one_card():
+    # A camp-sender EVENT + to-dos that belong via BOTH paths: (a) one shares the
+    # camp event's source email (no camp name in its text), (b) two name the camp
+    # -> ONE card; all three to-dos fold in.
+    ev_src = "rq-evt-1"
+    evs = [{"title": "Camp Ramaquois 2026 welcome", "description": "",
+            "child": "Family", "date": TODAY, "gmail_id": ev_src,
+            "source_email_id": ev_src, "event_id": "ev-rq-1",
+            "source_sender": RAMAQUOIS}]
+    acts = [
+        _todo("Bring the completed forms on the first morning", ev_src),   # (a)
+        _todo("Submit the Camp Ramaquois camper health form", "rq-act-2"),  # (b)
+        _todo("Review the Camp Ramaquois parent handbook", "rq-act-3"),     # (b)
+    ]
+    actions, events = _fold(NON_FOUNDER, events=evs, actions=acts)
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert actions == []
+    sub_texts = " || ".join(
+        (s.get("text") or "") for s in (events[0].get("_sublines") or []))
+    assert "Bring the completed forms" in sub_texts                     # (a)
+    assert "Submit the Camp Ramaquois camper health form" in sub_texts  # (b)
+    assert "Review the Camp Ramaquois parent handbook" in sub_texts     # (b)
+
+
+def test_job1_carraway_actions_unrelated_stay_separate():
+    # carraway over-fold gate, ACTIONS edition: 3 Ramaquois to-dos fold; 3
+    # unrelated to-dos (school worksheet / retail coupon / tennis) match no camp
+    # token and share no camp email -> they stay separate top-level rows and are
+    # NOT absorbed into the card.
+    camp_acts = _camp_action_cluster([
+        "Complete the Camp Ramaquois camper health form",
+        "Submit the Camp Ramaquois photo and emergency contact form",
+        "Return the Camp Ramaquois signed liability waiver",
+    ])
+    unrelated = [
+        _todo("Finish the math worksheet due Friday", "ua-school"),
+        _todo("Use the 20% off summer gear coupon", "ua-coupon"),
+        _todo("Pack the tennis racket for the club lesson", "ua-tennis"),
+    ]
+    actions, events = _fold(NON_FOUNDER, events=[],
+                            actions=camp_acts + unrelated)
+    # Ramaquois collapsed to ONE card.
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert events[0]["title"] == f"Camp Ramaquois{PREP_SEP} camp prep"
+    # The 3 unrelated to-dos are NOT absorbed — each stays a top-level action.
+    assert sorted(a.get("task") or "" for a in actions) == \
+        sorted(u["task"] for u in unrelated)
+    sub_texts = " || ".join(
+        (s.get("text") or "") for s in (events[0].get("_sublines") or []))
+    for u in unrelated:
+        assert u["task"] not in sub_texts, u["task"]
+
+
+def test_job1_action_no_camp_match_never_folds():
+    # A to-do that mentions NO camp and shares no camp email is never folded,
+    # even next to a folding Ramaquois cluster.
+    camp_acts = _camp_action_cluster(RAMAQUOIS_TODO_TASKS)
+    stray = _todo("Renew the library books", "stray-1")
+    actions, events = _fold(NON_FOUNDER, events=[],
+                            actions=camp_acts + [stray])
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert any("Renew the library books" in (a.get("task") or "")
+               for a in actions)
+    sub_texts = " || ".join(
+        (s.get("text") or "") for s in (events[0].get("_sublines") or []))
+    assert "library books" not in sub_texts
+
+
+def test_job1_gate_off_actions_only_does_not_fold(monkeypatch):
+    # Gate OFF (kill switch): the to-do-only camp wall never enters the fold —
+    # the rows scatter exactly as before, proving JOB 1 is gate-scoped.
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")
+    actions, events = _fold(NON_FOUNDER, events=[],
+                            actions=_camp_action_cluster(RAMAQUOIS_TODO_TASKS))
+    assert events == []
+    assert sorted(a.get("task") or "" for a in actions) == \
+        sorted(RAMAQUOIS_TODO_TASKS)

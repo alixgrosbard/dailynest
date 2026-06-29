@@ -6158,8 +6158,6 @@ class DigestSender:
 
             actions = list(actions or [])
             events = list(events or [])
-            if not events:
-                return actions, events
 
             # Sender-bucket gate. When False, every gate_on branch below is
             # skipped and the fold is byte-identical to the historical lexical
@@ -6168,6 +6166,23 @@ class DigestSender:
             _email = (user_email if user_email is not None
                       else getattr(self, '_cached_user_email', '') or '')
             gate_on = _camp_firstday_sender_bucket_enabled(_email)
+
+            # Short-circuit when there is no EVENT row to anchor a fold — UNLESS
+            # JOB 1 (2026-06-29 pm) applies: a TO-DO-heavy camp wall (grace/josh)
+            # forms a cluster with NO event rows. We only widen past the historic
+            # event-required guard for an action that NAMES a camp (camp_name_
+            # tokens) and is NOT already prep-shaped. PREP-shaped action piles
+            # stay the bucket-time camp-prep fold's domain (it runs first and
+            # collapses them), so the cross-bin pass keeps leaving those alone --
+            # preserving test_no_event_bin_umbrella_means_no_fold. Gate-OFF never
+            # widens, so it stays byte-identical.
+            if not events:
+                _job1_actions_only = bool(gate_on and any(
+                    _lg.camp_name_tokens(_a.get('task') or '')
+                    and not _lg.is_camp_firstday_prep(_a.get('task') or '')
+                    for _a in actions))
+                if not _job1_actions_only:
+                    return actions, events
 
             def _shape(kind, idx, row, text, desc):
                 sender = (row.get('source_sender') or '').strip()
@@ -6216,18 +6231,120 @@ class DigestSender:
                 firstday_dates.discard('')
 
                 # CHANGE A: count same-camp rows per date; >= 3 (the
-                # group_camp_prep N>=3 threshold, logistics_grouping.py:~139 —
+                # group_camp_prep N>=3 threshold, logistics_grouping.py:~139,
                 # not a new constant) marks a cluster date; admit only the
-                # earliest cluster date per camp_key.
+                # earliest cluster date per camp key.
+                #
+                # JOB 1 (2026-06-29 pm): the original CHANGE A counted ONLY rows
+                # with a camp SENDER (_camp_sender_key). grace's & josh's Camp
+                # Ramaquois logistics arrive as ACTIONS with no source_sender, so
+                # they never counted, the cluster never reached >= 3, and the
+                # wall persisted row-per-item. We now ALSO count a keyless action
+                # toward a SPECIFIC camp's same-date cluster when it DEMONSTRABLY
+                # belongs to that camp, by EITHER
+                #   (a) its source email is one a camp-SENDER row came from
+                #       (same camp email), OR
+                #   (b) its text carries that camp's DISTINCTIVE token (the
+                #       camp-name token, e.g. campramaquois.com / "Camp Ramaquois"
+                #       -> 'ramaquois').
+                # An action that matches NO camp, or AMBIGUOUSLY matches >1, is
+                # NEVER counted (the carraway over-fold guard: school worksheet,
+                # retail coupon, tennis stay separate top-level rows).
                 from collections import defaultdict as _dd2
-                _camp_date_counts = _dd2(lambda: _dd2(int))
+
+                def _domain_tokens(_dom):
+                    # campramaquois.com -> {'ramaquois'}; ramapocamp.com ->
+                    # {'ramapo'}. Strip a leading/trailing 'camp' from each
+                    # non-TLD label, drop short (< 4) tokens.
+                    _out = set()
+                    for _lab in (_dom or '').split('.')[:-1]:
+                        _w = _lab
+                        if _w.startswith('camp') and len(_w) > 4:
+                            _w = _w[4:]
+                        if _w.endswith('camp') and len(_w) > 4:
+                            _w = _w[:-4]
+                        if len(_w) >= 4 and _w not in ('camp', 'camps', 'club'):
+                            _out.add(_w)
+                    return _out
+
+                # Identity built from EVERY camp-IDENTITY row. A token resolves
+                # to a real sender domain when a camp-sender row established one
+                # for it (so "Camp Ramaquois" to-dos and office@campramaquois.com
+                # events count toward ONE camp); otherwise the token itself is
+                # the canonical key, so a pure to-do wall with no camp-sender
+                # event still clusters.
+                _camp_srcs_by_key = _dd2(set)   # canonical key -> camp src ids
+                _token_to_key: dict = {}        # distinctive token -> camp key
+                # Pass 1: camp-SENDER rows establish domain keys + tokens + srcs.
                 for _row in list(events) + list(actions):
                     _ck = _camp_sender_key(_row)
                     if _ck is None:
                         continue
-                    _rd = (_row.get('date') or _row.get('deadline') or '')[:10]
+                    _src0 = _row.get('gmail_id') or _row.get('source_email_id') or ''
+                    if _src0:
+                        _camp_srcs_by_key[_ck].add(_src0)
+                    _txt0 = _row.get('title') or _row.get('task') or ''
+                    _dsc0 = (_row.get('description')
+                             if isinstance(_row.get('description'), str) else '')
+                    for _t in (_lg.camp_name_tokens(
+                            _txt0, _dsc0, _row.get('source_sender') or '')
+                            | _domain_tokens(_ck)):
+                        _token_to_key.setdefault(_t, _ck)
+                # Pass 2: proper camp NAMES in keyless rows register token-keyed
+                # identity (covers a to-do-only camp wall with no camp-sender
+                # event); a domain key registered in Pass 1 always wins.
+                for _row in list(events) + list(actions):
+                    if _camp_sender_key(_row) is not None:
+                        continue
+                    for _t in _lg.camp_name_tokens(
+                            _row.get('title') or _row.get('task') or ''):
+                        _token_to_key.setdefault(_t, _t)
+
+                def _row_camp_key(_row, _is_action):
+                    """Canonical camp key a row demonstrably belongs to, or None
+                    (None when it matches no camp, or AMBIGUOUSLY matches >1 --
+                    the over-fold guard). A camp-sender row keys by its domain. A
+                    keyless ACTION matches via (a) a camp source email it shares
+                    or (b) a distinctive camp token in its text."""
+                    _ck = _camp_sender_key(_row)
+                    if _ck is not None:
+                        return _ck
+                    _matched = set()
+                    _src1 = _row.get('gmail_id') or _row.get('source_email_id') or ''
+                    if _src1:
+                        for _k, _ss in _camp_srcs_by_key.items():   # (a)
+                            if _src1 in _ss:
+                                _matched.add(_k)
+                    _txt1 = (_row.get('task') if _is_action
+                             else _row.get('title')) or ''
+                    for _t in _lg.camp_name_tokens(                 # (b)
+                            _txt1, _row.get('source_subject') or ''):
+                        if _t in _token_to_key:
+                            _matched.add(_token_to_key[_t])
+                    return next(iter(_matched)) if len(_matched) == 1 else None
+
+                _camp_date_counts = _dd2(lambda: _dd2(int))
+                _matched_action_src_dates: list = []   # (src, date) to seed below
+                for _e in events:
+                    _k = _row_camp_key(_e, False)
+                    if _k is None:
+                        continue
+                    _rd = (_e.get('date') or '')[:10]
                     if _rd:
-                        _camp_date_counts[_ck][_rd] += 1
+                        _camp_date_counts[_k][_rd] += 1
+                for _a in actions:
+                    _k = _row_camp_key(_a, True)
+                    if _k is None:
+                        continue
+                    _rd = (_a.get('deadline') or _a.get('date') or '')[:10]
+                    if not _rd:
+                        continue
+                    _camp_date_counts[_k][_rd] += 1
+                    if _camp_sender_key(_a) is None:
+                        _asrc0 = (_a.get('gmail_id')
+                                  or _a.get('source_email_id') or '')
+                        if _asrc0:
+                            _matched_action_src_dates.append((_asrc0, _rd))
                 for _ck, _dc in _camp_date_counts.items():
                     _cluster_ds = sorted(d for d, n in _dc.items() if n >= 3)
                     if _cluster_ds:
@@ -6269,6 +6386,16 @@ class DigestSender:
                                  or _a.get('source_email_id') or '')
                         if _asrc:
                             camp_email_srcs.add(_asrc)
+                # JOB 1: seed the demonstrably-camp keyless actions (matched via
+                # (a) shared camp email or (b) distinctive camp token, counted
+                # above) whose date is an admit date, so _gate_admit lets them in
+                # via its src branch. (a)-matched srcs are already a camp email's
+                # src; (b)-matched actions also carry camp-name tokens so they
+                # shape as KEYED rows and cluster by token, but they still need
+                # their own src admitted here.
+                for _msrc, _mrd in _matched_action_src_dates:
+                    if _mrd in _admit_dates:
+                        camp_email_srcs.add(_msrc)
 
             def _gate_admit(row, date, src):
                 # Camp-IDENTITY row (has a camp_sender_key) admitted on a
@@ -6420,7 +6547,14 @@ class DigestSender:
                             continue
                         parent = max(parent_cands, key=_richness)
                     p_row = parent['row']
-                    p_title = p_row.get('title') or ''
+                    # JOB 1: an ACTION parent (a to-do-only camp wall) carries
+                    # its content in `task`, not `title`. Use it for the
+                    # distinctive_conflict guard and the orig-umbrella coverage
+                    # check so the parent's own to-do text is never lost when its
+                    # title is promoted to "{Camp}: camp prep".
+                    p_title = (p_row.get('title')
+                               or (p_row.get('task') if parent['kind'] == 'action'
+                                   else '') or '')
 
                     members = []
                     for r in cluster:
@@ -6581,8 +6715,15 @@ class DigestSender:
                                  _lg.normalize_instruction(p_title).split()
                                  if len(w) > 2}
                     if orig_toks - covered:
-                        sub.insert(0, {'text': p_title, 'action': None,
-                                       'kind': 'action'})
+                        # JOB 1: an ACTION parent's restated to-do keeps its OWN
+                        # affordance (link the parent row) so a Dismiss never
+                        # silently vanishes. An EVENT parent's umbrella title is
+                        # already the card's own row, so it stays linkless.
+                        sub.insert(0, {
+                            'text': p_title,
+                            'action': (p_row if parent['kind'] == 'action'
+                                       else None),
+                            'kind': 'action'})
 
                     new_parent['title'] = promoted_title
                     # Folded lines moved into the (deduped) sub-lines — a
@@ -6662,7 +6803,21 @@ class DigestSender:
                         new_parent['_fold_markers'] = sorted(
                             set(new_parent.get('_fold_markers') or []) | _mk)
 
-                    events[parent['idx']] = new_parent
+                    # JOB 1: the cluster may be seated on an ACTION (a to-do-only
+                    # camp wall with no event row to anchor — parent-election arm
+                    # 4). Emit the card as an EVENT row (it renders as a single
+                    # dated card with sub-lines) and drop the source action, so we
+                    # never index it into the wrong bin. An EVENT parent keeps the
+                    # in-place replace it always had.
+                    if parent['kind'] == 'event':
+                        events[parent['idx']] = new_parent
+                    else:
+                        if not new_parent.get('date'):
+                            new_parent['date'] = (parent['date']
+                                                  or (p_row.get('deadline')
+                                                      or '')[:10])
+                        events.append(new_parent)
+                        drop_action_idx.add(parent['idx'])
                     for m in members:
                         (drop_event_idx if m['kind'] == 'event'
                          else drop_action_idx).add(m['idx'])
