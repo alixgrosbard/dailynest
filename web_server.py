@@ -8158,6 +8158,145 @@ def admin_critic_sweep_preview():
     }), 202
 
 
+@app.route('/admin/unhide-critic-falsepos')
+def admin_unhide_critic_falsepos():
+    """RECOVER critic-sweep false-positive duplicate hides for one user.
+
+    The cleanup sweep can hide a DISTINCT theme day ("Wacky Day", "Superhero
+    Day") under reason 'critic_cleanup:...duplicate...' when the AI wrongly
+    lumped it as a duplicate. This selects the user's hidden (hidden_at NOT
+    NULL, dismissed_at NULL) duplicate-reasoned critic_cleanup rows whose
+    distinctive title token does NOT appear in ANY of the user's live
+    (non-hidden, non-dismissed) sibling rows -> a phantom duplicate -> safe to
+    un-hide. A genuine duplicate (token present in a live sibling) is left
+    alone. Un-hide uses the existing db.unhide_event / db.unhide_action CRUD,
+    which stamp user_unhidden_at so the row is recovery-proof.
+
+    Usage:
+      /admin/unhide-critic-falsepos?key=...&user=<email>            -> dry run
+      /admin/unhide-critic-falsepos?key=...&user=<email>&execute=1  -> apply
+
+    Fail-open per row (one failure doesn't abort). Fail-closed on a
+    missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    # Same normalization as the radar_critic duplicate-veto guard (CHANGE 1).
+    from radar_critic import _distinctive_tokens, _is_duplicate_reason
+
+    import sqlite3 as _sq
+    candidates = []           # rows hidden under a duplicate critic_cleanup reason
+    sibling_tokens = set()    # distinctive tokens of every LIVE sibling row
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            # Hidden, recoverable, critic_cleanup-duplicate events + actions.
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, start_time AS dt,
+                          hidden_reason AS reason
+                   FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND dismissed_at IS NULL
+                     AND LOWER(hidden_reason) LIKE 'critic_cleanup:%'""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('event', dict(r)))
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, deadline AS dt,
+                          hidden_reason AS reason
+                   FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND dismissed_at IS NULL
+                     AND LOWER(hidden_reason) LIKE 'critic_cleanup:%'""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('action', dict(r)))
+            # LIVE (non-hidden, non-dismissed) sibling titles/tasks.
+            cur.execute(
+                """SELECT title FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NULL
+                     AND dismissed_at IS NULL""", (uid,))
+            for r in cur.fetchall():
+                sibling_tokens |= _distinctive_tokens(r['title'])
+            cur.execute(
+                """SELECT task FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NULL
+                     AND dismissed_at IS NULL""", (uid,))
+            for r in cur.fetchall():
+                sibling_tokens |= _distinctive_tokens(r['task'])
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+
+    # Keep only duplicate-reasoned rows whose distinctive token is absent from
+    # every live sibling -> a phantom duplicate the sweep wrongly hid.
+    false_pos = []
+    for kind, row in candidates:
+        reason = row.get('reason') or ''
+        if not _is_duplicate_reason(reason):
+            continue
+        toks = _distinctive_tokens(row.get('label'))
+        if not toks:
+            continue                  # no distinctive signature -> leave hidden
+        if toks & sibling_tokens:
+            continue                  # a live sibling shares it -> genuine dup
+        false_pos.append((kind, row, sorted(toks)))
+
+    found = []
+    unhidden = 0
+    for kind, row, toks in false_pos:
+        sid = row.get('sid')
+        entry = {
+            'kind': kind,
+            'id': sid,
+            'title': row.get('label'),
+            'date': row.get('dt'),
+            'reason': row.get('reason'),
+            'distinctive_tokens': toks,
+        }
+        if not execute:
+            entry['will_unhide'] = True
+            found.append(entry)
+            continue
+        try:
+            ok = (db.unhide_event(uid, sid) if kind == 'event'
+                  else db.unhide_action(uid, sid))
+            entry['before'] = {'hidden': True}
+            entry['after'] = {'hidden': not ok, 'unhidden': bool(ok)}
+            if ok:
+                unhidden += 1
+        except Exception as e:        # noqa: BLE001 — fail-open per row
+            entry['error'] = str(e)
+            entry['after'] = {'hidden': True, 'unhidden': False}
+        found.append(entry)
+
+    resp = {
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'found': len(false_pos),
+        'rows': found,
+    }
+    if execute:
+        resp['unhidden'] = unhidden
+    return jsonify(resp), 200
+
+
 _JUDGE_DRYRUN_JOBS = {}
 
 

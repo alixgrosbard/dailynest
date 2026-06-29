@@ -75,8 +75,12 @@ For each item return a verdict:
 - DROP if it is: legal / terms-of-service / privacy boilerplate; an \
 ad, marketing, promotion, sale, or festival/ticketing promo; an adult-only or \
 general-community event with no tie to this family's child (gala, board \
-meeting, parent social, fundraiser ask); a duplicate of another item in this \
-same email; or a fragment / non-task that is not concrete enough to act on.
+meeting, parent social, fundraiser ask); a TRUE duplicate of another item in \
+this same email (the SAME event repeated — same name AND the same or an \
+adjacent date); or a fragment / non-task that is not concrete enough to act \
+on. Two DIFFERENT theme days, classes, or game days are NOT duplicates of \
+each other even when they share a format like "(Theme Day Week N)" — keep \
+each one.
 - DEMOTE_DATELESS if the item is REAL and worth keeping, but the date it \
 claims is NOT actually stated in this email (a guessed or inferred date). The \
 item stays; only its date is removed.
@@ -236,6 +240,70 @@ def _demote_dateless(thing):
     return out
 
 
+# ----------------------------------------------- duplicate-veto guard (CHANGE 1)
+# The critic prompt can tell the AI to DROP "a duplicate of another item in this
+# same email". On the Ramapo parent-guide email the AI lumped DISTINCT theme days
+# ("Wacky Day", "Superhero Day", "Camouflage Day") as duplicates and dropped them,
+# though no other row shares their distinctive day-name token. This deterministic
+# guard only HONORS a duplicate-reasoned DROP when SOME OTHER thing in the same
+# batch shares a strongly-overlapping distinctive title token. Otherwise it
+# DOWNGRADES the drop to KEEP. It only ever turns a DROP into a KEEP; it never
+# creates a new drop. Fail-OPEN: any error/ambiguity -> KEEP (no proven sibling).
+
+# Scaffolding tokens that carry no day-identity. Anything left after stripping
+# these is the DISTINCTIVE signature we compare on.
+_GENERIC_DUP_TOKENS = frozenset({
+    'day', 'theme', 'camp', 'the', 'a', 'of', 'and', 'week', 'session',
+})
+# Leading "Week 5:" / "Week 5 -" / "Week 5 —".
+_LEAD_WEEK_RE = re.compile(r'^\s*week\s+\d+\s*[:\-–—]\s*', re.I)
+# Parenthetical "(Theme Day Week 8)" / "(Week 5)".
+_PAREN_WEEK_RE = re.compile(r'\([^)]*(?:week|theme)[^)]*\)', re.I)
+_DUP_TOKEN_RE = re.compile(r'[a-z0-9]+')
+
+
+def _distinctive_tokens(title):
+    """Residual DISTINCTIVE token-set of a title for duplicate comparison.
+    Lowercase; drop a leading 'Week N:'/'Week N -'; drop '(... week/theme ...)'
+    parentheticals; drop the generic camp/theme-day scaffolding tokens; drop bare
+    numbers and single chars. What's left is the day-name / class signature
+    (wacky, superhero, camouflage, greenout/green, magic, ...)."""
+    s = (title or '').lower()
+    s = _PAREN_WEEK_RE.sub(' ', s)
+    s = _LEAD_WEEK_RE.sub('', s)
+    toks = set()
+    for w in _DUP_TOKEN_RE.findall(s):
+        if w in _GENERIC_DUP_TOKENS or w.isdigit() or len(w) <= 1:
+            continue
+        toks.add(w)
+    return toks
+
+
+def _is_duplicate_reason(reason):
+    """The AI's drop reason claims a duplicate (case-insensitive 'duplicate'/
+    'dup')."""
+    r = (reason or '').lower()
+    return 'duplicate' in r or 'dup' in r
+
+
+def _duplicate_sibling_exists(idx, things):
+    """True iff SOME OTHER thing in ``things`` shares a distinctive title token
+    with ``things[idx]``. Fail-OPEN: empty signature or any error -> False
+    (treated as "no proven duplicate" so the drop is downgraded to KEEP)."""
+    try:
+        target = _distinctive_tokens((things[idx] or {}).get('title'))
+        if not target:
+            return False
+        for j, other in enumerate(things):
+            if j == idx or not isinstance(other, dict):
+                continue
+            if target & _distinctive_tokens(other.get('title')):
+                return True
+        return False
+    except Exception:                       # noqa: BLE001 — fail-open: no dup
+        return False
+
+
 # --------------------------------------------------------------- deterministic
 
 def _deterministic_reject(thing):
@@ -324,9 +392,18 @@ def review_things(things, source_meta, roster, llm_call=None, today=None):
         act = conf >= CONFIDENCE_FLOOR
 
         if verdict == DROP and act:
-            rejected.append(t)
-            reasons[id(t)] = f'critic_drop:{reason}' if reason else 'critic_drop'
-            continue
+            # Duplicate-veto guard: only honor a duplicate-reasoned DROP when
+            # another thing in this batch shares a distinctive title token.
+            # Otherwise a DISTINCT theme day was wrongly lumped as a dup ->
+            # downgrade DROP to KEEP (fall through to the keep/demote path).
+            if _is_duplicate_reason(reason) and not _duplicate_sibling_exists(
+                    i, survivors):
+                pass
+            else:
+                rejected.append(t)
+                reasons[id(t)] = (f'critic_drop:{reason}' if reason
+                                  else 'critic_drop')
+                continue
 
         demote = (verdict == DEMOTE and act)
         # Receipt cross-check: an acted-on KEEP whose claimed date isn't

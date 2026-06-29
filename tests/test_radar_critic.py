@@ -198,6 +198,81 @@ class TestAICritic:
         assert len(out['kept']) == 1
 
 
+class TestDuplicateVetoGuard:
+    """A duplicate-reasoned DROP is only honored when another item in the same
+    batch shares a distinctive title token. Distinct theme days are NOT
+    duplicates of each other and must survive (the Ramapo parent-guide bug)."""
+
+    def test_distinct_theme_days_not_dropped_as_duplicates(self):
+        things = [
+            _thing('Wacky Day', date='2026-07-01', span='July 1', kids=['Julian']),
+            _thing('Week 5: Superhero Day', date='2026-07-08', span='July 8',
+                   kids=['Julian']),
+            _thing('Week 6: Camouflage Day', date='2026-07-15', span='July 15',
+                   kids=['Julian']),
+            _thing('Red White & Blue Day', date='2026-07-04', span='July 4',
+                   kids=['Julian']),
+        ]
+        # The AI lumps the latter three as duplicates at high confidence.
+        out = radar_critic.review_things(
+            things, _meta(body='theme day calendar'), ROSTER,
+            llm_call=_fake_llm({
+                't0': ('KEEP', 0.95, 'real theme day'),
+                't1': ('DROP', 0.95, 'duplicate of another item'),
+                't2': ('DROP', 0.95, 'duplicate theme day'),
+                't3': ('DROP', 0.95, 'dup of week format'),
+            }))
+        # No distinctive token is shared across these days -> all kept.
+        assert len(out['rejected']) == 0
+        kept_titles = {t['title'] for t in out['kept']}
+        assert kept_titles == {
+            'Wacky Day', 'Week 5: Superhero Day', 'Week 6: Camouflage Day',
+            'Red White & Blue Day'}
+
+    def test_genuine_green_out_duplicate_is_dropped(self):
+        things = [
+            _thing('Ramapo Green Out (Theme Day Week 8)', date='2026-07-29',
+                   span='July 29', kids=['Julian']),
+            _thing('Ramapo Country Day Camp Theme Day — Ramapo Green Out',
+                   date='2026-07-29', span='July 29', kids=['Julian']),
+        ]
+        out = radar_critic.review_things(
+            things, _meta(body='green out day'), ROSTER,
+            llm_call=_fake_llm({
+                't0': ('KEEP', 0.95, 'real'),
+                't1': ('DROP', 0.95, 'duplicate of Green Out'),
+            }))
+        # Shared distinctive token "green"/"out" -> the drop is honored.
+        assert len(out['rejected']) == 1
+        assert 'Green Out' in out['rejected'][0]['title']
+
+    def test_genuine_magic_show_duplicate_is_dropped(self):
+        things = [
+            _thing('Magic Show (Week 5)', date='2026-07-08', span='July 8',
+                   kids=['Tess']),
+            _thing('Ramapo Camp — Magic Show', date='2026-07-08', span='July 8',
+                   kids=['Tess']),
+        ]
+        out = radar_critic.review_things(
+            things, _meta(body='magic show'), ROSTER,
+            llm_call=_fake_llm({
+                't0': ('KEEP', 0.95, 'real'),
+                't1': ('DROP', 0.95, 'duplicate magic show'),
+            }))
+        assert len(out['rejected']) == 1
+        assert 'Magic Show' in out['rejected'][0]['title']
+
+    def test_non_duplicate_drop_unaffected_by_guard(self):
+        """The guard only touches duplicate-reasoned drops. A normal adult-event
+        drop still drops even with no sibling sharing a token."""
+        adult = _thing('Parent wine-down social', date='2026-07-02',
+                       span='July 2', audience='adult')
+        out = radar_critic.review_things(
+            [adult], _meta(), ROSTER,
+            llm_call=_fake_llm({'t0': ('DROP', 0.95, 'adult social, no kid')}))
+        assert len(out['rejected']) == 1
+
+
 class TestReceiptDemote:
     """DEMOTE_DATELESS and failed receipt cross-check null the date, never
     drop the thing."""
