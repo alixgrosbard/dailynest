@@ -5701,14 +5701,30 @@ class Database:
                 date_part = (deadline or '')[:10]
                 if date_part and normalized_new:
                     cursor.execute(
-                        """SELECT item_id, task FROM action_items
+                        """SELECT item_id, task, child_name FROM action_items
                            WHERE user_id = ?
                              AND substr(coalesce(deadline, ''), 1, 10) = ?
                              AND item_type = ?""",
                         (user_id, date_part, item_type),
                     )
+                    _new_kid = (child_name or '').strip().lower()
+                    _kid_generic = ('', 'family', 'unknown', 'both')
                     for row in cursor.fetchall():
                         existing_task = row['task'] or ''
+                        # CROSS-KID GUARD (2026-06-28): Stage 2 keys only on
+                        # (user, date, item_type) and ignores child_name, so two
+                        # DIFFERENT kids' same-amount same-date payments ('Pay
+                        # $35 Extended Day' for kid A and kid B) merged and one
+                        # kid silently lost theirs (the Aurora/Anaya regression).
+                        # Never merge two items that name DIFFERENT specific kids.
+                        # Blank/Family/Unknown still dedups (one side generic), so
+                        # legit reminder-spam collapse is preserved. Moves strictly
+                        # in the safe direction: only prevents a merge.
+                        _row_kid = (row['child_name'] or '').strip().lower()
+                        if (_new_kid not in _kid_generic
+                                and _row_kid not in _kid_generic
+                                and _new_kid != _row_kid):
+                            continue
                         if _action_tasks_are_similar(
                             _normalize_event_title(existing_task),
                             normalized_new,
