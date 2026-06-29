@@ -515,17 +515,39 @@ def _camp_logistics_bullets_enabled() -> bool:
 # allowlist+flag pattern: the founder is active on deploy WITHOUT any env flip;
 # the env var is the later fleet-ramp lever. When the gate is False the fold is
 # byte-identical to today.
-# Founder-only. The 2026-06-29 cross-inbox validation cohort (grace.b.ormond,
-# carraway.heather, nehaleelaruch, joshmohrer) proved the fold does NOT yet
-# generalize: it didn't fire for Camp Ramaquois (ramaquois.com not detected as a
-# camp -> wall persists) and garbled the camp name for Southampton ("Contact
-# Southampton Camp"). Held at founder-only until camp-sender detection + camp-name
-# extraction are hardened. Do NOT re-add families or flip the env until then.
-CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Founder-active on deploy; the env var CAMP_FIRSTDAY_SENDER_BUCKET is the
+# fleet-ramp lever. The 2026-06-29 cross-inbox cohort (grace.b.ormond,
+# carraway.heather, nehaleelaruch, joshmohrer) drove the generalization work in
+# this fold: the original lexical "first day" TRIGGER never fired for Camp
+# Ramaquois (its first-day email carried no literal "first day" phrase — camp
+# DETECTION on campramaquois.com works fine; the missing first-day ANCHOR was
+# the real cause, not a detection gap) so its logistics wall persisted, and the
+# camp name garbled for Southampton ("Contact Southampton Camp"). The structural
+# same-camp same-date cluster trigger (CHANGE A) + honest title (CHANGE C) +
+# camp-name precedence (CHANGE 4) below address all three. All still under
+# gate_on; gate-OFF stays byte-identical.
+CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    # Re-added 2026-06-29 to validate the generalized fold (structural cluster +
+    # honest title + camp-name precedence) on the real cohort via /admin/render-digest
+    # before the fleet env-flip. carraway.heather is the over-fold gate case.
+    'grace.b.ormond@gmail.com',
+    'carraway.heather@gmail.com',
+    'nehaleelaruch@gmail.com',
+    'joshmohrer@gmail.com',
+})
 # Local bare-digit-run stripper for the in-fold member-vs-parent number-guard
 # relaxation (same-camp same-date pairs only). Never applied to
 # reconcile_guard.distinctive_conflict itself.
 _CAMP_FIRSTDAY_BARE_DIGITS_RE = re.compile(r'\d+')
+# CHANGE B (2026-06-29) parent-election helper: a title that is start/season-
+# shaped — the event that most naturally seats a structurally-admitted camp
+# card when no row carries an explicit first-day claim. Used ONLY for WHICH
+# row anchors the card, never for CLAIMING "first day" in the title (that stays
+# is_first_day_claim). "{Camp} 2026" matches via the bare-year token.
+_CAMP_SEASON_SHAPED_RE = re.compile(
+    r'\bopening\s+day\b|\bseason\b|\bsession\s+begins\b|\bcamp\s+begins\b'
+    r'|\b20\d{2}\b', re.I)
 
 
 def _camp_firstday_sender_bucket_enabled(user_email) -> bool:
@@ -6003,6 +6025,88 @@ class DigestSender:
             print(f"[v2 honoree-fold] skipped (non-fatal): {_fe}")
             return actions, events
 
+    def _v2_camp_cluster_display_name(self, cluster):
+        """CHANGE 4 (2026-06-29): camp-name precedence for the structural camp
+        fold (gate-ON only). Returns a clean camp name, or None — NEVER an
+        invented name. Fail-open to None so the title falls back to the
+        nameless "camp prep". Precedence:
+
+          1. Registered children.camp for the cluster's kid (clean), when a
+             single unambiguous registered camp resolves.
+          2. The dominant camp-sender DISPLAY name (the part before '<' of the
+             cluster's most common camp_sender_key), validated to carry a camp
+             token via link_fetcher._SENDER_DISPLAY_CAMP_RE, then cleaned
+             (drop a leading instruction verb + a trailing "office"). Skips
+             person-named senders (no camp token -> fall through).
+          3. Hardened logistics_grouping.camp_display_name over the titles
+             (verb-led candidates stripped; on tie prefer a sender-domain
+             subset, not the longest).
+          4. None.
+        """
+        import logistics_grouping as _lg
+        rows = [r['row'] for r in cluster]
+        # ---- 1) registered children.camp for the cluster's kid ----
+        try:
+            db = getattr(self, 'db', None)
+            uid = getattr(self, 'user_id', None)
+            if db and uid:
+                _generic = ('family', 'unknown', 'both', '')
+                kids = set()
+                for x in rows:
+                    for fld in (x.get('child'), x.get('child_name')):
+                        for part in str(fld or '').split(','):
+                            nm = part.strip().lower()
+                            if nm and nm not in _generic:
+                                kids.add(nm)
+                if kids:
+                    camps = set()
+                    for c in (db.get_user_children(uid) or []):
+                        cn = (c.get('name') or '').strip().lower()
+                        first = cn.split()[0] if cn else ''
+                        if cn and (cn in kids or first in kids):
+                            cv = (c.get('camp') or '').split(',')[0].strip()
+                            if cv:
+                                camps.add(cv)
+                    if len(camps) == 1:
+                        return next(iter(camps))
+        except Exception:
+            pass
+        # ---- 2) dominant camp-sender display name ----
+        try:
+            from collections import Counter as _C
+            from link_fetcher import _SENDER_DISPLAY_CAMP_RE
+            key_counts = _C()
+            senders_by_key: dict = {}
+            for r in cluster:
+                ck = r.get('domain')
+                sender = (r['row'].get('source_sender') or '').strip()
+                if ck and sender:
+                    key_counts[ck] += 1
+                    senders_by_key.setdefault(ck, _C())[sender] += 1
+            if key_counts:
+                dom_key = key_counts.most_common(1)[0][0]
+                sender = senders_by_key[dom_key].most_common(1)[0][0]
+                display = sender.split('<', 1)[0].strip().strip('"').strip()
+                if display and _SENDER_DISPLAY_CAMP_RE.search(display):
+                    cleaned = _lg.clean_camp_display_name(display)
+                    if cleaned:
+                        return cleaned
+        except Exception:
+            pass
+        # ---- 3) hardened camp_display_name over titles ----
+        try:
+            dom = next((r['domain'] for r in cluster if r.get('domain')), None)
+            name = _lg.camp_display_name(
+                *([r['text'] for r in cluster]
+                  + [r['desc'] for r in cluster if r['desc']]),
+                domain=dom)
+            if name:
+                return name
+        except Exception:
+            pass
+        # ---- 4) none -> nameless "camp prep" ----
+        return None
+
     def _v2_fold_camp_firstday_cross_bin(self, actions: list, events: list,
                                          user_email: str = None) -> tuple:
         """CAMP FIRST-DAY CROSS-BIN FOLD (2026-06-11 pm). The founder's
@@ -6092,6 +6196,12 @@ class DigestSender:
             # untouched: cross_bin_event_key rows are still skipped at entry.
             firstday_dates: set = set()
             camp_email_srcs: set = set()
+            # CHANGE A (2026-06-29): structural same-camp same-date cluster
+            # entry anchor. {(camp_key, date)} -> dates admitted purely on a
+            # >= 3-row same-camp cluster (no literal "first day" required). Only
+            # the EARLIEST qualifying cluster per camp_key folds, so mid-season
+            # daily-update noise (1-2 rows/day, below N) is excluded.
+            camp_cluster_admit: set = set()
             if gate_on:
                 for _e in events:
                     _t = _e.get('title') or ''
@@ -6103,45 +6213,78 @@ class DigestSender:
                     if _lg.is_first_day_text(_a.get('task') or ''):
                         firstday_dates.add((_a.get('deadline') or '')[:10])
                 firstday_dates.discard('')
-                for _e in events:
-                    if _camp_sender_key(_e) is None:
+
+                # CHANGE A: count same-camp rows per date; >= 3 (the
+                # group_camp_prep N>=3 threshold, logistics_grouping.py:~139 —
+                # not a new constant) marks a cluster date; admit only the
+                # earliest cluster date per camp_key.
+                from collections import defaultdict as _dd2
+                _camp_date_counts = _dd2(lambda: _dd2(int))
+                for _row in list(events) + list(actions):
+                    _ck = _camp_sender_key(_row)
+                    if _ck is None:
                         continue
+                    _rd = (_row.get('date') or _row.get('deadline') or '')[:10]
+                    if _rd:
+                        _camp_date_counts[_ck][_rd] += 1
+                for _ck, _dc in _camp_date_counts.items():
+                    _cluster_ds = sorted(d for d, n in _dc.items() if n >= 3)
+                    if _cluster_ds:
+                        camp_cluster_admit.add((_ck, _cluster_ds[0]))
+
+                # Seed camp_email_srcs for keyless absorption. ADMIT dates =
+                # first-day dates UNION structural cluster dates. Seed from
+                # camp-SENDER rows (events) AND lexically-admitted camp-prep
+                # rows (events + actions) on those dates.
+                # FIX B (2026-06-13): a keyless logistics line that fails
+                # is_camp_firstday_prep ("Belongings in a disposable bag (backpack
+                # will be provided at camp)" lacks a pack/label/send/wear verb)
+                # can only reach the cluster through _gate_admit's src match; when
+                # a Ramapo email's first-day rows are ACTIONS (no sender), seeding
+                # from camp-prep ACTIONS keeps the sibling 'bring' line from
+                # leaking standalone. Seeding camp-prep EVENTS (added 2026-06-29)
+                # keeps the founder's NULL-sender "Prepare first-day camp packing"
+                # event's src in the set, so the tightened keyless-rescue (guard
+                # below) still admits it.
+                _admit_dates = firstday_dates | {d for (_k, d) in camp_cluster_admit}
+                for _e in events:
                     _ed = (_e.get('date') or '')[:10]
-                    if _ed and _ed in firstday_dates:
+                    if not (_ed and _ed in _admit_dates):
+                        continue
+                    _edesc = (_e.get('description')
+                              if isinstance(_e.get('description'), str) else '')
+                    if (_camp_sender_key(_e) is not None
+                            or _lg.is_camp_firstday_prep(_e.get('title') or '', _edesc)):
                         _esrc = (_e.get('gmail_id')
                                  or _e.get('source_email_id') or '')
                         if _esrc:
                             camp_email_srcs.add(_esrc)
-                # FIX B (absorption, gate-only): a keyless logistics line that
-                # fails is_camp_firstday_prep — "Belongings in a disposable bag
-                # (backpack will be provided at camp)" lacks a pack/label/send/
-                # wear verb — can only reach the cluster through _gate_admit's
-                # src match. But camp_email_srcs above is seeded from camp-sender
-                # EVENTS only, so when a Ramapo email's first-day rows are
-                # ACTIONS (no sender on the action row), that email is invisible
-                # and its sibling 'bring' line leaks as a standalone Family row
-                # while a differently-worded event version folds as a sub-line
-                # (the founder's duplicate). Also seed camp_email_srcs with the
-                # source emails of LEXICALLY-ADMITTED camp-prep ACTIONS ("Label
-                # all camp belongings", src 19f050e434), so the sibling line from
-                # the SAME email is admitted and absorbed instead of leaking.
                 for _a in actions:
                     _ad = (_a.get('deadline') or '')[:10]
-                    if (_ad and _ad in firstday_dates
-                            and _lg.is_camp_firstday_prep(_a.get('task') or '')):
+                    if (_ad and _ad in _admit_dates
+                            and (_camp_sender_key(_a) is not None
+                                 or _lg.is_camp_firstday_prep(_a.get('task') or ''))):
                         _asrc = (_a.get('gmail_id')
                                  or _a.get('source_email_id') or '')
                         if _asrc:
                             camp_email_srcs.add(_asrc)
 
             def _gate_admit(row, date, src):
-                # camp-sender row on a first-day date, OR a keyless row from the
-                # same source email as a camp-sender row on a first-day date.
-                if not (gate_on and date and date in firstday_dates):
+                # Camp-IDENTITY row (has a camp_sender_key) admitted on a
+                # first-day date OR on its camp's earliest structural cluster
+                # date; OR a keyless row from the same source email as an
+                # admitted camp-sender row (camp_email_srcs).
+                if not (gate_on and date):
                     return False
-                if _camp_sender_key(row) is not None:
+                _ck = _camp_sender_key(row)
+                if date in firstday_dates:
+                    if _ck is not None:
+                        return True
+                    return bool(src and src in camp_email_srcs)
+                if _ck is not None and (_ck, date) in camp_cluster_admit:
                     return True
-                return bool(src and src in camp_email_srcs)
+                return bool(src and src in camp_email_srcs
+                            and date in {d for (_k, d) in camp_cluster_admit})
 
             recs = []
             for i, e in enumerate(events):
@@ -6215,23 +6358,24 @@ class DigestSender:
                                                       for m in c))]
                     if len(owners) == 1:
                         owners[0].append(r)
-                    elif gate_on and not owners and len(clusters) == 1:
+                    elif (gate_on and not owners and len(clusters) == 1
+                          and r['src'] and r['src'] in camp_email_srcs):
                         # KEYLESS RESCUE (gate_on): when the date carries exactly
                         # ONE camp cluster, a keyless camp-first-day row whose
                         # src/sender matches no member (the NULL-sender "Prepare
                         # first-day camp packing" event; source_sender-less
                         # "Label all camp belongings" / "Belongings in a
                         # disposable bag" ACTIONs) still belongs to that lone
-                        # cluster. Display-only + recoverable; the per-member
-                        # distinctive_conflict guard still vets each one.
+                        # cluster. GUARD (2026-06-29): absorb ONLY when the row's
+                        # source email is a known camp email (camp_email_srcs) —
+                        # never an arbitrary same-date keyless row (keeps the
+                        # carraway Fulton-school/coupon/tennis rows OUT). Display-
+                        # only + recoverable; the per-member distinctive_conflict
+                        # guard still vets each one.
                         clusters[0].append(r)
 
                 for cluster in clusters:
                     if len(cluster) < 2:
-                        continue
-                    parent_cands = [r for r in cluster
-                                    if r['kind'] == 'event' and r['first_day']]
-                    if not parent_cands:
                         continue
 
                     def _richness(r):
@@ -6243,7 +6387,37 @@ class DigestSender:
                                 + sum(len(x or '') for x in fl)
                                 + sum(len(x.get('task') or '') for x in aa))
 
-                    parent = max(parent_cands, key=_richness)
+                    if gate_on:
+                        # CHANGE B (2026-06-29): the cluster may have been
+                        # admitted STRUCTURALLY (no first-day text), so do not
+                        # require r['first_day']. Election order: (1) event with
+                        # an explicit first-day claim; (2) event whose title is
+                        # start/season-shaped (Opening Day / Season / Session
+                        # Begins / Camp begins / a year); (3) richest event;
+                        # (4) richest action (seat the card on something — the
+                        # wall is the disease).
+                        _evs = [r for r in cluster if r['kind'] == 'event']
+                        _acts = [r for r in cluster if r['kind'] == 'action']
+                        _fd = [r for r in _evs
+                               if _lg.is_first_day_claim(r['text'], r['desc'])]
+                        _season = [r for r in _evs
+                                   if _CAMP_SEASON_SHAPED_RE.search(r['text'] or '')]
+                        if _fd:
+                            parent = max(_fd, key=_richness)
+                        elif _season:
+                            parent = max(_season, key=_richness)
+                        elif _evs:
+                            parent = max(_evs, key=_richness)
+                        elif _acts:
+                            parent = max(_acts, key=_richness)
+                        else:
+                            continue
+                    else:
+                        parent_cands = [r for r in cluster
+                                        if r['kind'] == 'event' and r['first_day']]
+                        if not parent_cands:
+                            continue
+                        parent = max(parent_cands, key=_richness)
                     p_row = parent['row']
                     p_title = p_row.get('title') or ''
 
@@ -6281,12 +6455,32 @@ class DigestSender:
 
                     # ---- Build the parent display row ----
                     new_parent = dict(p_row)
-                    camp_name = _lg.camp_display_name(
-                        *([m['text'] for m in cluster]
-                          + [m['desc'] for m in cluster if m['desc']]
-                          + [p_row.get('source_sender') or '']))
-                    promoted_title = (f'First day of camp at {camp_name}'
-                                      if camp_name else 'First day of camp')
+                    if gate_on:
+                        # CHANGE 4 (2026-06-29): camp-name precedence —
+                        # registered children.camp > dominant camp-sender
+                        # display name > hardened camp_display_name > None.
+                        camp_name = self._v2_camp_cluster_display_name(cluster)
+                        # CHANGE C (2026-06-29): claim "First day of camp" ONLY
+                        # when the cluster carries an explicit first-day claim
+                        # ("first day"/"opening day"); otherwise title it
+                        # "{Camp} — camp prep" (true regardless of the real
+                        # start date — never assert a date we can't know).
+                        _has_fd = _lg.is_first_day_claim(
+                            *([m['text'] for m in cluster]
+                              + [m['desc'] for m in cluster if m['desc']]))
+                        if _has_fd:
+                            promoted_title = (f'First day of camp at {camp_name}'
+                                              if camp_name else 'First day of camp')
+                        else:
+                            promoted_title = (f'{camp_name} — camp prep'
+                                              if camp_name else 'camp prep')
+                    else:
+                        camp_name = _lg.camp_display_name(
+                            *([m['text'] for m in cluster]
+                              + [m['desc'] for m in cluster if m['desc']]
+                              + [p_row.get('source_sender') or '']))
+                        promoted_title = (f'First day of camp at {camp_name}'
+                                          if camp_name else 'First day of camp')
 
                     # Sub-line assembly with restatement dedupe. Anchors =
                     # text already rendered on the parent row (description

@@ -193,24 +193,97 @@ def camp_name_tokens(*texts) -> set:
     return toks
 
 
-def camp_display_name(*texts):
-    """The longest proper camp name found across the texts ("Ramapo Country
-    Day Camp"), or None when no text names a specific camp."""
-    best = None
+# Leading instruction/verb words that must be stripped from a camp DISPLAY
+# name, or rejected as a camp-name candidate's first token (CHANGE 4,
+# 2026-06-29). The classic over-greedy match is "Contact Southampton Camp" —
+# _CAMP_SUFFIX_NAME swallows the leading "Contact" because it's capitalized,
+# and longest-wins keeps it. These are the contact/instruction verbs that lead
+# such a title; reuse mirrors _INSTRUCTION_LEAD_RE plus the contact verbs
+# (Contact/Call/Email/Visit/See) that don't appear there.
+_CAMP_NAME_LEADING_VERBS = frozenset({
+    'contact', 'call', 'email', 'visit', 'see', 'review', 'complete', 'send',
+    'pack', 'bring', 'wear', 'arrive', 'label', 'rsvp', 'reply', 'respond',
+    'sign', 'return', 'submit', 'decide', 'choose', 'confirm', 'register',
+    'pay', 'order', 'buy', 'read', 'check', 'remember', 'note', 'mail',
+    'watch', 'make', 'reschedule', 'explain', 'provide', 'inform', 'purchase',
+    'set', 'store', 'escort', 'practice', 'learn', 'dress', 'plan', 'prepare',
+    'organize', 'avoid', 'come', 'use',
+})
+
+
+def clean_camp_display_name(name: str) -> str:
+    """Clean a camp DISPLAY name (CHANGE 4, 2026-06-29): drop a leading
+    instruction/verb word ("Contact Southampton Camp" -> "Southampton Camp")
+    and a trailing "office" ("Camp Ramaquois office" -> "Camp Ramaquois").
+    Returns the cleaned name, or '' when nothing usable remains."""
+    s = _normalize_quotes(name or "").strip().strip('"').strip()
+    toks = s.split()
+    while toks and toks[0].lower().strip(".,:;") in _CAMP_NAME_LEADING_VERBS:
+        toks = toks[1:]
+    while toks and toks[-1].lower().strip(".,:;") == 'office':
+        toks = toks[:-1]
+    return " ".join(toks).strip()
+
+
+def camp_display_name(*texts, domain=None):
+    """The proper camp name across the texts ("Ramapo Country Day Camp"), or
+    None when no text names a specific camp.
+
+    Hardened (CHANGE 4, 2026-06-29): a candidate whose FIRST token is a
+    leading instruction/verb word ("Contact Southampton Camp") has that verb
+    stripped ("Southampton Camp") rather than winning by length. When a sender
+    `domain` is given, a candidate whose distinctive tokens are a SUBSET of the
+    domain ("Southampton Camp" tokens {southampton} ⊆ southamptoncamp.com) is
+    preferred over a merely longer one — the _CAMP_SUFFIX_NAME greedy +
+    longest-wins bug. With no domain (radar_brief + the camp-prep banner) and
+    no subset match, falls back to the longest, the historical behavior."""
+    cands: list = []
     for t in texts:
         t = _normalize_quotes(t or "")
-        cands = [m.group(1).strip() for m in _CAMP_SUFFIX_NAME.finditer(t)]
+        cands += [m.group(1).strip() for m in _CAMP_SUFFIX_NAME.finditer(t)]
         cands += [f"Camp {m.group(1).strip()}"
                   for m in _CAMP_PREFIX_NAME.finditer(t)]
-        for c in cands:
-            if _phrase_tokens(c) and (best is None or len(c) > len(best)):
-                best = c
-    return best
+    valid: list = []
+    for c in cands:
+        first = c.split()[0].lower().strip(".,:;") if c.split() else ""
+        if first in _CAMP_NAME_LEADING_VERBS:
+            c = clean_camp_display_name(c)
+        if c and _phrase_tokens(c):
+            valid.append(c)
+    if not valid:
+        return None
+    dom = (domain or "").lower()
+    if dom:
+        subset = [c for c in valid
+                  if all(t in dom for t in _phrase_tokens(c))]
+        if subset:
+            return min(subset, key=len)   # shortest clean subset name
+    return max(valid, key=len)            # historical: longest
 
 
 def is_first_day_text(*texts) -> bool:
     """True when any of the texts carries a first-day token."""
     return any(_FIRST_DAY_RE.search(_normalize_quotes(t or "")) for t in texts)
+
+
+# CHANGE C (2026-06-29): the TITLE-CLAIM predicate for the structural camp
+# fold. Narrowly wider than is_first_day_text — also accepts "opening day"
+# (and the explicit "first day of camp", already covered). Kept SEPARATE from
+# _FIRST_DAY_RE on purpose: _FIRST_DAY_RE gates is_camp_firstday_prep (the
+# gate-OFF entry predicate) and _shape['first_day'], so widening it would move
+# the byte-identical gate-OFF path. This predicate is consulted ONLY on the
+# gate-ON title-claim + parent-election sites. Deliberately does NOT accept
+# "begins/start/season" — those re-open false mid-season anchors.
+_FIRST_DAY_CLAIM_RE = re.compile(
+    r"\bfirst[\s-]?day\b|\bopening\s+day\b", re.I)
+
+
+def is_first_day_claim(*texts) -> bool:
+    """True when any text carries an explicit first-day CLAIM ("first day",
+    "first day of camp", "opening day"). The honesty gate for promoting a
+    folded camp card's title to "First day of camp ..." (CHANGE C)."""
+    return any(_FIRST_DAY_CLAIM_RE.search(_normalize_quotes(t or ""))
+               for t in texts)
 
 
 def is_camp_firstday_prep(title: str, description: str = "") -> bool:
