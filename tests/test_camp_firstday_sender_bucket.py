@@ -643,3 +643,218 @@ def test_fix_b_gate_off_unchanged(temp_db):
     actions, _events = _fold(NON_FOUNDER, events=_leak_events(),
                              actions=_leak_actions())
     assert any("disposable bag" in (a.get("task") or "") for a in actions)
+
+
+# ===========================================================================
+# GENERALIZATION (2026-06-29): decouple the TRIGGER (structural same-camp
+# same-date cluster, >= 3 rows) from the CLAIM ("first day", only when explicit
+# text proves it). The wall collapses for families beyond the founder without
+# ever asserting a start date we can't know. All under the gate (env-ramped for
+# non-founders here); gate-OFF stays byte-identical.
+# ===========================================================================
+
+PREP_SEP = ":"   # brand rule: no em-dashes in customer copy; colon separator
+
+
+def _camp_cluster(sender, titles, date=TODAY, child="Family"):
+    """N camp-sender EVENTS on one date with NO first-day text — a structural
+    cluster (admitted via camp identity + the >= 3 same-camp-same-date rule,
+    never via the lexical prep gate)."""
+    out = []
+    for i, t in enumerate(titles):
+        src = f"{abs(hash((sender, t))) % 10**9:09d}"
+        out.append({"title": t, "description": "", "child": child,
+                    "date": date, "gmail_id": src, "source_email_id": src,
+                    "event_id": f"ev-{src}-{i}", "source_sender": sender})
+    return out
+
+
+RAMAQUOIS = "Camp Ramaquois <info@campramaquois.com>"
+SOUTHAMPTON = "Southampton Camp & Club <office@southamptoncampclub.com>"
+WOODLANDS = "Woodlands Camp <camp@woodlandscamp.org>"
+
+# Structural logistics titles: NO "first day"/"opening day"; NOT prep-verb
+# shaped (so they enter ONLY via the structural cluster anchor, CHANGE A).
+GRACE_TITLES = [
+    "Complete the camper health form",
+    "Submit the camper photo and emergency contact form",
+    "Review the parent handbook",
+]
+
+
+def test_grace_shape_structural_cluster_titles_camp_prep_not_first_day(monkeypatch):
+    # >= 3 same-camp logistics rows, NO first-day text -> ONE card titled
+    # "{Camp} — camp prep" (NOT "First day of camp").
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    evs = _camp_cluster(RAMAQUOIS, GRACE_TITLES)
+    actions, events = _fold(NON_FOUNDER, events=evs, actions=[])
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert events[0]["title"] == f"Camp Ramaquois{PREP_SEP} camp prep"
+    assert "First day of camp" not in events[0]["title"]
+    # Every member folded into the one card.
+    sub_texts = " || ".join(
+        (s.get("text") or "") for s in (events[0].get("_sublines") or []))
+    for t in GRACE_TITLES:
+        assert t in sub_texts
+
+
+def test_grace_shape_canonical_render_one_card(temp_db, monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Grace")
+    temp_db.update_user(uid, timezone="America/New_York")
+    html = _render_today(temp_db, uid, NON_FOUNDER,
+                         events=_camp_cluster(RAMAQUOIS, GRACE_TITLES),
+                         actions=[])
+    rows = _row_titles(html)
+    assert len(rows) == 1, rows
+    assert "Camp Ramaquois" in rows[0]
+    assert "camp prep" in rows[0]
+    assert "First day of camp" not in rows[0]
+
+
+def test_josh_shape_explicit_first_day_claims_first_day(monkeypatch):
+    # Same cluster WITH an explicit "First Day" event -> "First day of camp
+    # at {Camp}".
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    evs = _camp_cluster(RAMAQUOIS, GRACE_TITLES)
+    evs.append({"title": "Camp Ramaquois: First Day", "description": "",
+                "child": "Family", "date": TODAY, "gmail_id": "rq-fd",
+                "source_email_id": "rq-fd", "event_id": "ev-rq-fd",
+                "source_sender": RAMAQUOIS})
+    actions, events = _fold(NON_FOUNDER, events=evs, actions=[])
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert events[0]["title"] == "First day of camp at Camp Ramaquois"
+
+
+def test_neha_shape_sender_display_name_over_verb_led_title(monkeypatch):
+    # Sender display "Southampton Camp & Club" + a "Contact Southampton Camp
+    # office..." title -> the card name is the SENDER DISPLAY (precedence 2),
+    # never the verb-led title garble.
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    evs = _camp_cluster(SOUTHAMPTON, [
+        "Contact Southampton Camp office to confirm enrollment",
+        "Submit the camper medical form",
+        "Review the welcome packet",
+    ])
+    actions, events = _fold(NON_FOUNDER, events=evs, actions=[])
+    assert len(events) == 1, [e.get("title") for e in events]
+    assert events[0]["title"] == \
+        f"Southampton Camp & Club{PREP_SEP} camp prep"
+    assert "Contact Southampton Camp" not in events[0]["title"]
+
+
+# ---- carraway over-fold gate: a camp forms-cluster on a date that ALSO holds
+# unrelated non-camp rows. The camp folds; the unrelated rows stay separate.
+WOODLANDS_TITLES = [
+    "Complete the Woodlands enrollment form",
+    "Submit the health and immunization form",
+    "Return the signed liability waiver",
+]
+
+
+def _unrelated_rows():
+    def ev(src, sender, title):
+        return {"title": title, "description": "", "child": "Family",
+                "date": TODAY, "gmail_id": src, "source_email_id": src,
+                "event_id": f"ev-{src}", "source_sender": sender}
+    return [
+        ev("u-school", "office@fultonschool.org", "Math worksheet due Friday"),
+        ev("u-coupon", "deals@sportsmart.com", "20% off summer gear sitewide"),
+        ev("u-tennis", "info@tennisclub.com", "Tennis lesson at the club"),
+    ]
+
+
+def test_carraway_shape_camp_folds_unrelated_rows_stay_separate(monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    evs = _camp_cluster(WOODLANDS, WOODLANDS_TITLES) + _unrelated_rows()
+    actions, events = _fold(NON_FOUNDER, events=evs, actions=[])
+    titles = [e.get("title") or "" for e in events]
+    # Woodlands collapsed to ONE camp-prep card.
+    card = [t for t in titles if "camp prep" in t]
+    assert card == [f"Woodlands Camp{PREP_SEP} camp prep"], titles
+    # The 3 unrelated rows are NOT absorbed — each stays a top-level row.
+    assert "Math worksheet due Friday" in titles
+    assert "20% off summer gear sitewide" in titles
+    assert "Tennis lesson at the club" in titles
+    assert len(events) == 4, titles
+
+
+def test_carraway_shape_canonical_render_keeps_unrelated_top_level(
+        temp_db, monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Heather")
+    temp_db.update_user(uid, timezone="America/New_York")
+    html = _render_today(
+        temp_db, uid, NON_FOUNDER,
+        events=_camp_cluster(WOODLANDS, WOODLANDS_TITLES) + _unrelated_rows(),
+        actions=[])
+    rows = _row_titles(html)
+    assert any("Woodlands Camp" in r and "camp prep" in r for r in rows), rows
+    assert any("Math worksheet" in r for r in rows), rows
+    assert any("summer gear" in r for r in rows), rows
+    assert any("Tennis lesson" in r for r in rows), rows
+
+
+def test_earliest_cluster_only_folds_first_date(monkeypatch):
+    # A camp with cluster dates on TWO dates folds only the EARLIEST; the later
+    # date's rows stay standalone (mid-season daily-update noise is excluded).
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    early = _camp_cluster(RAMAQUOIS, GRACE_TITLES, date="2026-06-29")
+    later = _camp_cluster(RAMAQUOIS, [
+        "Confirm the camper transportation choice",
+        "Review the week-3 theme day schedule",
+        "Submit the optional photo-day order",
+    ], date="2026-07-13")
+    actions, events = _fold(NON_FOUNDER, events=early + later, actions=[])
+    titles = [e.get("title") or "" for e in events]
+    # Exactly one folded card (the earliest date).
+    assert sum("camp prep" in t for t in titles) == 1, titles
+    # The later date's three rows survive standalone.
+    assert "Confirm the camper transportation choice" in titles
+    assert "Review the week-3 theme day schedule" in titles
+    assert "Submit the optional photo-day order" in titles
+
+
+def test_founder_explicit_first_day_byte_identical_title():
+    # The founder's explicit-first-day Ramapo cluster is UNCHANGED by the
+    # generalization: still one card titled "First day of camp at Ramapo
+    # Country Day Camp" (her explicit-first-day path is the byte-identical
+    # contract).
+    actions, events = _fold(FOUNDER)
+    assert len(events) == 1
+    assert events[0]["title"] == "First day of camp at Ramapo Country Day Camp"
+    assert actions == []
+
+
+def test_gate_off_structural_cluster_does_not_fold(monkeypatch):
+    # Gate OFF: a purely-structural cluster (no first-day text, not prep-shaped)
+    # never enters the fold — the rows scatter exactly as before the
+    # generalization. Proves CHANGE A is gate-scoped.
+    monkeypatch.delenv("CAMP_FIRSTDAY_SENDER_BUCKET", raising=False)
+    evs = _camp_cluster(RAMAQUOIS, GRACE_TITLES)
+    actions, events = _fold(NON_FOUNDER, events=evs, actions=[])
+    titles = sorted(e.get("title") or "" for e in events)
+    assert titles == sorted(GRACE_TITLES)
+
+
+def test_camp_display_name_hardening_units():
+    # CHANGE 4 precedence-3 hardening (verb-led rejection + domain subset).
+    import logistics_grouping as lg
+    # Verb-led candidate is stripped, not kept whole.
+    assert lg.camp_display_name("Contact Southampton Camp office") \
+        == "Southampton Camp"
+    # Domain subset preferred over the longer greedy match.
+    assert lg.camp_display_name(
+        "Contact Southampton Camp", "Southampton Camp",
+        domain="southamptoncampclub.com") == "Southampton Camp"
+    # Backward-compatible (no domain): longest still wins.
+    assert lg.camp_display_name(
+        "Summer camp at Ramapo Country Day Camp") == "Ramapo Country Day Camp"
+    # clean_camp_display_name drops a trailing "office".
+    assert lg.clean_camp_display_name("Camp Ramaquois office") \
+        == "Camp Ramaquois"
+    # is_first_day_claim accepts opening day; is_first_day_text does not.
+    assert lg.is_first_day_claim("Opening Day at Camp Ramaquois") is True
+    assert lg.is_first_day_text("Opening Day at Camp Ramaquois") is False

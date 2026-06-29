@@ -6472,7 +6472,8 @@ class DigestSender:
                             promoted_title = (f'First day of camp at {camp_name}'
                                               if camp_name else 'First day of camp')
                         else:
-                            promoted_title = (f'{camp_name} — camp prep'
+                            # Brand rule: NO em-dashes in customer copy. Use a colon.
+                            promoted_title = (f'{camp_name}: camp prep'
                                               if camp_name else 'camp prep')
                     else:
                         camp_name = _lg.camp_display_name(
