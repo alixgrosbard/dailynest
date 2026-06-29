@@ -503,6 +503,42 @@ def _camp_logistics_bullets_enabled() -> bool:
         return False
 
 
+# First-day camp SENDER-BUCKET fold gate (2026-06-29). The camp first-day
+# cross-bin fold (_v2_fold_camp_firstday_cross_bin) historically gated ENTRY on
+# a lexical prep-shape (logistics_grouping.is_camp_firstday_prep). The founder's
+# 10 first-day Ramapo rows mostly FAIL that keyword gate (bus pickup, "store
+# office number", "set up Portal app", "call about group leader", the backpack
+# row, and the real "Ramapo Country Day Camp — Lucie" event), so they render as
+# scattered standalone rows while a random subset folds — a split mess on the
+# first day of camp. This gate switches ENTRY to CAMP IDENTITY (sender domain
+# via _camp_sender_key) on first-day-anchored dates. Mirrors the LUP
+# allowlist+flag pattern: the founder is active on deploy WITHOUT any env flip;
+# the env var is the later fleet-ramp lever. When the gate is False the fold is
+# byte-identical to today.
+CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Local bare-digit-run stripper for the in-fold member-vs-parent number-guard
+# relaxation (same-camp same-date pairs only). Never applied to
+# reconcile_guard.distinctive_conflict itself.
+_CAMP_FIRSTDAY_BARE_DIGITS_RE = re.compile(r'\d+')
+
+
+def _camp_firstday_sender_bucket_enabled(user_email) -> bool:
+    """True when the camp first-day SENDER-bucket entry widening is active for
+    this recipient. Active when the email is in
+    CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST (founder), OR the env var
+    CAMP_FIRSTDAY_SENDER_BUCKET is truthy (1/true/yes/on) — the fleet-ramp
+    lever. Read at call time so a Render env flip takes effect on the next send
+    with no redeploy. Fail-open to False (the gate-OFF, byte-identical path)."""
+    try:
+        e = (user_email or '').lower().strip()
+        if e in CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST:
+            return True
+        return (os.environ.get('CAMP_FIRSTDAY_SENDER_BUCKET') or '').strip().lower() \
+            in ('1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
 def _split_camp_logistics(text: str) -> 'list[str]':
     """Split a folded camp description body into its distinct logistics lines.
 
@@ -4137,7 +4173,8 @@ class DigestSender:
         # camp" event parent with restatement-deduped sub-lines (the triple
         # Ramapo Jun-29 digest). Runs AFTER the honoree fold so party rows
         # are already claimed — the camp bucket can never eat them.
-        actions, events = self._v2_fold_camp_firstday_cross_bin(actions, events)
+        actions, events = self._v2_fold_camp_firstday_cross_bin(
+            actions, events, getattr(self, '_cached_user_email', '') or '')
         # GENERAL SAME-SOURCE SAME-DAY FOLD (2026-06-12): the step-back that
         # replaces shape-specific whack-a-mole. Runs LAST so the two specific
         # folds above take precedence (their parents are exempt); any
@@ -5960,7 +5997,8 @@ class DigestSender:
             print(f"[v2 honoree-fold] skipped (non-fatal): {_fe}")
             return actions, events
 
-    def _v2_fold_camp_firstday_cross_bin(self, actions: list, events: list) -> tuple:
+    def _v2_fold_camp_firstday_cross_bin(self, actions: list, events: list,
+                                         user_email: str = None) -> tuple:
         """CAMP FIRST-DAY CROSS-BIN FOLD (2026-06-11 pm). The founder's
         morning digest showed the SAME Ramapo first-day-of-camp content THREE
         times for Mon Jun 29: the action-bin camp-prep fold row ("First day of
@@ -6012,6 +6050,14 @@ class DigestSender:
             if not events:
                 return actions, events
 
+            # Sender-bucket gate. When False, every gate_on branch below is
+            # skipped and the fold is byte-identical to the historical lexical
+            # path (prep-shape entry only). Founder is active on deploy; the env
+            # var is the fleet-ramp lever. Fail-open to False.
+            _email = (user_email if user_email is not None
+                      else getattr(self, '_cached_user_email', '') or '')
+            gate_on = _camp_firstday_sender_bucket_enabled(_email)
+
             def _shape(kind, idx, row, text, desc):
                 sender = (row.get('source_sender') or '').strip()
                 return {
@@ -6026,6 +6072,50 @@ class DigestSender:
                     'first_day': _lg.is_first_day_text(text, desc),
                 }
 
+            # ENTRY WIDENING (gate_on): the lexical prep-shape gate
+            # (is_camp_firstday_prep) misses most of the founder's first-day
+            # Ramapo rows. When the gate is ON we ALSO admit camp-IDENTITY rows
+            # — any row whose _camp_sender_key resolves a camp domain — but ONLY
+            # on dates that carry a first-day anchor (some row that day passes
+            # is_first_day_text), so random mid-summer camp items never fold.
+            # A keyless camp row (NULL sender) that came from the SAME source
+            # email as an admitted camp-sender row on a first-day date is also
+            # admitted, so the source_sender-less "Belongings in a disposable
+            # bag" ACTION (same Ramapo email as the office-number/portal rows)
+            # can reach the keyless rescue below. Honoree precedence is
+            # untouched: cross_bin_event_key rows are still skipped at entry.
+            firstday_dates: set = set()
+            camp_email_srcs: set = set()
+            if gate_on:
+                for _e in events:
+                    _t = _e.get('title') or ''
+                    _d = (_e.get('description')
+                          if isinstance(_e.get('description'), str) else '')
+                    if _lg.is_first_day_text(_t, _d):
+                        firstday_dates.add((_e.get('date') or '')[:10])
+                for _a in actions:
+                    if _lg.is_first_day_text(_a.get('task') or ''):
+                        firstday_dates.add((_a.get('deadline') or '')[:10])
+                firstday_dates.discard('')
+                for _e in events:
+                    if _camp_sender_key(_e) is None:
+                        continue
+                    _ed = (_e.get('date') or '')[:10]
+                    if _ed and _ed in firstday_dates:
+                        _esrc = (_e.get('gmail_id')
+                                 or _e.get('source_email_id') or '')
+                        if _esrc:
+                            camp_email_srcs.add(_esrc)
+
+            def _gate_admit(row, date, src):
+                # camp-sender row on a first-day date, OR a keyless row from the
+                # same source email as a camp-sender row on a first-day date.
+                if not (gate_on and date and date in firstday_dates):
+                    return False
+                if _camp_sender_key(row) is not None:
+                    return True
+                return bool(src and src in camp_email_srcs)
+
             recs = []
             for i, e in enumerate(events):
                 title = e.get('title') or ''
@@ -6035,14 +6125,20 @@ class DigestSender:
                 if _lg.cross_bin_event_key(title, desc):
                     continue
                 if not _lg.is_camp_firstday_prep(title, desc):
-                    continue
+                    if not _gate_admit(
+                            e, (e.get('date') or '')[:10],
+                            e.get('gmail_id') or e.get('source_email_id') or ''):
+                        continue
                 recs.append(_shape('event', i, e, title, desc))
             for i, a in enumerate(actions):
                 task = a.get('task') or ''
                 if _lg.event_key(task):
                     continue
                 if not _lg.is_camp_firstday_prep(task):
-                    continue
+                    if not _gate_admit(
+                            a, (a.get('deadline') or '')[:10],
+                            a.get('gmail_id') or a.get('source_email_id') or ''):
+                        continue
                 recs.append(_shape('action', i, a, task, ''))
 
             dated = [r for r in recs if r['date']]
@@ -6092,6 +6188,16 @@ class DigestSender:
                                                       for m in c))]
                     if len(owners) == 1:
                         owners[0].append(r)
+                    elif gate_on and not owners and len(clusters) == 1:
+                        # KEYLESS RESCUE (gate_on): when the date carries exactly
+                        # ONE camp cluster, a keyless camp-first-day row whose
+                        # src/sender matches no member (the NULL-sender "Prepare
+                        # first-day camp packing" event; source_sender-less
+                        # "Label all camp belongings" / "Belongings in a
+                        # disposable bag" ACTIONs) still belongs to that lone
+                        # cluster. Display-only + recoverable; the per-member
+                        # distinctive_conflict guard still vets each one.
+                        clusters[0].append(r)
 
                 for cluster in clusters:
                     if len(cluster) < 2:
@@ -6119,9 +6225,26 @@ class DigestSender:
                         if r is parent:
                             continue
                         # Session/week-number + begins-vs-ends guard, clock
-                        # times stripped (as the honoree fold does).
-                        if _dconf(_lg.strip_clock_times(p_title),
-                                  _lg.strip_clock_times(r['text'])):
+                        # times stripped (as the honoree fold does). When the
+                        # sender-bucket gate is ON, every member in this loop is
+                        # in the SAME camp cluster on the SAME date as the parent
+                        # (same camp by domain/token, or a keyless camp row
+                        # absorbed into the lone cluster). For those same-camp
+                        # same-date pairs we ALSO strip bare digit-runs so "79th
+                        # St", "8:00", "845-356-6440", "1 large bag" can't read as
+                        # conflicting week/session numbers. Done LOCALLY only —
+                        # never in reconcile_guard.distinctive_conflict itself
+                        # (the honoree + same-source folds also call it, fleet
+                        # blast radius). Only the bare-number arm is neutralized;
+                        # the honoree arm and the begins/ends arm stay fully
+                        # intact (a same-date birthday or a "last day" still
+                        # blocks the merge).
+                        _pg = _lg.strip_clock_times(p_title)
+                        _mg = _lg.strip_clock_times(r['text'])
+                        if gate_on:
+                            _pg = _CAMP_FIRSTDAY_BARE_DIGITS_RE.sub(' ', _pg)
+                            _mg = _CAMP_FIRSTDAY_BARE_DIGITS_RE.sub(' ', _mg)
+                        if _dconf(_pg, _mg):
                             print(f"[v2 camp-fold] guard blocked member "
                                   f"{r['text'][:60]!r} vs {p_title!r}")
                             continue
@@ -8781,7 +8904,8 @@ class DigestSender:
             actions, events_for_render = self._v2_fold_honoree_cross_bin(
                 actions, events_for_render)
             actions, events_for_render = self._v2_fold_camp_firstday_cross_bin(
-                actions, events_for_render)
+                actions, events_for_render,
+                getattr(self, '_cached_user_email', '') or '')
             actions, events_for_render = self._v2_fold_same_source_day(
                 actions, events_for_render)
         except Exception as _wdf_e:
