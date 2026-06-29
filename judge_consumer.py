@@ -30,6 +30,254 @@ recoverable-hide + fail-open + over-blank guard are all shown green on the sampl
 from __future__ import annotations
 
 import os
+import re
+
+
+def _judge_fulfill_floor_enabled() -> bool:
+    """Default-OFF flag (JUDGE_FULFILL_FLOOR). On = a 'judge_relevance' drop is
+    REFUSED (downgraded to keep) for an item that carries an UNAMBIGUOUS fulfill
+    signal the judge's OWN prompt classifies as SHOW (a form due, a closure, a
+    costume/spirit day, packing/bus logistics, a performance/trip, an RSVP).
+    Root cause it patches: camp enrollment is rarely in children.camp, so camp
+    items resolve to Family/Unknown and the judge leans 'drop', mislabeling
+    genuine FULFILL items as marketing / decide-to-join. The named-kid floor
+    can't catch these (they name no kid).
+
+    Read at call time so a Render env flip takes effect on the next send with no
+    redeploy. Fail-open: any error -> False (no floor, normal judge behavior).
+    OFF = byte-identical to today. The floor ONLY turns a drop into a keep; it
+    NEVER creates a drop."""
+    try:
+        return (os.environ.get("JUDGE_FULFILL_FLOOR", "") or "").strip().lower() \
+            in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Fulfill-signal detector (TIGHTENED 2026-06-29 after the red-team measured the
+# v1 detector against the 1,278 REAL judge_relevance drops: v1 flipped 180 (14%)
+# to keep, ~65% of those WRONG — CVS/Kohl's pickups, "$200 off" promos, adult
+# 40th-birthday/BBQ/alumni RSVPs, register-to-join camp ads, vacation bus
+# transfers, a work PTO form). A bare fulfill token is NOT enough.
+#
+# Two tighteners stacked on the token match:
+#   (1) CONTEXT CO-SIGNAL REQUIRED — the text OR the source_sender must ALSO
+#       carry a kid/camp/school context (a registered kid's first name, a
+#       camp/school/class/teacher/grade word, or a school/camp sender). Strong
+#       MEDICAL/HEALTH forms (immuniz/waiver/consent/health-record/magnus, or
+#       "medical"+"form") are SELF-contextual — a required health form
+#       presupposes an enrolled child. RSVP is gated by its own kid co-signal.
+#   (2) NEGATIVE EXCLUSIONS that veto a keep even with token + context:
+#       - RETAIL/COMMERCE co-token (store/order/curbside/prescription/CVS/promo/
+#         "% off"/"$X off"/sale/checkout/shipped...) -> never a fulfill.
+#       - COLD-JOIN co-token (register/enroll/sign-up/reserve your spot/book your
+#         /spots filling) vetoes a FORM/BUS/BRING/PACK keep (decide-to-join =
+#         drop, founder policy). EXCEPTION: a clearly medical/health form keeps
+#         even with "register".
+#       - RSVP keeps ONLY with a child-honoree/kid co-signal (bar/bat mitzvah,
+#         b'nai, a KID birthday, classmate, playdate, a registered kid name);
+#         adult-age "40th birthday" / board / alumni / temple-service RSVPs drop.
+#       - closure / concert / ceremony / performance keep ONLY with the camp/
+#         school context (gym/road/dental/office closures + ticketed venue events
+#         carry none).
+#
+# Still deterministic + fail-open; the floor ONLY ever turns a drop into a keep.
+# Short tokens stay word-boundaried (\bform\b not "information"/"platform";
+# \bbus\b not "business"; \bwear\b not "activewear"; \bpack...\b not "package").
+
+_RX_FORM_GENERIC = re.compile(r"\bforms?\b|\bpermission slip", re.I)
+_RX_MEDICAL_STRONG = re.compile(
+    r"\bimmuniz|\bwaivers?\b|\bconsent\b|\bhealth record|\bmagnus\b", re.I)
+_RX_CLOSURE = re.compile(
+    r"\bno camp\b|\bno school\b|\bno class\b|\bclosed\b|\bclosure\b|"
+    r"\bearly dismissal\b|\bearly release\b|\bcamp closed\b|\bday off\b", re.I)
+_RX_COSTUME = re.compile(
+    r"\bspirit day\b|\bcostumes?\b|\bpajama day\b|\bpj day\b|\bcolor war\b|"
+    r"\bcrazy hair\b|\btheme day\b|\bdress in\b|\bwear\b|\bdress your\b|"
+    r"\bdress campers?\b|\bdress[- ]?up\b", re.I)
+# bus / bring / pack are JOIN-vetoable (a "register for the bus" is a join).
+_RX_PACK_JOINABLE = re.compile(r"\bbus\b|\bbring\b|\bpack(?:s|ed|ing)?\b", re.I)
+_RX_PACK_OTHER = re.compile(
+    r"\bdrop[- ]?off\b|\bpick[- ]?up\b|\bpick up\b|\bwhat to bring\b", re.I)
+_RX_PERFORMANCE = re.compile(
+    r"\bperformances?\b|\brecital\b|\bshowcase\b|\bconcert\b|\bfield trip\b|"
+    r"\bgraduation\b|\bceremony\b|"
+    r"\b(?:magic|talent|puppet|art|dance|camp|variety|fashion)\s+show\b|"
+    r"\bshow\s*\(|\bplay\s*\(", re.I)
+_RX_RSVP = re.compile(r"\brsvp\b", re.I)
+_RX_FORM_WORD = re.compile(r"\bforms?\b", re.I)
+
+# CONTEXT co-signal (kid/camp/school). Word-boundaried so "campaign"/"campus"
+# don't trip \bcamp\b and "classic" doesn't trip \bclass\b.
+_RX_CTX_WORDS = re.compile(
+    r"\b(?:camp|camper|campers|school|class|classroom|grade|teacher|"
+    r"counselor|counsellor|division|bunk|nurse|principal|pta|pto|dismissal|"
+    r"recess|kindergarten|preschool|pre-?k|daycare|nursery)\b", re.I)
+# SENDER looks like a school/camp.
+_RX_SENDER_SCHOOL_CAMP = re.compile(
+    r"\.edu\b|\bschool\b|\bcamp\b|\bacademy\b|elementary|\bpta\b|\bpto\b|"
+    r"\bymca\b|\bjcc\b|montessori|preschool|daycare|district|\bk-?12\b|"
+    r"kinder", re.I)
+
+# NEGATIVE EXCLUSIONS.
+_RX_RETAIL = re.compile(
+    r"\bstore\b|\borders?\b|\bcurbside\b|\breturns?\b|\bprescriptions?\b|"
+    r"\bpharmacy\b|\bcvs\b|\bwalgreens\b|\bduane reade\b|\bwalmart\b|"
+    r"\bkohl'?s\b|\bamazon\b|\bcoupons?\b|\bpromo code\b|\bpromo\b|\bsale\b|"
+    r"\bcheckout\b|\bdelivery\b|\bshipped\b|\btarget\b|\bpurchas(?:e|es|ing|ed)\b",
+    re.I)
+# ADULT / NON-CHILDCARE veto — class-level (no proper names): an alumni event,
+# a road/lane closure (construction, not a camp/school day off), a gala/
+# fundraiser are not kid-fulfillment even when they carry a closure/concert token.
+_RX_ADULT_NONKID = re.compile(
+    r"\balumni\b|\broad closure\b|\broad closed\b|\blane closure\b|\bgala\b",
+    re.I)
+_RX_RETAIL_AMT = re.compile(r"%\s*off|\$\s*\d[\d,.]*\s*off|\bsave\s*\$", re.I)
+# JOIN / DECIDE-TO-JOIN vocabulary. A camp/class AD describes program logistics
+# (drop-off times, "pack a snack", ages) but is a SOLICITATION the judge correctly
+# drops — the tell is registration/enrollment/catalog language. Vetoed GLOBALLY
+# (except a medical/health form, which is fulfillment even when it says "register").
+# Broadened 2026-06-29 after the real-data measurement showed catalog ads
+# (NYC Elite "week-by-week registration", Ballet Academy "flexible weekly
+# enrollment", "sessions available", "open house"/"rookie day") leaking through.
+_RX_COLD_JOIN = re.compile(
+    r"\bregistration\b|\bregister(?:ing|ed)?\b|\bregister\b|"
+    r"\benroll(?:ment|ing|ed)?\b|\bnow enrolling\b|\bsign[- ]?up\b|"
+    r"\breserve your spot\b|\bbook your\b|\bbook a spot\b|\binquire\b|"
+    r"\bspots? (?:are )?(?:filling|left|available|open)\b|"
+    r"\bsessions? available\b|\bopen house\b|\brookie day\b|"
+    r"\bweek-?by-?week\b|\bweekly enrollment\b|\bflexible weekly\b|"
+    r"\bregister now\b|\bjoin us\b|\bif interested\b|\binterest form\b|"
+    r"\bif planning to apply\b|\bif you'?re interested\b", re.I)
+# CATALOG PRICING — a per-week/day/session rate or a "Cost: $" / large $ figure is
+# a program listing, not a fulfillment. Deliberately NOT "tuition" (a closure can
+# say "tuition adjusted") and NOT a bare small "$5" (a snack cost).
+_RX_PRICE = re.compile(
+    r"\$\s?\d[\d,]*\s?(?:/|per)\s?(?:week|day|session|wk)|"
+    r"\bcost:?\s?\$|\$\d{1,3}(?:,\d{3})+", re.I)
+# RSVP kid co-signal (NOT a bare "birthday" — an adult-age ordinal vetoes it).
+_RX_RSVP_KID = re.compile(
+    r"\bbar mitzvah\b|\bbat mitzvah\b|\bb'?nai\b|\bbirthday\b|\bclassmate\b|"
+    r"\bplaydate\b|\bplay date\b", re.I)
+_RX_ADULT_BDAY = re.compile(r"\b(?:1[89]|[2-9]\d)(?:st|nd|rd|th)\s+birthday", re.I)
+
+
+def _name_in(t, kid_names):
+    """True iff any registered kid first name appears word-boundaried in `t`."""
+    if not kid_names:
+        return False
+    for nm in kid_names:
+        nm = (nm or "").strip().lower()
+        if len(nm) >= 2 and re.search(r"\b" + re.escape(nm) + r"\b", t):
+            return True
+    return False
+
+
+def _sender_school_camp(sender) -> bool:
+    """True iff the sender looks like a school/camp. Cheap regex first; then a
+    lazy reuse of link_fetcher._looks_like_camp for camp booking-platform roots.
+    Fail-open False."""
+    try:
+        s = (sender or "").lower()
+        if not s:
+            return False
+        if _RX_SENDER_SCHOOL_CAMP.search(s):
+            return True
+        try:
+            from link_fetcher import _looks_like_camp
+            if _looks_like_camp(sender, "", ""):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _fulfill_context(t, sender, kid_names) -> bool:
+    """Kid/camp/school CONTEXT co-signal: a context word in the text, a
+    registered kid's first name in the text, or a school/camp sender."""
+    return bool(_RX_CTX_WORDS.search(t)) or _name_in(t, kid_names) \
+        or _sender_school_camp(sender)
+
+
+def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> bool:
+    """True iff the item carries an UNAMBIGUOUS fulfill signal the judge prompt
+    classifies as SHOW, AND it survives the context requirement + negative
+    exclusions (see the module comment above).
+
+    The fulfill TOKEN must appear in the TITLE (a genuine fulfill item's action
+    IS its title — "No camp July 3", "Dress camper for Spirit Day", "Medical Form
+    deadline"). A camp/class catalog AD describes program logistics (drop-off
+    times, "pack a snack", ages, "$550/week") in its BODY, so reading the token
+    off the title — not the description — is what separates a real fulfill day
+    from a solicitation. Real-data measurement (2026-06-29): title-only token
+    detection cut the catalog-ad false-keeps roughly in half.
+
+    The DESCRIPTION + `sender` + `kid_names` still feed the CONTEXT co-signal and
+    the retail / join / price vetoes (an ad's "registration" usually lives in the
+    body). Fully deterministic + fail-open: any error -> False (no floor)."""
+    try:
+        ttl = (title or "").lower()
+        full = (ttl + " " + (description or "").lower()).strip()
+        if not ttl.strip() and not full:
+            return False
+
+        # ---- TOKENS detected on the TITLE only ----
+        med_strong = bool(_RX_MEDICAL_STRONG.search(ttl)
+                          or ("medical" in ttl and _RX_FORM_WORD.search(ttl)))
+        form_generic = bool(_RX_FORM_GENERIC.search(ttl))
+        closure = bool(_RX_CLOSURE.search(ttl))
+        costume = bool(_RX_COSTUME.search(ttl))
+        pack_join = bool(_RX_PACK_JOINABLE.search(ttl))
+        pack_other = bool(_RX_PACK_OTHER.search(ttl))
+        perf = bool(_RX_PERFORMANCE.search(ttl))
+        rsvp = bool(_RX_RSVP.search(ttl))
+
+        if not (med_strong or form_generic or closure or costume
+                or pack_join or pack_other or perf or rsvp):
+            return False
+
+        # ---- VETOES + CONTEXT read over the FULL text (title + description) ----
+        # RETAIL/COMMERCE + ADULT/non-childcare veto beats every token (a CVS
+        # prescription is not a camp health form; an alumni concert is not a kid
+        # event; a road closure is not a camp day off).
+        if _RX_RETAIL.search(full) or _RX_RETAIL_AMT.search(full) \
+                or _RX_ADULT_NONKID.search(full):
+            return False
+
+        # MEDICAL/HEALTH form: self-contextual fulfillment, survives the
+        # join/price veto (a required health form said with "register" is still
+        # a form you must submit, not a decision to join).
+        if med_strong:
+            return True
+
+        # JOIN / CATALOG-PRICE veto — a decide-to-join solicitation or a program
+        # listing drops, regardless of which fulfill token it carries.
+        if _RX_COLD_JOIN.search(full) or _RX_PRICE.search(full):
+            return False
+
+        ctx = _fulfill_context(full, sender, kid_names)
+
+        # FORM (generic) / BUS / BRING / PACK: need context.
+        if (form_generic or pack_join) and ctx:
+            return True
+
+        # CLOSURE / COSTUME / PACK-other / PERFORMANCE: need context.
+        if (closure or costume or pack_other or perf) and ctx:
+            return True
+
+        # RSVP: keep ONLY with a child-honoree/kid co-signal (no adult birthday).
+        if rsvp:
+            kid_bday_ok = bool(_RX_RSVP_KID.search(full)) \
+                and not _RX_ADULT_BDAY.search(full)
+            if kid_bday_ok or _name_in(full, kid_names):
+                return True
+
+        return False
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
 
 
 def render_enabled() -> bool:
@@ -125,7 +373,17 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
                "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,
+               "fulfill_floor_kept": 0,
                "shadow": bool(shadow), "items": []}
+
+    fulfill_floor_on = _judge_fulfill_floor_enabled()
+    # Registered kid first names — one of the fulfill-floor CONTEXT co-signals.
+    _kid_first_names = []
+    for _k in (kids or []):
+        _nm = (_k.get("name") if isinstance(_k, dict) else "") or ""
+        _nm = str(_nm).strip().split()[0] if _nm.strip() else ""
+        if _nm:
+            _kid_first_names.append(_nm)
 
     try:
         per_list = max(1, int(os.environ.get("JUDGE_MAX_PER_LIST", "20")))
@@ -222,7 +480,34 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
 
             # ---- RELEVANCE: only 'drop' hides; everything else shows ----
             if rel == "drop":
-                if not pid:
+                # FULFILL-SIGNAL FLOOR (default-OFF JUDGE_FULFILL_FLOOR): the judge
+                # said 'drop' but the item carries an UNAMBIGUOUS fulfill signal its
+                # OWN prompt classifies as SHOW (a form due, a closure, a costume/
+                # spirit day, packing/bus logistics, a performance/trip, an RSVP).
+                # Camp items whose enrollment isn't in children.camp resolve to
+                # Family/Unknown and the judge leans drop, mislabeling genuine
+                # fulfill items. This floor ONLY downgrades a drop to a keep; it
+                # NEVER creates a drop. Bare 'register/enroll' join solicitations +
+                # bare week/session markers carry NO fulfill signal -> not floored
+                # (the judge's correct drop stands). Fail-open: any error -> normal
+                # judge behavior (the hide path below).
+                _floored = False
+                if fulfill_floor_on:
+                    try:
+                        _floored = _has_fulfill_signal(
+                            ent.get("title") or "",
+                            description=full or "",
+                            sender=ent.get("sender") or "",
+                            kid_names=_kid_first_names)
+                    except Exception:  # noqa: BLE001 — fail-open: don't floor
+                        _floored = False
+                if _floored:
+                    would["action"] = "fulfill_floor_kept"
+                    summary["fulfill_floor_kept"] += 1
+                    kept.append(item)
+                    print(f"[fulfill-floor] kept judge_relevance "
+                          f"{(ent.get('title') or '')[:70]}")
+                elif not pid:
                     would["action"] = "would_hide_but_no_id_keep"
                     summary["kept_no_id"] += 1
                     kept.append(item)
@@ -290,6 +575,7 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
           f"skipped_over_cap={summary['skipped_over_cap']} "
           f"show={summary['show']} compress={summary['compress']} "
           f"drop={summary['drop']} hidden={summary['hidden']} "
+          f"fulfill_floor_kept={summary['fulfill_floor_kept']} "
           f"blank_kept_prior={summary['blank_kept_prior']} "
           f"attr_added={summary['attr_added']} attr_corrected={summary['attr_corrected']} "
           f"errors={summary['errors']}")

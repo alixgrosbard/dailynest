@@ -8434,6 +8434,163 @@ def admin_unhide_named_kid_floor():
     return jsonify(resp), 200
 
 
+@app.route('/admin/unhide-judge-fulfill')
+def admin_unhide_judge_fulfill():
+    """RECOVER fulfill-signal false-positive judge drops for one user (PART 2 of
+    the fulfill-signal floor).
+
+    The JUDGE_FULFILL_FLOOR only stops FUTURE wrong hides. This sweep recovers
+    rows ALREADY hidden under reason 'judge_relevance' (hidden_at NOT NULL,
+    dismissed_at NULL) whose own title/task + description carries an UNAMBIGUOUS
+    fulfill signal (a form due, a closure, a costume/spirit day, packing/bus
+    logistics, a performance/trip, an RSVP) — exactly what the floor would now
+    refuse. Un-hide uses db.unhide_event / db.unhide_action, which stamp
+    user_unhidden_at so the row is recovery-proof.
+
+    Scope is deliberately NARROW: ONLY 'judge_relevance' hides (NOT every floored
+    reason, NOT marketing_sender / family_noise). Bare register-to-join
+    solicitations + bare week/session markers carry no fulfill signal, so they are
+    not recovered (the judge's drop was correct).
+
+    Past-date guard (mirrors /admin/unhide-named-kid-floor): skip rows whose
+    start_time / deadline is before today in the user's tz; recover undated +
+    today-or-future only.
+
+    Usage:
+      /admin/unhide-judge-fulfill?key=...&user=<email>            -> dry run
+      /admin/unhide-judge-fulfill?key=...&user=<email>&execute=1  -> apply
+
+    Fail-open per row (one failure doesn't abort). Fail-closed on a
+    missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    from judge_consumer import _has_fulfill_signal
+
+    # Registered kid first names — a fulfill-floor CONTEXT co-signal.
+    _kid_first_names = []
+    for _c in (db.get_user_children(uid) or []):
+        _nm = (_c.get('name') or '') if isinstance(_c, dict) else ''
+        _nm = str(_nm).strip().split()[0] if _nm.strip() else ''
+        if _nm:
+            _kid_first_names.append(_nm)
+
+    import sqlite3 as _sq
+    candidates = []  # (kind, {sid, label, excerpt, sender, dt})
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS sid, title AS label, description AS excerpt,
+                          source_sender AS sender, start_time AS dt
+                   FROM pending_events
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND dismissed_at IS NULL
+                     AND hidden_reason = 'judge_relevance'""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('event', dict(r)))
+            # action_items has no source_sender column -> sender context comes
+            # only from the task text + kid names for actions.
+            cur.execute(
+                """SELECT item_id AS sid, task AS label, task AS excerpt,
+                          '' AS sender, deadline AS dt
+                   FROM action_items
+                   WHERE user_id = ? AND hidden_at IS NOT NULL
+                     AND dismissed_at IS NULL
+                     AND hidden_reason = 'judge_relevance'""",
+                (uid,))
+            for r in cur.fetchall():
+                candidates.append(('action', dict(r)))
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+
+    # Past-date guard (founder directive 2026-06-29, mirrors the named-kid floor):
+    # only recover rows still relevant — undated, or dated today-or-future in the
+    # user's tz. A past deadline would resurface a stale to-do as overdue.
+    from datetime import datetime as _dt_now
+    _user_tz = user.get('timezone') or 'America/New_York'
+    try:
+        import pytz as _pytz_r
+        _today_str = _dt_now.now(_pytz_r.timezone(_user_tz)).strftime('%Y-%m-%d')
+    except Exception:
+        _today_str = _dt_now.utcnow().strftime('%Y-%m-%d')
+
+    false_pos = []
+    skipped_past = 0
+    for kind, row in candidates:
+        label = row.get('label') or ''
+        excerpt = row.get('excerpt') or ''
+        sender = row.get('sender') or ''
+        try:
+            if not _has_fulfill_signal(label, description=excerpt,
+                                       sender=sender,
+                                       kid_names=_kid_first_names):
+                continue
+        except Exception:         # noqa: BLE001 — fail-open per row
+            continue
+        _d = (row.get('dt') or '')[:10]
+        if _d and _d < _today_str:
+            skipped_past += 1
+            continue
+        false_pos.append((kind, row))
+
+    found = []
+    unhidden = 0
+    for kind, row in false_pos:
+        sid = row.get('sid')
+        entry = {
+            'kind': kind,
+            'id': sid,
+            'title': row.get('label'),
+            'date': row.get('dt'),
+            'reason': 'judge_relevance',
+        }
+        if not execute:
+            entry['will_unhide'] = True
+            found.append(entry)
+            continue
+        try:
+            ok = (db.unhide_event(uid, sid) if kind == 'event'
+                  else db.unhide_action(uid, sid))
+            entry['before'] = {'hidden': True}
+            entry['after'] = {'hidden': not ok, 'unhidden': bool(ok)}
+            if ok:
+                unhidden += 1
+        except Exception as e:        # noqa: BLE001 — fail-open per row
+            entry['error'] = str(e)
+            entry['after'] = {'hidden': True, 'unhidden': False}
+        found.append(entry)
+
+    resp = {
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'found': len(false_pos),
+        'skipped_past': skipped_past,
+        'rows': found,
+    }
+    if execute:
+        resp['unhidden'] = unhidden
+    return jsonify(resp), 200
+
+
 @app.route('/admin/reattribute-named-kid')
 def admin_reattribute_named_kid():
     """RETROACTIVE named-kid attribution correction (the medical fix).
