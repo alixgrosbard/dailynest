@@ -487,6 +487,86 @@ def _is_camp_row(event) -> bool:
         return False
 
 
+def _camp_logistics_bullets_enabled() -> bool:
+    """Kill switch for the consolidated-camp-row bullet render (default OFF).
+
+    When a camp first-day row folds many distinct logistics sentences
+    (bus pickup, packing list, app setup, office number...) into ONE row,
+    its description renders as a run-on wall. With this flag ON, that body
+    is rendered as a scannable bullet list instead of a paragraph. Read at
+    call time so a Render env flip takes effect on the next send with no
+    redeploy. Set CAMP_LOGISTICS_BULLETS to 1/true/yes/on to enable."""
+    try:
+        return (os.environ.get('CAMP_LOGISTICS_BULLETS') or '').strip().lower() \
+            in ('1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def _split_camp_logistics(text: str) -> 'list[str]':
+    """Split a folded camp description body into its distinct logistics lines.
+
+    Boundaries, most-reliable first:
+      1. Newlines — event_consolidation._fold_description joins folded facet
+         lines with '\\n', so a newline is the cleanest, most trustworthy
+         subline boundary when it survives to the render point.
+      2. Sentence terminals ('.', '!', '?', or an ellipsis) followed by
+         whitespace and a capital letter / digit. The capital/digit lookahead
+         avoids over-splitting common abbreviations ('79th St. & Columbus' ->
+         the '&' after 'St.' is not a capital, so no split).
+
+    Returns a de-duplicated, stripped list of non-empty lines. Callers decide
+    whether >= 2 lines warrants a bullet render."""
+    out: list = []
+    seen: set = set()
+    for chunk in re.split(r'\n+', text or ''):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        for sent in re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk):
+            sent = sent.strip()
+            if not sent:
+                continue
+            key = sent.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(sent)
+    return out
+
+
+def _v2_why_body_html(why: str, item: dict) -> str:
+    """Render the event-row 'why'/description body.
+
+    Default (flag OFF, non-camp, or single-line): the existing one-paragraph
+    <div>, byte-identical to prior prod. When CAMP_LOGISTICS_BULLETS is ON
+    AND the row is a camp row AND the body splits into >= 2 distinct logistics
+    lines, render an email-safe bullet list instead. Fully fail-open: any
+    exception falls back to the paragraph render, never raises."""
+    paragraph = (
+        f'<div style="font-family:Nunito,-apple-system,sans-serif;'
+        f'font-size:13px;line-height:1.45;color:#6b6b73;'
+        f'margin:5px 0 0 0;">{_esc(why)}</div>'
+    )
+    try:
+        if not _camp_logistics_bullets_enabled():
+            return paragraph
+        if not _is_camp_row(item):
+            return paragraph
+        lines = _split_camp_logistics(why)
+        if len(lines) < 2:
+            return paragraph
+        lis = ''.join(f'<li style="margin:0 0 3px 0;">{_esc(ln)}</li>'
+                      for ln in lines)
+        return (
+            f'<ul style="font-family:Nunito,-apple-system,sans-serif;'
+            f'font-size:13px;line-height:1.45;color:#6b6b73;'
+            f'margin:5px 0 0 0;padding-left:18px;">{lis}</ul>'
+        )
+    except Exception:
+        return paragraph
+
+
 def _camp_group_key(event) -> 'str | None':
     """Per-camp grouping key for the byte-cap reservation: the row's sender address
     (so one camp's many far-future theme days share a bucket and a day-camp flood is
@@ -5519,11 +5599,11 @@ class DigestSender:
             if any(_near_identical_text(why, t) for t in suppress_texts):
                 why = ''
         if why:
-            out += (
-                f'<div style="font-family:Nunito,-apple-system,sans-serif;'
-                f'font-size:13px;line-height:1.45;color:#6b6b73;'
-                f'margin:5px 0 0 0;">{_esc(why)}</div>'
-            )
+            # Camp first-day rows fold many distinct logistics sentences into
+            # one body; CAMP_LOGISTICS_BULLETS (default OFF) renders that body
+            # as a scannable bullet list. Off / non-camp / single-line =
+            # byte-identical paragraph. Fail-open inside the helper.
+            out += _v2_why_body_html(why, item)
         # Fallback: ANY standalone action with no why/description shows WHERE
         # it's from (e.g. "Packer Summer Camp") — a bring materials list, an
         # orphan RSVP, a form/payment/sign-up — so a context-poor row isn't
