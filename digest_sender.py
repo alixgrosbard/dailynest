@@ -515,7 +515,17 @@ def _camp_logistics_bullets_enabled() -> bool:
 # allowlist+flag pattern: the founder is active on deploy WITHOUT any env flip;
 # the env var is the later fleet-ramp lever. When the gate is False the fold is
 # byte-identical to today.
-CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+CAMP_FIRSTDAY_SENDER_BUCKET_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    # Cross-inbox validation cohort (2026-06-29): real multi-email camp families
+    # used to prove the first-day fold generalizes before the fleet env-flip.
+    # carraway.heather is the adversarial case (camp first-day + 3 distinct
+    # same-day non-camp events that must NOT be folded into the card).
+    'grace.b.ormond@gmail.com',
+    'carraway.heather@gmail.com',
+    'nehaleelaruch@gmail.com',
+    'joshmohrer@gmail.com',
+})
 # Local bare-digit-run stripper for the in-fold member-vs-parent number-guard
 # relaxation (same-camp same-date pairs only). Never applied to
 # reconcile_guard.distinctive_conflict itself.
