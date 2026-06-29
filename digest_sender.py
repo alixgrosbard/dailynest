@@ -6106,6 +6106,27 @@ class DigestSender:
                                  or _e.get('source_email_id') or '')
                         if _esrc:
                             camp_email_srcs.add(_esrc)
+                # FIX B (absorption, gate-only): a keyless logistics line that
+                # fails is_camp_firstday_prep — "Belongings in a disposable bag
+                # (backpack will be provided at camp)" lacks a pack/label/send/
+                # wear verb — can only reach the cluster through _gate_admit's
+                # src match. But camp_email_srcs above is seeded from camp-sender
+                # EVENTS only, so when a Ramapo email's first-day rows are
+                # ACTIONS (no sender on the action row), that email is invisible
+                # and its sibling 'bring' line leaks as a standalone Family row
+                # while a differently-worded event version folds as a sub-line
+                # (the founder's duplicate). Also seed camp_email_srcs with the
+                # source emails of LEXICALLY-ADMITTED camp-prep ACTIONS ("Label
+                # all camp belongings", src 19f050e434), so the sibling line from
+                # the SAME email is admitted and absorbed instead of leaking.
+                for _a in actions:
+                    _ad = (_a.get('deadline') or '')[:10]
+                    if (_ad and _ad in firstday_dates
+                            and _lg.is_camp_firstday_prep(_a.get('task') or '')):
+                        _asrc = (_a.get('gmail_id')
+                                 or _a.get('source_email_id') or '')
+                        if _asrc:
+                            camp_email_srcs.add(_asrc)
 
             def _gate_admit(row, date, src):
                 # camp-sender row on a first-day date, OR a keyless row from the
@@ -6313,6 +6334,26 @@ class DigestSender:
                         elif m['kind'] == 'action':
                             _add(m['text'], row, 'action')
                         else:
+                            # CAMP FIRST-DAY GATE ONLY: a folded DISTINCT dated
+                            # event sub-line (e.g. the 8:00 AM bus pickup at
+                            # 79th & Columbus, Bus #13) keeps its OWN + Calendar
+                            # pointing at THAT event. The parent's + Calendar
+                            # adds the umbrella first-day row, not this timed
+                            # pickup — the single most calendar-worthy first-day
+                            # item must not lose its one-click add. The marker
+                            # rides the member dict; _v2_event_subline_affordances
+                            # re-checks the gate + a usable date before emitting
+                            # the button. Set ONLY under gate_on AND when the row
+                            # carries a real date/start_time, so an undated event
+                            # sub-line never gets a button that resolves to
+                            # nothing, and honoree / same-source folds (which
+                            # share the affordance fn, fleet blast radius) plus
+                            # any gate-off render stay byte-identical. Fail-open.
+                            if gate_on and (row.get('date') or row.get('start_time')):
+                                try:
+                                    row['_camp_firstday_cal'] = True
+                                except Exception:
+                                    pass
                             _add(m['text'], row, 'event')
                             if m['desc']:
                                 _add(m['desc'])
@@ -6348,15 +6389,52 @@ class DigestSender:
                     new_parent['_sublines'] = (
                         list(new_parent.get('_sublines') or []) + sub)
 
-                    # Kid pill (same rule as the honoree fold).
-                    kids = {(x.get('child') or '').strip()
-                            for x in ([p_row] + [m['row'] for m in members])}
-                    kids = {k for k in kids
-                            if k and k.lower() not in ('family', 'unknown', 'both')}
-                    if len(kids) == 1:
-                        new_parent['child'] = next(iter(kids))
-                    elif len(kids) > 1:
-                        new_parent['child'] = 'Family'
+                    # Kid pill. OFF-gate keeps the honoree-fold rule exactly
+                    # (one specific kid, else Family) — byte-identical. ON-gate
+                    # (FIX A): the card is the WHOLE-camp first day and both
+                    # kids attend, so its pill is the UNION of every member's
+                    # kids — comma lists split, generics ({Family, Both,
+                    # Unknown, '', None}) dropped when ANY specific kid is
+                    # present, de-duped in first-seen (roster) order, joined
+                    # with commas so the renderer fans them into side-by-side
+                    # pills (proven by the theme-day fanout). No specific kid on
+                    # ANY member -> keep Family (never invent a kid). The union
+                    # is over the folded members only; it can't pull in a kid
+                    # who isn't on one of them.
+                    if gate_on:
+                        _generic = ('family', 'unknown', 'both', '')
+                        ordered: list = []
+                        for x in ([p_row] + [m['row'] for m in members]):
+                            for part in str(x.get('child') or '').split(','):
+                                name = part.strip()
+                                if (name and name.lower() not in _generic
+                                        and name not in ordered):
+                                    ordered.append(name)
+                        if ordered:
+                            # Roster order (Jack before Lucie) when a roster is
+                            # available; otherwise the stable first-seen order.
+                            # Fail-open to first-seen if the lookup is missing
+                            # (e.g. a bare renderer with no db/user_id).
+                            try:
+                                _roster = [r.lower() for r
+                                           in self._roster_prefix_cache()]
+                                ordered.sort(
+                                    key=lambda n: _roster.index(n.lower())
+                                    if n.lower() in _roster
+                                    else len(_roster) + ordered.index(n))
+                            except Exception:
+                                pass
+                            new_parent['child'] = ','.join(ordered)
+                        # else: leave new_parent['child'] (Family) untouched.
+                    else:
+                        kids = {(x.get('child') or '').strip()
+                                for x in ([p_row] + [m['row'] for m in members])}
+                        kids = {k for k in kids
+                                if k and k.lower() not in ('family', 'unknown', 'both')}
+                        if len(kids) == 1:
+                            new_parent['child'] = next(iter(kids))
+                        elif len(kids) > 1:
+                            new_parent['child'] = 'Family'
 
                     # Fold markers for the gate's unfolded_source check.
                     _mk = {fold_source_marker(r['src'], r['date'])
@@ -6947,6 +7025,49 @@ class DigestSender:
                                      f'style="{_style}">Dismiss</a>')
                 except Exception:
                     pass
+            # CAMP FIRST-DAY FOLD ONLY: a folded DISTINCT dated event sub-line
+            # retains its OWN + Calendar (the parent's + Calendar adds the
+            # umbrella first-day row, not this timed item). Gated by BOTH the
+            # per-member marker the camp fold set (_camp_firstday_cal) AND a
+            # live re-check of _camp_firstday_sender_bucket_enabled, so honoree
+            # / same-source folds (which share this function, fleet blast
+            # radius) and any gate-off render stay byte-identical. Emitted only
+            # when the member carries a usable date, so the add never resolves
+            # to nothing. Prepended so it leads, matching the full event row's
+            # + Calendar · Edit · Dismiss order. Fail-open: any error leaves the
+            # historical Edit/Dismiss-only behavior.
+            try:
+                if (event_id and member.get('_camp_firstday_cal')
+                        and _camp_firstday_sender_bucket_enabled(
+                            getattr(self, '_cached_user_email', '') or '')):
+                    _cf_start = (member.get('date')
+                                 or member.get('start_time') or '')
+                    if _cf_start:
+                        _cf_kid = member.get('child') or member.get('child_name')
+                        _cf_kid = (_cf_kid if _cf_kid not in
+                                   ('Family', '', 'Unknown', None) else None)
+                        _cf_cal = _gcal_url(
+                            title=(member.get('title')
+                                   or member.get('task') or 'Event'),
+                            start=_cf_start,
+                            end=member.get('end_date') or member.get('end_time'),
+                            description=member.get('description') or '',
+                            all_day=bool(member.get('all_day', False)),
+                            child_name=_cf_kid,
+                        )
+                        if not _cf_cal:
+                            _cf_cal = _gcal_url(
+                                title=str(member.get('title') or 'Event'),
+                                start=str(_cf_start), all_day=True)
+                        if _cf_cal:
+                            _cf_tracked = signed_track_url(
+                                self.base_url, self.user_id, 'event', event_id,
+                                'add_to_calendar', _cf_cal, source='digest',
+                                embed_dest=True)
+                            parts.insert(0, f'<a href="{_cf_tracked}" '
+                                            f'style="{_style}">+ Calendar</a>')
+            except Exception:
+                pass
             if not parts:
                 return ''
             sep = ('<span style="color:#C9C2B5;font-family:Nunito,sans-serif;'

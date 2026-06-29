@@ -49,8 +49,8 @@ RAMAPO = "Ramapo Country Day Camp <office@ramapocamp.com>"
 # EVENTS (pending_events, date 2026-06-29). The 9 office@ramapocamp.com rows
 # resolve _camp_sender_key=ramapocamp.com; row src 19dffc1398 has a NULL sender.
 def _events():
-    def ev(src, sender, title):
-        return {"title": title, "description": "", "child": "Family",
+    def ev(src, sender, title, child="Family"):
+        return {"title": title, "description": "", "child": child,
                 "date": TODAY, "gmail_id": src, "source_email_id": src,
                 "event_id": f"ev-{src}", "source_sender": sender}
     return [
@@ -65,12 +65,15 @@ def _events():
         ev("19e93650cc", RAMAPO,
            "Label all camp belongings (backpack, sunscreen, water bottle) "
            "with first and last names"),
+        # The parser attributed both kids on the whole-camp packing email
+        # (src 19dffc1398) — "Jack,Lucie". The card's pill must become the
+        # UNION of its members' kids (FIX A), not the anchor's "Family".
         ev("19dffc1398", None,
            "Prepare first-day camp packing for Jack and Lucie: 2 towels, "
-           "2 bathing suits"),
+           "2 bathing suits", "Jack,Lucie"),
         ev("19eb251966", RAMAPO,
            "Ensure child's backpack (provided by Ramapo) is used all summer"),
-        ev("19e93650cc", RAMAPO, "Ramapo Country Day Camp — Lucie"),
+        ev("19e93650cc", RAMAPO, "Ramapo Country Day Camp — Lucie", "Lucie"),
         ev("19f050e434", RAMAPO,
            "Store camp office number 555-867-5309 in your phone"),
         ev("19f050e434", RAMAPO,
@@ -308,3 +311,276 @@ def test_gate_helper_allowlist_env_and_fail_open(monkeypatch):
         assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is True
     monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "0")
     assert _camp_firstday_sender_bucket_enabled(NON_FOUNDER) is False
+
+
+# ===========================================================================
+# Affordance regression: a folded DISTINCT dated EVENT sub-line keeps its OWN
+# + Calendar (the parent's adds the umbrella first-day row, not the timed bus
+# pickup). Red-team-found demotion; this is the blocker for flipping the fold
+# fleet-wide. Behavior is keyed on BOTH the per-member marker the camp fold
+# sets AND a live gate re-check, so honoree / same-source folds (which share
+# _v2_event_subline_affordances, fleet blast radius) are untouched.
+# ===========================================================================
+
+def _aff_sender(email, db=None, uid="u-cal"):
+    """A bare DigestSender wired only for _v2_*subline_affordances. Fix-It is
+    OFF and db is None so Edit/Dismiss drop out — this ISOLATES the new
+    + Calendar so an assertion can't be fooled by an Edit/Dismiss link."""
+    s = DigestSender.__new__(DigestSender)
+    s._cached_user_email = email
+    s._fix_it_enabled = False
+    s.base_url = "https://dailynest.io"
+    s.user_id = uid
+    s.db = db
+    return s
+
+
+def _bus_member(marker=True, dated=True):
+    """The single most calendar-worthy first-day item: the 8:00 AM bus
+    pickup, folded in as an EVENT sub-line under the umbrella first-day card."""
+    m = {"event_id": "ev-bus", "child": "Family", "description": "",
+         "title": ("Be at 79th St. & Columbus - NW Corner at approximately "
+                   "8:00 AM (Bus #13)")}
+    if dated:
+        m["date"] = "2026-06-29 08:00"
+    if marker:
+        m["_camp_firstday_cal"] = True
+    return m
+
+
+def test_gate_on_folded_bus_event_subline_gets_own_calendar():
+    s = _aff_sender(FOUNDER)
+    html = s._v2_event_subline_affordances(_bus_member())
+    assert "+ Calendar" in html
+    assert "add_to_calendar" in html          # tracked add, not the parent's
+    assert "/track?" in html
+
+
+def test_env_var_ramps_calendar_for_non_founder(monkeypatch):
+    monkeypatch.setenv("CAMP_FIRSTDAY_SENDER_BUCKET", "1")
+    s = _aff_sender(NON_FOUNDER)
+    assert "+ Calendar" in s._v2_event_subline_affordances(_bus_member())
+
+
+def test_gate_off_folded_event_subline_has_no_calendar():
+    # Gate OFF -> byte-identical to the historical Edit/Dismiss-only sub-line.
+    s = _aff_sender(NON_FOUNDER)
+    html = s._v2_event_subline_affordances(_bus_member())
+    assert "+ Calendar" not in html
+    assert "add_to_calendar" not in html
+
+
+def test_marker_required_non_camp_event_subline_unchanged():
+    # An honoree / same-source folded event sub-line carries NO camp marker.
+    # Even with the gate ON it must NOT gain + Calendar: the MARKER (set only
+    # by the camp fold) is the discriminator, so the shared affordance fn's
+    # other callers keep their exact current rendering.
+    s = _aff_sender(FOUNDER)
+    html = s._v2_event_subline_affordances(_bus_member(marker=False))
+    assert "+ Calendar" not in html
+    assert "add_to_calendar" not in html
+
+
+def test_undated_camp_event_subline_gets_no_calendar():
+    # A marked event sub-line with no usable date/time gets NO button — an add
+    # that would resolve to nothing is worse than no add.
+    s = _aff_sender(FOUNDER)
+    html = s._v2_event_subline_affordances(_bus_member(dated=False))
+    assert "+ Calendar" not in html
+
+
+def test_action_subline_never_gets_calendar():
+    # An action sub-line ("Store camp office number ...") routes through the
+    # ACTION affordance path, never the event one: no + Calendar even with a
+    # stray marker and the gate ON. Belongings/store-number aren't dated events.
+    s = _aff_sender(FOUNDER)
+    member = {"_action_id": "ac-office", "deadline": TODAY,
+              "_camp_firstday_cal": True,
+              "task": "Store camp office number 555-867-5309 in your phone"}
+    html = s._v2_subline_affordances(member, "action")
+    assert "+ Calendar" not in html
+    assert "add_to_calendar" not in html
+
+
+_SUBLINE_BULLET_RE = re.compile(
+    r"font-size:14px;line-height:1\.5;color:#5a5a64;margin:5px 0 0 2px;\">"
+    r"(.*?)</div>", re.S)
+
+
+def _subline_bullets(html):
+    """Each rendered sub-line bullet's inner HTML (text + its inline links)."""
+    return _SUBLINE_BULLET_RE.findall(html)
+
+
+def test_canonical_render_bus_subline_has_calendar_action_does_not(temp_db):
+    # Full wiring through _v2_render_sorted_rows -> the camp fold -> sub-line
+    # render: the bus-pickup EVENT sub-line carries + Calendar; the disposable-
+    # bag ACTION sub-line does not.
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Alix")
+    temp_db.update_user(uid, timezone="America/New_York")
+    html = _render_today(temp_db, uid, FOUNDER)
+    bullets = _subline_bullets(html)
+    bus = [b for b in bullets if "79th St" in b]
+    assert bus, "bus-pickup sub-line not rendered"
+    assert "+ Calendar" in bus[0]
+    bag = [b for b in bullets if "disposable bag" in b]
+    assert bag, "disposable-bag action sub-line not rendered"
+    assert "+ Calendar" not in bag[0]
+
+
+# ===========================================================================
+# FIX A — the card's kid pill is the UNION of its members' kids (roster
+# order), not the elected anchor's tag. The founder's first-day card folds
+# rows tagged "Jack,Lucie", "Lucie", and "Family" -> it must render two pills
+# (Jack . Lucie), the whole-camp first day, not a single "Family" pill.
+# ===========================================================================
+
+def _fold_with_roster(temp_db, email=FOUNDER, kids=("Jack", "Lucie"),
+                      events=None, actions=None):
+    """Structural fold on a sender whose user has a real roster, so the union
+    sorts into roster order (Jack before Lucie)."""
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Alix")
+    for k in kids:
+        temp_db.add_child(uid, k)
+    s = DigestSender(None, "https://dailynest.io", temp_db, user_id=uid)
+    s._cached_user_email = email
+    s._v2_local_now_cache = NY.localize(datetime.datetime(2026, 6, 29, 7, 0))
+    return s._v2_fold_camp_firstday_cross_bin(
+        list(actions if actions is not None else _actions()),
+        list(events if events is not None else _events()),
+        email)
+
+
+def test_fix_a_card_kid_tag_is_union_of_member_kids(temp_db):
+    _a, events = _fold_with_roster(temp_db)
+    assert len(events) == 1
+    # UNION of the members' kids, generics dropped, roster order.
+    assert events[0]["child"] == "Jack,Lucie"
+
+
+def test_fix_a_all_generic_members_keep_family(temp_db):
+    # No member names a specific kid -> keep Family (never invent a kid).
+    evs = _events()
+    for e in evs:
+        e["child"] = "Family"
+    acts = _actions()
+    for a in acts:
+        a["child"] = "Family"
+    _a, events = _fold_with_roster(temp_db, events=evs, actions=acts)
+    assert events[0]["child"] == "Family"
+
+
+def test_fix_a_union_does_not_invent_offmember_kids(temp_db):
+    # The roster has a third kid (Mia) who is on NO folded member. The union
+    # is over members only, so the card must NOT gain a Mia pill.
+    _a, events = _fold_with_roster(temp_db, kids=("Jack", "Lucie", "Mia"))
+    assert events[0]["child"] == "Jack,Lucie"
+    assert "Mia" not in events[0]["child"]
+
+
+def test_fix_a_gate_off_keeps_single_kid_else_family(temp_db):
+    # Gate OFF: byte-identical to the honoree-fold rule. The lexically-admitted
+    # partial card folds >1 specific kid -> "Family" (not a comma union).
+    _a, events = _fold_with_roster(temp_db, email=NON_FOUNDER)
+    card = [e for e in events
+            if e.get("title") == "First day of camp at Ramapo Country Day Camp"]
+    assert card and card[0]["child"] == "Family"
+    assert "," not in (card[0]["child"] or "")
+
+
+def test_fix_a_card_renders_two_kid_pills_not_family(temp_db):
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Alix")
+    temp_db.update_user(uid, timezone="America/New_York")
+    temp_db.add_child(uid, "Jack")
+    temp_db.add_child(uid, "Lucie")
+    html = _render_today(temp_db, uid, FOUNDER)
+    pills = re.findall(
+        r'border-radius:100px;vertical-align:1px;">([^<]+)</span>', html)
+    assert "Jack" in pills and "Lucie" in pills
+    assert "Family" not in pills
+
+
+# ===========================================================================
+# FIX B — a keyless 'bring' logistics line ("Belongings in a disposable bag")
+# that fails is_camp_firstday_prep, sharing a source email with a folded
+# camp-prep ACTION ("Label all camp belongings", src 19f050e434) but NO
+# camp-sender EVENT on that src, used to leak as a standalone Family row. It
+# must absorb into the card instead. Root cause: camp_email_srcs was seeded
+# from camp-sender EVENTS only, so an actions-only Ramapo email was invisible
+# to _gate_admit.
+# ===========================================================================
+
+_LEAK_RAMAPO = "Ramapo Country Day Camp <office@ramapocamp.com>"
+
+
+def _leak_events():
+    def ev(src, sender, title, child="Family"):
+        return {"title": title, "description": "", "child": child,
+                "date": TODAY, "gmail_id": src, "source_email_id": src,
+                "event_id": f"lev-{src}", "source_sender": sender}
+    # NONE of these events is from src 19f050e434 (the actions' email).
+    return [
+        ev("19e93650cc", _LEAK_RAMAPO,
+           "Be at 79th St. & Columbus - NW Corner at approximately 8:00 AM"),
+        ev("19dffc1398", None,
+           "Prepare first-day camp packing for Jack and Lucie: 2 towels, "
+           "2 bathing suits", "Jack,Lucie"),
+        ev("19e93650cc", _LEAK_RAMAPO, "Ramapo Country Day Camp — Lucie",
+           "Lucie"),
+    ]
+
+
+def _leak_actions():
+    def ac(task, itype="todo"):
+        return {"task": task, "child": "Family", "deadline": TODAY,
+                "gmail_id": "19f050e434", "source_email_id": "19f050e434",
+                "_action_id": f"lac-{abs(hash(task)) % 9999}",
+                "item_type": itype}
+    return [
+        # Lexically-admitted camp-prep action -> seeds 19f050e434 (FIX B).
+        ac("Label all camp belongings (backpack, sunscreen, water bottle) "
+           "with first and last names"),
+        # The 'bring' line that leaked standalone before FIX B.
+        ac("Belongings in a disposable bag (backpack will be provided at camp)",
+           "bring"),
+    ]
+
+
+def test_fix_b_disposable_bag_absorbs_not_standalone():
+    # Structural: the 'bring' action no longer survives as a top-level row.
+    actions, events = _fold(FOUNDER, events=_leak_events(),
+                            actions=_leak_actions())
+    assert not any("disposable bag" in (a.get("task") or "") for a in actions)
+    assert len(events) == 1
+    sub_texts = " || ".join(
+        (s.get("text") or "") for s in (events[0].get("_sublines") or []))
+    assert "disposable bag" in sub_texts
+
+
+def test_fix_b_disposable_bag_renders_once_with_dismiss(temp_db):
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Alix")
+    temp_db.update_user(uid, timezone="America/New_York")
+    html = _render_today(temp_db, uid, FOUNDER, events=_leak_events(),
+                         actions=_leak_actions())
+    # Appears exactly ONCE in the rendered digest.
+    assert html.count("disposable bag") == 1
+    # Not a standalone top-level row.
+    rows = _row_titles(html)
+    assert not any("disposable bag" in r for r in rows)
+    # It's a card sub-line and its Dismiss affordance survived.
+    bag = [b for b in _subline_bullets(html) if "disposable bag" in b]
+    assert len(bag) == 1
+    assert "Dismiss" in bag[0]
+
+
+def test_fix_b_gate_off_unchanged(temp_db):
+    # Gate OFF: the keyless 'bring' line is NOT admitted (byte-identical to the
+    # historical behavior) — it stays a standalone action, proving FIX B is
+    # gate-scoped.
+    actions, _events = _fold(NON_FOUNDER, events=_leak_events(),
+                             actions=_leak_actions())
+    assert any("disposable bag" in (a.get("task") or "") for a in actions)
