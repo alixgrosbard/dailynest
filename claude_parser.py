@@ -296,6 +296,76 @@ def _shared_camp_fanout_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+# Rule 2k (CAMP MILESTONE / SPECIAL DAYS) ships DARK behind BOTH a default-OFF
+# env flag AND a 2-email allowlist. The core parser prompt touches EVERY
+# extraction on deploy, so a new capture rule must not reach the fleet until
+# it's been red-teamed. Founder + Frances only at first.
+CAMP_MILESTONE_PROMPT_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'francesmfontaine@gmail.com',
+})
+
+
+def _camp_milestone_prompt_enabled() -> bool:
+    """Default-OFF flag for the rule-2k CAMP MILESTONE / SPECIAL DAYS prompt
+    addition. On (AND the user is in CAMP_MILESTONE_PROMPT_ALLOWLIST) = the
+    parser prompt instructs the model to capture EVERY dated camp milestone a
+    parent must plan around (first/travel day, visiting day, family day, last
+    day/pickup, color war, carnival, performances, trips, and phone-call days),
+    each bound to its own sentence's date, with hard ABSTAIN on multi-session
+    blasts. This does NOT weaken rule 1 (never invent a date) — it only adds
+    capture for dates that already exist (or are rule-4-resolvable) in the
+    email. The core parser prompt affects every extraction, so this ships dark.
+    Read at call time so a Render env flip takes effect on the next parse with
+    no redeploy. OFF or non-allowlisted = prompt byte-identical to today."""
+    import os as _os
+    return (_os.environ.get('CAMP_MILESTONE_PROMPT', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+# The rule-2k text, stored as a constant so the gating test can assert exact
+# presence/absence. Leading "\n\n" + NO trailing newline so it slots between
+# rule 2h ("...separate events.") and rule 2i ("\n\n2i.") byte-cleanly: when the
+# block is '' the surrounding text is unchanged.
+_CAMP_MILESTONE_RULE_2K = (
+    "\n\n2k. CAMP MILESTONE / SPECIAL DAYS.\n"
+    "   For camp emails, extract EVERY dated day a parent must plan around, not\n"
+    "   just the session start and end. This includes the first day / travel\n"
+    "   day, visiting day, parents day or family day, the last day / pickup day,\n"
+    "   color war, carnival, performances or shows, TRIPS (\"Trip to Six Flags on\n"
+    "   June 30\"), and PHONE-CALL DAYS. Be label-agnostic: capture whatever the\n"
+    "   camp calls the day, do not rely on a fixed list of names.\n"
+    "\n"
+    "   PHONE-CALL DAYS:\n"
+    "     - If an absolute date is given (\"phone call day is July 13\", \"bunk\n"
+    "       calls July 13\"), emit an event on that date.\n"
+    "     - If the day is recurring (\"phone calls every Sunday at 2pm\",\n"
+    "       \"campers call home each Sunday\"), emit ONLY the next upcoming\n"
+    "       occurrence (rule 4), computed relative to the email's send date\n"
+    "       (rule 2a). NEVER enumerate the whole recurring series.\n"
+    "\n"
+    "   BIND each date to the milestone named in its OWN sentence. Do not carry\n"
+    "   a date across sentences to a different milestone.\n"
+    "\n"
+    "   MULTI-SESSION BLASTS - ABSTAIN WHEN UNSURE. If the email enumerates\n"
+    "   multiple sessions or weeks and you cannot tell which session THIS child\n"
+    "   is in, emit NOTHING for those session-specific days. A missing milestone\n"
+    "   is recoverable, a WRONG date is not. Do not guess to be complete.\n"
+    "\n"
+    "   PER-KID DATES:\n"
+    "     - A whole-camp day (visiting day, color war, carnival, a camp-wide\n"
+    "       trip) belongs to the enrolled kid; if MORE THAN ONE of the family's\n"
+    "       kids is enrolled at that camp, use \"Family\".\n"
+    "     - A session-specific date (a date tied to one session or week) belongs\n"
+    "       ONLY to the kid in that session.\n"
+    "\n"
+    "   This rule NEVER overrides rule 1: do not invent or guess a date. Emit a\n"
+    "   milestone ONLY when it has an explicit date in the email, or is a\n"
+    "   recurring day whose next occurrence is resolvable per rule 4. If neither\n"
+    "   is present, emit nothing for that milestone."
+)
+
+
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                                 known_children=None) -> List[Dict]:
     """Deterministic backstop: for each party-platform invite that did NOT
@@ -2222,7 +2292,8 @@ class ClaudeParser:
     def __init__(self, model: str = "claude-sonnet-4-6", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
                  skip_topics: List[str] = None, known_children=None,
-                 user_id: str = None, db=None, timezone: str = None):
+                 user_id: str = None, db=None, timezone: str = None,
+                 user_email: str = None):
         """
         known_children accepts either:
           - list of names (legacy): ["Chloe", "Dan"]
@@ -2242,6 +2313,10 @@ class ClaudeParser:
         self.skip_topics = skip_topics or []
         self.known_children = self._normalize_children(known_children or [])
         self.user_id = user_id
+        # Email is used ONLY to gate the dark, allowlisted rule-2k CAMP
+        # MILESTONE prompt addition (see _camp_milestone_prompt_enabled). None
+        # at call sites that don't pass it = rule 2k never applies there.
+        self.user_email = user_email
         self.db = db
         # V11 (2026-05-29 audit): IANA tz of the parent (e.g.
         # 'America/Los_Angeles'). Drives a tz-aware "today" for the past-date
@@ -3612,6 +3687,16 @@ Return ONLY the JSON object. No commentary."""
         # byte-identical to pre-Ship-1 for new accounts.
         sender_kid_bindings_block = self._format_sender_kid_bindings_block()
 
+        # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) — ships DARK. Included ONLY
+        # when the default-OFF env flag is on AND this user is allowlisted
+        # (founder + Frances). Empty otherwise, so the assembled prompt is
+        # byte-identical to today for every other user. Gate is read at call
+        # time so a Render env flip takes effect on the next parse.
+        camp_milestone_block = ''
+        if _camp_milestone_prompt_enabled() and \
+                (self.user_email or '').lower().strip() in CAMP_MILESTONE_PROMPT_ALLOWLIST:
+            camp_milestone_block = _CAMP_MILESTONE_RULE_2K
+
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
 {personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {local_now(self.timezone).strftime('%A, %B %d, %Y')}
@@ -3860,7 +3945,7 @@ STRICT RULES:
        benefits from seeing each day. Emit one event per day THEN.
      - When the bullets list independent events that happen to fall
        in the same week ("Mon May 27: bake sale, Wed May 29: spring
-       concert"). These are not a range — they're separate events.
+       concert"). These are not a range — they're separate events.{camp_milestone_block}
 
 2i. INVITATION-SERVICE EMAILS (Paperless Post / Evite / Greenvelope / Partiful / Punchbowl).
    These services send emails with a host + party title + click-through

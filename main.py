@@ -1818,6 +1818,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 user_id=user_id,
                 db=db,
                 timezone=user_tz,
+                user_email=user_email,
             )
             parsed_data = parser.parse_emails(emails)
 
