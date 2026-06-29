@@ -8366,7 +8366,19 @@ def admin_unhide_named_kid_floor():
 
     # Keep only FLOORED-reason rows whose own title/task names EXACTLY ONE
     # registered kid -> a false-positive hide the floor would now refuse.
+    # Skip already-past items (founder directive 2026-06-29): only recover rows
+    # still relevant — undated, or dated today-or-future in the user's tz. A
+    # past deadline would resurface a stale to-do as overdue.
+    from datetime import datetime as _dt_now
+    _user_tz = user.get('timezone') or 'America/New_York'
+    try:
+        import pytz as _pytz_r
+        _today_str = _dt_now.now(_pytz_r.timezone(_user_tz)).strftime('%Y-%m-%d')
+    except Exception:
+        _today_str = _dt_now.utcnow().strftime('%Y-%m-%d')
+
     false_pos = []
+    skipped_past = 0
     for kind, row in candidates:
         reason = row.get('reason') or ''
         if not _reason_is_floored(reason):
@@ -8376,6 +8388,10 @@ def admin_unhide_named_kid_floor():
             if not _names_exactly_one_registered_kid(label, children):
                 continue
         except Exception:         # noqa: BLE001 — fail-open per row
+            continue
+        _d = (row.get('dt') or '')[:10]
+        if _d and _d < _today_str:
+            skipped_past += 1
             continue
         false_pos.append((kind, row))
 
