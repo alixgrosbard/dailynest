@@ -6401,15 +6401,29 @@ class DigestSender:
                     # ANY member -> keep Family (never invent a kid). The union
                     # is over the folded members only; it can't pull in a kid
                     # who isn't on one of them.
+                    #
+                    # PROD FIX (2026-06-29): read BOTH `child` AND `child_name`
+                    # per member. The v2 pill renderer resolves off `child`, but
+                    # store/DB-loaded rows carry the kid in `child_name` and only
+                    # SOME paths copy it to `child` — a member can arrive with
+                    # child='Family' + child_name='Jack,Lucie'. The first cut
+                    # read `child` only, saw all-generic on those rows, and the
+                    # card kept "Family" in prod despite passing a `child`-only
+                    # fixture. `or` can't choose between the fields (the generic
+                    # 'Family' is truthy and would win), so scan BOTH and let the
+                    # generic filter drop 'Family'. Write the union to BOTH fields
+                    # so every downstream reader (resolver + any child_name path)
+                    # agrees.
                     if gate_on:
                         _generic = ('family', 'unknown', 'both', '')
                         ordered: list = []
                         for x in ([p_row] + [m['row'] for m in members]):
-                            for part in str(x.get('child') or '').split(','):
-                                name = part.strip()
-                                if (name and name.lower() not in _generic
-                                        and name not in ordered):
-                                    ordered.append(name)
+                            for _fld in (x.get('child'), x.get('child_name')):
+                                for part in str(_fld or '').split(','):
+                                    name = part.strip()
+                                    if (name and name.lower() not in _generic
+                                            and name not in ordered):
+                                        ordered.append(name)
                         if ordered:
                             # Roster order (Jack before Lucie) when a roster is
                             # available; otherwise the stable first-seen order.
@@ -6424,8 +6438,10 @@ class DigestSender:
                                     else len(_roster) + ordered.index(n))
                             except Exception:
                                 pass
-                            new_parent['child'] = ','.join(ordered)
-                        # else: leave new_parent['child'] (Family) untouched.
+                            _union = ','.join(ordered)
+                            new_parent['child'] = _union
+                            new_parent['child_name'] = _union
+                        # else: leave child / child_name (Family) untouched.
                     else:
                         kids = {(x.get('child') or '').strip()
                                 for x in ([p_row] + [m['row'] for m in members])}

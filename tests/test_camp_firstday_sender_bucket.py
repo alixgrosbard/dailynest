@@ -503,6 +503,65 @@ def test_fix_a_card_renders_two_kid_pills_not_family(temp_db):
     assert "Family" not in pills
 
 
+# --- The PROD regression guard. The first cut passed a `child`-only fixture
+# but prod renders the kid off `child` while store/DB rows carry it in
+# `child_name` (child stays 'Family'). This fixture uses the production field
+# shape and renders through _v2_render_sorted_rows; it FAILS on the
+# `child`-only union and PASSES once the union reads BOTH fields. ----------
+
+def _prod_shape_events():
+    """Member event rows with the kid in `child_name` and child='Family' —
+    the exact shape a store/DB-loaded camp row arrives in."""
+    def ev(src, title, child_name, date=TODAY):
+        return {"title": title, "description": "", "child": "Family",
+                "child_name": child_name, "date": date,
+                "gmail_id": src, "source_email_id": src,
+                "event_id": f"pe-{src}-{abs(hash(title)) % 9999}",
+                "source_sender": RAMAPO}
+    return [
+        ev("19e93650cc",
+           "Be at 79th St. & Columbus - NW Corner at approximately 8:00 AM",
+           "Jack,Lucie", date="2026-06-29 08:00"),
+        ev("19dffc1398",
+           "Prepare first-day camp packing for Jack and Lucie: 2 towels, "
+           "2 bathing suits", "Jack,Lucie"),
+        ev("19e93650cc", "Ramapo Country Day Camp — Lucie", "Lucie"),
+        ev("19eb251966",
+           "Ensure child's backpack (provided by Ramapo) is used all summer",
+           "Family"),
+    ]
+
+
+def test_fix_a_prod_field_shape_renders_two_pills(temp_db):
+    # Members carry the kid in child_name (child='Family') — the prod shape the
+    # first cut missed. Render through the REAL path and assert the card's pill.
+    uid = temp_db.create_user(f"u-{uuid.uuid4().hex[:8]}@example.com",
+                              uuid.uuid4().hex, "Alix")
+    temp_db.update_user(uid, timezone="America/New_York")
+    temp_db.add_child(uid, "Jack")
+    temp_db.add_child(uid, "Lucie")
+    html = _render_today(temp_db, uid, FOUNDER,
+                         events=_prod_shape_events(), actions=[])
+    rows = _row_titles(html)
+    card = [r for r in rows if "First day of camp" in r]
+    assert card, f"no first-day card rendered; rows={rows}"
+    pills = re.findall(
+        r'border-radius:100px;vertical-align:1px;">([^<]+)</span>', html)
+    assert "Jack" in pills and "Lucie" in pills, pills
+    assert "Family" not in pills, pills
+
+
+def test_fix_a_union_reads_child_name_field_structural(temp_db):
+    # Tight structural guard on the field-read bug: a member whose ONLY kid
+    # signal is child_name must still count toward the union.
+    _a, events = _fold_with_roster(temp_db, events=_prod_shape_events(),
+                                   actions=[])
+    card = [e for e in events if "First day of camp" in (e.get("title") or "")]
+    assert card
+    assert card[0]["child"] == "Jack,Lucie"
+    assert card[0]["child_name"] == "Jack,Lucie"
+
+
 # ===========================================================================
 # FIX B — a keyless 'bring' logistics line ("Belongings in a disposable bag")
 # that fails is_camp_firstday_prep, sharing a source email with a folded
