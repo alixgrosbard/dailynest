@@ -11,18 +11,111 @@ event is what surfaces. Deduped against existing events. Carries kid attribution
 and source metadata, and the original item's `_extracted_via` so the verifier's
 truncated date-check skip still applies (a resolved deadline like Monday->6/8 is
 not verbatim in the body and would otherwise be dropped).
+
+TODO_SURFACE (2026-06-30): the v2 renderer IS now wired to show dated to-dos as
+proper "To do" rows (the existing action-row path, "Due <date>" framing), so the
+mint-a-fake-event hack is no longer needed for non-camp items. When the
+TODO_SURFACE gate is ON for a user, this pass STOPS promoting dated to-dos into
+standalone events — they render via the To-do surface instead — with ONE
+exception: a camp-prep dated to-do that shares its source email (or same-date +
+same camp sender) with an existing camp/first-day EVENT is STILL promoted, so the
+existing render-time camp fold (_v2_fold_camp_firstday_cross_bin) keeps it folded
+UNDER the camp card rather than floating it in the To-do section. Gate OFF
+(default) -> promote everything exactly as before (byte-identical).
 """
+import os
 import re
+
+
+# Founder-first allowlist. The founder tests TODO_SURFACE on her own account
+# before any fleet ramp. Adding to the env var (TODO_SURFACE=1) ramps everyone;
+# an off-value (TODO_SURFACE=0) is the one-switch rollback that disables it even
+# for the allowlist.
+TODO_SURFACE_FOUNDER_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+
+def todo_surface_enabled(user_email=None):
+    """Is the dated-to-do surface ON for this user?
+
+    Default OFF. ON when the env var TODO_SURFACE is truthy (fleet ramp) OR the
+    user is in TODO_SURFACE_FOUNDER_ALLOWLIST. An explicit off-value
+    (0/false/no/off) is the kill switch and wins over the allowlist, so a single
+    Render env-var flip rolls the whole feature back (founder included). Read at
+    call time so a flip takes effect on the next run with no redeploy. Fail-open:
+    on any error returns False = today's promotion behavior (the item still
+    shows, as an event)."""
+    try:
+        v = (os.environ.get('TODO_SURFACE') or '').strip().lower()
+        if v in ('0', 'false', 'no', 'off'):
+            return False
+        if v in ('1', 'true', 'yes', 'on'):
+            return True
+        return (user_email or '').strip().lower() in TODO_SURFACE_FOUNDER_ALLOWLIST
+    except Exception:
+        return False
 
 
 def _norm(s):
     return re.sub(r'\s+', ' ', (s or '').strip().lower())
 
 
-def promote_dated_todos_to_events(parsed_data):
+def _camp_key(row):
+    """Per-camp sender key for a row (event or action), or None. Reuses the
+    render-stage camp-sender truth so the camp-fold-vs-To-do split keys on the
+    SAME signal the renderer does. Fail-open to None (treat as non-camp)."""
+    try:
+        from digest_sender import _camp_sender_key
+        return _camp_sender_key(row)
+    except Exception:
+        return None
+
+
+def _camp_event_anchors(events):
+    """Build the camp-anchor sets from the existing events: the set of source
+    emails carried by camp-sender events, and the set of (camp_key, date) pairs.
+    A dated to-do that matches either is treated as camp-prep and stays promoted
+    so it folds under the camp card."""
+    srcs = set()
+    sender_dates = set()
+    for e in events or []:
+        if not isinstance(e, dict):
+            continue
+        key = _camp_key(e)
+        if key is None:
+            continue
+        src = (e.get('gmail_id') or e.get('source_email_id') or '').strip()
+        if src:
+            srcs.add(src)
+        d = (e.get('date') or '')[:10]
+        if d:
+            sender_dates.add((key, d))
+    return srcs, sender_dates
+
+
+def _todo_is_camp_tied(a, camp_srcs, camp_sender_dates):
+    """True when this dated to-do belongs to a camp first-day/prep email already
+    represented by a camp EVENT: it shares that email's source id, OR its own
+    sender is a camp sender on a date that camp also has an event on."""
+    src = (a.get('gmail_id') or a.get('source_email_id') or '').strip()
+    if src and src in camp_srcs:
+        return True
+    key = _camp_key(a)
+    if key is not None:
+        d = (a.get('deadline') or '')[:10]
+        if d and (key, d) in camp_sender_dates:
+            return True
+    return False
+
+
+def promote_dated_todos_to_events(parsed_data, user_email=None):
     """For each action_item with a deadline that isn't low-urgency, add an event
     on that date (deduped on title+date against existing events). Returns the
-    count promoted. Mutates parsed_data['events']."""
+    count promoted. Mutates parsed_data['events'].
+
+    When todo_surface_enabled(user_email) is True, only CAMP-PREP dated to-dos
+    (tied to an existing camp event by source email or same-date camp sender) are
+    promoted — everything else renders via the To-do surface. Gate OFF: promote
+    every dated, non-low-urgency to-do (byte-identical to the pre-flag path)."""
     if not isinstance(parsed_data, dict):
         return 0
     actions = parsed_data.get('action_items') or []
@@ -31,6 +124,11 @@ def promote_dated_todos_to_events(parsed_data):
     events = parsed_data.setdefault('events', [])
     seen = {(_norm(e.get('title')), (e.get('date') or '')[:10]) for e in events}
 
+    surface_on = todo_surface_enabled(user_email)
+    camp_srcs, camp_sender_dates = (set(), set())
+    if surface_on:
+        camp_srcs, camp_sender_dates = _camp_event_anchors(events)
+
     promoted = 0
     for a in actions:
         if not isinstance(a, dict):
@@ -38,6 +136,12 @@ def promote_dated_todos_to_events(parsed_data):
         deadline = (a.get('deadline') or '').strip()
         if not deadline:
             continue                                   # nowhere to place it
+        # TODO_SURFACE: a dated to-do shows as a proper "To do" row, so don't
+        # mint a fake event for it — UNLESS it's camp-prep tied to a camp event,
+        # in which case keep promoting it so the render-time camp fold keeps it
+        # under the camp card (not floating in the To-do section).
+        if surface_on and not _todo_is_camp_tied(a, camp_srcs, camp_sender_dates):
+            continue
         urgency = (a.get('urgency') or '').strip().lower()
         # Surface broadly (founder choice 2026-06-07): a DATED to-do is worth
         # showing unless it's explicitly optional (urgency=low). The

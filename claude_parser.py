@@ -3152,7 +3152,7 @@ class ClaudeParser:
             # inherits the to-do's routed kid. Fail-safe.
             try:
                 from todo_promotion import promote_dated_todos_to_events
-                promoted = promote_dated_todos_to_events(all_results)
+                promoted = promote_dated_todos_to_events(all_results, user_email=self.user_email)
                 if promoted:
                     print(f"[parser] to-do promotion: {promoted} dated to-do(s) surfaced as events")
             except Exception as _promo_e:

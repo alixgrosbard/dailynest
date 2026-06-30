@@ -2048,12 +2048,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # TODO_LIST_ENABLED flag (same flag gates the "Ongoing" undated render
         # section in digest_sender) so the whole to-do-list surface ships dark
         # and flips on together. Turn on only after the dated-only filter lands.
-        if os.environ.get('TODO_LIST_ENABLED', '').strip().lower() in (
-                '1', 'true', 'yes', 'on'):
+        #
+        # TODO_SURFACE (2026-06-30): the dated-to-do surface needs the SAME
+        # durable re-load so a dated to-do scanned days ago keeps showing as a
+        # "To do" row until handled — without it, un-promoting (PART 2) would let
+        # a dated to-do vanish the day after it was scanned (the durability that
+        # promotion-to-pending_events used to provide). For TODO_SURFACE users we
+        # resurface DATED open to-dos ONLY (undated = noise per founder intent;
+        # they're discarded at the section split anyway). TODO_LIST_ENABLED keeps
+        # its original all-open-actions behavior so its path stays byte-identical.
+        _todo_list_on = os.environ.get('TODO_LIST_ENABLED', '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+        try:
+            from todo_promotion import todo_surface_enabled as _todo_surface_enabled
+            _todo_surface_on = _todo_surface_enabled(user_email)
+        except Exception:
+            _todo_surface_on = False
+        if _todo_list_on or _todo_surface_on:
             try:
+                _durable_open = db.get_open_action_items(user_id) or []
+                if _todo_surface_on and not _todo_list_on:
+                    _durable_open = [r for r in _durable_open
+                                     if (r.get('deadline') or '').strip()]
                 parsed_data['action_items'] = _merge_durable_open_actions(
                     parsed_data.get('action_items', []),
-                    db.get_open_action_items(user_id) or [],
+                    _durable_open,
                 )
             except Exception as _dur_e:
                 print(f"[Digest] durable open-actions merge failed (non-fatal): {_dur_e}")
