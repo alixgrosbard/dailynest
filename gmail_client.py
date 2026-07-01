@@ -426,9 +426,17 @@ class GmailClient:
             return ''
 
         chunks: List[str] = []
+        # .ics is plain text; even a large recurring calendar is well under
+        # this. Cap before decode (mirrors the image path) so a pathological
+        # multi-MB attachment can't blow up memory / the hand-rolled parser.
+        MAX_ICS_SIZE = 2 * 1024 * 1024  # 2 MB — anything larger we skip
         for part in ics_parts:
             try:
                 body = part.get('body', {}) or {}
+                size = body.get('size') or 0
+                if size and size > MAX_ICS_SIZE:
+                    print(f"[Gmail] .ics part skipped: {size} bytes > cap")
+                    continue
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
                 if attachment_id and not data:
@@ -441,6 +449,12 @@ class GmailClient:
                 if not data:
                     continue
                 raw_bytes = base64.urlsafe_b64decode(data)
+                # Belt-and-suspenders: Gmail's size metadata can be absent on
+                # inline parts, so re-check the actual decoded length.
+                if len(raw_bytes) > MAX_ICS_SIZE:
+                    print(f"[Gmail] .ics part skipped post-decode: "
+                          f"{len(raw_bytes)} bytes > cap")
+                    continue
                 try:
                     ics_text = raw_bytes.decode('utf-8')
                 except UnicodeDecodeError:
