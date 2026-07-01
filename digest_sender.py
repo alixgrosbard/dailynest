@@ -3959,6 +3959,38 @@ class DigestSender:
             print(f"[v2 action-restates-event] skipped (non-fatal): {_e}")
             return actions
 
+    def _v2_undated_priority(self, a):
+        """Importance sort key for an undated to-do; LOWER tuple sorts FIRST.
+
+        Used ONLY to ORDER the 'Ongoing' section before the byte cap so the
+        founder's money / medical / registration to-dos lead and the softer
+        ones ('contact if interested', 'find a safe place') overflow to the
+        timeline link instead of leading. Ordering only — nothing is hidden by
+        mis-ranking (the overflow link still surfaces the rest). Content tiers
+        match the task text (case-insensitive); ties break by urgency
+        (high>medium>low) then priority flag, and the caller appends the
+        original index so the sort is stable/deterministic. Fail-open: any
+        error returns the lowest tier so the row keeps its original position."""
+        try:
+            task = (a.get('task') or '').lower()
+            tier = 10
+            if re.search(r'\bpay\b|\$\s?\d|balance|payment (due|owed)|invoice|amount due', task):
+                tier = 100                                 # MONEY
+            elif re.search(r'medical|health form|immuniz|medication|vaccine|physical form', task):
+                tier = 90                                  # MEDICAL/HEALTH
+            elif re.search(r'\bregister\b|\benroll\b|spots? left|first-come|deadline|sign up', task):
+                tier = 80                                  # REGISTRATION/SCARCITY
+            elif re.search(r'\bform\b|\bsubmit\b|set up|portal|return the', task):
+                tier = 60                                  # FORMS/SETUP
+            elif re.search(r'\brsvp\b|birthday party|invitation', task):
+                tier = 50                                  # RSVP/PARTY
+            urg = (a.get('urgency') or '').strip().lower()
+            urg_rank = {'high': 0, 'medium': 1, 'low': 2}.get(urg, 2)
+            prio = 0 if a.get('priority') else 1           # priority=True first
+            return (-tier, urg_rank, prio)
+        except Exception:
+            return (-10, 2, 1)
+
     def _v2_kid_pill_colors(self, kid_name: str) -> dict:
         """Resolve a kid name to {bg, fg} colors. Family / unknown gets
         the neutral cream pill. Registered kids get a stable color from
@@ -14701,6 +14733,18 @@ class DigestSender:
                 a for a in undated_actions
                 if str(a.get('parent_actionable')).strip() == '1'
             ]
+            # PRIORITY-SORT before the byte cap so the most important undated
+            # to-dos (money / medical / registration / forms / RSVPs) LEAD and
+            # the softer ones overflow to the timeline link instead of being
+            # dropped in arbitrary DB order. Content-based, stable (original
+            # index is the final tiebreak). Ordering only — the overflow link
+            # below still surfaces everything past the cap. Gate-OFF path is
+            # left untouched (byte-identical to today).
+            undated_actions = [
+                a for _, a in sorted(
+                    enumerate(undated_actions),
+                    key=lambda ia: (self._v2_undated_priority(ia[1]), ia[0]))
+            ]
         elif os.environ.get('TODO_LIST_ENABLED', '').strip().lower() not in (
                 '1', 'true', 'yes', 'on'):
             undated_actions = []
@@ -14722,6 +14766,13 @@ class DigestSender:
         # in its correct section. Far-future overflow still links to /history.
         REST_EVENTS_CAP = 30
         COMING_UP_CAP = 30
+        # Dedicated cap for the opt-in "Ongoing" undated section — SEPARATE from
+        # REST_ACTIONS_CAP (=8, dated rest_actions). Undated rows are compact
+        # one-liners, so 12 fits the founder's full important set (payment,
+        # medical, registrations, all party RSVPs, forms) while the softer rows
+        # overflow to the timeline link. 12 compact rows stays comfortably under
+        # Gmail's ~102KB clip; the overflow link holds the remainder.
+        UNDATED_ACTIONS_CAP = 12
 
         rest_actions_overflow = max(0, len(rest_actions) - REST_ACTIONS_CAP)
         rest_events_overflow = max(0, len(rest_this_week) - REST_EVENTS_CAP)
@@ -14730,8 +14781,8 @@ class DigestSender:
         # family timeline" link shows + counts them (they're in pending_events,
         # recoverable via /history — never silently dropped).
         coming_up_overflow += getattr(self, '_v2_deferred_camp_event_count', 0)
-        undated_overflow = max(0, len(undated_actions) - REST_ACTIONS_CAP)
-        undated_actions = undated_actions[:REST_ACTIONS_CAP]
+        undated_overflow = max(0, len(undated_actions) - UNDATED_ACTIONS_CAP)
+        undated_actions = undated_actions[:UNDATED_ACTIONS_CAP]
         rest_actions = rest_actions[:REST_ACTIONS_CAP]
         rest_this_week = rest_this_week[:REST_EVENTS_CAP]
         # Win 2 (completeness): the plain chronological [:cap] silently dropped

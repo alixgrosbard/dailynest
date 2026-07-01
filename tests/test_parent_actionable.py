@@ -255,3 +255,111 @@ class TestRestateDedupeThroughRender:
         s = _make_sender_with_user(tmp_path, email='someone@example.com')  # gate OFF
         html = s._generate_html_v2(self._parsed(), email_count=2)
         assert 'themed outfit' in html.lower()        # dedupe NOT applied
+
+
+# --------------------------------------------------------------------------- #
+# Cap-ordering fix — priority-sort undated to-dos before the UNDATED cap (12)
+# --------------------------------------------------------------------------- #
+
+# A >12 set spanning every tier. Softer "other" rows must overflow, not lead.
+_MONEY = ['Pay outstanding Ramapo balance of $170', 'Pay the camp invoice',
+          'Amount due on the lunch account']
+_MEDICAL = ['Submit the OTC medication form', 'Return the health form']
+_REGISTRATION = ['Register Jack for ECFS fall classes', 'Enroll Lucie in swim',
+                 '3 spots left for Week of Discovery camp']
+_FORMS = ['Set up the Ramapo communication portal',
+          'Submit the permission to meet bus form', 'Return the camper profile']
+_RSVP = ['RSVP to Celina 4th birthday party', 'RSVP to Benny birthday party']
+_OTHER = ['Contact the class-parent email if interested',
+          'Find a safe place for the summer math packet']
+
+
+def _undated(task, i, **kw):
+    d = {'task': task, 'deadline': '', 'child': 'Jack', 'parent_actionable': 1,
+         'source_email_id': f'src-{i}'}
+    d.update(kw)
+    return d
+
+
+class TestUndatedPriorityOrdering:
+    def test_tier_ordering_money_leads_other_trails(self):
+        s = _sender()
+        k = s._v2_undated_priority
+        money = k({'task': 'Pay balance of $170'})
+        medical = k({'task': 'Submit the medical form'})
+        reg = k({'task': 'Register Jack for classes'})
+        forms = k({'task': 'Set up the portal'})
+        rsvp = k({'task': 'RSVP to the birthday party'})
+        other = k({'task': 'Find a safe place for the packet'})
+        # Lower tuple sorts first => strictly ascending across descending tiers.
+        assert money < medical < reg < forms < rsvp < other
+
+    def test_allergy_rule_not_matched_as_medical(self):
+        s = _sender()
+        # "allergy rules" is noise (already dropped); must NOT rank as medical.
+        assert s._v2_undated_priority({'task': 'Follow bus allergy rules'}) \
+            == s._v2_undated_priority({'task': 'Something totally unrelated'})
+
+    def test_tiebreak_urgency_then_priority_then_index(self):
+        s = _sender()
+        # Same tier (all MONEY) — high urgency and priority flag lead, else order.
+        assert s._v2_undated_priority({'task': 'Pay $5', 'urgency': 'high'}) < \
+            s._v2_undated_priority({'task': 'Pay $5', 'urgency': 'low'})
+        assert s._v2_undated_priority({'task': 'Pay $5', 'priority': True}) < \
+            s._v2_undated_priority({'task': 'Pay $5', 'priority': False})
+
+    def test_sort_and_cap_keeps_high_tiers_drops_softer(self):
+        s = _sender()
+        tasks = _MONEY + _MEDICAL + _REGISTRATION + _FORMS + _RSVP + _OTHER
+        rows = [_undated(t, i) for i, t in enumerate(tasks)]     # 15 rows
+        # Reproduce the render-path sort + cap (UNDATED_ACTIONS_CAP = 12).
+        ordered = [a for _, a in sorted(
+            enumerate(rows),
+            key=lambda ia: (s._v2_undated_priority(ia[1]), ia[0]))]
+        cap = 12
+        overflow = max(0, len(ordered) - cap)
+        kept = {r['task'] for r in ordered[:cap]}
+        assert overflow == 3                                    # 15 - 12
+        # All money/medical/registration/forms (11) survive the cap.
+        for t in _MONEY + _MEDICAL + _REGISTRATION + _FORMS:
+            assert t in kept
+        # The two softest "other" rows overflow — never lead.
+        for t in _OTHER:
+            assert t not in kept
+        # Exactly one RSVP fits the last slot (the other overflows).
+        assert len([t for t in _RSVP if t in kept]) == 1
+
+
+class TestUndatedCapThroughRender:
+    def _parsed(self, tasks):
+        return {
+            'events': [],
+            'action_items': [_undated(t, i) for i, t in enumerate(tasks)],
+            'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+            'class_life': [],
+        }
+
+    def test_gate_on_high_tier_renders_soft_overflows(self, tmp_path, monkeypatch):
+        monkeypatch.delenv('TODO_SURFACE', raising=False)
+        monkeypatch.delenv('TODO_LIST_ENABLED', raising=False)
+        s = _make_sender_with_user(tmp_path)          # founder -> gate ON
+        tasks = _MONEY + _MEDICAL + _REGISTRATION + _FORMS + _RSVP + _OTHER
+        html = s._generate_html_v2(self._parsed(tasks), email_count=1).lower()
+        assert 'pay outstanding ramapo balance' in html          # money leads
+        assert 'otc medication form' in html                     # medical kept
+        assert 'register jack for ecfs fall classes' in html     # registration kept
+        assert 'find a safe place' not in html                   # soft overflowed
+        assert 'if interested' not in html                       # soft overflowed
+
+    def test_gate_off_unchanged_discards_all(self, tmp_path, monkeypatch):
+        monkeypatch.delenv('TODO_SURFACE', raising=False)
+        monkeypatch.delenv('TODO_LIST_ENABLED', raising=False)
+        s = _make_sender_with_user(tmp_path, email='someone@example.com')  # gate OFF
+        tasks = _MONEY + _MEDICAL + _REGISTRATION
+        html_with = s._generate_html_v2(self._parsed(tasks), email_count=1)
+        html_without = s._generate_html_v2(
+            {'events': [], 'action_items': [], 'schedule_changes': [],
+             'items_to_bring': [], 'coming_up': [], 'class_life': []},
+            email_count=1)
+        assert html_with == html_without              # byte-identical, sort never ran
+        assert 'Pay outstanding Ramapo balance' not in html_with
