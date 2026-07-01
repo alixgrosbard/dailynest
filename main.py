@@ -2624,6 +2624,35 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _ce:
             print(f"[Digest] event-consolidation skipped (non-fatal): {_ce}")
 
+        # HEALTHFORMS_UNSTICK (2026-06-30). A school health-forms email explodes
+        # into ~20 near-identical "Log in to <portal> and complete/upload the
+        # <FORM> for <kid>" rows (each form x kid, one due-date) that don't
+        # consolidate, and each renders TWICE (a to-do promoted into an event +
+        # its action twin) — tripping the >=6-same-source-same-day wall-hold
+        # (digest_safety_gate.check_unfolded_source). Two deterministic passes on
+        # parsed_data, gated behind one flag (allowlist OR env HEALTHFORMS_UNSTICK):
+        #   PART C — _collapse_duplicate_actions_into_events drops each action twin
+        #            whose same-day/shared-token/kid-ok EVENT twin exists (halves a
+        #            promoted-to-do cluster; a lone action with no twin stays).
+        #   PART B — subsume_healthforms drops the per-form EVENTS + ACTIONS a
+        #            per-kid consolidated survivor subsumes, keyed strictly on
+        #            (kid, due-date). See healthforms_unstick.py.
+        # Fail-open: any error leaves parsed_data unchanged. Gate-OFF = byte-identical.
+        try:
+            import healthforms_unstick as _hfu
+            if _hfu.enabled(user_email):
+                _before = (len(parsed_data.get('events') or [])
+                           + len(parsed_data.get('action_items') or []))
+                _collapse_duplicate_actions_into_events(parsed_data)   # PART C
+                _subsumed = _hfu.subsume_healthforms(parsed_data)      # PART B
+                _after = (len(parsed_data.get('events') or [])
+                          + len(parsed_data.get('action_items') or []))
+                if _before != _after or _subsumed:
+                    print(f"[healthforms-unstick] {_before}->{_after} event+action "
+                          f"rows (subsumed={_subsumed}) for {user_email}")
+        except Exception as _hfe:
+            print(f"[healthforms-unstick] skipped (non-fatal): {_hfe}")
+
         # Tier B — semantic reconciliation (nest loose to-dos under their parent
         # event; merge timed-vs-timed duplicate events the deterministic pass can't).
         # GATED: allowlist + SEMANTIC_RECONCILE_ENABLED env flag (default OFF →
