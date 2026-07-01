@@ -24167,6 +24167,261 @@ def _lup_backfill_classify_batch(rows):
     raise RuntimeError(f'Classify failed after retries: {last_err}')
 
 
+@app.route('/admin/todo/classify-undated')
+def admin_todo_classify_undated():
+    """Backfill parent_actionable on existing UNDATED action_items rows that
+    are still NULL (they predate the parse-time field). Founder-scoped so the
+    TODO_SURFACE "Ongoing" section can filter her existing ~47 undated to-dos
+    to the ~27 genuinely-actionable ones.
+
+    parent_actionable = 1 when the recipient PARENT is the actor AND it's a
+    concrete task; 0 for FYIs/notes, shopping/promos, and tasks whose actor is
+    someone else (teacher/staff/another named person).
+
+    Scope: one user (default the founder). Pass user=<email> to target another
+    inbox. Only touches undated action rows (no deadline) where
+    parent_actionable IS NULL right now. Idempotent + resumable.
+
+    Modes:
+      dry-run (default):  counts + a spot-check sample with classifications.
+      execute (&execute=1): classifies up to &limit=N rows (default 80),
+                          writes 1/0. Safe to re-run until remaining=0.
+
+    Usage:
+      /admin/todo/classify-undated?key=...                       (spot-check)
+      /admin/todo/classify-undated?key=...&user=someone@x.com    (other inbox)
+      /admin/todo/classify-undated?key=...&execute=1&limit=80    (run)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    target_email = (request.args.get('user', '') or 'alixgrosbard@gmail.com').strip().lower()
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    try:
+        limit = max(1, min(int(request.args.get('limit', '80')), 200))
+    except ValueError:
+        limit = 80
+    sample_size = 20
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    import time as _time
+
+    def _safe_err(e):
+        msg = str(e)[:200]
+        import re as _re
+        msg = _re.sub(r'(?i)(authorization|bearer)[^\s,;]*', '<scrubbed>', msg)
+        return f"{type(e).__name__}: {msg[:100]}"
+
+    # Resolve the single target user.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute("SELECT id, email FROM users WHERE LOWER(email) = ?", (target_email,))
+        row = cur.fetchone()
+    if not row:
+        return {'error': 'no user matched', 'user': target_email}, 404
+    user_id = row['id']
+
+    # Undated + still-NULL rows. Undated = no parseable deadline. item_type
+    # 'action' only (bring/logistics rows aren't parent-task candidates).
+    _undated_pred = (
+        "item_type = 'action' AND parent_actionable IS NULL AND "
+        "(deadline IS NULL OR deadline = '' OR date(substr(deadline, 1, 10)) IS NULL)"
+    )
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM action_items WHERE user_id = ? AND {_undated_pred}",
+            (user_id,),
+        )
+        remaining = int(cur.fetchone()['c'] or 0)
+
+    # === Dry-run ===
+    if not execute:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT item_id AS row_id, task AS title, source_subject, child_name "
+                f"FROM action_items WHERE user_id = ? AND {_undated_pred} "
+                f"ORDER BY RANDOM() LIMIT ?",
+                (user_id, sample_size),
+            )
+            sample_rows = [dict(r) for r in cur.fetchall()]
+
+        classifications = []
+        if sample_rows:
+            try:
+                classifications = _todo_actionable_classify_batch(sample_rows)
+            except Exception as e:
+                classifications = [f'(classifier error: {_safe_err(e)})'] * len(sample_rows)
+
+        spot_check = []
+        for r, cls in zip(sample_rows, classifications):
+            spot_check.append({
+                'row_id': r['row_id'],
+                'title': r['title'],
+                'child': r.get('child_name'),
+                'source_subject': r.get('source_subject'),
+                'parent_actionable': cls,
+            })
+        return {
+            'mode': 'dry_run',
+            'user': target_email,
+            'remaining_undated_null': remaining,
+            'sample_classifications': spot_check,
+            'note': (
+                'Eyeball parent_actionable (1=show, 0=drop). If it looks right, '
+                'call again with &execute=1&limit=80 until remaining=0.'
+            ),
+        }
+
+    # === Execute ===
+    started = _time.time()
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT item_id AS row_id, task AS title, source_subject, child_name "
+            f"FROM action_items WHERE user_id = ? AND {_undated_pred} "
+            f"ORDER BY created_at ASC LIMIT ?",
+            (user_id, limit),
+        )
+        rows_to_process = [dict(r) for r in cur.fetchall()]
+
+    if not rows_to_process:
+        return {
+            'mode': 'execute', 'user': target_email, 'processed': 0, 'failed': 0,
+            'remaining': remaining, 'duration_s': round(_time.time() - started, 2),
+            'note': 'nothing to do',
+        }
+
+    BATCH_SIZE = 10
+    processed = 0
+    failed = 0
+    batch_errors = []
+    for i in range(0, len(rows_to_process), BATCH_SIZE):
+        batch = rows_to_process[i:i + BATCH_SIZE]
+        try:
+            classifications = _todo_actionable_classify_batch(batch)
+        except Exception as e:
+            batch_errors.append({'batch_index': i // BATCH_SIZE, 'size': len(batch),
+                                 'error': _safe_err(e)})
+            failed += len(batch)
+            continue
+        if not isinstance(classifications, list) or len(classifications) != len(batch):
+            batch_errors.append({'batch_index': i // BATCH_SIZE, 'size': len(batch),
+                                 'error': 'shape mismatch'})
+            failed += len(batch)
+            continue
+        for r, cls in zip(batch, classifications):
+            val = 1 if str(cls).strip() == '1' else 0
+            try:
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "UPDATE action_items SET parent_actionable = ? "
+                        "WHERE item_id = ? AND parent_actionable IS NULL",
+                        (val, r['row_id']),
+                    )
+                    if cur.rowcount > 0:
+                        processed += 1
+                    conn.commit()
+            except Exception as e:
+                failed += 1
+                batch_errors.append({'row_id': r['row_id'], 'error': _safe_err(e)})
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM action_items WHERE user_id = ? AND {_undated_pred}",
+            (user_id,),
+        )
+        new_remaining = int(cur.fetchone()['c'] or 0)
+
+    return {
+        'mode': 'execute',
+        'user': target_email,
+        'processed': processed,
+        'failed': failed,
+        'remaining': new_remaining,
+        'duration_s': round(_time.time() - started, 2),
+        'batch_errors': batch_errors[:10],
+        'note': ('Done.' if new_remaining == 0
+                 else f'Call again to continue. {new_remaining} rows left.'),
+    }
+
+
+def _todo_actionable_classify_batch(rows):
+    """Classify a batch of undated to-do rows to parent_actionable 1/0.
+
+    Each row is a dict with keys: title (task), source_subject, child_name.
+    Returns a list of the strings "1"/"0", one per row in input order.
+    Raises on Anthropic/JSON failure so the caller decides batch- vs row-skip.
+    """
+    import anthropic as _anthropic
+    import json as _json
+    import os as _os
+    from todo_promotion import PARENT_ACTIONABLE_RUBRIC as _rubric
+
+    api_key = _os.environ.get('ANTHROPIC_API_KEY')
+    if not api_key:
+        raise RuntimeError('ANTHROPIC_API_KEY not set')
+
+    item_lines = []
+    for idx, r in enumerate(rows, start=1):
+        title = (r.get('title') or '').strip()[:200]
+        subj = (r.get('source_subject') or '').strip()[:200]
+        item_lines.append(f"{idx}. task={title!r} | subject={subj!r}")
+
+    prompt = (
+        "You are labeling each item on a busy parent's to-do list with "
+        "parent_actionable = 1 (show it) or 0 (hide it).\n\n"
+        + _rubric + "\n\n"
+        f"Classify these {len(rows)} items:\n"
+        + "\n".join(item_lines)
+        + f"\n\nReturn ONLY a JSON array of exactly {len(rows)} values, each 1 or 0, "
+        "in the same order as the input. No prose. Example for 3 items: [1,0,1]"
+    )
+
+    client = _anthropic.Anthropic(api_key=api_key)
+    last_err = None
+    for attempt in range(4):
+        try:
+            resp = client.messages.create(
+                model='claude-sonnet-4-6',
+                max_tokens=256,
+                messages=[{'role': 'user', 'content': prompt}],
+            )
+            text = ''.join(
+                block.text for block in resp.content
+                if getattr(block, 'type', '') == 'text'
+            ).strip()
+            if text.startswith('```'):
+                text = text.strip('`').strip()
+                if text.lower().startswith('json'):
+                    text = text[4:].strip()
+            parsed = _json.loads(text)
+            if not isinstance(parsed, list):
+                raise ValueError(f'expected JSON array, got {type(parsed).__name__}')
+            return ['1' if str(x).strip() in ('1', 'true', 'True') else '0' for x in parsed]
+        except _anthropic.RateLimitError as e:
+            last_err = e
+            __import__('time').sleep(2 ** attempt)
+            continue
+        except Exception as e:
+            last_err = e
+            break
+
+    raise RuntimeError(f'Classify failed after retries: {last_err}')
+
+
 @app.route('/admin/preview-binding-block/<path:email>')
 def admin_preview_binding_block(email):
     """Ship 1 verification endpoint. Returns the rendered SENDER-KID

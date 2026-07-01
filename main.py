@@ -522,6 +522,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 priority=bool(item.get('priority')),
                 thread_id=item.get('thread_id') or '',
                 event_group_id=item.get('event_group_id'),
+                parent_actionable=item.get('parent_actionable'),
             )
             if db.is_action_done(action_id):
                 continue
@@ -2207,6 +2208,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     priority=bool(h_act.get('priority')),
                     thread_id=h_act.get('thread_id') or '',
                     event_group_id=h_act.get('event_group_id'),
+                    parent_actionable=h_act.get('parent_actionable'),
                 )
                 if action_id:
                     reason = h_act.get('_filter_reason') or 'unknown'
@@ -3830,7 +3832,8 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                         activity_type=_normalize_activity_type(item.get('activity_type')),
                         priority=bool(item.get('priority')),
                         thread_id=item.get('thread_id') or '',
-                        event_group_id=item.get('event_group_id'))
+                        event_group_id=item.get('event_group_id'),
+                        parent_actionable=item.get('parent_actionable'))
                     counts['actions_persisted'] += 1
                 except Exception as _pa:
                     counts['errors'] += 1
@@ -3995,6 +3998,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     priority=bool(item.get('priority')),
                     thread_id=item.get('thread_id') or '',
                     event_group_id=item.get('event_group_id'),
+                    parent_actionable=item.get('parent_actionable'),
                 )
                 counts['action_items_persisted'] += 1
             except Exception as e:
@@ -4207,6 +4211,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                     priority=bool(item.get('priority')),
                     thread_id=item.get('thread_id') or '',
                     event_group_id=item.get('event_group_id'),
+                    parent_actionable=item.get('parent_actionable'),
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id

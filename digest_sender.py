@@ -3832,6 +3832,133 @@ class DigestSender:
 
         return result
 
+    # Words dropped before the action-vs-event token-overlap test. Generic
+    # connective/stopwords + theme-day noise ("themed outfit", "wear your
+    # color", "Theme Day") so a to-do that only RESTATES a theme-day event
+    # collapses to the same significant tokens the event carries. Action
+    # verbs (bring/pay/send) are deliberately NOT here — they carry the
+    # distinguishing ask that keeps "Bring $5 for the bake sale" alive.
+    _RESTATE_NOISE_WORDS = frozenset({
+        'the', 'a', 'an', 'and', 'or', 'for', 'to', 'of', 'in', 'on', 'at',
+        'with', 'your', 'their', 'his', 'her', 'please', 'is',
+        'day', 'theme', 'themed', 'outfit', 'outfits', 'wear', 'wearing',
+        'dress', 'dressed', 'color', 'colors', 'colour', 'colours', 'spirit',
+    })
+
+    @staticmethod
+    def _restate_kid_set(v):
+        """Name tokens for kid attribution, dropping generic labels."""
+        return {t for t in re.split(r'[^a-z0-9]+', (v or '').lower())
+                if t and t not in ('family', 'both', 'unknown')}
+
+    def _restate_sig_tokens(self, text):
+        """Significant tokens of a title/task after stripping the kid prefix,
+        lowercasing, and removing connective + theme-noise words."""
+        cleaned = self._v2_strip_kid_prefix((text or '').strip(), 'Family')
+        toks = [t for t in re.split(r'[^a-z0-9$]+', cleaned.lower()) if t]
+        return {t for t in toks if t not in self._RESTATE_NOISE_WORDS}
+
+    @staticmethod
+    def _restate_is_salient_token(t):
+        """A SALIENT token carries recoverable information a parent would lose
+        if we dropped the action: money ($30), a bare quantity/number (30), or
+        a time (8am, 3:00pm, 15:00). Used to make the restate-suppressor
+        information-lossless: an action whose residual-over-the-event tokens
+        include any salient token is KEPT, never suppressed."""
+        if not t:
+            return False
+        if t.startswith('$'):                                  # money: $30, $5
+            return True
+        if re.fullmatch(r'\d+', t):                            # quantity/number
+            return True
+        if re.fullmatch(r'\d{1,2}(:\d{2})?(am|pm)', t):        # time: 8am, 3:00pm
+            return True
+        if re.fullmatch(r'\d{1,2}:\d{2}', t):                  # time: 15:00
+            return True
+        return False
+
+    def _v2_suppress_action_restating_event(self, actions, events):
+        """Render-only dedupe: drop a DATED action when a same-date event
+        with overlapping kid attribution already says everything the action
+        says. Event wins (the action adds nothing).
+
+        INFORMATION-LOSSLESS BY CONSTRUCTION. Suppress ONLY when (a) the
+        action's significant tokens are a HIGH-overlap subset of the event's
+        (>= 0.8 present, >= 2 shared) AND (b) the action's residual tokens
+        (its significant tokens NOT in the event) contain NO salient token
+        (money / quantity / time). If the action carries a unique salient
+        detail the event lacks, it is KEPT — a parent never loses "$30" or
+        "9am". Examples:
+          - KEEP "Bring $5 for the bake sale" under event "Bake Sale"
+            (0.66 overlap AND residual has '$5').
+          - KEEP "Fifth grade moving up ceremony $30" under "Fifth Grade
+            Moving Up Ceremony" (0.83 overlap but residual '$30' is salient).
+          - SUPPRESS "Red, white, and blue themed outfit" (Lucie, 7/2) under
+            "Ramapo Red, White & Blue Day" — residual empty, pure restatement.
+        Gated by the caller under todo_surface_enabled; the stored row is
+        untouched. Fail-open: any error returns actions unchanged."""
+        try:
+            if not actions or not events:
+                return actions
+            # Pre-index events by date for a cheap same-date lookup.
+            ev_by_date = {}
+            for e in events:
+                if not isinstance(e, dict):
+                    continue
+                d = (e.get('date') or '')[:10]
+                if d:
+                    ev_by_date.setdefault(d, []).append(e)
+            if not ev_by_date:
+                return actions
+            kept = []
+            dropped = 0
+            for a in actions:
+                if not isinstance(a, dict):
+                    kept.append(a)
+                    continue
+                d = (a.get('deadline') or '')[:10]
+                same_day = ev_by_date.get(d) if d else None
+                if not same_day:
+                    kept.append(a)
+                    continue
+                a_toks = self._restate_sig_tokens(a.get('task') or '')
+                if len(a_toks) < 2:
+                    kept.append(a)                     # too little signal to judge
+                    continue
+                a_kids = self._restate_kid_set(
+                    a.get('child') or a.get('child_name') or '')
+                suppress = False
+                for e in same_day:
+                    e_kids = self._restate_kid_set(
+                        e.get('child') or e.get('child_name') or '')
+                    kid_ok = (not a_kids) or (not e_kids) or bool(a_kids & e_kids)
+                    if not kid_ok:
+                        continue
+                    e_toks = self._restate_sig_tokens(e.get('title') or '')
+                    if not e_toks:
+                        continue
+                    shared = a_toks & e_toks
+                    if len(shared) >= 2 and (len(shared) / len(a_toks)) >= 0.8:
+                        # Lossless guard: never drop an action whose residual
+                        # (tokens the event doesn't already carry) holds a
+                        # salient detail (money / quantity / time).
+                        residual = a_toks - e_toks
+                        if any(self._restate_is_salient_token(t) for t in residual):
+                            continue                   # keep — action adds info
+                        suppress = True
+                        break
+                if suppress:
+                    dropped += 1
+                    continue
+                kept.append(a)
+            if dropped:
+                print(f"[v2 action-restates-event] suppressed {dropped} dated "
+                      f"to-do(s) already covered by a same-date event")
+            return kept
+        except Exception as _e:
+            print(f"[v2 action-restates-event] skipped (non-fatal): {_e}")
+            return actions
+
     def _v2_kid_pill_colors(self, kid_name: str) -> dict:
         """Resolve a kid name to {bg, fg} colors. Family / unknown gets
         the neutral cream pill. Registered kids get a stable color from
@@ -14470,6 +14597,18 @@ class DigestSender:
         except Exception:
             from datetime import timedelta as _td_eow
             eow_str = (today + _td_eow(days=6)).strftime('%Y-%m-%d')
+        # Render-side dedupe (TODO_SURFACE): drop a DATED to-do when a same-date
+        # event with overlapping kid attribution already restates it (event
+        # wins). Gated so gate-OFF renders are byte-identical. Anchor: to-do
+        # "Red, white, and blue themed outfit" under event "Ramapo Red, White
+        # & Blue Day". Stored rows untouched; guarded against false positives.
+        try:
+            from todo_promotion import todo_surface_enabled as _tse_restate
+            if _tse_restate(self._cached_user_email or ''):
+                actions = self._v2_suppress_action_restating_event(
+                    actions, list(this_week or []) + list(coming_up or []))
+        except Exception as _rse:
+            print(f"[v2 action-restates-event] gate skipped (non-fatal): {_rse}")
         today_actions = [a for a in actions if (a.get('deadline') or '')[:10] == today_str]
         today_events = [e for e in this_week if (e.get('date') or '')[:10] == today_str]
         rest_actions = [a for a in actions if (a.get('deadline') or '')[:10] != today_str]
@@ -14541,15 +14680,28 @@ class DigestSender:
         if undated_actions:
             _und_ids = {id(a) for a in undated_actions}
             rest_actions = [a for a in rest_actions if id(a) not in _und_ids]
-        # HELD (founder paused 2026-06-03): the "Ongoing" undated-to-do section
-        # is the new to-do surface she wants to review before it goes live
-        # ("understand the examples before we add a new section and more noise").
-        # Gated OFF by default behind TODO_LIST_ENABLED so it ships dark and
-        # matches prod (undated to-dos render nowhere until the section is
-        # approved). Undated items are pulled out of rest_actions above so they
-        # don't render inline either; here they're discarded when the flag is
-        # off. The durable across-days merge in main.py shares this same flag.
-        if os.environ.get('TODO_LIST_ENABLED', '').strip().lower() not in (
+        # Undated to-do surface (2026-07-01, TODO_SURFACE). Two paths:
+        #  1. When todo_surface_enabled(user) is ON (founder-scoped, env
+        #     TODO_SURFACE), the "Ongoing" section shows undated to-dos, but
+        #     STRICTLY only the ones the parser tagged parent_actionable==1
+        #     (the recipient parent is the actor + a concrete task). NULL
+        #     (untagged/unknown) and 0 (FYI/note/shopping/someone-else's) are
+        #     NOT shown — fail toward quiet. The surviving rows flow into the
+        #     existing "Ongoing" render + caps below.
+        #  2. Gate OFF (default fleet): byte-identical to the prior behavior —
+        #     the section stays HELD behind TODO_LIST_ENABLED and undated
+        #     to-dos are discarded unless that legacy flag is set.
+        try:
+            from todo_promotion import todo_surface_enabled as _todo_surface_enabled
+            _todo_surface_on = _todo_surface_enabled(self._cached_user_email or '')
+        except Exception:
+            _todo_surface_on = False  # fail toward today's behavior
+        if _todo_surface_on:
+            undated_actions = [
+                a for a in undated_actions
+                if str(a.get('parent_actionable')).strip() == '1'
+            ]
+        elif os.environ.get('TODO_LIST_ENABLED', '').strip().lower() not in (
                 '1', 'true', 'yes', 'on'):
             undated_actions = []
         today_combined = today_actions + today_events

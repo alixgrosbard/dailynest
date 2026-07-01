@@ -27,6 +27,27 @@ import os
 import re
 
 
+# Single source of truth for the parent_actionable decision rule. Used by BOTH
+# the parse-time extractor prompt (claude_parser.py) and the founder backfill
+# classifier (web_server.py:_todo_actionable_classify_batch) so the two can't
+# drift. Neutral =1/=0 framing; each caller wraps it with its own I/O contract.
+PARENT_ACTIONABLE_RUBRIC = (
+    "parent_actionable=1 ONLY when the recipient PARENT is the actor AND it is "
+    "a concrete task the parent must actually do (register, pay, RSVP, submit "
+    "or return a form, set up an account/portal, confirm with the camp/school, "
+    "arrange a ride, sign up).\n"
+    "parent_actionable=0 for: FYIs and notes the parent only reads (view a "
+    "video, note that pickup times are approximate, save someone's contact, log "
+    "in to review a statement/report); shopping or promo prompts (browse and "
+    "purchase merchandise); and tasks whose actor is a teacher, staff member, "
+    "or another named person rather than the parent (collect student "
+    "signatures, reprint thank-you cards, 'Marissa needs to confirm with "
+    "camp').\n"
+    "Decide on the ACTOR and whether it is a CONCRETE task, not on keywords. "
+    "When unsure, use 0."
+)
+
+
 # Founder-first allowlist. The founder tests TODO_SURFACE on her own account
 # before any fleet ramp. Adding to the env var (TODO_SURFACE=1) ramps everyone;
 # an off-value (TODO_SURFACE=0) is the one-switch rollback that disables it even

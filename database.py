@@ -2136,6 +2136,18 @@ class Database:
                 print("[DB Migration] Added activity_type column to action_items")
             except sqlite3.OperationalError:
                 pass
+            # parent_actionable (2026-07-01, TODO_SURFACE): parser-emitted
+            # 1/0 flag. 1 = the recipient parent is the actor and it's a
+            # concrete task; 0 = FYI/note/shopping/someone-else's task.
+            # NULL on all existing rows (backfilled by
+            # /admin/todo/classify-undated). Nothing reads it unless the
+            # TODO_SURFACE gate is on for the user, so it populates fleet-wide
+            # harmlessly.
+            try:
+                cursor.execute("ALTER TABLE action_items ADD COLUMN parent_actionable INTEGER")
+                print("[DB Migration] Added parent_actionable column to action_items")
+            except sqlite3.OperationalError:
+                pass
 
             # priority column on pending_events / action_items — mirrors
             # the parser-emitted `priority: true/false` flag through
@@ -5619,7 +5631,8 @@ class Database:
                         source_subject: str = None, item_type: str = 'action',
                         activity_type: str = None,
                         priority: bool = False,
-                        thread_id: str = '', event_group_id: int = None) -> str:
+                        thread_id: str = '', event_group_id: int = None,
+                        parent_actionable: int = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -5795,11 +5808,13 @@ class Database:
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
                     source_email_id, source_subject, item_type, activity_type,
-                    priority, thread_id, event_group_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    priority, thread_id, event_group_id, parent_actionable)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
-                 1 if priority else 0, thread_id, event_group_id)
+                 1 if priority else 0, thread_id, event_group_id,
+                 (1 if str(parent_actionable).strip() == '1'
+                  else (0 if str(parent_actionable).strip() == '0' else None)))
             )
             conn.commit()
             return item_id

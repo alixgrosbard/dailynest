@@ -14,6 +14,7 @@ from typing import List, Dict, Any
 import anthropic
 
 import date_reader
+from todo_promotion import PARENT_ACTIONABLE_RUBRIC
 
 
 # --- Party-invite event recovery (deterministic backstop) -------------------
@@ -4231,6 +4232,7 @@ Return your response as a JSON object with this exact structure:
             "related_event_title": "When this action is a PREREQUISITE for an event emitted from the SAME email (e.g. 'Sign permission slip' before 'Field trip on June 5'), set this to the exact title of that event. Otherwise leave null. See ACTION-EVENT LINKING rules below.",
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
+            "parent_actionable": 1 or 0 (see PARENT-ACTIONABLE FLAG rules below),
             "child": "Child's name or Family",
             "activity_type": "school|sports|arts|academic|fundraising|medical|commerce|kid_party|other_social|admin|camp|religious|other",
             "priority": true/false (true if it matches the parent's priorities/watch keywords above),
@@ -4473,6 +4475,9 @@ ACTION ITEM TITLE QUALITY rules:
   surrounding context for the object (party name, teacher name, event
   title, form name) and include it. If you genuinely cannot identify an
   object, prefer NOT emitting an action item over emitting a vague one.
+
+PARENT-ACTIONABLE FLAG rules (parent_actionable):
+{PARENT_ACTIONABLE_RUBRIC}
 
 EVENT TITLE QUALITY rules:
 - The event title is what the parent scans in the digest. It MUST be a
