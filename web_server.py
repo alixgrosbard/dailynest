@@ -18211,6 +18211,87 @@ def admin_recipient_delivery():
     })
 
 
+@app.route('/admin/recipient/unsubscribe', methods=['GET', 'POST'])
+def admin_recipient_unsubscribe():
+    """Deactivate a DIGEST RECIPIENT (co-parent / nanny) by email — the
+    self-service unsubscribe a recipient CANNOT do themselves. The digest's
+    unsubscribe footer + List-Unsubscribe header point at /settings and
+    /unsubscribe, both of which are keyed to the ACCOUNT HOLDER (a login or a
+    per-user token). A recipient has no account, so a co-parent who wants off
+    the digest has no working button and must email us. This is the admin path
+    to honor that request.
+
+    Soft + REVERSIBLE: sets is_active=0 on the digest_recipients row. The send
+    path builds its recipient list from get_user_recipients, which filters
+    is_active=1 (main.py:1704), so this fully stops delivery. Nothing is
+    deleted; re-adding in Settings (or flipping the row back) restores it.
+
+    READ-ONLY by default (previews the matching rows). Add &execute=1 to apply.
+    Optionally scope to one account holder with &user=<their email> when the
+    same address is a recipient on more than one account.
+
+    Usage:
+      /admin/recipient/unsubscribe?key=...&email=a@x.com             -> preview
+      /admin/recipient/unsubscribe?key=...&email=a@x.com&execute=1   -> deactivate
+      /admin/recipient/unsubscribe?key=...&email=a@x.com&user=owner@x.com&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'email required'}, 400
+    owner = (request.args.get('user') or '').strip().lower()
+    execute = (request.args.get('execute') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+    import sqlite3 as _sqlite3
+    db = Database()
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        q = ("SELECT dr.id, dr.user_id, dr.email, dr.name, dr.relationship, "
+             "dr.is_active, u.email AS account_holder "
+             "FROM digest_recipients dr LEFT JOIN users u ON u.id = dr.user_id "
+             "WHERE lower(dr.email) = ?")
+        params = [email]
+        if owner:
+            q += " AND lower(u.email) = ?"
+            params.append(owner)
+        cur.execute(q, params)
+        matches = [dict(r) for r in cur.fetchall()]
+
+    if not matches:
+        return {'error': ('no digest_recipients row for that email'
+                          + (f' under {owner}' if owner else '')),
+                'email': email}, 404
+
+    changed = []
+    if execute:
+        for m in matches:
+            if int(m.get('is_active') or 0) == 1:
+                db.update_recipient(m['id'], is_active=0)
+                changed.append(m['id'])
+                print(f"[admin recipient-unsub] deactivated recipient "
+                      f"{m['id']} email={email} "
+                      f"account_holder={m.get('account_holder')}")
+
+    from flask import jsonify
+    return jsonify({
+        'email': email,
+        'scoped_to_owner': owner or None,
+        'execute': execute,
+        'matches': matches,
+        'deactivated_ids': changed,
+        'note': ('READ-ONLY preview; add &execute=1 to deactivate (reversible).'
+                 if not execute
+                 else f'{len(changed)} recipient row(s) set is_active=0 '
+                      f'(reversible; nothing deleted).'),
+    })
+
+
 @app.route('/admin/inspect-emails')
 def admin_inspect_emails():
     """B-14 diagnostic — return per-email state for a sender+user window.
