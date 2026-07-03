@@ -1682,12 +1682,20 @@ class DigestSender:
         # The account holder is NOT in digest_recipients (they're in users),
         # so they always fall through to the base render with their own name.
         recipient_name_by_email = {}
+        # Map recipient email → digest_recipients row id, so the per-recipient
+        # send below can hand a co-parent a WORKING self-serve unsubscribe. The
+        # List-Unsubscribe header used to point at /settings for everyone —
+        # useless to a recipient with no account. The account holder is never in
+        # this map (they're in users), so they keep the /settings unsubscribe.
+        recipient_id_by_email = {}
         try:
             for r in (self.db.get_user_recipients(self.user_id) or []):
                 em = (r.get('email') or '').strip().lower()
                 nm = (r.get('name') or '').strip()
                 if em and nm:
                     recipient_name_by_email[em] = nm.split()[0]
+                if em and r.get('id'):
+                    recipient_id_by_email[em] = r['id']
         except Exception as e:
             print(f"[digest] Could not load recipient name map: {e}")
 
@@ -1882,6 +1890,23 @@ class DigestSender:
             except Exception:
                 pass
 
+            # Per-recipient List-Unsubscribe: a co-parent/nanny (in
+            # recipient_id_by_email) gets a WORKING token link that deactivates
+            # their own recipient row; the account holder keeps /settings. This
+            # is what makes Gmail's native "Unsubscribe" button actually work
+            # for a recipient — before, it pointed at a login page they can't use.
+            _unsub_target = 'https://dailynest.io/settings'
+            try:
+                _rid = recipient_id_by_email.get(
+                    (recipient_email or '').strip().lower())
+                if _rid:
+                    from email_service import signed_recipient_unsubscribe_url
+                    _ru = signed_recipient_unsubscribe_url(_rid, self.base_url)
+                    if _ru:
+                        _unsub_target = _ru
+            except Exception as _unsub_err:
+                print(f"[digest] recipient unsub-url skipped (non-fatal): "
+                      f"{_unsub_err}")
             try:
                 resend_response = sendgrid_send(
                     to=recipient_email,
@@ -1889,7 +1914,7 @@ class DigestSender:
                     html_body=html_to_send,
                     text_body=text_to_send,
                     extra_headers={
-                        'List-Unsubscribe': '<https://dailynest.io/settings>',
+                        'List-Unsubscribe': f'<{_unsub_target}>',
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
                     },
                     idempotency_key=idem_key,
@@ -2717,17 +2742,37 @@ class DigestSender:
 
         from email_service import send_email as sendgrid_send
 
+        # Same per-recipient unsubscribe map as the daily digest, so a co-parent
+        # gets a working List-Unsubscribe on the weekly recap too. Deactivating
+        # via either email stops both (both send lists come from is_active=1).
+        recipient_id_by_email = {}
+        try:
+            for r in (self.db.get_user_recipients(self.user_id) or []):
+                em = (r.get('email') or '').strip().lower()
+                if em and r.get('id'):
+                    recipient_id_by_email[em] = r['id']
+        except Exception as e:
+            print(f"[week-ahead] recipient id map skipped (non-fatal): {e}")
+
         send_count = 0
         last_error = None
         for recipient_email in to_emails:
             try:
+                _unsub_target = 'https://dailynest.io/settings'
+                _rid = recipient_id_by_email.get(
+                    (recipient_email or '').strip().lower())
+                if _rid:
+                    from email_service import signed_recipient_unsubscribe_url
+                    _ru = signed_recipient_unsubscribe_url(_rid, self.base_url)
+                    if _ru:
+                        _unsub_target = _ru
                 sendgrid_send(
                     to=recipient_email,
                     subject=subject,
                     html_body=html_content,
                     text_body=text_content,
                     extra_headers={
-                        'List-Unsubscribe': '<https://dailynest.io/settings>',
+                        'List-Unsubscribe': f'<{_unsub_target}>',
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
                     }
                 )

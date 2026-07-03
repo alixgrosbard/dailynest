@@ -23,6 +23,45 @@ class TestUnsubscribeToken:
         assert verify_unsubscribe_token("user-B", token) is False
 
 
+class TestRecipientUnsubscribeToken:
+    """Self-serve unsubscribe for a DIGEST RECIPIENT (co-parent/nanny). Keyed to
+    the digest_recipients row id, distinct from the user-keyed marketing opt-out;
+    following it deactivates that recipient so the digest actually stops."""
+
+    def test_signed_url_round_trips(self):
+        from email_service import (signed_recipient_unsubscribe_url,
+                                    verify_recipient_unsubscribe_token)
+        url = signed_recipient_unsubscribe_url("rec-123", base_url="https://dailynest.io")
+        assert "/unsubscribe/recipient?r=rec-123&t=" in url
+        token = url.split("&t=")[1]
+        assert verify_recipient_unsubscribe_token("rec-123", token) is True
+
+    def test_wrong_token_rejected(self):
+        from email_service import verify_recipient_unsubscribe_token
+        assert verify_recipient_unsubscribe_token("rec-123", "deadbeef") is False
+
+    def test_token_not_transferable_to_other_recipient(self):
+        from email_service import (signed_recipient_unsubscribe_url,
+                                    verify_recipient_unsubscribe_token)
+        token = signed_recipient_unsubscribe_url("rec-A").split("&t=")[1]
+        assert verify_recipient_unsubscribe_token("rec-B", token) is False
+
+    def test_recipient_token_not_confused_with_user_token(self):
+        # A user-keyed marketing token must not validate as a recipient token
+        # for the same id string (different HMAC payload prefix).
+        from email_service import (signed_unsubscribe_url,
+                                   verify_recipient_unsubscribe_token)
+        user_token = signed_unsubscribe_url("same-id").split("&t=")[1]
+        assert verify_recipient_unsubscribe_token("same-id", user_token) is False
+
+    def test_empty_inputs_rejected(self):
+        from email_service import (signed_recipient_unsubscribe_url,
+                                   verify_recipient_unsubscribe_token)
+        assert signed_recipient_unsubscribe_url("") == ""
+        assert verify_recipient_unsubscribe_token("", "x") is False
+        assert verify_recipient_unsubscribe_token("rec-1", "") is False
+
+
 class TestUnsubscribeDB:
     def test_mark_and_check_unsubscribed(self, temp_db):
         uid = temp_db.create_user("u@x.com", "g-u", "U")

@@ -7969,6 +7969,67 @@ def unsubscribe():
     return page
 
 
+@app.route('/unsubscribe/recipient', methods=['GET', 'POST'])
+def unsubscribe_recipient():
+    """Self-serve unsubscribe for a DIGEST RECIPIENT (a co-parent / nanny who
+    receives someone's digest but has no account of their own).
+
+    The account-holder /unsubscribe route is keyed to a user_id + token and
+    only governs marketing. A recipient has neither an account nor a user
+    token, so the digest's old List-Unsubscribe (which pointed at /settings)
+    and footer did nothing for them — they had to email us to get off. This
+    route is keyed to the digest_recipients row id + token and actually STOPS
+    the digest (is_active=0). Gmail/Apple one-click (List-Unsubscribe-Post)
+    POSTs here; the in-body footer link GETs here. Idempotent and reversible
+    (the account holder can re-add them in Settings)."""
+    from email_service import verify_recipient_unsubscribe_token
+    rid = (request.args.get('r') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    valid = bool(rid) and verify_recipient_unsubscribe_token(rid, token)
+    if valid:
+        try:
+            Database().update_recipient(rid, is_active=0)
+            print(f"[unsub-recipient] deactivated recipient {rid}")
+        except Exception as e:
+            print(f"[unsub-recipient] mark failed r={rid}: {e}")
+            valid = False
+
+    # Gmail/Apple one-click sends POST and only needs a 2xx; no body required.
+    if request.method == 'POST':
+        return ('', 200) if valid else ('', 400)
+
+    if not valid:
+        body = (
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
+            "It may have expired or been copied incorrectly. Reply to any "
+            "DailyNest email and we'll take you off right away.</p>"
+        )
+    else:
+        body = (
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">You're unsubscribed</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;font-size:16px;"
+            "line-height:1.6;\">You won't receive this DailyNest digest anymore. "
+            "The parent who added you still has their own account — this only "
+            "stops the copy that was being sent to you.</p>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;font-size:14px;\">"
+            "Changed your mind? Ask them to add you again, or reply to any "
+            "DailyNest email and we'll help.</p>"
+        )
+    page = (
+        "<!doctype html><html><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>DailyNest</title></head>"
+        "<body style=\"background:#FDF8F3;margin:0;padding:48px 20px;\">"
+        "<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;"
+        "border:1px solid #E4DCD0;border-radius:16px;padding:32px;\">"
+        f"{body}</div></body></html>"
+    )
+    return page
+
+
 @app.route('/admin/summer-blast')
 def admin_summer_blast():
     """Preview / dry-run surface for the one-time summer camp blast.

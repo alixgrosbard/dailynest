@@ -47,6 +47,38 @@ def verify_unsubscribe_token(user_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def signed_recipient_unsubscribe_url(recipient_id: str,
+                                     base_url: str = 'https://dailynest.io') -> str:
+    """Build a tamper-proof one-click unsubscribe URL for a DIGEST RECIPIENT
+    (a co-parent / nanny who receives someone's digest but has no account).
+
+    Distinct from signed_unsubscribe_url (keyed to a user_id, governs marketing
+    only): this is keyed to the digest_recipients row id and, when followed,
+    DEACTIVATES that recipient (is_active=0) so the digest stops. It is the
+    self-serve opt-out a recipient never had — the digest's old List-Unsubscribe
+    pointed at /settings, which needs the account holder's login. Bound to
+    SECRET_KEY so a leaked link can't be forged for another recipient.
+
+    URL format: {base_url}/unsubscribe/recipient?r={recipient_id}&t={hmac}
+    """
+    if not recipient_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub-recipient:{recipient_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/unsubscribe/recipient?r={recipient_id}&t={sig}"
+
+
+def verify_recipient_unsubscribe_token(recipient_id: str, token: str) -> bool:
+    """Counterpart used by the /unsubscribe/recipient route."""
+    if not recipient_id or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub-recipient:{recipient_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 # Resend's account default is ~5 requests/second. The Sunday Lookahead
 # scheduler fires every per-user job in parallel, so we'd burst well past
 # that without any throttle. A simple process-wide spacing lock keeps us
