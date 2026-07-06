@@ -254,6 +254,15 @@ _TRIM_TAIL_RE = re.compile(r'[\s,;:.\-—–]+$')
 _TRUNC_MIN_CHARS = 15
 
 
+def _fact_preserving_truncation_enabled() -> bool:
+    """Shared FACT_PRESERVING_TRUNCATION gate (default OFF; read at call time so a
+    Render env flip is live on the next send). Mirrors the reader in digest_sender
+    — the mid-word-truncation auto-fix must never sever a trailing date/time/amount.
+    Truthy = 1/true/yes/on; anything else OFF (byte-identical to today)."""
+    v = (os.environ.get('FACT_PRESERVING_TRUNCATION') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _trim_truncated_text(s):
     """If a text node looks cut off mid-thought (the SAME detector the gate
     flags with), trim to the last full word + an ellipsis. Leading/trailing
@@ -276,6 +285,20 @@ def _trim_truncated_text(s):
     words = body.split()
     if len(words) <= 1:
         return s
+    # FACT_PRESERVING_TRUNCATION (default OFF, read at call time). looks_truncated
+    # false-flags a COMPLETE title that ends in a date/time/amount whose preceding
+    # ALPHABETIC word is a preposition — "...Central on 7/14/2026" (last _WORD is
+    # "on"). Dropping words[-1] here would AMPUTATE that trailing fact ("...on…"),
+    # manufacturing the very truncation this pass exists to repair (real prod row
+    # d0efca19). If the node actually ends on an actionable fact, it is not
+    # truncated: leave it untouched. Fail-open to no-trim (the safe direction).
+    if _fact_preserving_truncation_enabled():
+        try:
+            from title_utils import ends_with_actionable_fact
+            if ends_with_actionable_fact(core):
+                return s
+        except Exception:
+            return s
     fixed = _TRIM_TAIL_RE.sub('', ' '.join(words[:-1])) + '…'
     return f'{lead}{fixed}{trail}'
 

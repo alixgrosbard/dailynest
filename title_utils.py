@@ -286,6 +286,31 @@ def truncate_preserving_fact(text: Optional[str], limit: int,
     return cut + ellipsis
 
 
+def ends_with_actionable_fact(text) -> bool:
+    """True when `text`, ignoring trailing whitespace / closing quotes / periods,
+    ENDS with a date / time / $ amount.
+
+    Guards the pre-send auto-fix's "looks truncated -> drop the last word" repair
+    from AMPUTATING a trailing fact. A complete title like
+    "...before 11:00 a.m. Central on 7/14/2026" is NOT truncated even though its
+    last ALPHABETIC word is the preposition "on" — the real last token is the
+    date. Pure; never raises.
+    """
+    try:
+        t = ('' if text is None else str(text)).rstrip()
+        # Peel trailing sentence punctuation / closing quotes so "...on 7/14."
+        # still counts as ending on the date.
+        t = t.rstrip('.!?)"\'…').rstrip()
+        if not t:
+            return False
+        last = None
+        for last in _ACTIONABLE_FACT_RE.finditer(t):
+            pass
+        return bool(last) and last.end() >= len(t)
+    except Exception:
+        return False
+
+
 # ---- Calendar-invite boilerplate (defect 6, 2026-06-11 founder screenshot) --
 # Google-Calendar/.ics invite emails carry machine chrome that is NOT content:
 # "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar",
