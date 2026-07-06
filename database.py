@@ -35,6 +35,31 @@ def _extract_payment_amount(task: str):
         return None
 
 
+def _kid_scope_set(child_name) -> set:
+    """The set of first-name kid tokens named by a child_name value.
+
+    Splits a possibly comma-joined value ('Benjamin,Jonah', 'Jack Smith') on
+    commas, lowercases, and keeps each part's FIRST whitespace token (so
+    'Jack Smith' and 'Jack' collapse to the same 'jack'). Generic tokens
+    ('' / family / unknown / both) contribute nothing, so a generic tag yields
+    the EMPTY set — i.e. "no specific kid scope".
+
+    Used by the add_action_item cross-kid dedup guard: two items dedup unless
+    BOTH name specific kids AND their scopes are DISJOINT (Aurora vs Anaya).
+    Overlapping / subset / superset scopes ('jonah' vs 'benjamin,jonah') share a
+    kid, so a prior dismissal on the narrower row still holds against a follow-up.
+    """
+    out = set()
+    for part in str(child_name or '').split(','):
+        toks = part.strip().lower().split()
+        if not toks:
+            continue
+        first = toks[0]
+        if first and first not in ('family', 'unknown', 'both'):
+            out.add(first)
+    return out
+
+
 def _normalize_event_title(title: str) -> str:
     """
     Normalize an event title for deduplication.
@@ -5705,24 +5730,32 @@ class Database:
                 normalized_exact = _normalize_event_title(task)
                 if normalized_exact:
                     date_part = (deadline or '')[:10]
-                    kid_part = (child_name or '').strip().lower()
+                    # Set-based kid-scope (2026-07-06): the old SQL keyed on an
+                    # EXACT child_name string, so a comma value ('benjamin,jonah')
+                    # could never match a single-kid 'jonah' twin. Fetch all
+                    # same-date rows and gate on kid-scope in Python: same scope =
+                    # overlapping sets OR either side generic; disjoint = skip.
+                    _new_set = _kid_scope_set(child_name)
                     cursor.execute(
-                        """SELECT item_id, task FROM action_items
+                        """SELECT item_id, task, child_name FROM action_items
                            WHERE user_id = ?
-                             AND lower(trim(coalesce(child_name, ''))) = ?
                              AND substr(coalesce(deadline, ''), 1, 10) = ?""",
-                        (user_id, kid_part, date_part),
+                        (user_id, date_part),
                     )
                     for row in cursor.fetchall():
-                        if _normalize_event_title(row['task'] or '') == normalized_exact:
-                            print(
-                                f"[add_action_item] exact-twin dedup: "
-                                f"new task={task!r} (kid={kid_part!r}, "
-                                f"deadline={date_part!r}) -> existing "
-                                f"item_id={row['item_id']} - returning "
-                                f"existing to prevent reminder-spam dups"
-                            )
-                            return row['item_id']
+                        if _normalize_event_title(row['task'] or '') != normalized_exact:
+                            continue
+                        _row_set = _kid_scope_set(row['child_name'])
+                        if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        print(
+                            f"[add_action_item] exact-twin dedup: "
+                            f"new task={task!r} (kid_scope={sorted(_new_set)!r}, "
+                            f"deadline={date_part!r}) -> existing "
+                            f"item_id={row['item_id']} - returning "
+                            f"existing to prevent reminder-spam dups"
+                        )
+                        return row['item_id']
 
             # Stage 2c — AMOUNT-SIGNATURE dedup (2026-06-28 Frances spot-check:
             # the same $35 Extended Day charge stored 4x with totally different
@@ -5737,25 +5770,33 @@ class Database:
                 _amt = _extract_payment_amount(task)
                 if _amt is not None:
                     date_part = (deadline or '')[:10]
-                    kid_part = (child_name or '').strip().lower()
+                    # Set-based kid-scope (2026-07-06): mirror 2b — fetch all
+                    # same-date rows and gate on kid-scope in Python so a comma
+                    # value ('benjamin,jonah') dedups the same bill against a
+                    # single-kid 'jonah' row (overlap) while two DIFFERENT kids'
+                    # identical-amount same-day bills (disjoint) stay separate.
+                    _new_set = _kid_scope_set(child_name)
                     if date_part:
                         cursor.execute(
-                            """SELECT item_id, task FROM action_items
+                            """SELECT item_id, task, child_name FROM action_items
                                WHERE user_id = ?
-                                 AND lower(trim(coalesce(child_name, ''))) = ?
                                  AND substr(coalesce(deadline, ''), 1, 10) = ?""",
-                            (user_id, kid_part, date_part),
+                            (user_id, date_part),
                         )
                         for row in cursor.fetchall():
-                            if _extract_payment_amount(row['task'] or '') == _amt:
-                                print(
-                                    f"[add_action_item] amount-signature dedup: "
-                                    f"new task={task!r} (amount={_amt}, kid="
-                                    f"{kid_part!r}, deadline={date_part!r}) -> "
-                                    f"existing item_id={row['item_id']} "
-                                    f"(task={row['task']!r}) - returning existing"
-                                )
-                                return row['item_id']
+                            if _extract_payment_amount(row['task'] or '') != _amt:
+                                continue
+                            _row_set = _kid_scope_set(row['child_name'])
+                            if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                                continue
+                            print(
+                                f"[add_action_item] amount-signature dedup: "
+                                f"new task={task!r} (amount={_amt}, kid_scope="
+                                f"{sorted(_new_set)!r}, deadline={date_part!r}) -> "
+                                f"existing item_id={row['item_id']} "
+                                f"(task={row['task']!r}) - returning existing"
+                            )
+                            return row['item_id']
 
             # Stage 2
             if user_id and task and deadline:
@@ -5769,23 +5810,23 @@ class Database:
                              AND item_type = ?""",
                         (user_id, date_part, item_type),
                     )
-                    _new_kid = (child_name or '').strip().lower()
-                    _kid_generic = ('', 'family', 'unknown', 'both')
+                    _new_set = _kid_scope_set(child_name)
                     for row in cursor.fetchall():
                         existing_task = row['task'] or ''
-                        # CROSS-KID GUARD (2026-06-28): Stage 2 keys only on
-                        # (user, date, item_type) and ignores child_name, so two
-                        # DIFFERENT kids' same-amount same-date payments ('Pay
-                        # $35 Extended Day' for kid A and kid B) merged and one
-                        # kid silently lost theirs (the Aurora/Anaya regression).
-                        # Never merge two items that name DIFFERENT specific kids.
-                        # Blank/Family/Unknown still dedups (one side generic), so
-                        # legit reminder-spam collapse is preserved. Moves strictly
-                        # in the safe direction: only prevents a merge.
-                        _row_kid = (row['child_name'] or '').strip().lower()
-                        if (_new_kid not in _kid_generic
-                                and _row_kid not in _kid_generic
-                                and _new_kid != _row_kid):
+                        # CROSS-KID GUARD (2026-06-28; set-based 2026-07-06):
+                        # Stage 2 keys only on (user, date, item_type) and ignores
+                        # child_name, so two DIFFERENT kids' same-amount same-date
+                        # payments ('Pay $35 Extended Day' for kid A and kid B)
+                        # merged and one kid silently lost theirs (Aurora/Anaya).
+                        # Compare kid SCOPES as sets: block the merge ONLY when
+                        # both name specific kids AND the scopes are DISJOINT. A
+                        # dismissed 'jonah' row still matches an incoming
+                        # 'benjamin,jonah' follow-up (overlap -> dismissal holds).
+                        # Blank/Family/Unknown yields an empty scope (never
+                        # disjoint-blocked), so generic reminder-spam collapse is
+                        # preserved. Moves strictly in the safe direction.
+                        _row_set = _kid_scope_set(row['child_name'])
+                        if _new_set and _row_set and _new_set.isdisjoint(_row_set):
                             continue
                         if _action_tasks_are_similar(
                             _normalize_event_title(existing_task),
