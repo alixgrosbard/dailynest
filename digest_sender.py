@@ -254,7 +254,7 @@ def _cap_first_name(name) -> str:
 
 
 from database import Database
-from title_utils import truncate_at_word
+from title_utils import truncate_at_word, truncate_preserving_fact
 
 
 # === V2 layout (alpha) — flag-gated rollout =================================
@@ -1411,6 +1411,17 @@ def _narrative_grounding_enabled() -> bool:
     never runs, summary rendered exactly as before). Fail-open at the call site.
     """
     v = (os.environ.get('NARRATIVE_GROUNDING_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _fact_preserving_truncation_enabled() -> bool:
+    """FIX 3 — keep the deadline/amount when the actionable-lead description is
+    truncated. DEFAULT OFF. A real digest cut "...before 11:00 a.m. Central on…"
+    — the 180-char cut amputated the very date the sentence was selected for.
+    When ON, the actionable-lead path uses truncate_preserving_fact instead of a
+    plain truncate_at_word. Read at call time. OFF = byte-identical to today.
+    """
+    v = (os.environ.get('FACT_PRESERVING_TRUNCATION') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
 
 
@@ -6008,8 +6019,17 @@ class DigestSender:
                 _lead = next((s for s in _sents if _act.search(s)), None)
                 # Word-boundary cut + ellipsis — the flat [:180] slice shipped
                 # dangling fragments like "...the arts and re" (2026-06-10 QA).
-                why = truncate_at_word(
-                    (_lead or (_sents[0] if _sents else desc)).strip(), 180)
+                _lead_text = (_lead or (_sents[0] if _sents else desc)).strip()
+                # FIX 3 (default OFF): on the actionable-lead path, keep the
+                # deadline/amount the sentence was selected FOR instead of
+                # amputating it at 180 chars. Fail-open to the plain cut.
+                if _lead and _fact_preserving_truncation_enabled():
+                    try:
+                        why = truncate_preserving_fact(_lead_text, 180)
+                    except Exception:
+                        why = truncate_at_word(_lead_text, 180)
+                else:
+                    why = truncate_at_word(_lead_text, 180)
         # Veto a foreign-party subtitle: if the text leads with "<Name>'s party"
         # and that name isn't in this row's title, it was cross-wired from a
         # different event's email (AI batch contamination). Drop it — render

@@ -221,6 +221,71 @@ def truncate_at_word(text: Optional[str], limit: int, ellipsis: str = '…') -> 
     return cut + ellipsis
 
 
+# ---- Fact-preserving truncation (FIX 3, 2026-07-05) ------------------------
+# The digest description "why" line picks the ACTIONABLE sentence (a $ amount,
+# a due date, an RSVP deadline) then truncate_at_word(text, 180). A real digest
+# rendered "...before 11:00 a.m. Central on…" — the 180-char cut amputated the
+# very date the sentence was selected FOR. This helper extends the cut just far
+# enough to keep the last actionable fact, capped, and otherwise behaves exactly
+# like truncate_at_word so it can never render a WORSE result than today.
+_ACTIONABLE_FACT_RE = re.compile(
+    r'\$\s?\d[\d,]*(?:\.\d{2})?'                          # $ amounts
+    r'|\b\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?'                # 11:00, 11:00 a.m.
+    r'|\b\d{1,2}\s?[ap]\.?m\.?\b'                         # 11 a.m., 5pm
+    r'|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b'
+    r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?'
+    r'\s+\d{1,2}(?:st|nd|rd|th)?'                         # July 11, Jul. 11th
+    r'|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b',                 # 7/11, 07/11/26
+    re.I)
+
+
+def truncate_preserving_fact(text: Optional[str], limit: int,
+                             hard_cap: int = 260,
+                             ellipsis: str = '…') -> str:
+    """Like ``truncate_at_word(text, limit)`` but never amputates the LAST
+    actionable fact (a date/time/$ amount) the sentence carries.
+
+    Behavior:
+      - text fits within ``limit`` → returned unchanged (same as truncate_at_word)
+      - no actionable fact present → identical to truncate_at_word(text, limit)
+      - the plain cut already keeps the last fact → identical to truncate_at_word
+      - the plain cut drops the last fact AND the fact ends within ``hard_cap``
+        → the cut is extended to a word boundary just past that fact
+      - the last fact ends beyond ``hard_cap`` → falls back to truncate_at_word
+        (current behavior — never worse)
+
+    Pure string in / string out. Never raises on malformed input.
+    """
+    base = truncate_at_word(text, limit, ellipsis)
+    if text is None:
+        return base
+    t = str(text)
+    if limit <= 0 or len(t) <= limit:
+        return base
+    try:
+        matches = list(_ACTIONABLE_FACT_RE.finditer(t))
+    except Exception:
+        return base
+    if not matches:
+        return base
+    m = matches[-1]
+    end = m.end()
+    # The last actionable fact lies beyond the hard cap: never worse, fall back.
+    if end > hard_cap:
+        return base
+    # Did the plain cut already keep the fact? Compare against base's content.
+    base_content = base[:-len(ellipsis)] if ellipsis and base.endswith(ellipsis) else base
+    if end <= len(base_content):
+        return base
+    cut = t[:end].rstrip(' \t,;:')
+    if not cut:
+        return base
+    # Fact sat at the very end of the text: nothing was dropped after it.
+    if end >= len(t.rstrip()):
+        return cut
+    return cut + ellipsis
+
+
 # ---- Calendar-invite boilerplate (defect 6, 2026-06-11 founder screenshot) --
 # Google-Calendar/.ics invite emails carry machine chrome that is NOT content:
 # "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar",
