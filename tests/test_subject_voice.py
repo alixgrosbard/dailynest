@@ -284,6 +284,103 @@ def test_spot_benji_wds_forms():
 
 
 # --------------------------------------------------------------------------- #
+#  Real production titles (org prefixes, via-suffixes, parentheticals,
+#  imperative-verb-led tasks) — the classifier must fire on these, not just
+#  simplified strings.
+# --------------------------------------------------------------------------- #
+
+def test_real_first_day_org_stuffed_via_suffix():
+    # 'First day of camp at Mohawk Day Camp via CampSite', event, today, Family
+    assert _voice([_item(
+        text='First day of camp at Mohawk Day Camp via CampSite',
+        child_name='Family', date=TODAY)]) == 'First day of camp today'
+
+
+def test_real_theme_day_org_prefix_and_parenthetical():
+    # 'Ramapo Country Day Camp: Favorite Team Day (Theme Day Week 2)', event,
+    # Thu, child 'Jack,Lucie'
+    assert _voice([_item(
+        text='Ramapo Country Day Camp: Favorite Team Day (Theme Day Week 2)',
+        child_name='Jack,Lucie', date=THU)]) \
+        == 'Jack & Lucie have Favorite Team Day on Thursday'
+
+
+def test_real_label_gear_imperative_task():
+    # "Write your camper's name in their gifted camp t-shirt", action,
+    # tomorrow, child Evie. Must name Evie + tomorrow, no ellipsis.
+    s = _voice([_item(kind='action',
+                      text="Write your camper's name in their gifted camp t-shirt",
+                      child_name='Evie', date=TOMORROW, item_type='reminder')])
+    assert s == "Label Evie's camp t-shirt by tomorrow"
+    assert 'Evie' in s and 'tomorrow' in s
+    assert '…' not in s and '...' not in s
+
+
+def test_real_payment_invoice_no_amount_no_invoice_number():
+    # 'Review Hannah Senesh TADS invoice #18123707 and confirm automatic
+    # payment settings', action, item_type payment, today, child Jonah
+    s = _voice([_item(
+        kind='action',
+        text=('Review Hannah Senesh TADS invoice #18123707 and confirm '
+              'automatic payment settings'),
+        child_name='Jonah', item_type='payment', date=TODAY)])
+    assert s == 'Hannah Senesh payment due today'
+    assert '$' not in s and '18123707' not in s and '#' not in s
+
+
+# A representative slice of REAL-shaped titles (org prefixes, via-suffixes,
+# parentheticals, ALL-CAPS/platform noise, imperative-led tasks). If the
+# classifier can't fire on 2/3 of these, the feature doesn't exist in practice.
+_REAL_TITLES = [
+    _item(text='First day of camp at Mohawk Day Camp via CampSite',
+          child_name='Family', date=TODAY),
+    _item(text='Ramapo Country Day Camp: Favorite Team Day (Theme Day Week 2)',
+          child_name='Jack,Lucie', date=THU),
+    _item(kind='action',
+          text="Write your camper's name in their gifted camp t-shirt",
+          child_name='Evie', date=TOMORROW, item_type='reminder'),
+    _item(kind='action',
+          text=('Review Hannah Senesh TADS invoice #18123707 and confirm '
+                'automatic payment settings'),
+          child_name='Jonah', item_type='payment', date=TODAY),
+    _item(text='Rodeph Sholom: Pajama Day (Lower School)', child_name='Benji',
+          date=FRI),
+    _item(kind='action', text='Submit Camp Ramaquois health form via CampMinder',
+          child_name='Lucie', item_type='form', date=TOMORROW),
+    _item(kind='schedule_change', text='92nd Street Y: Camp closed for Tisha B Av',
+          child_name='Family', date=THU),
+    _item(kind='action', text="RSVP to Maya's 8th birthday party (Bounce U)",
+          child_name='Evie', date=THU, item_type='rsvp'),
+    _item(text='Dentist appointment for Jack (Dr. Feld) via ZocDoc',
+          child_name='Jack', date=TODAY),
+    _item(text='JCC Manhattan: Color War Day (Week 3 Session B)',
+          child_name='Jack, Lucie', date=FRI),
+    _item(kind='action', text='Camp Kinder Ring tuition balance payment',
+          child_name='Benji', item_type='payment', date='2026-07-08'),
+    _item(text='Weekly parent newsletter from the front office (please read)',
+          child_name='Family', date=TODAY),
+]
+
+
+@pytest.mark.parametrize('it', _REAL_TITLES)
+def test_real_titles_keep_safety_properties(it):
+    s = _voice([it])
+    if s is not None:
+        assert len(s) <= 65
+        assert '…' not in s and '...' not in s
+        assert '$' not in s
+        assert '!' not in s
+        assert '—' not in s and '–' not in s
+
+
+def test_real_titles_fire_rate_at_least_two_thirds():
+    fired = sum(1 for it in _REAL_TITLES if _voice([it]) is not None)
+    # 12 real-shaped titles; require >= 8 (2/3) to classify, else the lever is
+    # dead in practice. The genuine newsletter (last item) is expected None.
+    assert fired >= 8, f'only {fired}/12 real titles fired'
+
+
+# --------------------------------------------------------------------------- #
 #  Preheader companion
 # --------------------------------------------------------------------------- #
 

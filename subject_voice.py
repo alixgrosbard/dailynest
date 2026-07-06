@@ -78,6 +78,39 @@ def _sanitize_slot(s: str) -> str:
     return s
 
 
+# --- title normalization (real production titles) --------------------------
+# Real stored titles are org-stuffed: "Ramapo Country Day Camp: Favorite Team
+# Day (Theme Day Week 2)", "First day of camp at Mohawk Day Camp via CampSite".
+# We classify + fill slots from the CLEANED CORE, not the raw string.
+_ORG_PREFIX_RE = re.compile(
+    r"^([A-Z][A-Za-z0-9&'.\-]*(?:\s+[A-Z][A-Za-z0-9&'.\-]*){0,5}):\s+(?=\S)")
+_VIA_SUFFIX_RE = re.compile(r'\s+via\s+\S.*$', re.I)
+_PAREN_RE = re.compile(r'\s*\([^)]*\)')
+_INVOICE_RE = re.compile(r'\s*#\s*\d[\d\-]*', re.I)
+
+
+def _normalize_title(text: str):
+    """Strip a leading 'Org Name: ' prefix, a trailing ' via <Platform>'
+    suffix, parenthetical qualifiers, and invoice numbers. Returns
+    (core, org_prefix). The org prefix is required to be all-Title-case words
+    so a meaningful clause prefix ('RSVP for ...', 'Reminder to ...') is left
+    intact. Never raises."""
+    t = (text or '').strip()
+    org_prefix = ''
+    try:
+        m = _ORG_PREFIX_RE.match(t)
+        if m:
+            org_prefix = m.group(1).strip()
+            t = t[m.end():].strip()
+        t = _VIA_SUFFIX_RE.sub('', t)
+        t = _PAREN_RE.sub(' ', t)
+        t = _INVOICE_RE.sub(' ', t)
+        t = re.sub(r'\s+', ' ', t).strip()
+    except Exception:
+        return ((text or '').strip(), '')
+    return (t or (text or '').strip(), org_prefix)
+
+
 def _mid_case(s: str) -> str:
     """Lowercase for mid-sentence use, preserving ALL-CAPS acronyms (WDS, JCC).
 
@@ -219,7 +252,10 @@ _APPT_RE = re.compile(
 def _strip_lead_verb(t: str) -> str:
     return re.sub(
         r'^(?:please\s+)?(complete|submit|sign|return|fill out|finish|'
-        r'send in|turn in|pay|rsvp to|rsvp for)\s+', '', t, flags=re.I).strip()
+        r'send in|turn in|pay|rsvp to|rsvp for|review|confirm|update|check|'
+        r'read|verify|approve|renew|register for|register|write|put|mark|'
+        r'label|order|purchase|buy|schedule|book|make sure to|remember to)\s+',
+        '', t, flags=re.I).strip()
 
 
 def _strip_kid_possessive(t: str, kids: List[str]) -> str:
@@ -247,29 +283,38 @@ def _due_phrase(thing: str, rel: Tuple[str, str]) -> str:
     return f"{verb} due {_when_word(rel)}"
 
 
-def _extract_org(text: str) -> Optional[str]:
-    """A clean proper-noun org before the payment keyword, e.g.
-    'Camp Walden payment due Friday' -> 'Camp Walden'. None if not clean."""
-    t = _sanitize_slot(text or '')
-    m = _PAYMENT_RE.search(t)
-    if not m:
-        return None
-    before = t[:m.start()].strip(' .,:;-')
-    # Take the trailing run of Capitalized words (1-3) as the org.
-    words = before.split()
+def _extract_org(core: str, org_prefix: str = '') -> Optional[str]:
+    """A clean org name for a payment subject, e.g.
+      'Review Hannah Senesh TADS invoice #... payment settings' -> 'Hannah Senesh'
+      'Camp Walden tuition payment due'                         -> 'Camp Walden'
+    Strategy 1: the leading run of Title-case words (initial cap + lowercase
+    body, so an ALL-CAPS platform acronym like 'TADS' terminates the run) after
+    the imperative verb. Strategy 2: the stripped 'Org Name:' prefix, minus any
+    trailing acronym. None when neither is clean (the caller then says just
+    'Payment due <when>'). Never carries a dollar amount."""
+    t = _sanitize_slot(_strip_lead_verb(core or ''))
+    words = t.split()
     run: List[str] = []
-    for w in reversed(words):
-        if re.match(r"^[A-Z][A-Za-z&.'\-]*$", w) and w.lower() not in (
-                'the', 'a', 'an', 'your', 'this'):
-            run.insert(0, w)
+    for w in words:
+        wc = w.strip("'.,:;")
+        if re.match(r"^[A-Z][a-z][A-Za-z'&.\-]*$", wc) and wc.lower() not in (
+                'the', 'your', 'this', 'please', 'review', 'confirm'):
+            run.append(wc)
             if len(run) == 3:
                 break
         else:
             break
     org = ' '.join(run).strip()
-    if not org or len(org) < 2:
-        return None
-    return org
+    if len(org) >= 3:
+        return org
+    if org_prefix:
+        pw = org_prefix.split()
+        while len(pw) > 1 and pw[-1].isupper():
+            pw.pop()
+        cand = ' '.join(pw).strip()
+        if len(cand) >= 3:
+            return cand
+    return None
 
 
 _APPT_LABELS = [
@@ -294,9 +339,29 @@ def _appt_label(text: str) -> Optional[str]:
     return None
 
 
+# Camp-gear labeling to-do ("Write your camper's name in their camp t-shirt",
+# "Label all clothing"). A real, recurring pre-camp action.
+_GEAR_RE = re.compile(
+    r'\b((?:camp\s+)?(?:t-?shirts?|shirts?|uniforms?|towels?|'
+    r'water\s?bottles?|lunch\s?box(?:es)?|backpacks?|caps?|hats?|clothing|'
+    r'clothes|belongings|gear|sneakers?|swimsuits?|bathing\s?suits?|'
+    r'blankets?|sleeping\s?bags?|linens?))\b', re.I)
+_LABEL_RE = re.compile(
+    r'(\b(?:write|put|mark|iron|sew|print|stitch)\b.*\b'
+    r'(?:name|initials)\b)|\blabel\b', re.I)
+
+
+def _extract_gear(core: str) -> Optional[str]:
+    m = _GEAR_RE.search(core or '')
+    if not m:
+        return None
+    return _mid_case(_sanitize_slot(m.group(1)))
+
+
 def _short_thing(text: str) -> str:
     """A short, clean label for the quiet / preheader 'next up' slot."""
-    t = _sanitize_slot(text or '')
+    core, _ = _normalize_title(text or '')
+    t = _sanitize_slot(core)
     t = _TRAILING_DATE_RE.sub('', t).strip(' .,:;-')
     if not t:
         return ''
@@ -315,16 +380,22 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
     """Classify one candidate + render its sentence. Returns (type, sentence)
     or None. The sentence is guaranteed <= max_len; a longer one returns None
     (the composer never truncates)."""
-    text = (item.get('text') or '').strip()
-    if not text:
+    raw = (item.get('text') or '').strip()
+    if not raw:
+        return None
+    # Classify + fill slots from the CLEANED CORE (org prefix / via-suffix /
+    # parentheticals stripped), never the org-stuffed raw title.
+    core, org_prefix = _normalize_title(raw)
+    if not core:
         return None
     kids = _kids_from(item.get('child_name'))
     kind = (item.get('kind') or '').strip().lower()
+    item_type = (item.get('item_type') or '').strip().lower()
     when = _when_word(rel)
 
     # --- closure (schedule change or explicit closure text) --------------
-    if kind == 'schedule_change' or _CLOSURE_RE.search(text):
-        low = text.lower()
+    if kind == 'schedule_change' or _CLOSURE_RE.search(core):
+        low = core.lower()
         if 'camp' in low:
             sent = f"No camp {when}"
         elif 'school' in low:
@@ -339,7 +410,7 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
             return None
 
     # --- first day of camp ----------------------------------------------
-    if _FIRST_DAY_RE.search(text) and re.search(r'\bcamp\b', text, re.I):
+    if _FIRST_DAY_RE.search(core) and re.search(r'\bcamp\b', core, re.I):
         if kids and len(kids) <= 2:
             sent = f"{_kid_join(kids)}'s first day of camp is {when}"
         else:
@@ -349,9 +420,9 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
         return None
 
     # --- theme / spirit day ---------------------------------------------
-    m = _THEME_DAY_RE.search(text)
+    m = _THEME_DAY_RE.search(core)
     if m and kids:
-        theme = _sanitize_slot(text[m.start(1):m.end(1)])
+        theme = _sanitize_slot(core[m.start(1):m.end(1)])
         theme = ' '.join(w if (w.isupper() and len(w) > 1) else w.capitalize()
                          for w in theme.split())
         if theme:
@@ -362,7 +433,7 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
         return None
 
     # --- appointment / conference ---------------------------------------
-    appt = _appt_label(text)
+    appt = _appt_label(core)
     if appt and kids:
         sent = f"{_kid_join(kids)}'s {appt} {_on_when(rel)}"
         if len(sent) <= max_len:
@@ -373,11 +444,11 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
     # Only a genuine INVITE to another child's party — never the kid's OWN
     # birthday (an event, handled by the mechanical lever). Requires an
     # honoree who is not the item's own child, or an explicit RSVP signal.
-    if _PARTY_RE.search(text):
-        hm = _HONOREE_RE.search(text)
+    if _PARTY_RE.search(core):
+        hm = _HONOREE_RE.search(core)
         honoree = _sanitize_slot(hm.group(1)) if hm else ''
-        rsvp_signal = bool(_RSVP_RE.search(text)) or (
-            item.get('item_type') or '').lower() in ('rsvp', 'rsvp_due')
+        rsvp_signal = bool(_RSVP_RE.search(core)) or item_type in (
+            'rsvp', 'rsvp_due')
         own_party = bool(honoree) and honoree.lower() in {
             k.lower() for k in kids}
         if honoree and not own_party:
@@ -395,8 +466,13 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
         return None
 
     # --- payment due -----------------------------------------------------
-    if _PAYMENT_RE.search(text) and _DUE_RE.search(text):
-        org = _extract_org(text)
+    # Fires on a real payment/invoice/tuition task even without an explicit
+    # "due" word when the item_type marks it financial. Never carries an
+    # amount or invoice number (the template has neither slot).
+    if _PAYMENT_RE.search(core) and (
+            _DUE_RE.search(core) or item_type in (
+                'payment', 'invoice', 'tuition', 'bill', 'autopay', 'billing')):
+        org = _extract_org(core, org_prefix)
         if org:
             sent = f"{org} payment due {when}"
         else:
@@ -406,18 +482,27 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
         return None
 
     # --- form / permission slip due -------------------------------------
-    if _FORM_WORD_RE.search(text) and (
-            _DUE_RE.search(text)
-            or (item.get('item_type') or '').lower() in (
+    if _FORM_WORD_RE.search(core) and (
+            _DUE_RE.search(core)
+            or item_type in (
                 'form', 'permission_slip', 'permission', 'health_form')):
         if not kids:
             return None
-        thing = _extract_form_thing(text, kids)
+        thing = _extract_form_thing(core, kids)
         if not thing:
             return None
         sent = f"{_kid_join(kids)}'s {thing} {_due_phrase(thing, rel)}"
         if len(sent) <= max_len:
             return ('form_due', sent)
+        return None
+
+    # --- label the camp gear (name-in-shirt to-do) ----------------------
+    if _LABEL_RE.search(core) and kids:
+        gear = _extract_gear(core)
+        if gear:
+            sent = f"Label {_kid_join(kids)}'s {gear} by {when}"
+            if len(sent) <= max_len:
+                return ('label_gear', sent)
         return None
 
     return None
@@ -430,7 +515,7 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
 _EVENT_TYPES = frozenset({'first_day_camp', 'theme_day', 'appointment',
                           'closure'})
 _DEADLINE_TYPES = frozenset({'form_due', 'payment_due', 'rsvp_due',
-                             'party_invite'})
+                             'party_invite', 'label_gear'})
 
 
 def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
