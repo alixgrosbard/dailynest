@@ -124,12 +124,29 @@ def _event_date(ev):
     return ev.get('date') or ev.get('start_time') or ''
 
 
+def _end_date_grounding_enabled():
+    """Sub-flag (task #30) for the end_date grounding, INDEPENDENTLY reversible
+    from the task #15 start-date phantom guard. Default ON (the whole end-date
+    check still only runs when provenance_enabled at the call site). Set
+    CAMP_END_DATE_GROUNDING to an off-value ('0'/'false'/'no'/'off') to disable
+    ONLY the end_date grounding — the start-date strip stays fully intact. Read
+    at call time so a Render env flip takes effect on the next parse."""
+    v = (os.environ.get('CAMP_END_DATE_GROUNDING') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
 def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
     """Strip the date from any freshly-parsed event whose date isn't grounded in
     its source email (per date_in_source). The event becomes undated rather than
     showing a fabricated date. Mutates parsed_data in place; returns the count
     stripped. Best-effort: a missing source email leaves the event untouched (we
     only strip when we can prove the date is absent). Fail-safe on any error.
+
+    Also grounds end_date for the CROSS-MONTH invented-end class only (task #30),
+    gated by its own kill switch _end_date_grounding_enabled()
+    (CAMP_END_DATE_GROUNDING). A same-month compact range tail ("April 6-10", end
+    "10") is NEVER stripped — only an end in a different month/year than the start
+    (or an end before the start) that isn't explicitly present in the source.
     """
     try:
         by_id = {}
@@ -183,6 +200,34 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
                     ev['all_day'] = True
                     ev['_date_stripped'] = True   # breadcrumb for logging/debug
                     stripped += 1
+                # Defense-in-depth for multi-month camp ranges (task #30):
+                # strip_guessed_dates historically grounded only the START, so a
+                # fabricated cross-month END ("June 25 - August" -> invented
+                # Aug 31) sailed through. Ground end_date too — but NARROWLY, to
+                # the actual fabrication class only:
+                #   - end in a DIFFERENT month/year than the start (cross-month
+                #     invented end), OR
+                #   - end BEFORE the start (reversed),
+                # AND the end is not explicitly present in subject+body.
+                # A plain SAME-MONTH compact range tail ("April 6-10", end day
+                # "10") is legitimate even though "April 10" never appears
+                # literally in the text — it must be KEPT, never stripped. The
+                # bare-day-implying-next-month case ("June 25 - 14") is handled
+                # upstream by rule-2h abstention (start-only, no end emitted), so
+                # it never reaches here. Explicit-only check (no relative path):
+                # camp ends are far out, a stray "today" can't resolve to them.
+                if _end_date_grounding_enabled():
+                    end_parsed = _parse(ev.get('end_date') or '')
+                    start_parsed = _parse(d)
+                    if end_parsed is not None and start_parsed is not None:
+                        cross_month = (end_parsed.year, end_parsed.month) \
+                            != (start_parsed.year, start_parsed.month)
+                        reversed_end = end_parsed < start_parsed
+                        if (cross_month or reversed_end) and \
+                                not _explicit_date_present(end_parsed, body.lower()):
+                            ev['end_date'] = ''
+                            ev['_end_date_stripped'] = True   # breadcrumb
+                            stripped += 1
         return stripped
     except Exception:
         return 0

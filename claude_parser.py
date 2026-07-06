@@ -318,31 +318,36 @@ def _shared_camp_fanout_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
-# Rule 2k (CAMP MILESTONE / SPECIAL DAYS) ships DARK behind BOTH a default-OFF
-# env flag AND a 2-email allowlist. The core parser prompt touches EVERY
-# extraction on deploy, so a new capture rule must not reach the fleet until
-# it's been red-teamed. Founder + Frances only at first.
-CAMP_MILESTONE_PROMPT_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',
-    'francesmfontaine@gmail.com',
-})
+# Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
+# net. The block is emitted ONLY when date_provenance.provenance_enabled(user)
+# is True (see the emit site), so every milestone date this rule captures passes
+# through the deterministic strip_guessed_dates guard that nulls any date not
+# verbatim/derivable in subject+body. That coupling is the whole point: rule 2k
+# widens capture (more camp dates minted), so it must never reach a user whose
+# fabricated dates aren't caught. The old CAMP_MILESTONE_PROMPT_ALLOWLIST was a
+# DIVERGENT allowlist (Frances got milestone minting with NO provenance net) —
+# deleted here. CAMP_MILESTONE_PROMPT survives only as an INDEPENDENT env kill
+# switch layered on top of the provenance gate.
+#
+# 2k MUST stay in the main prompt path. NEVER move it into a recovery pass:
+# recovery items carry `_recovered_from`/`_extracted_via` and are EXEMPT from
+# strip_guessed_dates (date_provenance.py:157-161), which would silently
+# un-protect exactly the dates this rule mints. That is the parked multimint
+# trap — do not walk into it.
 
 
 def _camp_milestone_prompt_enabled() -> bool:
-    """Default-OFF flag for the rule-2k CAMP MILESTONE / SPECIAL DAYS prompt
-    addition. On (AND the user is in CAMP_MILESTONE_PROMPT_ALLOWLIST) = the
-    parser prompt instructs the model to capture EVERY dated camp milestone a
-    parent must plan around (first/travel day, visiting day, family day, last
-    day/pickup, color war, carnival, performances, trips, and phone-call days),
-    each bound to its own sentence's date, with hard ABSTAIN on multi-session
-    blasts. This does NOT weaken rule 1 (never invent a date) — it only adds
-    capture for dates that already exist (or are rule-4-resolvable) in the
-    email. The core parser prompt affects every extraction, so this ships dark.
-    Read at call time so a Render env flip takes effect on the next parse with
-    no redeploy. OFF or non-allowlisted = prompt byte-identical to today."""
+    """Independent kill switch for the rule-2k CAMP MILESTONE / SPECIAL DAYS
+    prompt block. The block is GATED by date_provenance.provenance_enabled(user)
+    at the emit site (capture + phantom-date net are physically inseparable);
+    this env flag layers an extra off-switch on top. Default (env unset) = ON,
+    because provenance is what actually gates the block. Set CAMP_MILESTONE_PROMPT
+    to an off-value ('0'/'false'/'no'/'off') to kill rule-2k capture
+    independently of provenance. Read at call time so a Render env flip takes
+    effect on the next parse with no redeploy."""
     import os as _os
-    return (_os.environ.get('CAMP_MILESTONE_PROMPT', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    v = (_os.environ.get('CAMP_MILESTONE_PROMPT', '') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
 
 
 # The rule-2k text, stored as a constant so the gating test can assert exact
@@ -369,6 +374,11 @@ _CAMP_MILESTONE_RULE_2K = (
     "   BIND each date to the milestone named in its OWN sentence. Do not carry\n"
     "   a date across sentences to a different milestone.\n"
     "\n"
+    "   TITLE MUST NAME THE CAMP. Every milestone event title MUST include the\n"
+    "   camp's NAME, e.g. \"First day of camp - Ramapo Country Day Camp\",\n"
+    "   \"Visiting Day - Camp Walden\", \"Color War - Camp Ramaquois\". Never emit\n"
+    "   a bare milestone label (\"Visiting Day\", \"Last day\") with no camp name.\n"
+    "\n"
     "   MULTI-SESSION BLASTS - ABSTAIN WHEN UNSURE. If the email enumerates\n"
     "   multiple sessions or weeks and you cannot tell which session THIS child\n"
     "   is in, emit NOTHING for those session-specific days. A missing milestone\n"
@@ -376,8 +386,10 @@ _CAMP_MILESTONE_RULE_2K = (
     "\n"
     "   PER-KID DATES:\n"
     "     - A whole-camp day (visiting day, color war, carnival, a camp-wide\n"
-    "       trip) belongs to the enrolled kid; if MORE THAN ONE of the family's\n"
-    "       kids is enrolled at that camp, use \"Family\".\n"
+    "       trip) is NOT tied to one child. Leave the child field blank/null for\n"
+    "       these whole-camp milestone days. Do NOT set it to \"Family\" and do\n"
+    "       NOT pick one enrolled kid. A deterministic shared-camp pass\n"
+    "       attributes the day to the real attending sibling(s) afterward.\n"
     "     - A session-specific date (a date tied to one session or week) belongs\n"
     "       ONLY to the kid in that session.\n"
     "\n"
@@ -3710,14 +3722,20 @@ Return ONLY the JSON object. No commentary."""
         # byte-identical to pre-Ship-1 for new accounts.
         sender_kid_bindings_block = self._format_sender_kid_bindings_block()
 
-        # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) — ships DARK. Included ONLY
-        # when the default-OFF env flag is on AND this user is allowlisted
-        # (founder + Frances). Empty otherwise, so the assembled prompt is
-        # byte-identical to today for every other user. Gate is read at call
-        # time so a Render env flip takes effect on the next parse.
+        # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) — ships DARK, and its capture
+        # is physically inseparable from its phantom-date net. Emitted ONLY when
+        # date_provenance.provenance_enabled(user) is True, so every milestone
+        # date it mints is grounded by strip_guessed_dates downstream. The
+        # CAMP_MILESTONE_PROMPT env flag is an INDEPENDENT kill switch on top.
+        # Both read at call time so a Render env flip takes effect on the next
+        # parse. Non-provenance users get a byte-identical prompt to today.
         camp_milestone_block = ''
-        if _camp_milestone_prompt_enabled() and \
-                (self.user_email or '').lower().strip() in CAMP_MILESTONE_PROMPT_ALLOWLIST:
+        try:
+            import date_provenance as _dp_gate
+            _prov_on = _dp_gate.provenance_enabled(self.user_email)
+        except Exception:
+            _prov_on = False
+        if _prov_on and _camp_milestone_prompt_enabled():
             camp_milestone_block = _CAMP_MILESTONE_RULE_2K
 
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
@@ -3930,17 +3948,27 @@ STRICT RULES:
      "June 25 - 31 weeks of camp" (range with descriptive suffix)
 
    CROSS-MONTH RANGE GUIDANCE (important for summer camps that span
-   multiple months): when the END of the range has only a day number
-   ("June 25 - 14") OR a month different from the start ("June 25 -
-   Aug 14"), parse both ends fully. Use the LATER month for the end if
-   the end day is numerically smaller than the start day; otherwise
-   use the START month. Examples:
-     "June 25 - 14"  -> date='June 25', end_date='July 14' (day 14 <
-                        day 25, so end is next month)
-     "June 25 - Aug 14" -> date='June 25', end_date='Aug 14'
-   For multi-month camps (Camp Walden style "June 25 - August"),
-   if only a month is given for the end without a specific day, use
-   the LAST day of that month as the end_date.
+   multiple months) — ABSTAIN, NEVER GUESS THE END. Resolve EACH
+   endpoint's month and day INDEPENDENTLY and ONLY from what the source
+   actually states. Never guess or infer an endpoint's month or day.
+     - BOTH endpoints name a month (or it is an unambiguous SAME-month
+       compact where the end day is larger than the start day) -> set
+       end_date. Examples:
+         "June 25 - August 14" -> date='June 25', end_date='Aug 14'
+         "April 6-10"          -> date='April 6', end_date='April 10'
+         "July 7-11"           -> date='July 7',  end_date='July 11'
+     - The end is a BARE DAY number SMALLER than the start day, with NO
+       month ("June 25 - 14") -> emit the START event ONLY, end_date
+       null. Do NOT assume the next month. The start day is real; the
+       end is unverifiable.
+     - The end is a BARE MONTH with NO day ("June 25 - August") -> emit
+       the START event ONLY, end_date null. Never invent a day (do NOT
+       use the last day of the month).
+     - Never emit an end_date EARLIER than the start; if it would be,
+       drop end_date and keep the start.
+   ALWAYS still emit the start event so the parent sees the camp's
+   start day — abstention only ever REMOVES an ambiguous end_date, it
+   never drops the event.
 
    YES examples (ONE event, end_date populated):
      "Spirit Week May 27 - May 31"

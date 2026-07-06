@@ -25900,6 +25900,168 @@ def calendar_feed_url():
     })
 
 
+# Camp-milestone cue tokens: a title looks like a rule-2k milestone if it names
+# one of these day-types. Used ONLY to SCOPE the provenance class check below to
+# the events rule 2k mints — not an attribution or filtering signal.
+_CAMP_MILESTONE_CUES = (
+    'first day', 'last day', 'travel day', 'visiting day', 'visitors day',
+    "parents day", 'parent day', 'family day', 'color war', 'colour war',
+    'carnival', 'pickup day', 'pick-up day', 'pick up day', 'drop-off day',
+    'phone call', 'bunk call', 'call day', 'trip to', 'field trip',
+    'camp closed', 'orientation', 'open house', 'move-in', 'move in',
+    'closing day', 'opening day', 'performance', 'show day', 'camp show',
+)
+
+
+def _looks_like_camp_milestone(title):
+    t = (title or '').lower()
+    return any(cue in t for cue in _CAMP_MILESTONE_CUES)
+
+
+@app.route('/admin/camp-milestone-provenance')
+def admin_camp_milestone_provenance():
+    """READ-ONLY class check for rule 2k (task #15): assert that every
+    milestone-looking camp event has a date the guard would consider GROUNDED in
+    its source email. Any event listed under `failures` carries a date the live
+    strip_guessed_dates guard WOULD strip (fabricated milestone date). Healthy =
+    zero failures. Turns "no fabricated milestone dates" into a fleet class check
+    instead of a per-account eyeball.
+
+    The per-event check uses date_provenance.date_in_source — the SAME grounding
+    predicate the actual strip uses (it honors relative/weekday proximity), so
+    "healthy = 0 failures" truly mirrors what the guard would strip and a
+    legitimately relative-grounded date is not over-reported as a failure.
+
+    Re-fetches each source email body from Gmail by message id (the body isn't
+    persisted). Writes NOTHING. Fail-open per user: a user whose Gmail can't be
+    read is reported under `skipped`, never aborts the run.
+
+    Usage: /admin/camp-milestone-provenance?key=...&user=<email|all>&days=N
+           (days default 14, capped at 90)
+
+    Fail-closed on a missing/wrong ADMIN_KEY (404).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    who = (request.args.get('user') or '').strip().lower()
+    if not who:
+        return {'error': 'pass ?user=<email|all>'}, 400
+    try:
+        days = int(request.args.get('days', '14'))
+    except Exception:
+        days = 14
+    days = max(1, min(days, 90))
+
+    import sqlite3 as _sq
+    import date_provenance as _dp
+    from auth import get_user_credentials
+    from gmail_client import GmailClient
+
+    db = Database()
+    if who == 'all':
+        targets = db.get_active_users()
+    else:
+        u = db.get_user_by_email(who)
+        if not u:
+            return {'error': f'no user for {who!r}'}, 404
+        targets = [u]
+
+    failures = []      # {user, event_id, title, date, source_email_id, reason}
+    skipped = []       # {user, reason}
+    checked = 0
+    milestone_events = 0
+
+    for u in targets:
+        user_id = u.get('id') or u.get('user_id')
+        user_email = (u.get('email') or '').lower()
+        # Pull recent milestone-looking camp events for this user.
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                rows = conn.execute(
+                    "SELECT event_id, title, start_time, source_email_id "
+                    "FROM pending_events "
+                    "WHERE user_id = ? "
+                    "  AND created_at >= datetime('now', ?)",
+                    (user_id, f'-{days} days')).fetchall()
+            rows = [dict(r) for r in rows]
+        except Exception as e:
+            skipped.append({'user': user_email, 'reason': f'db: {e}'})
+            continue
+
+        cand = [r for r in rows if _looks_like_camp_milestone(r.get('title'))]
+        if not cand:
+            continue
+        milestone_events += len(cand)
+
+        # Build a Gmail client once per user; skip the whole user on failure.
+        try:
+            creds = get_user_credentials(user_id)
+            if not creds:
+                skipped.append({'user': user_email, 'reason': 'no credentials'})
+                continue
+            gmail = GmailClient(credentials=creds)
+        except Exception as e:
+            skipped.append({'user': user_email, 'reason': f'gmail: {e}'})
+            continue
+
+        email_cache = {}
+        for r in cand:
+            raw_date = r.get('start_time') or ''
+            if not raw_date:
+                # No date to validate — nothing to assert.
+                continue
+            gid = r.get('source_email_id')
+            if not gid:
+                failures.append({
+                    'user': user_email, 'event_id': r.get('event_id'),
+                    'title': r.get('title'), 'date': raw_date[:10],
+                    'source_email_id': None,
+                    'reason': 'no source_email_id to verify against'})
+                continue
+            if gid not in email_cache:
+                try:
+                    em = gmail._get_email_details(gid)
+                except Exception:
+                    em = None
+                email_cache[gid] = em
+            em = email_cache.get(gid)
+            if not em:
+                skipped.append({
+                    'user': user_email,
+                    'reason': f'source email {gid} unfetchable for '
+                              f'{r.get("event_id")}'})
+                continue
+            subject = em.get('subject') or ''
+            hay = subject + '\n' + (em.get('body') or em.get('snippet') or '')
+            email_iso = _dp._email_iso(em.get('date') or '')
+            checked += 1
+            # Use the SAME predicate the live strip uses (relative-aware), so a
+            # legitimately relative-grounded date is not falsely reported.
+            if not _dp.date_in_source(raw_date, email_iso, hay):
+                failures.append({
+                    'user': user_email, 'event_id': r.get('event_id'),
+                    'title': r.get('title'), 'date': raw_date[:10],
+                    'source_email_id': gid,
+                    'reason': 'date not grounded in source subject+body '
+                              '(strip_guessed_dates would strip it)'})
+
+    return {
+        'scope': who,
+        'days': days,
+        'milestone_events_found': milestone_events,
+        'checked': checked,
+        'failed': len(failures),
+        'healthy': len(failures) == 0,
+        'failures': failures,
+        'skipped': skipped,
+        'note': 'read-only — nothing was persisted or mutated',
+    }
+
+
 def run_server(host='0.0.0.0', port=5000, debug=False):
     """Run the Flask server."""
     print(f"Starting DailyNest web server on http://{host}:{port}")

@@ -210,3 +210,166 @@ def test_provenance_env_fleet_ramp(monkeypatch):
     # off still beats on-by-allowlist and is the unambiguous kill switch
     monkeypatch.setenv('DATE_PROVENANCE_ENABLED', 'off')
     assert provenance_enabled('someone.else@gmail.com') is False
+
+
+# ---- end_date grounding (task #30 defense-in-depth) ----
+# strip_guessed_dates historically grounded only the START. A fabricated
+# multi-month camp END ("June 25 - August" -> invented Aug 31) sailed through
+# because nothing checked end_date. Now the guard grounds end_date too: an
+# unverifiable end_date is nulled, but the event + its start are kept.
+
+def test_end_date_ungrounded_is_nulled_event_and_start_kept():
+    ev = {'title': 'Camp Walden', 'date': '2026-06-25', 'end_date': '2026-08-31',
+          'source_email_id': 'gE'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gE', 'subject': 'Camp Walden summer',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Camp Walden runs June 25 - August. See you there!'}]
+    n = strip_guessed_dates(parsed, emails)
+    assert n == 1                                   # only the end_date stripped
+    assert parsed['events'][0]['date'] == '2026-06-25'    # start kept
+    assert parsed['events'][0]['end_date'] == ''          # fabricated end nulled
+    assert parsed['events'][0].get('_end_date_stripped') is True
+
+
+def test_grounded_end_date_is_kept():
+    ev = {'title': 'Spirit Week', 'date': '2026-06-25', 'end_date': '2026-08-14',
+          'source_email_id': 'gF'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gF', 'subject': 'Camp dates',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Session runs June 25 - August 14 this year.'}]
+    n = strip_guessed_dates(parsed, emails)
+    assert n == 0
+    assert parsed['events'][0]['end_date'] == '2026-08-14'   # grounded -> untouched
+
+
+def test_end_date_grounded_in_subject_is_kept():
+    ev = {'title': 'Book fair', 'date': '2026-06-02', 'end_date': '2026-06-06',
+          'source_email_id': 'gG'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gG', 'subject': 'Book Fair June 2 - June 6',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Come browse all week.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['end_date'] == '2026-06-06'
+
+
+def test_single_day_event_never_gains_end_date():
+    # No end_date present -> the guard adds nothing; a single-day event stays so.
+    ev = {'title': 'Field Day', 'date': '2026-06-20', 'source_email_id': 'gH'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gH', 'subject': 'Field Day June 20',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Wear sneakers.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert 'end_date' not in parsed['events'][0] or not parsed['events'][0]['end_date']
+
+
+def test_end_date_stripped_even_when_start_grounded():
+    # Start is explicit (kept); end is fabricated (nulled). Independent checks.
+    ev = {'title': 'Camp', 'date': '2026-06-25', 'end_date': '2026-07-14',
+          'source_email_id': 'gI'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gI', 'subject': 'Camp',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Camp starts June 25 - 14.'}]   # bare end day, unverifiable
+    n = strip_guessed_dates(parsed, emails)
+    assert n == 1
+    assert parsed['events'][0]['date'] == '2026-06-25'
+    assert parsed['events'][0]['end_date'] == ''
+
+
+# ---- FIX 1 (BLOCKER regression): same-month compact ranges must be KEPT ----
+# The end grounding must NOT over-strip a legitimate same-month range tail
+# ("April 6-10", "July 6-10"): "April 10" never appears literally, only "6-10",
+# so an explicit-only check would wrongly null a valid end and the back half of
+# a multi-day event would VANISH from the render. Narrow the strip to the actual
+# cross-month/reversed fabrication class only.
+
+def test_same_month_compact_range_end_kept_april():
+    ev = {'title': 'Spring Break', 'date': '2026-04-06', 'end_date': '2026-04-10',
+          'source_email_id': 'gJ'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gJ', 'subject': 'Spring Break',
+               'date': 'Wed, 1 Apr 2026 09:00:00 -0400',
+               'body': 'Spring Break April 6-10. Enjoy the week off.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['end_date'] == '2026-04-10'   # KEPT
+
+
+def test_same_month_compact_range_end_kept_july():
+    ev = {'title': 'Camp week', 'date': '2026-07-06', 'end_date': '2026-07-10',
+          'source_email_id': 'gK'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gK', 'subject': 'Camp week',
+               'date': 'Wed, 1 Jul 2026 09:00:00 -0400',
+               'body': 'Camp week July 6-10.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['end_date'] == '2026-07-10'   # KEPT
+
+
+def test_cross_month_invented_end_stripped():
+    # "June 25 - August" -> a model that invented Aug 31 (never in the text).
+    ev = {'title': 'Camp', 'date': '2026-06-25', 'end_date': '2026-08-31',
+          'source_email_id': 'gL'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gL', 'subject': 'Camp',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Camp runs June 25 - August.'}]
+    assert strip_guessed_dates(parsed, emails) == 1
+    assert parsed['events'][0]['date'] == '2026-06-25'       # start kept
+    assert parsed['events'][0]['end_date'] == ''             # invented end nulled
+
+
+def test_reversed_end_stripped():
+    # end BEFORE start, same month, not in the text -> reversed fabrication.
+    ev = {'title': 'Camp', 'date': '2026-06-25', 'end_date': '2026-06-14',
+          'source_email_id': 'gM'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gM', 'subject': 'Camp',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Camp starts June 25.'}]
+    assert strip_guessed_dates(parsed, emails) == 1
+    assert parsed['events'][0]['end_date'] == ''
+
+
+def test_full_form_cross_month_end_kept():
+    # "June 25 - August 14": cross-month BUT "August 14" is explicit -> KEEP.
+    ev = {'title': 'Camp', 'date': '2026-06-25', 'end_date': '2026-08-14',
+          'source_email_id': 'gN'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gN', 'subject': 'Camp',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Camp runs June 25 - August 14.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['end_date'] == '2026-08-14'   # KEPT
+
+
+# ---- FIX 2: end_date grounding has its own kill switch ----
+
+def test_end_date_grounding_kill_switch(monkeypatch):
+    # With CAMP_END_DATE_GROUNDING off, a cross-month invented end is NOT
+    # stripped, but the START-date phantom guard still runs untouched.
+    monkeypatch.setenv('CAMP_END_DATE_GROUNDING', 'off')
+    ev = {'title': 'Camp', 'date': '2026-06-25', 'end_date': '2026-08-31',
+          'source_email_id': 'gO'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gO', 'subject': 'Camp',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Camp runs June 25 - August.'}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['end_date'] == '2026-08-31'   # NOT stripped (flag off)
+
+
+def test_start_strip_still_runs_when_end_grounding_off(monkeypatch):
+    # The sub-flag disables ONLY the end grounding; the start phantom guard
+    # keeps stripping a fabricated START.
+    monkeypatch.setenv('CAMP_END_DATE_GROUNDING', 'off')
+    ev = {'title': 'Mystery', 'date': '2026-06-20', 'source_email_id': 'gP'}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gP', 'subject': 'Newsletter',
+               'date': 'Mon, 1 Jun 2026 09:00:00 -0400',
+               'body': 'Lots of updates, no dates here.'}]
+    assert strip_guessed_dates(parsed, emails) == 1
+    assert parsed['events'][0]['date'] == ''
