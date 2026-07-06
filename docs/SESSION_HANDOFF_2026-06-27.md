@@ -1,5 +1,10 @@
 # DailyNest — Session Handoff (2026-06-27)
 
+> **SUPERSEDED (2026-07-05).** Current state of play now lives in
+> `docs/SESSION_HANDOFF_2026-07-05.md` (the Judge is live; a month of quality work
+> shipped since). Read the 07-05 doc first; this one is kept for the diagnostic
+> history and the operating principles (which still hold).
+
 > **Read this top to bottom before doing anything.** It is the orientation for the
 > next working session (continuing on a new machine). `CLAUDE.md` is the codebase
 > map; THIS doc is the *current state of play* — who you are, what we're in the
