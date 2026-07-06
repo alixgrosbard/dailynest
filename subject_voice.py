@@ -517,6 +517,51 @@ _EVENT_TYPES = frozenset({'first_day_camp', 'theme_day', 'appointment',
 _DEADLINE_TYPES = frozenset({'form_due', 'payment_due', 'rsvp_due',
                              'party_invite', 'label_gear'})
 
+# FIX 2b — a packing / gear / clothing-prep instruction. Used to headline a
+# camp day as "camp prep" rather than itemize gear in the subject.
+_PREP_RE = re.compile(
+    r'\b(?:wear(?:s|ing)?|dress(?:ed|es)?|pack(?:ed|ing)?|bring'
+    r'|label(?:led|ed)?|name[\s-]?tags?|rain\s+jacket|water\s+bottle'
+    r'|sunscreen|towels?|belongings|bathing\s+suit|backpack|sneakers'
+    r'|pool\s+shoes)\b', re.IGNORECASE)
+
+
+def _camp_prep_subject(annotated_seq, when_word: str,
+                       max_len: int = MAX_LEN) -> Optional[str]:
+    """FIX 2b: when >= 2 camp prep items share the today/tomorrow bucket,
+    headline the DAY ("Camp prep {when}: {n} things to pack", or
+    "{kid}'s camp prep {when}" when they all belong to one kid) instead of
+    itemizing gear in the subject. Counts events AND actions (a prep
+    instruction is often mis-typed as an event). Requires at least one item to
+    name a camp, so a generic packing day never mislabels as 'camp'. Returns
+    the sentence or None. Never raises."""
+    try:
+        preps = []
+        for _rel, it in annotated_seq:
+            text = it.get('text') or ''
+            itype = (it.get('item_type') or '').lower()
+            if _PREP_RE.search(text) or 'prep' in itype or 'pack' in itype:
+                preps.append(it)
+        if len(preps) < 2:
+            return None
+        camp = any('camp' in (p.get('text') or '').lower()
+                   or 'camp' in (p.get('item_type') or '').lower()
+                   for p in preps)
+        if not camp:
+            return None
+        kidsets = [_kids_from(p.get('child_name')) for p in preps]
+        single = None
+        if (all(len(ks) == 1 for ks in kidsets)
+                and len({ks[0].lower() for ks in kidsets}) == 1):
+            single = kidsets[0][0]
+        if single:
+            s = f"{single}'s camp prep {when_word}"
+        else:
+            s = f"Camp prep {when_word}: {len(preps)} things to pack"
+        return s if len(s) <= max_len else None
+    except Exception:
+        return None
+
 
 def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
                           now_local, max_len: int = MAX_LEN) -> Optional[str]:
@@ -575,6 +620,10 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
         for typ, sent in today_results:
             if typ in _EVENT_TYPES:
                 return sent
+        # FIX 2b: a camp-prep day headlines the prep, never itemizes gear.
+        _cp = _camp_prep_subject(today_ann, 'today', max_len)
+        if _cp:
+            return _cp
         today_deadlines = [(typ, sent) for typ, sent in today_results
                            if typ in _DEADLINE_TYPES]
         if len(today_deadlines) >= 2:
@@ -591,11 +640,17 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     # Soonest first (tomorrow before future); within a day, events before
     # deadlines. A future theme/first-day/appointment still gets its own
     # sentence ("Jack & Lucie have Favorite Team Day on Friday").
-    for seq in (tomorrow_ann, future_ann):
+    for seq, _when in ((tomorrow_ann, 'tomorrow'), (future_ann, None)):
         results = _compose_list(seq)
         for typ, sent in results:
             if typ in _EVENT_TYPES:
                 return sent
+        # FIX 2b: a tomorrow camp-prep day headlines the prep (future items keep
+        # their specific per-item voice, so only the tomorrow bucket applies).
+        if _when:
+            _cp = _camp_prep_subject(seq, _when, max_len)
+            if _cp:
+                return _cp
         for typ, sent in results:
             if typ in _DEADLINE_TYPES:
                 return sent
