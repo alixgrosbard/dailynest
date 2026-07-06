@@ -2784,11 +2784,16 @@ class DigestSender:
         not tied to a specific kid. Drops the internal Family/Both/Unknown/None
         sentinels (and a missing value) so a kid-less item never renders a raw
         'Unknown | ...' prefix in the text/plain part (verified in tonight's
-        sends). Mirrors the coming-up section's existing convention."""
+        sends). Mirrors the coming-up section's existing convention. A comma
+        multi-kid value is joined with ' & ' (P-4) so adjacent kids read as two
+        names, not one, in the text/plain part."""
         c = (child or '').strip()
         if not c or c.lower() in ('family', 'both', 'unknown', 'none', '?'):
             return ''
-        return c
+        parts = [p.strip() for p in c.split(',')
+                 if p.strip() and p.strip().lower()
+                 not in ('family', 'both', 'unknown', 'none', '?')]
+        return ' & '.join(parts)
 
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
         # Defect 1 (2026-06-11): the text-part header read "Friday, June 12,
@@ -4335,7 +4340,15 @@ class DigestSender:
             parts = [p.strip() for p in name.split(',') if p.strip()]
             parts = [p for p in parts if p.lower() not in ('', 'unknown')]
             if len(parts) >= 2:
-                return ' '.join(self._v2_kid_pill(p) for p in parts)
+                # P-4: adjacent pills joined by only a space read as ONE name
+                # ("Chloe Daniel") to the spot-check AI and any text-extraction
+                # client. Insert a VISUALLY-HIDDEN (font-size:0, transparent,
+                # mso-hide) ' & ' between pills so the extracted text is
+                # "Chloe & Daniel"; the trailing space preserves the 4px gap, so
+                # the pills look byte-identical.
+                _sep = ('<span style="font-size:0;line-height:0;'
+                        'color:transparent;mso-hide:all;"> and </span> ')
+                return _sep.join(self._v2_kid_pill(p) for p in parts)
             if len(parts) == 1:
                 name = parts[0]
             else:
