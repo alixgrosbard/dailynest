@@ -9600,6 +9600,33 @@ class Database:
                 'memory_type': 'transactional',
             })
 
+        # Multi-kid fan-out (2026-07-06): a comma-joined child_name ('Lucie,Jack')
+        # is stored verbatim by _canon, but get_child_history retrieves on exact
+        # child_name = ?, so a comma row would appear under NEITHER kid's
+        # timeline. Expand each comma value into one row PER kid (first name), so
+        # every attending kid sees the item. Single-kid / generic values are
+        # untouched (byte-identical). The per-kid dedup below keys on the now
+        # single-kid child_name, so it still collapses re-runs per kid.
+        _expanded = []
+        for item in items_to_insert:
+            _cn = str(item.get('child_name') or '')
+            if ',' in _cn:
+                _seen = set()
+                for _part in _cn.split(','):
+                    _toks = _part.strip().split()
+                    if not _toks:
+                        continue
+                    _first = _toks[0]
+                    if _first.lower() in _seen:
+                        continue
+                    _seen.add(_first.lower())
+                    _clone = dict(item)
+                    _clone['child_name'] = _first
+                    _expanded.append(_clone)
+            else:
+                _expanded.append(item)
+        items_to_insert = _expanded
+
         if not items_to_insert:
             return
 
@@ -9715,6 +9742,26 @@ class Database:
         kid = self._canonicalize_for_write(
             user_id, kid, log_prefix='upsert_extracted_entity'
         )
+        # Multi-kid fan-out (2026-07-06): store one entity row PER kid (first
+        # name) so the exact child_name = ? readers (list_entities_for_child and
+        # the Layer-3 sender->kid routing prior in get_sender_history_entities)
+        # see each kid, instead of a 'Lucie,Jack' bucket that fragments the
+        # routing signal. Single-kid / generic values fall through unchanged.
+        if ',' in kid:
+            _last_id = ''
+            _seen = set()
+            for _part in kid.split(','):
+                _toks = _part.strip().split()
+                if not _toks:
+                    continue
+                _first = _toks[0]
+                if _first.lower() in _seen:
+                    continue
+                _seen.add(_first.lower())
+                _last_id = self.upsert_extracted_entity(
+                    user_id, _first, entity_type, name,
+                    role_hint=role_hint, source_email_id=source_email_id)
+            return _last_id
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -9838,6 +9885,26 @@ class Database:
         kid = (child_name or '').strip()
         if not kid:
             return ''
+        # Multi-kid fan-out (2026-07-06): a comma value would upsert a single
+        # 'Lucie,Jack' profile row that neither kid's exact child_name = ? read
+        # ever sees. Recurse per kid (first name) so each kid's profile accrues
+        # the school/teacher/activity signal. Single-kid / generic unchanged.
+        if ',' in kid:
+            _last = ''
+            _seen = set()
+            for _part in kid.split(','):
+                _toks = _part.strip().split()
+                if not _toks:
+                    continue
+                _first = _toks[0]
+                if _first.lower() in _seen:
+                    continue
+                _seen.add(_first.lower())
+                _last = self.update_kid_profile(
+                    user_id, _first, school=school, teacher=teacher,
+                    grade=grade, classroom=classroom, activities=activities,
+                    source_email_id=source_email_id)
+            return _last
         # Write-time dedup. Prevents kid_profiles re-fragmentation on
         # every digest run for users where the parser keeps extracting
         # name variants of an already-registered kid.

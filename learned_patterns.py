@@ -210,6 +210,14 @@ def kid_match_for(
         # — wrong framing and revoke-bait.
         return ('family', "Events not tied to a specific kid")
 
+    # Multi-kid value (shared-camp fanout: 'Benjamin,Jonah'): not tied to ONE
+    # kid, so bucket it as the shared/family signal rather than letting it fall
+    # through to _match_registered_kid, which fails the exact match and returns
+    # 'unattached' — a value the aggregator drops on the floor and which reads
+    # as a bug confession in user-facing copy. 2026-07-06.
+    if ',' in child_name:
+        return ('family', "Events not tied to a specific kid")
+
     matched = _match_registered_kid(child_name, children)
     if matched:
         kid_id = matched.get('id') or matched.get('name') or 'unknown'
