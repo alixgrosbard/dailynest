@@ -9653,6 +9653,39 @@ def admin_preview_reauth():
         return jsonify({'sent': False, 'to': to, 'error': str(e)}), 500
 
 
+@app.route('/admin/reauth/clear', methods=['POST', 'GET'])
+def admin_reauth_clear():
+    """UNPAUSE a user paused for re-auth (recover a false-positive pause without
+    a DB poke): clear both reauth columns + resume their schedule. Returns the
+    cleared state as JSON. Fail-closed on a missing/wrong ADMIN_KEY.
+    Usage: POST /admin/reauth/clear?key=...&user=<email>"""
+    admin_key = request.values.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.values.get('user') or request.values.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user['id']
+    db.clear_reauth(uid)
+    resumed = False
+    try:
+        if hasattr(app, '_scheduler') and app._scheduler:
+            app._scheduler.update_user_schedule(uid)
+            resumed = True
+    except Exception as e:
+        print(f"[admin/reauth/clear] reschedule failed (non-fatal): {e}")
+    return jsonify({
+        'user': email, 'user_id': uid,
+        'reauth_required': db.is_reauth_required(uid),   # False after clear
+        'rescheduled': resumed,
+    }), 200
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.

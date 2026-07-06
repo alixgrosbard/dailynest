@@ -157,14 +157,23 @@ class TokenManager:
                 self.store_tokens(user_id, creds)  # Save refreshed tokens
             except Exception as e:
                 print(f"Error refreshing token for user {user_id}: {e}")
-                # Delete tokens if the grant was revoked or scopes are invalid;
-                # transient errors should not wipe credentials
+                # ONLY a genuinely revoked/invalid grant is a re-auth condition.
+                # A transient blip (network error, Google 5xx, timeout) must NOT
+                # classify as re-auth — otherwise a healthy customer gets paused
+                # for a momentary outage with no self-heal. Split the two:
+                #   invalid_grant/invalid_scope -> delete tokens + notify + raise
+                #     the 're-authenticate'/'revoked' wording that _is_reauth_error
+                #     matches (the digest pipeline PAUSES the user).
+                #   anything else -> raise a DISTINCT 'Transient token refresh
+                #     error' that does NOT match _is_reauth_error, so it flows to
+                #     the normal failed-job path and self-heals on the next run.
                 error_str = str(e).lower()
                 if 'invalid_grant' in error_str or 'invalid_scope' in error_str:
                     self.db.delete_user_tokens(user_id)
                     # Notify the user so they know their digests have stopped
                     self._notify_broken_tokens(user_id)
-                raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
+                    raise ValueError(f"OAuth token expired or revoked for user {user_id}. Please re-authenticate.") from e
+                raise ValueError(f"Transient token refresh error for user {user_id}: {e}") from e
 
         return creds
 

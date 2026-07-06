@@ -230,6 +230,83 @@ def test_reauth_rescue_enabled_reads_env():
         assert email_service.reauth_rescue_enabled() is False
 
 
+# ------------------------------ FIX 1: transient refresh != re-auth
+
+def _tm_with_refresh_error(db, monkeypatch, err):
+    """A TokenManager whose creds.refresh() raises `err`, with token_tokens +
+    decrypt stubbed so get_credentials reaches the refresh branch."""
+    import token_manager as tm
+    tmgr = tm.TokenManager(db)
+    monkeypatch.setattr(tm, 'decrypt_token', lambda t: t)
+
+    class FakeCreds:
+        def __init__(self, **kw):
+            self.refresh_token = 'r'
+            self.expired = True
+            self.valid = False
+            self.token = 'a'
+
+        def refresh(self, request):
+            raise err
+
+    monkeypatch.setattr(tm, 'Credentials', FakeCreds)
+    monkeypatch.setattr(tm, 'Request', lambda: object())
+    monkeypatch.setattr(db, 'get_user_tokens',
+                        lambda uid: {'access_token': 'a', 'refresh_token': 'r',
+                                     'token_expiry': None})
+    deleted = []
+    monkeypatch.setattr(db, 'delete_user_tokens', lambda uid: deleted.append(uid))
+    monkeypatch.setattr(tmgr, '_notify_broken_tokens', lambda uid: None)
+    return tmgr, deleted
+
+
+def test_invalid_grant_classifies_as_reauth(db, monkeypatch):
+    tmgr, deleted = _tm_with_refresh_error(db, monkeypatch,
+                                           Exception('invalid_grant: token revoked'))
+    with pytest.raises(ValueError) as ei:
+        tmgr.get_credentials('u1')
+    assert main._is_reauth_error(ei.value)   # -> pauses
+    assert deleted == ['u1']                  # revoked tokens deleted
+
+
+def test_transient_refresh_error_is_not_reauth(db, monkeypatch):
+    for err in (ConnectionError('connection reset'),
+                TimeoutError('deadline exceeded'),
+                Exception('HTTP 503 Service Unavailable')):
+        tmgr, deleted = _tm_with_refresh_error(db, monkeypatch, err)
+        with pytest.raises(ValueError) as ei:
+            tmgr.get_credentials('u1')
+        assert not main._is_reauth_error(ei.value)          # -> normal failed path
+        assert 'Transient token refresh error' in str(ei.value)
+        assert deleted == []                                # tokens NOT deleted
+
+
+# ------------------------------ FIX 2: admin unpause endpoint
+
+def test_admin_reauth_clear_endpoint(tmp_path, monkeypatch):
+    pytest.importorskip('apscheduler')     # web_server imports the scheduler
+    dbpath = str(tmp_path / 'endpoint.db')
+    monkeypatch.setenv('DATABASE_PATH', dbpath)
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key')
+    import importlib
+    import web_server as ws
+    importlib.reload(ws)   # rebind Database() default path + ADMIN_KEY read
+    d = Database(db_path=dbpath)
+    uid = d.create_user('paused@x.com', 'g-endpoint')
+    d.mark_reauth_required(uid)
+    d.mark_reauth_email_sent(uid)
+
+    client = ws.app.test_client()
+    # 404 without the key (fail-closed).
+    assert client.post('/admin/reauth/clear?user=paused@x.com').status_code == 404
+    # Clears both columns with the key.
+    resp = client.post('/admin/reauth/clear?key=test-admin-key&user=paused@x.com')
+    assert resp.status_code == 200
+    assert resp.get_json()['reauth_required'] is False
+    assert d.is_reauth_required(uid) is False
+    assert d.get_reauth_email_eligible_users() == []   # sent_at cleared too
+
+
 # --------------------------------------------------------- scheduler skip
 
 class _FakeDB:
