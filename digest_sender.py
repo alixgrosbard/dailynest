@@ -1493,6 +1493,72 @@ def _hide_authority_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+ASSEMBLY_CONTRACT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _assembly_contract_mode(email: str = '') -> str:
+    """Tri-state gate for the FOUR-SET assembly contract check: 'off' (default,
+    byte-identical no-op) | 'observe' (compute + log + alert, never change
+    output) | 'enforce' (safe SUBTRACTION on a violation, send always proceeds).
+
+    ASSEMBLY_CONTRACT env is read at call time. DEFAULT (unset / anything not
+    'observe'/'enforce') is 'off' for EVERYONE — a true byte-identical no-op, so
+    the fleet is untouched until someone deliberately flips the env.
+      * 'observe' -> founder-FIRST: 'observe' only for an allowlisted email,
+        'off' for everyone else (so flipping observe watches the founder before
+        the fleet). Mirrors the CAP_PRIORITY founder-first scoping.
+      * 'enforce' -> 'enforce' fleet-wide (an explicit, deliberate opt-in).
+    Fail-open to 'off' on any error."""
+    try:
+        v = (os.environ.get('ASSEMBLY_CONTRACT') or '').strip().lower()
+        if v == 'enforce':
+            return 'enforce'
+        if v == 'observe':
+            return ('observe'
+                    if (email or '').strip().lower() in ASSEMBLY_CONTRACT_ALLOWLIST
+                    else 'off')
+        return 'off'
+    except Exception:
+        return 'off'
+
+
+def _assembly_item_key(kind: str, item: dict) -> str:
+    """Stable identity key for an item across the assembly pipeline. Prefers a
+    durable id (matches the durable-judgment identity concept); else a sha1 of
+    kind|normalized-title|date10|source_email_id so a rebuilt dict (e.g. the
+    today-net re-injection) keys the SAME as its original. Pure; fail-open to ''."""
+    try:
+        for k in ('_action_id', 'item_id', 'event_id', '_event_id', 'id'):
+            v = item.get(k)
+            if v:
+                return str(v)
+        import hashlib as _hl
+        title = (item.get('title') or item.get('task') or item.get('item')
+                 or item.get('change') or '')
+        try:
+            from title_utils import strip_trailing_time_ref as _stt  # noqa: F401
+            norm = _normalize_contract_title(title)
+        except Exception:
+            norm = (title or '').strip().lower()
+        date = (item.get('date') or item.get('start_time')
+                or item.get('deadline') or '')[:10]
+        src = (item.get('source_email_id') or item.get('gmail_id') or '')
+        raw = f"{kind}|{norm}|{date}|{src}"
+        return _hl.sha1(raw.encode('utf-8', 'ignore')).hexdigest()[:12]
+    except Exception:
+        return ''
+
+
+def _normalize_contract_title(title: str) -> str:
+    """Lowercased, whitespace-collapsed, punctuation-light title for the contract
+    key hash. Deterministic + pure."""
+    import re as _re_ct
+    t = (title or '').strip().lower()
+    t = _re_ct.sub(r"[^a-z0-9 ]+", '', t)
+    t = _re_ct.sub(r"\s+", ' ', t).strip()
+    return t
+
+
 def _fact_preserving_truncation_enabled() -> bool:
     """FIX 3 — keep the deadline/amount when the actionable-lead description is
     truncated. DEFAULT OFF. A real digest cut "...before 11:00 a.m. Central on…"
@@ -1952,6 +2018,17 @@ class DigestSender:
                           + ', '.join(_fx['fix'] for _fx in _applied))
         except Exception as _af_err:
             print(f"[autofix] skipped (non-fatal): {_af_err}")
+
+        # FOUR-SET ASSEMBLY CONTRACT (ASSEMBLY_CONTRACT, default OFF). Cross-check
+        # the four sets recorded during assembly and, in enforce mode, safely
+        # SUBTRACT a contract-violating row / swap a violating surface BEFORE the
+        # gate re-checks. observe logs + alerts only. off = byte-identical no-op.
+        # Fully fail-open: any error ships the original html + subject.
+        try:
+            base_html, base_subject = self._assembly_contract_check(
+                base_html, base_subject, base_text, parsed_data)
+        except Exception as _contract_err:
+            print(f"[contract] check skipped (non-fatal): {_contract_err}")
 
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
@@ -4850,9 +4927,21 @@ class DigestSender:
             except Exception:
                 return False
 
+        def _record_removed(kind, it):
+            # FOUR-SET CONTRACT: an authority (hide-state) removal.
+            try:
+                _led = getattr(self, '_assembly_ledger', None)
+                if _led is not None:
+                    _k = _assembly_item_key(kind, it)
+                    if _k:
+                        _led['authority_removed'].add(_k)
+            except Exception:
+                pass
+
         kept_a = []
         for a in actions or []:
             if _is_hidden(a):
+                _record_removed('action', a)
                 print(f"[hide-authority] render-skip hidden ACTION "
                       f"id={str(a.get('_action_id') or '')[:8]} "
                       f"task={(a.get('task') or '')[:60]!r}")
@@ -4861,12 +4950,229 @@ class DigestSender:
         kept_e = []
         for e in events or []:
             if _is_hidden(e):
+                _record_removed('event', e)
                 print(f"[hide-authority] render-skip hidden EVENT "
                       f"id={str(e.get('event_id') or e.get('_event_id') or e.get('id') or '')[:8]} "
                       f"title={(e.get('title') or '')[:60]!r}")
                 continue
             kept_e.append(e)
         return kept_a, kept_e
+
+    # ============ FOUR-SET ASSEMBLY CONTRACT (ASSEMBLY_CONTRACT) ============
+    # A thin, fail-open cross-check run at the END of assembly (before the safety
+    # gate) over four sets recorded at existing sink points: arrived (GATHER),
+    # authority_removed (hide/dismiss/judge-drop), final_surface (emitted rows),
+    # surface_tokens (subject/preheader/narrative). Three invariants:
+    #   (b) final ∩ hidden        — a hidden row leaked to the rendered body.
+    #   (f) final ∩ authority_removed — an authority-removed row rendered anyway.
+    #   (d) surface proper-noun    — a subject/preheader/narrative names a
+    #       multi-word proper noun grounded in NO final-rendered item.
+    # observe: log + founder alert, output unchanged. enforce: safe SUBTRACTION
+    # only (drop the offending row html; swap the offending surface to a
+    # deterministic fallback). Send ALWAYS proceeds. OFF = byte-identical no-op.
+
+    def _contract_final_corpus(self) -> str:
+        """Lowercased text of every FINAL-rendered operational item — the
+        grounding corpus for invariant (d). Built from _v2_rendered_op_items
+        (the emitted rows); a byte-trimmed far-future row lingering here only
+        makes (d) MORE lenient (never a false surface-drop), the safe bias."""
+        parts = []
+        try:
+            for _kind, it in (getattr(self, '_v2_rendered_op_items', None) or []):
+                if isinstance(it, dict):
+                    for k in ('title', 'task', 'item', 'change', 'description'):
+                        v = it.get(k)
+                        if isinstance(v, str) and v:
+                            parts.append(v)
+        except Exception:
+            pass
+        return ' '.join(parts).lower()
+
+    def _contract_key_is_hidden(self, key: str) -> bool:
+        """Re-check the DB hide-state for a durable id (cheap, invariant (b)). A
+        sha-hash key (no durable id) simply matches no row -> False. A row hidden
+        (hidden_at set) AND not user-recovered (user_unhidden_at NULL) is hidden.
+        Fail-open False (never assert a hide on error)."""
+        if not key or not self.db or not self.user_id:
+            return False
+        try:
+            import sqlite3 as _sq
+            with self.db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                for tbl, idcol in (('pending_events', 'event_id'),
+                                   ('action_items', 'item_id')):
+                    cur.execute(
+                        f"SELECT hidden_at, user_unhidden_at FROM {tbl} "
+                        f"WHERE {idcol} = ? AND user_id = ?",
+                        (key, self.user_id))
+                    r = cur.fetchone()
+                    if r and r['hidden_at'] and not r['user_unhidden_at']:
+                        return True
+        except Exception:
+            return False
+        return False
+
+    def _contract_fallback_subject(self) -> str:
+        """Deterministic, proper-noun-free subject for an enforce (d) swap."""
+        try:
+            return f"DailyNest · {self._v2_now_local().strftime('%b %-d')}"
+        except Exception:
+            return "DailyNest"
+
+    def _contract_exclude_names(self, parsed_data) -> list:
+        """Kid first names + recipient first name — excluded from (d) proper-noun
+        gating (a kid's name is grounded by definition, not an ungrounded claim)."""
+        names = set()
+        try:
+            for key in ('events', 'coming_up', 'action_items', 'items_to_bring',
+                        'schedule_changes'):
+                for it in (parsed_data.get(key) or []):
+                    if isinstance(it, dict):
+                        c = (it.get('child') or it.get('child_name') or '').strip()
+                        if c:
+                            for part in c.split(','):
+                                p = part.strip()
+                                if p:
+                                    names.add(p)
+        except Exception:
+            pass
+        try:
+            fn = self._v2_first_name()
+            if fn:
+                names.add(fn)
+        except Exception:
+            pass
+        return list(names)
+
+    def _contract_alert(self, email, mode, violations):
+        """Founder alert for a contract violation (observe + enforce). Uses the
+        same notifications.send_alert_email path the pre-send review uses. Fully
+        fail-open — an alert failure never affects the send."""
+        try:
+            import notifications
+            lines = [f"ASSEMBLY_CONTRACT {mode} flagged the digest for "
+                     f"{email or self.user_id}:", '']
+            for code, detail in violations:
+                lines.append(f"- ({code}) {detail}")
+            notifications.send_alert_email(
+                f"DailyNest assembly-contract {mode} violation: {email or self.user_id}",
+                '\n'.join(lines))
+        except Exception as _ae:
+            print(f"[contract] alert failed (non-fatal): {_ae}")
+
+    def _assembly_contract_check(self, base_html, base_subject, base_text,
+                                 parsed_data):
+        """Run the four-set contract. Returns (html, subject) — unchanged in
+        'off'/'observe', with safe SUBTRACTIONS applied in 'enforce'. Never
+        raises (the caller also wraps this)."""
+        email = getattr(self, '_cached_user_email', '') or ''
+        if not email and self.db and self.user_id:
+            try:
+                email = (self.db.get_user(self.user_id) or {}).get('email') or ''
+            except Exception:
+                email = ''
+        mode = _assembly_contract_mode(email)
+        if mode == 'off':
+            return base_html, base_subject
+        led = getattr(self, '_assembly_ledger', None)
+        if not isinstance(led, dict):
+            return base_html, base_subject
+        try:
+            return self._assembly_contract_run(
+                led, mode, email, base_html, base_subject, parsed_data)
+        except Exception as _ce:
+            print(f"[contract] run failed (non-fatal, output unchanged): {_ce}")
+            return base_html, base_subject
+
+    def _assembly_contract_run(self, led, mode, email, base_html, base_subject,
+                               parsed_data):
+        """Inner body of the contract check (wrapped by _assembly_contract_check
+        so any error ships the original html + subject)."""
+        html = base_html or ''
+        subject = base_subject or ''
+
+        # FINAL surface = rows whose exact html actually survived into the email.
+        key_html = {}
+        for k, h in (led.get('final_keyed') or []):
+            if k and h and h in html:
+                key_html.setdefault(k, h)
+        final_keys = set(key_html.keys())
+
+        # authority_removed = hide-authority screen drops + canonical collapses.
+        authority_removed = set(led.get('authority_removed') or set())
+        for _attr in ('_v2_canonical_dropped_event_ids',
+                      '_v2_canonical_dropped_action_ids'):
+            try:
+                authority_removed |= {str(x) for x
+                                      in (getattr(self, _attr, set()) or set()) if x}
+            except Exception:
+                pass
+
+        violations = []
+        f_hits = final_keys & authority_removed
+        if f_hits:
+            violations.append(('f', f"{len(f_hits)} authority-removed row(s) "
+                                    f"rendered: {sorted(list(f_hits))[:5]}"))
+        b_hits = set()
+        for k in final_keys:
+            if self._contract_key_is_hidden(k):
+                b_hits.add(k)
+        if b_hits:
+            violations.append(('b', f"{len(b_hits)} hidden row(s) rendered: "
+                                    f"{sorted(list(b_hits))[:5]}"))
+
+        # (d) surface proper-noun grounding.
+        corpus = self._contract_final_corpus()
+        exclude = self._contract_exclude_names(parsed_data)
+        surfaces = dict(led.get('surfaces') or {})
+        surfaces['subject'] = subject
+        d_bad = {}   # surface_name -> the ungrounded noun
+        for sname, sval in surfaces.items():
+            if not sval or not isinstance(sval, str):
+                continue
+            try:
+                for n in _extract_multiword_proper_nouns(sval, exclude=exclude):
+                    if n.lower() not in corpus:
+                        d_bad[sname] = n
+                        violations.append(('d', f"{sname} names '{n}' "
+                                                f"grounded in no rendered item"))
+                        break
+            except Exception:
+                continue
+
+        if not violations:
+            return base_html, base_subject
+
+        for code, detail in violations:
+            print(f"[contract] VIOLATION ({code}): {detail}")
+        self._contract_alert(email, mode, violations)
+
+        if mode != 'enforce':
+            return base_html, base_subject   # observe: never change output
+
+        # ENFORCE — safe SUBTRACTION only. Rows are DB-recoverable; surfaces swap
+        # to a deterministic fallback. The send always proceeds.
+        for k in (f_hits | b_hits):
+            h = key_html.get(k)
+            if h and h in html:
+                html = html.replace(h, '')
+                print(f"[contract] enforce: subtracted row key={str(k)[:8]}")
+        if 'subject' in d_bad:
+            subject = self._contract_fallback_subject()
+            print("[contract] enforce: subject swapped to fallback")
+        for sname in ('narrative', 'preheader'):
+            if sname in d_bad:
+                sval = surfaces.get(sname) or ''
+                if sval and sval in html:
+                    repl = ('' if sname == 'preheader'
+                            else self._v2_greeting())
+                    html = html.replace(sval, repl)
+                    print(f"[contract] enforce: {sname} surface swapped")
+                else:
+                    print(f"[contract] enforce: {sname} surface not cleanly "
+                          f"swappable (left as-is)")
+        return html, subject
 
     def _v2_rendered_event_ids(self) -> set:
         """HIDE_AUTHORITY_ENABLED helper: the id set of EVENT rows that actually
@@ -5027,6 +5333,14 @@ class DigestSender:
                 _itracker = getattr(self, '_v2_rendered_op_items', None)
                 if _itracker is not None and row_html:
                     _itracker.append((kind, it))
+                # FOUR-SET CONTRACT: record (key, row_html) for this emitted row
+                # so the contract check can (a) treat it as final-surface and
+                # (b) SUBTRACT its exact HTML from the assembled email on a
+                # violation. Output-neutral; only read by the check.
+                _led = getattr(self, '_assembly_ledger', None)
+                if _led is not None and row_html:
+                    _led['final_keyed'].append(
+                        (_assembly_item_key(kind, it), row_html))
             except Exception:
                 pass
             # row_sink: the final-byte-budget pass (2026-06-10 QA defect 5)
@@ -13283,6 +13597,16 @@ class DigestSender:
             if (first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP
                     and not _false_quiet):
                 text = first_sentence
+                # FOUR-SET CONTRACT: the AI-summary narrative is the one narrative
+                # that can name an ungrounded proper noun (the deterministic
+                # fallback below is built from rendered items, so it is grounded
+                # by construction). Record it as the 'narrative' surface.
+                try:
+                    _led = getattr(self, '_assembly_ledger', None)
+                    if _led is not None:
+                        _led['surfaces']['narrative'] = text
+                except Exception:
+                    pass
             else:
                 today = self._v2_now_local()
                 today_str = today.strftime('%Y-%m-%d')
@@ -15450,7 +15774,34 @@ class DigestSender:
         self._v2_voice_preheader = None
         self._v2_voice_computed = False
 
+        # FOUR-SET ASSEMBLY CONTRACT ledger (ASSEMBLY_CONTRACT). Reset every
+        # render. Populated at existing sink points (fail-open); read once by
+        # _assembly_contract_check before the safety gate. Recording never
+        # changes output, so a flag-OFF render is byte-identical.
+        #   arrived           — GATHER: every item that entered assembly.
+        #   authority_removed — hide/dismiss/judge-drop decisions (canonical
+        #                       collapses + hide-authority render-screen drops).
+        #   final_keyed       — (key, row_html) of every operational row emitted.
+        #   surfaces          — the composed subject/hero/preheader/narrative.
+        self._assembly_ledger = {
+            'arrived': set(), 'authority_removed': set(),
+            'final_keyed': [], 'surfaces': {},
+        }
+
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
+
+        # GATHER: record the arrived item-keys from the four assembled buckets.
+        try:
+            _led = self._assembly_ledger
+            for _lst, _knd in ((schedule_changes, 'event'), (actions, 'action'),
+                               (this_week, 'event'), (coming_up, 'event')):
+                for _it in (_lst or []):
+                    if isinstance(_it, dict):
+                        _k = _assembly_item_key(_knd, _it)
+                        if _k:
+                            _led['arrived'].add(_k)
+        except Exception as _le:
+            print(f"[contract] arrived record skipped (non-fatal): {_le}")
 
         # Render-layer early-childhood correction: a color-room / nursery item
         # on a STORED row goes to the single nursery kid (fixes a wrong-sibling
@@ -16787,6 +17138,15 @@ class DigestSender:
         except Exception as _voice_e:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
+
+        # FOUR-SET CONTRACT: record the final preheader surface (the string the
+        # inbox preview shows). Output-neutral; read only by the contract check.
+        try:
+            _led = getattr(self, '_assembly_ledger', None)
+            if _led is not None and preheader:
+                _led['surfaces']['preheader'] = preheader
+        except Exception:
+            pass
 
         html_out = (
             '<!doctype html>\n<html lang="en"><head>\n'
