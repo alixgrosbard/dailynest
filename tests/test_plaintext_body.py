@@ -48,7 +48,8 @@ def test_no_unknown_prefix_leaks():
     })
     assert 'Unknown |' not in txt
     assert 'Family |' not in txt
-    assert 'SCHEDULE CHANGE: Early dismissal' in txt
+    assert 'SCHEDULE CHANGES' in txt          # section header
+    assert 'Early dismissal' in txt
     assert 'EVENT: Water Day' in txt
 
 

@@ -2843,10 +2843,18 @@ class DigestSender:
             lbl = self._text_kid_label(child)
             return f"{lbl} | " if lbl else ""
 
-        for change in parsed_data.get('schedule_changes', []):
-            lines.append(f"  {_pfx(change.get('child'))}SCHEDULE CHANGE: {change.get('change') or ''}")
-            if change.get('new_time'):
-                lines.append(f"    New time: {change.get('new_time')}")
+        _changes = parsed_data.get('schedule_changes', [])
+        if _changes:
+            # Highest-priority block gets a section header in the text part too,
+            # mirroring the HTML alert block + the COMING UP header below. The
+            # header carries the label, so the per-line 'SCHEDULE CHANGE:' tag is
+            # dropped as redundant.
+            lines.append("SCHEDULE CHANGES")
+            for change in _changes:
+                lines.append(f"  {_pfx(change.get('child'))}{change.get('change') or ''}")
+                if change.get('new_time'):
+                    lines.append(f"    New time: {change.get('new_time')}")
+            lines.append("")
 
         for event in parsed_data.get('events', []):
             lines.append(f"  {_pfx(event.get('child'))}EVENT: {event.get('title') or 'Event'}")
