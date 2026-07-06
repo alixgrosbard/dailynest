@@ -17,7 +17,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import pytest
 
+from datetime import date, timedelta
+
 from digest_sender import DigestSender
+
+
+def _soon(offset_days=3):
+    """A near-future date string, relative to today, so render tests that go
+    through the past-date filter don't rot as the calendar advances."""
+    return (date.today() + timedelta(days=offset_days)).isoformat()
 
 
 # --------------------------------------------------------------------------- #
@@ -228,13 +236,14 @@ class TestSuppressActionRestatingEvent:
 
 class TestRestateDedupeThroughRender:
     def _parsed(self):
+        soon = _soon()
         return {
             'events': [
-                {'title': 'Ramapo Red White and Blue Day', 'date': '2026-07-02',
+                {'title': 'Ramapo Red White and Blue Day', 'date': soon,
                  'child': 'Both', 'source_email_id': 'ev1'},
             ],
             'action_items': [
-                {'task': 'Red white and blue themed outfit', 'deadline': '2026-07-02',
+                {'task': 'Red white and blue themed outfit', 'deadline': soon,
                  'child': 'Lucie', 'parent_actionable': 1, 'source_email_id': 'ac1'},
             ],
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
@@ -284,7 +293,7 @@ def _undated(task, i, **kw):
 class TestUndatedPriorityOrdering:
     def test_tier_ordering_money_leads_other_trails(self):
         s = _sender()
-        k = s._v2_undated_priority
+        k = s._v2_item_priority
         money = k({'task': 'Pay balance of $170'})
         medical = k({'task': 'Submit the medical form'})
         reg = k({'task': 'Register Jack for classes'})
@@ -297,16 +306,16 @@ class TestUndatedPriorityOrdering:
     def test_allergy_rule_not_matched_as_medical(self):
         s = _sender()
         # "allergy rules" is noise (already dropped); must NOT rank as medical.
-        assert s._v2_undated_priority({'task': 'Follow bus allergy rules'}) \
-            == s._v2_undated_priority({'task': 'Something totally unrelated'})
+        assert s._v2_item_priority({'task': 'Follow bus allergy rules'}) \
+            == s._v2_item_priority({'task': 'Something totally unrelated'})
 
     def test_tiebreak_urgency_then_priority_then_index(self):
         s = _sender()
         # Same tier (all MONEY) — high urgency and priority flag lead, else order.
-        assert s._v2_undated_priority({'task': 'Pay $5', 'urgency': 'high'}) < \
-            s._v2_undated_priority({'task': 'Pay $5', 'urgency': 'low'})
-        assert s._v2_undated_priority({'task': 'Pay $5', 'priority': True}) < \
-            s._v2_undated_priority({'task': 'Pay $5', 'priority': False})
+        assert s._v2_item_priority({'task': 'Pay $5', 'urgency': 'high'}) < \
+            s._v2_item_priority({'task': 'Pay $5', 'urgency': 'low'})
+        assert s._v2_item_priority({'task': 'Pay $5', 'priority': True}) < \
+            s._v2_item_priority({'task': 'Pay $5', 'priority': False})
 
     def test_sort_and_cap_keeps_high_tiers_drops_softer(self):
         s = _sender()
@@ -315,7 +324,7 @@ class TestUndatedPriorityOrdering:
         # Reproduce the render-path sort + cap (UNDATED_ACTIONS_CAP = 12).
         ordered = [a for _, a in sorted(
             enumerate(rows),
-            key=lambda ia: (s._v2_undated_priority(ia[1]), ia[0]))]
+            key=lambda ia: (s._v2_item_priority(ia[1]), ia[0]))]
         cap = 12
         overflow = max(0, len(ordered) - cap)
         kept = {r['task'] for r in ordered[:cap]}

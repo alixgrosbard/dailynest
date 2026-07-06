@@ -1382,6 +1382,33 @@ def _subject_lead_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+CAP_PRIORITY_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _cap_priority_enabled(email: str) -> bool:
+    """Task #4 (cap-coverage on heavy inboxes) gate. DEFAULT-OFF, founder-first.
+
+    Enabled when EITHER the env var CAP_PRIORITY_ENABLED is a truthy string
+    ('1'/'true'/'yes'/'on') OR the user is in CAP_PRIORITY_ALLOWLIST — UNLESS
+    CAP_PRIORITY_ENABLED is explicitly a falsy string ('0'/'false'/'no'/'off'),
+    which is a hard fleet kill switch that overrides the allowlist. Read at call
+    time so a Render env-var flip takes effect on the next send with no redeploy.
+    Fail-open to OFF.
+
+    When OFF, all three gated behaviors are byte-identical to today: (1) the
+    rest_actions cap stays a plain chronological [:8] slice, (2) the byte-ladder
+    keeps its farthest-date-first trim + camp reserve, (3) _v2_overflow_link
+    stays '' (the 2026-06-05 retire). The undated 'Ongoing' priority ordering is
+    NOT gated by this flag — it uses the generalized key unconditionally because
+    it is already live for the founder under todo_surface."""
+    v = (os.environ.get('CAP_PRIORITY_ENABLED') or '').strip().lower()
+    if v in ('0', 'false', 'no', 'off'):
+        return False
+    if v in ('1', 'true', 'yes', 'on'):
+        return True
+    return (email or '').strip().lower() in CAP_PRIORITY_ALLOWLIST
+
+
 def _program_prefix_enabled() -> bool:
     """CHANGE 1 — program name in the headline. DEFAULT OFF. Read at call time
     so a Render env-var flip takes effect on the next render with no redeploy.
@@ -4004,37 +4031,75 @@ class DigestSender:
             print(f"[v2 action-restates-event] skipped (non-fatal): {_e}")
             return actions
 
-    def _v2_undated_priority(self, a):
-        """Importance sort key for an undated to-do; LOWER tuple sorts FIRST.
-
-        Used ONLY to ORDER the 'Ongoing' section before the byte cap so the
-        founder's money / medical / registration to-dos lead and the softer
-        ones ('contact if interested', 'find a safe place') overflow to the
-        timeline link instead of leading. Ordering only — nothing is hidden by
-        mis-ranking (the overflow link still surfaces the rest). Content tiers
-        match the task text (case-insensitive); ties break by urgency
-        (high>medium>low) then priority flag, and the caller appends the
-        original index so the sort is stable/deterministic. Fail-open: any
-        error returns the lowest tier so the row keeps its original position."""
+    def _cap_priority_on(self) -> bool:
+        """Instance shim for _cap_priority_enabled — reads the render's cached
+        user email (falls back to '' → allowlist miss → OFF). Fail-open OFF."""
         try:
-            task = (a.get('task') or '').lower()
-            tier = 10
-            if re.search(r'\bpay\b|\$\s?\d|balance|payment (due|owed)|invoice|amount due', task):
-                tier = 100                                 # MONEY
-            elif re.search(r'medical|health form|immuniz|medication|vaccine|physical form', task):
-                tier = 90                                  # MEDICAL/HEALTH
-            elif re.search(r'\bregister\b|\benroll\b|spots? left|first-come|deadline|sign up', task):
-                tier = 80                                  # REGISTRATION/SCARCITY
-            elif re.search(r'\bform\b|\bsubmit\b|set up|portal|return the', task):
-                tier = 60                                  # FORMS/SETUP
-            elif re.search(r'\brsvp\b|birthday party|invitation', task):
-                tier = 50                                  # RSVP/PARTY
-            urg = (a.get('urgency') or '').strip().lower()
-            urg_rank = {'high': 0, 'medium': 1, 'low': 2}.get(urg, 2)
-            prio = 0 if a.get('priority') else 1           # priority=True first
-            return (-tier, urg_rank, prio)
+            return _cap_priority_enabled(getattr(self, '_cached_user_email', '') or '')
         except Exception:
-            return (-10, 2, 1)
+            return False
+
+    def _v2_item_priority(self, item):
+        """General importance sort key for a digest row — event OR to-do.
+        LOWER tuple sorts FIRST (most important). Tiers, highest first:
+        money > medical > registration/deadline > forms/setup > RSVP >
+        camp-start(first-day/milestone cue) > other. Date-proximity is the
+        first tiebreak (sooner survives), then urgency (high>med>low), then
+        the priority flag. Content match is case-insensitive over the row's
+        text — a to-do's 'task' or an event's 'title'. Fail-open: any error
+        returns the lowest tier + farthest date so the row keeps a stable
+        low rank (never crashes a render).
+
+        This is a KEEP-SET selector (WHICH rows survive a cap), NOT a display
+        order — callers render survivors chronologically (mirror
+        _v2_promote_near_term_kids). One key shared by: the undated 'Ongoing'
+        section (always), the rest_actions cap, and the byte-ladder trim order
+        (the last two gated by CAP_PRIORITY_ENABLED). Generalizes the retired
+        _v2_undated_priority; the caller appends the original index for a
+        stable/deterministic sort."""
+        try:
+            text = (item.get('task') or item.get('title') or '').lower()
+            tier = 10
+            if re.search(r'\bpay\b|\$\s?\d|balance|payment (due|owed)|invoice|amount due|tuition|deposit', text):
+                tier = 100                                 # MONEY
+            elif re.search(r'medical|health form|immuniz|medication|vaccine|physical form', text):
+                tier = 90                                  # MEDICAL/HEALTH
+            elif re.search(r'\bregister\b|\benroll\b|spots? left|first-come|deadline|sign[ -]?up|registration', text):
+                tier = 80                                  # REGISTRATION/DEADLINE
+            elif re.search(r'\bform\b|\bsubmit\b|set ?up|portal|return the|permission', text):
+                tier = 60                                  # FORMS/SETUP
+            elif re.search(r'\brsvp\b|birthday party|invitation', text):
+                tier = 50                                  # RSVP/PARTY
+            elif re.search(r'\bcamp\b', text) and re.search(
+                    r'first day|opening day|orientation|day one|first bus|'
+                    r'starts?\b|begins?\b', text):
+                tier = 40                                  # CAMP-START milestone
+            date_key = (item.get('deadline') or item.get('date')
+                        or item.get('start_time') or '')[:16] or '9999-99-99'
+            urg = (item.get('urgency') or '').strip().lower()
+            urg_rank = {'high': 0, 'medium': 1, 'low': 2}.get(urg, 2)
+            prio = 0 if item.get('priority') else 1        # priority=True first
+            return (-tier, date_key, urg_rank, prio)
+        except Exception:
+            return (-10, '9999-99-99', 2, 1)
+
+    def _v2_keep_by_priority(self, items, cap):
+        """Keep the top-`cap` rows by _v2_item_priority (most important first),
+        then return them in CHRONOLOGICAL display order. Mirrors
+        _v2_promote_near_term_kids (keep-set by rank, display by date). Callers
+        gate on CAP_PRIORITY_ENABLED; the plain [:cap] slice is the OFF path.
+        Fail-open: any error -> plain chronological cap (today's behavior)."""
+        try:
+            if len(items) <= cap:
+                return list(items)
+            ranked = sorted(enumerate(items),
+                            key=lambda ix: (self._v2_item_priority(ix[1]), ix[0]))
+            keep = [it for _, it in ranked[:cap]]
+            return sorted(keep, key=lambda a: (
+                (a.get('deadline') or a.get('date') or a.get('start_time') or '9999')[:16]))
+        except Exception as _e:
+            print(f"[v2 keep-by-priority] failed, plain cap: {_e}")
+            return list(items)[:cap]
 
     def _v2_kid_pill_colors(self, kid_name: str) -> dict:
         """Resolve a kid name to {bg, fg} colors. Family / unknown gets
@@ -4464,7 +4529,16 @@ class DigestSender:
                     _camp_key = _camp_group_key(it)
                 except Exception:
                     _camp_key = None
-                row_sink.append((key, row_html, _camp_key))
+                # Fourth element (task #4): the row's _v2_item_priority key so
+                # the byte-ladder can trim LOWEST-priority-first when
+                # CAP_PRIORITY_ENABLED. Computed unconditionally (pure, cheap,
+                # fail-open) but IGNORED by the flag-OFF trim path, so the sink
+                # gaining a 4th slot is output-neutral when the flag is off.
+                try:
+                    _prio_key = self._v2_item_priority(it)
+                except Exception:
+                    _prio_key = None
+                row_sink.append((key, row_html, _camp_key, _prio_key))
 
         for key, kind, it in items:
             sg = it.get('_source_group') or {}
@@ -8065,10 +8139,35 @@ class DigestSender:
         )
 
     def _v2_overflow_link(self, count: int) -> str:
-        """Retired 2026-06-05 (founder: "No one will click on that"). Always ''.
-        Kept as a method so the call sites stay intact and the retire is testable;
-        time-distance clipping (caps + byte-cap) still bounds the digest size."""
-        return ''
+        """Overflow signpost for the count-caps (rest_actions / undated /
+        coming-up). Retired to '' on 2026-06-05, which left the count-caps
+        silently dropping their trimmed tail with NO signpost — while the byte
+        ladder kept its own honest '+N more ... See your full week' signpost
+        (shipped since 2026-06-11). The count-caps never caught up. Task #4
+        closes that gap behind CAP_PRIORITY_ENABLED (default-OFF): a POSITIVE
+        overflow count re-emits the SAME markup the byte ladder's tier-3
+        signpost ships (one surface, /history). This is NOT reviving the
+        retired-link debate — it is bringing the count-caps to parity with the
+        signpost the byte ladder already ships.
+
+        Zero/negative count is always '' (nothing was cut → no signpost). Flag
+        OFF is always '' too (byte-identical to the 2026-06-05 retire). Fail-open
+        to ''."""
+        try:
+            if count <= 0:
+                return ''
+            if not self._cap_priority_on():
+                return ''
+            return (
+                '<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                'font-weight:600;color:#8a8a94;margin:12px 0 4px 0;">'
+                f'+{count} more this week. '
+                f'<a href="{self.base_url}/history" '
+                'style="color:#4A7AE5;font-weight:700;text-decoration:none;">'
+                'See your full week</a></div>'
+            )
+        except Exception:
+            return ''
 
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         kid = event_dict.get('child') or 'Family'
@@ -10925,41 +11024,62 @@ class DigestSender:
         except Exception:
             near_cut = today_str
         def _unpack(entry):
-            # Tolerate (key, html) and (key, html, camp_key) sink shapes.
+            # Tolerate (key, html), (key, html, camp_key) and
+            # (key, html, camp_key, prio_key) sink shapes.
             k = entry[0]
             row = entry[1]
             camp = entry[2] if len(entry) >= 3 else None
-            return k, row, camp
+            prio = entry[3] if len(entry) >= 4 else None
+            return k, row, camp, prio
 
         dated = [_unpack(e) for e in (la_rows or [])]
         dated = [c for c in dated if c[0] and c[0] != '9999' and c[1]]
-        # Tier 1 candidates first (beyond 14d, farthest-future first), then
-        # tier 2 (the remaining dated Looking Ahead rows, farthest-first).
-        # The loop walks them in order, so near-cut rows are only touched
-        # when trimming every far-future row still wasn't enough.
+        # Tier 1 candidates first (beyond 14d), then tier 2 (the remaining
+        # dated Looking Ahead rows). The loop walks them in order, so near-cut
+        # rows are only touched when trimming every far-future row still wasn't
+        # enough.
         far = [c for c in dated if (c[0] or '')[:10] > near_cut]
-        nearer = sorted([c for c in dated if (c[0] or '')[:10] <= near_cut],
-                        key=lambda x: x[0], reverse=True)
-        # Camp reserve: among FAR rows, keep the soonest N per camp out of the
-        # generic farthest-first trim — they go to the END of the far group
-        # (trimmed only if every generic far row wasn't enough), so a camp
-        # start date survives in the body while generic far rows are
-        # sacrificed first. Walk far rows soonest-first to pick the soonest
-        # per camp; still bounded — reserved rows stay trimmable as the last
-        # far-tier step, so the reserve never blocks fit.
-        CAMP_RESERVE_PER_GROUP = 2
-        _camp_seen: dict = {}
-        far_trimmable, far_reserved = [], []
-        for c in sorted(far, key=lambda x: x[0]):       # soonest-first
-            ck = c[2]
-            if ck and _camp_seen.get(ck, 0) < CAMP_RESERVE_PER_GROUP:
-                _camp_seen[ck] = _camp_seen.get(ck, 0) + 1
-                far_reserved.append(c)
-            else:
-                far_trimmable.append(c)
-        far_trimmable.sort(key=lambda x: x[0], reverse=True)   # farthest-first
-        far_reserved.sort(key=lambda x: x[0], reverse=True)
-        cands = far_trimmable + far_reserved + nearer
+        nearer = [c for c in dated if (c[0] or '')[:10] <= near_cut]
+        if self._cap_priority_on():
+            # PRIORITY TRIM ORDER (task #4): drop LOWEST priority first, then
+            # farthest date. The _v2_item_priority key (c[3]) is a tuple where
+            # LOWER == more important AND its 2nd element is the row's date
+            # ascending, so a plain DESCENDING sort of that tuple yields
+            # exactly "least-important, farthest-date first" — a generic far
+            # row is sacrificed before a far money / medical / camp-START row.
+            # This SUBSUMES the CAMP_RESERVE_PER_GROUP block (camp-start rows
+            # carry a dedicated priority tier). far is still trimmed fully
+            # before nearer, preserving the near-term protection.
+            def _prio_of(c):
+                return c[3] if c[3] is not None else (0, '9999-99-99', 2, 1)
+            far.sort(key=_prio_of, reverse=True)
+            nearer.sort(key=_prio_of, reverse=True)
+            cands = far + nearer
+        else:
+            # Legacy farthest-date-first order + camp reserve (byte-identical
+            # to today when CAP_PRIORITY_ENABLED is off).
+            far_sorted = sorted(far, key=lambda x: x[0], reverse=True)
+            nearer = sorted(nearer, key=lambda x: x[0], reverse=True)
+            # Camp reserve: among FAR rows, keep the soonest N per camp out of
+            # the generic farthest-first trim — they go to the END of the far
+            # group (trimmed only if every generic far row wasn't enough), so a
+            # camp start date survives in the body while generic far rows are
+            # sacrificed first. Walk far rows soonest-first to pick the soonest
+            # per camp; still bounded — reserved rows stay trimmable as the last
+            # far-tier step, so the reserve never blocks fit.
+            CAMP_RESERVE_PER_GROUP = 2
+            _camp_seen: dict = {}
+            far_trimmable, far_reserved = [], []
+            for c in sorted(far, key=lambda x: x[0]):       # soonest-first
+                ck = c[2]
+                if ck and _camp_seen.get(ck, 0) < CAMP_RESERVE_PER_GROUP:
+                    _camp_seen[ck] = _camp_seen.get(ck, 0) + 1
+                    far_reserved.append(c)
+                else:
+                    far_trimmable.append(c)
+            far_trimmable.sort(key=lambda x: x[0], reverse=True)   # farthest-first
+            far_reserved.sort(key=lambda x: x[0], reverse=True)
+            cands = far_trimmable + far_reserved + nearer
         placeholder = '<!--dn-final-trim-signpost-->'
         # Once anything is trimmed, the "+N more" signpost is inserted — leave
         # headroom for it so the FINAL size (signpost included) fits the budget.
@@ -14788,7 +14908,7 @@ class DigestSender:
             undated_actions = [
                 a for _, a in sorted(
                     enumerate(undated_actions),
-                    key=lambda ia: (self._v2_undated_priority(ia[1]), ia[0]))
+                    key=lambda ia: (self._v2_item_priority(ia[1]), ia[0]))
             ]
         elif os.environ.get('TODO_LIST_ENABLED', '').strip().lower() not in (
                 '1', 'true', 'yes', 'on'):
@@ -14828,7 +14948,16 @@ class DigestSender:
         coming_up_overflow += getattr(self, '_v2_deferred_camp_event_count', 0)
         undated_overflow = max(0, len(undated_actions) - UNDATED_ACTIONS_CAP)
         undated_actions = undated_actions[:UNDATED_ACTIONS_CAP]
-        rest_actions = rest_actions[:REST_ACTIONS_CAP]
+        # rest_actions cap. CAP_PRIORITY_ENABLED (default-OFF) changes only WHICH
+        # 8 survive when there are more than 8: keep the highest-priority (money/
+        # medical/registration/forms/RSVP/camp-start over a trivial theme-day),
+        # then render them chronologically. The overflow COUNT is unchanged
+        # (computed above), so the restored '+N more' signpost is accurate. Flag
+        # OFF = the plain chronological [:8] slice, byte-identical to today.
+        if self._cap_priority_on():
+            rest_actions = self._v2_keep_by_priority(rest_actions, REST_ACTIONS_CAP)
+        else:
+            rest_actions = rest_actions[:REST_ACTIONS_CAP]
         rest_this_week = rest_this_week[:REST_EVENTS_CAP]
         # Win 2 (completeness): the plain chronological [:cap] silently dropped
         # real near-term kid events (e.g. Gabe's birthday Jun 7, child=Jack) when
