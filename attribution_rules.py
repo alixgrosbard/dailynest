@@ -1348,11 +1348,11 @@ def _shared_camp_attending_kids(children, blob_tokens):
     token in the sender 'Ramapo Country Day Camp'."""
     if not blob_tokens:
         return []
-    attending = []  # display names, roster order, de-duped
+    attending = []  # FIRST names, roster order, de-duped
     for c in (children or []):
-        name = (c.get('name') if isinstance(c, dict) else c)
-        name = str(name or '').strip()
-        if not name:
+        full = (c.get('name') if isinstance(c, dict) else c)
+        full = str(full or '').strip()
+        if not full:
             continue
         matched = False
         for camp in str((c.get('camp') if isinstance(c, dict) else '') or '').split(','):
@@ -1361,8 +1361,14 @@ def _shared_camp_attending_kids(children, blob_tokens):
             if dts and all(t in blob_tokens for t in dts):
                 matched = True
                 break
-        if matched and name not in attending:
-            attending.append(name)
+        # Emit the FIRST name (full.split()[0]) so the fanned-out multi-kid
+        # child_name value shares ONE format with apply_explicit_name_attribution
+        # (which routes via _registered_first_names -> first names). Dedup on the
+        # first name; preserve roster iteration order.
+        if matched:
+            first = full.split()[0]
+            if first and first not in attending:
+                attending.append(first)
     return attending
 
 
