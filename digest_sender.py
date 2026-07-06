@@ -1430,6 +1430,27 @@ def _subject_voice_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+HERO_HORIZON_COHORT = frozenset({
+    'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'allisonrothbart@gmail.com',
+    'beckykatzdavis@gmail.com',
+})
+
+
+def _hero_horizon_enabled(email: str) -> bool:
+    """COUNTDOWN HERO gate. True only for the 4-account cohort AND when the kill
+    switch is not off. HERO_HORIZON_ENABLED defaults ON for the cohort; set it to
+    an off-value ('0'/'false'/'no'/'off') to disable instantly, read at call time
+    so a Render env-var flip takes effect on the next send with no redeploy. A
+    non-cohort address always returns False, so those users are byte-identical to
+    today no matter the flag. Same pattern as SUBJECT_VOICE_ENABLED."""
+    if (email or '').strip().lower() not in HERO_HORIZON_COHORT:
+        return False
+    v = (os.environ.get('HERO_HORIZON_ENABLED') or '').strip().lower()
+    return v not in ('false', '0', 'no', 'off')
+
+
 def _narrative_grounding_enabled() -> bool:
     """FIX 2 — grounding guard for the AI narrative opening line. DEFAULT OFF.
 
@@ -12834,10 +12855,115 @@ class DigestSender:
         except Exception:
             return True
 
+    @staticmethod
+    def _v2_horizon_kid_possessive(child) -> str:
+        """Possessive kid label for the countdown narrative, or '' when the item
+        is not tied to a specific kid. 'Jack' -> "Jack's ", 'Jack,Lucie' ->
+        "Jack & Lucie's " (with a trailing space). Generics/blank -> ''."""
+        raw = (child or '').strip()
+        if not raw or raw.lower() in ('family', 'both', 'unknown', 'none', '?'):
+            return ''
+        parts = []
+        for p in raw.split(','):
+            toks = p.strip().split()
+            if not toks:
+                continue
+            first = toks[0]
+            if first.lower() in ('family', 'both', 'unknown', 'none', '?'):
+                continue
+            if first not in parts:
+                parts.append(first)
+        if not parts:
+            return ''
+        if len(parts) == 1:
+            name = parts[0]
+        elif len(parts) == 2:
+            name = f"{parts[0]} & {parts[1]}"
+        else:
+            name = ', '.join(parts[:-1]) + f" & {parts[-1]}"
+        return f"{name}'s "
+
+    def _v2_soonest_future_item(self, this_week, actions, coming_up, today_str):
+        """The soonest RENDERED item strictly after today, across This Week +
+        dated actions + Coming Up (the same survivor lists the body renders).
+        Returns (date_iso, item_dict) or None. Pure; no side effects."""
+        cands = []
+        for e in (this_week or []):
+            d = (e.get('date') or '')[:10]
+            if d and d > today_str:
+                cands.append((d, e))
+        for a in (actions or []):
+            d = (a.get('deadline') or '')[:10]
+            if d and d > today_str:
+                cands.append((d, a))
+        for e in (coming_up or []):
+            d = (e.get('date') or e.get('start_time') or '')[:10]
+            if d and d > today_str:
+                cands.append((d, e))
+        if not cands:
+            return None
+        cands.sort(key=lambda x: x[0])
+        return cands[0]
+
+    def _v2_hero_horizon(self, state, this_week, actions, coming_up,
+                         first_name, today):
+        """COUNTDOWN HERO (HERO_HORIZON_ENABLED, cohort-gated). Returns
+        (hero, narrative) or None.
+
+        The fixed 'All clear' / 'Nothing on the radar' empty copy only considers
+        today+tomorrow, so it CONTRADICTS a populated This Week / Coming Up list
+        below (founder 2026-07-05: "All clear, Alix." + "Nothing on the radar."
+        above a Thursday Favorite Team Day). This is the coherence guard, in the
+        composer: for the today+tomorrow-empty states, if any future rendered
+        item exists we count down to the soonest one; if the inbox is TRULY empty
+        we say so plainly. Non-cohort / kill-switch / any error -> None -> the
+        caller keeps the existing copy byte-identical.
+        """
+        if state not in (DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
+                         DIGEST_STATE_TOMORROW_EMPTY):
+            return None
+        if not _hero_horizon_enabled(getattr(self, '_cached_user_email', '') or ''):
+            return None
+        try:
+            today_str = today.strftime('%Y-%m-%d')
+            soonest = self._v2_soonest_future_item(
+                this_week, actions, coming_up, today_str)
+            if soonest is None:
+                # Truly empty — nothing today, tomorrow, or ahead.
+                hero = f"All quiet, {first_name}" if first_name else "All quiet"
+                return (hero,
+                        "We're watching the inbox. You'll know the moment "
+                        "something needs you.")
+            date_iso, item = soonest
+            from datetime import datetime as _dt_hz
+            d = _dt_hz.strptime(date_iso, '%Y-%m-%d').date()
+            delta = (d - today.date()).days
+            import subject_voice as _sv_hz
+            raw_title = (item.get('title') or item.get('task') or '').strip()
+            core = _sv_hz._short_thing(raw_title) or 'something'
+            poss = self._v2_horizon_kid_possessive(
+                item.get('child') or item.get('child_name'))
+            if 0 < delta <= 6:
+                hero = f"Clear until {d.strftime('%A')}"
+                narrative = (f"Next up: {poss}{core}. "
+                             f"Nothing needs you before then.")
+            else:
+                # Beyond this week (or unparseable delta): a weekday is
+                # ambiguous, so name the date in the narrative instead.
+                hero = "Clear this week"
+                _md = d.strftime('%B ') + str(d.day)
+                narrative = (f"Next up: {poss}{core} on {_md}. "
+                             f"Nothing needs you before then.")
+            return (hero, narrative)
+        except Exception as _hz_e:
+            print(f"[hero-horizon] compute skipped (non-fatal): {_hz_e}")
+            return None
+
     def _v2_compose_daily_headline(self, schedule_changes: list,
                                     actions: list, this_week: list,
                                     state: str = None,
-                                    parsed_data: dict = None) -> tuple:
+                                    parsed_data: dict = None,
+                                    coming_up: list = None) -> tuple:
         """Deterministic state-driven hero composer. Returns
         (coral_part, '') — the second slot is preserved for caller
         compatibility but is now ALWAYS empty. The italic-blue closer
@@ -12905,6 +13031,14 @@ class DigestSender:
         marquee_count = len(marquee_today)
 
         # ===== State-specific empty + tomorrow templates =====
+        # COUNTDOWN HERO coherence guard (HERO_HORIZON_ENABLED, cohort-gated,
+        # fail-open): for the today+tomorrow-empty states, never ship the fixed
+        # 'All clear' copy while a future rendered item exists — count down to it.
+        # Returns None (byte-identical) for non-cohort / kill-switch / any error.
+        _hz = self._v2_hero_horizon(
+            state, this_week, actions, coming_up, first_name, today)
+        if _hz is not None:
+            return (_hz[0], "")
         if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
             coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
             return (coral, "")
@@ -13024,7 +13158,15 @@ class DigestSender:
         # Empty digests should read with calm static copy, not LLM
         # variations.
         _eve = self._v2_evening_actual()
-        if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+        # COUNTDOWN NARRATIVE (HERO_HORIZON_ENABLED, cohort-gated, fail-open):
+        # pair with the countdown hero, computed from the SAME survivor items, so
+        # 'Nothing on the radar' never sits above a populated This Week list.
+        _hz_nar = self._v2_hero_horizon(
+            state, this_week, actions, coming_up,
+            _cap_first_name(self._v2_first_name()), self._v2_now_local())
+        if _hz_nar is not None:
+            text = _hz_nar[1]
+        elif state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
             text = ("Here's what's coming up." if _eve
                     else "Quiet morning. Here's what's coming up.")
         elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
@@ -16344,6 +16486,7 @@ class DigestSender:
                 schedule_changes, actions, this_week,
                 state=v3_state_for_hero,
                 parsed_data=parsed_data,
+                coming_up=coming_up,
             )
             if coral_part:
                 coral_with_period = _esc(coral_part) + '.'
