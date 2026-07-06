@@ -637,6 +637,20 @@ def apply_grade_mismatch_guard(
                 # guess silently hides a row that NAMES this child. Fail open.
                 kept.append(it)
                 continue
+            elif is_named and named_failopen and ',' in attributed:
+                # CM-4 (2026-07-06): multi-kid attribution ('benjamin,jonah').
+                # The exact-match branches above never fire on a comma value, so
+                # it used to fall through and get judged against the household
+                # grade union — which can hide a row that NAMES a kid whose OWN
+                # grade we can't parse. If ANY named part is a registered kid
+                # with an unparseable grade, fail open (same rationale as the
+                # single named-kid case). All-parseable comma values fall
+                # through to the union, unchanged.
+                _parts = [p.strip() for p in attributed.split(',') if p.strip()]
+                if any(p in known_kid_names and p not in norm_kid_grades
+                       for p in _parts):
+                    kept.append(it)
+                    continue
 
         grades_named = _all_grades_in_title(title)
         if not grades_named:
