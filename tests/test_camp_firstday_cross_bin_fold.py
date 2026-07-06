@@ -173,22 +173,18 @@ def test_camp_three_umbrella_rows_fold_to_one_parent(camp_db):
     assert "—" not in html and "&mdash;" not in html
 
 
-def test_camp_fold_sublines_carry_no_member_links(camp_db):
-    # P-5 (design review, 2026-07): a camp first-day card's logistics sub-lines
-    # are informational — they no longer carry their OWN + Calendar/Edit/Dismiss
-    # clusters (becky's Mohawk360 sub-line had a duplicate button row under the
-    # card's own affordances). Affordances live at card level only. Scoped to the
-    # CAMP fold; honoree/same-source folds still keep per-member links.
+def test_camp_fold_sublines_keep_every_member_link(camp_db):
     db, uid = camp_db
     html = _render_today(db, uid, {"events": _events(),
                                    "action_items": _prep_actions()})
-    # No folded member's own signed link renders on a sub-line.
-    for member_id in ("a1", "a2", "a3", "a4", "a5", "a6", "a7", "ev-pack"):
-        assert f"id={member_id}&" not in html, (
-            f"folded member {member_id} still has a sub-line link (P-5)")
-    # The card itself keeps its affordance row.
-    assert "+ Calendar" in html
-    assert "/track?" in html
+    # All six prep actions, the sunscreen to-do, and the folded event keep
+    # their own signed links (the bathing-suit dedupe must TRANSFER a6's
+    # links onto the kept line, never drop them). Match the /track id=
+    # param, not a bare substring (hex sigs can contain 'a4').
+    for member_id in ("a1", "a2", "a3", "a4", "a5", "a6", "a7"):
+        assert f"id={member_id}&" in html, (
+            f"no signed link for folded member {member_id}")
+    assert "id=ev-pack&" in html, "no signed link for the folded event row"
 
 
 def test_promoted_title_not_repeated_as_subline(camp_db):

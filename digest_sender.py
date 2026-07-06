@@ -7521,15 +7521,6 @@ class DigestSender:
                                != _ptitle_norm]
 
                     new_parent['title'] = promoted_title
-                    # P-5 (design review): a camp first-day card's sub-lines are
-                    # informational logistics — their own + Calendar/Edit/Dismiss
-                    # clusters read as duplicate button rows under the card's own
-                    # affordances (becky's Mohawk360 sub-line). Mark the parent so
-                    # _v2_sublines_html renders these sub-lines link-less;
-                    # affordances stay at card level. Scoped to the CAMP fold only
-                    # (NOT the honoree/same-source folds, which deliberately keep
-                    # per-member + Calendar per the 2026-06-12 founder screenshot).
-                    new_parent['_suppress_subline_links'] = True
                     # Folded lines moved into the (deduped) sub-lines — a
                     # single dedupe surface, nothing renders twice.
                     new_parent['_folded_lines'] = []
@@ -8081,13 +8072,7 @@ class DigestSender:
             if _sub_key:
                 _subline_seen.add(_sub_key)
                 _subline_seen_texts.append(text)
-            # P-5: a camp first-day card marks itself _suppress_subline_links so
-            # its logistics sub-lines render link-less (affordances at card level
-            # only). Honoree / same-source folds don't set the flag, so they keep
-            # their per-member links exactly as before.
-            _strip_links = bool(action_dict.get('_suppress_subline_links'))
-            links = ('' if _strip_links or not member
-                     else self._v2_subline_affordances(member, kind))
+            links = self._v2_subline_affordances(member, kind) if member else ''
             bullet_list.append(
                 f'<div style="font-family:Nunito,sans-serif;font-size:14px;'
                 f'line-height:1.5;color:#5a5a64;margin:5px 0 0 2px;">'
