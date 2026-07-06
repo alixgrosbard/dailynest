@@ -187,6 +187,40 @@ def test_camp_fold_sublines_keep_every_member_link(camp_db):
     assert "id=ev-pack&" in html, "no signed link for the folded event row"
 
 
+def test_promoted_title_not_repeated_as_subline(camp_db):
+    # P-2 (Becky, 2026-07): the card 'First day of camp at Mohawk Day Camp via
+    # CampSite' showed the SAME string again as one of its own sub-lines — a
+    # member event whose title equalled the promoted title slipped past the
+    # _add() restatement dedupe (which only anchors on the parent description +
+    # attached actions). It must render exactly once.
+    db, uid = camp_db
+    db.add_child(uid, "Chloe", camp="Mohawk Day Camp via CampSite")
+    s = _sender(db, uid)
+    sender = "Mohawk Day Camp via CampSite <info@mohawkdaycamp.com>"
+    events = [
+        {"title": "First day of camp", "description": "Session begins Monday.",
+         "child": "Chloe", "date": TODAY, "gmail_id": "e-p", "event_id": "ev-p",
+         "source_sender": sender,
+         "_folded_lines": ["Bring a labeled water bottle"]},
+        # Duplicate reminder whose title already bakes in the camp name.
+        {"title": "First day of camp at Mohawk Day Camp via CampSite",
+         "description": "", "child": "Chloe", "date": TODAY,
+         "gmail_id": "e-d", "event_id": "ev-d", "source_sender": sender},
+    ]
+    _oa, oe = s._v2_fold_camp_firstday_cross_bin([], events)
+    today = [e for e in oe if (e.get("date") or "")[:10] == TODAY]
+    assert len(today) == 1
+    parent = today[0]
+    ptitle_norm = lg.normalize_instruction(parent["title"])
+    sub_texts = [(x.get("text") if isinstance(x, dict) else x)
+                 for x in (parent.get("_sublines") or [])]
+    assert all(lg.normalize_instruction(t or "") != ptitle_norm
+               for t in sub_texts), (
+        f"promoted title {parent['title']!r} repeated as sub-line: {sub_texts}")
+    # The genuine prep instruction still survives the dedupe.
+    assert any("water bottle" in (t or "") for t in sub_texts)
+
+
 def test_bus_and_backpack_render_once_each(camp_db):
     db, uid = camp_db
     html = _render_today(db, uid, {"events": _events(),

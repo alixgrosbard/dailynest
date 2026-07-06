@@ -7258,6 +7258,22 @@ class DigestSender:
                                        else None),
                             'kind': 'action'})
 
+                    # P-2 (2026-07): a sub-line that merely restates the card's
+                    # OWN promoted title is noise — the parent row already shows
+                    # it. The _add() restatement dedupe only anchors on the
+                    # parent description + attached actions, so a MEMBER whose
+                    # text equals the promoted title slipped through (Becky's
+                    # 'First day of camp at Mohawk Day Camp via CampSite' rendered
+                    # again as a sub-line under the identical title). Drop any
+                    # sub-line whose normalized text equals the normalized
+                    # promoted title. Exact-title match only, so no unique
+                    # instruction text is ever lost. Render-only.
+                    _ptitle_norm = _lg.normalize_instruction(promoted_title)
+                    if _ptitle_norm:
+                        sub = [k for k in sub
+                               if _lg.normalize_instruction(k.get('text') or '')
+                               != _ptitle_norm]
+
                     new_parent['title'] = promoted_title
                     # Folded lines moved into the (deduped) sub-lines — a
                     # single dedupe surface, nothing renders twice.
