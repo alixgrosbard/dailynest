@@ -20,6 +20,30 @@ _DANGLING = {
 _WORD = re.compile(r"[A-Za-z']+")
 _TERMINAL = (".", "!", "?", ")", "\"", "'")
 
+# A text ENDING on a date / time / $ amount / bare number is COMPLETE, even when
+# its last ALPHABETIC word is a preposition ("...Central on 7/14/2026",
+# "...pickup in room 12", "...drop-off before 11:00 a.m."). Anchored to the end
+# after trailing sentence punctuation is peeled. This was the root cause behind
+# the b3813b4 date amputation, and — because this detector also feeds the
+# safety-gate 'truncation' alerts — the source of false-positive alert volume.
+_TRAILING_FACT_END_RE = re.compile(
+    r'(?:'
+    r'\$\s?\d[\d,]*(?:\.\d{1,2})?'          # $40, $1,200, $40.00
+    r'|\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?'    # 11:00, 11:00 a.m.
+    r'|\d{1,2}\s?[ap]\.?m\.?'               # 11 a.m., 5pm
+    r'|\d{1,2}/\d{1,2}(?:/\d{2,4})?'        # 7/14, 7/14/2026
+    r'|\d{1,4}(?:st|nd|rd|th)?'             # bare number / ordinal (room 12, 3rd)
+    r')$',
+    re.I)
+
+
+def _ends_on_fact(t: str) -> bool:
+    """True when `t` ends on a date/time/amount/bare-number after peeling any
+    trailing sentence punctuation or closing quotes. Dashes are NOT peeled —
+    a trailing dash is a genuine cut and is handled before this is consulted."""
+    stripped = t.rstrip('.,;:!?)"\'…').rstrip()
+    return bool(stripped) and bool(_TRAILING_FACT_END_RE.search(stripped))
+
 
 def looks_truncated(text: str) -> bool:
     """True when text is very likely cut off mid-thought."""
@@ -29,6 +53,11 @@ def looks_truncated(text: str) -> bool:
     # 1) trailing dash / em-dash with nothing after it ("...class for Fi —")
     if t.endswith(("-", "—", "–", "--")):
         return True
+    # A complete ending on a number/date/time/amount is NOT a truncation, even
+    # when the last alphabetic word is a dangling preposition. Checked before the
+    # dangling-word rule below, which would otherwise false-flag it.
+    if _ends_on_fact(t):
+        return False
     # 2) ends on a dangling function word with no terminal punctuation
     if not t.endswith(_TERMINAL):
         words = _WORD.findall(t)

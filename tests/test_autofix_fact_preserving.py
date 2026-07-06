@@ -43,10 +43,15 @@ def test_ends_with_fact_false_for_genuine_truncation():
 
 # ---- _trim_truncated_text flag behavior -----------------------------------
 
-def test_flag_off_is_byte_identical(monkeypatch):
-    monkeypatch.setenv('FACT_PRESERVING_TRUNCATION', '0')
-    # Current (buggy) behavior preserved exactly when the flag is off.
-    assert af._trim_truncated_text(PROD_STR) == 'Pay the deposit before 11:00 a.m. Central on…'
+def test_prod_string_preserved_regardless_of_flag(monkeypatch):
+    # Post-P-1: eval.text_quality.looks_truncated no longer flags a fact-ending
+    # string as truncated, so _trim_truncated_text returns early (before the
+    # FACT_PRESERVING_TRUNCATION guard even runs). The date is therefore
+    # preserved in BOTH flag states — P-1 fixed the root cause upstream; the
+    # autofix guard remains as defense-in-depth for any other caller.
+    for v in ('0', '1'):
+        monkeypatch.setenv('FACT_PRESERVING_TRUNCATION', v)
+        assert af._trim_truncated_text(PROD_STR) == PROD_STR
 
 
 def test_flag_on_preserves_trailing_date(monkeypatch):
@@ -81,9 +86,11 @@ def test_html_node_date_preserved_flag_on(monkeypatch):
     assert '7/14/2026' in out and 'on…' not in out
 
 
-def test_html_node_date_amputated_flag_off(monkeypatch):
+def test_html_node_date_preserved_flag_off(monkeypatch):
+    # Post-P-1 the node is preserved even with the autofix flag off, because the
+    # detector no longer classifies the fact-ending title as truncated.
     monkeypatch.setenv('FACT_PRESERVING_TRUNCATION', '0')
     html = f'<h2>{PROD_STR}</h2>'
     out, n = af._edit_text_nodes(html, af._trim_truncated_text)
-    assert out.endswith('on…</h2>')
-    assert n == 1
+    assert out == html and n == 0
+    assert '7/14/2026' in out and 'on…' not in out

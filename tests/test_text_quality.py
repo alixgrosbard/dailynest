@@ -25,6 +25,35 @@ class TestLooksTruncated:
     def test_empty_is_not_truncated(self):
         assert not looks_truncated("") and not looks_truncated(None)
 
+    # P-1: a text ending on a date/time/amount/bare-number is COMPLETE, even
+    # when its last ALPHABETIC word is a dangling preposition. These used to
+    # false-flag (root cause behind the b3813b4 date amputation + inflated
+    # safety-gate 'truncation' counts).
+    def test_trailing_numeric_date_is_complete(self):
+        assert not looks_truncated(
+            "Pay the deposit before 11:00 a.m. Central on 7/14/2026")
+        assert not looks_truncated("Return the form by 7/14")
+
+    def test_trailing_time_is_complete(self):
+        assert not looks_truncated("Drop-off is before 11:00 a.m.")
+        assert not looks_truncated("Pickup moved to 3:30")
+
+    def test_trailing_amount_is_complete(self):
+        assert not looks_truncated("Class gift: chip in around $40")
+
+    def test_trailing_bare_number_is_complete(self):
+        assert not looks_truncated("New room assignment is room 12")
+        assert not looks_truncated("Meet at gate 3")
+
+    def test_trailing_monthday_is_complete(self):
+        assert not looks_truncated("Book fair volunteers needed on July 11")
+
+    # Genuine dangling-function-word truncation must STILL flag, even when a
+    # number appears earlier in the sentence.
+    def test_dangling_word_after_earlier_number_still_flags(self):
+        assert looks_truncated("You owe $40 for the trip, so please pay by")
+        assert looks_truncated("Send child to school with a water bottle and")
+
 
 class TestTruncationFlags:
     def test_flags_only_truncated_items(self):
