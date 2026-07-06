@@ -609,7 +609,8 @@ def _build_reauth_rescue_html(first_name: str) -> str:
     footer) with re-auth-specific copy. No preview card / pricing line — this is
     a reconnect, not a signup. Copy is founder-approved; no em-dashes."""
     base_url = 'https://dailynest.io'
-    safe_first = first_name or 'there'
+    # display_name is often "First Last" — greet with the first name only.
+    safe_first = (first_name or '').strip().split()[0] if (first_name or '').strip() else 'there'
     headline_lead = "Your Gmail connection expired."
     headline_em = "Your digest is waiting."
     body_paragraph = (
@@ -688,7 +689,8 @@ def _build_reauth_rescue_html(first_name: str) -> str:
 
 def _build_reauth_rescue_text(first_name: str) -> str:
     """Plain-text fallback for the reconnect email. No em-dashes."""
-    safe_first = first_name or 'there'
+    # display_name is often "First Last" — greet with the first name only.
+    safe_first = (first_name or '').strip().split()[0] if (first_name or '').strip() else 'there'
     return (
         f"Hi {safe_first},\n\n"
         "Your Gmail connection expired. Your digest is waiting.\n\n"
