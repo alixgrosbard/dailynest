@@ -243,6 +243,12 @@ class MultiUserScheduler:
                 if billing.get('status', '') == 'canceled':
                     continue
 
+                # RE-AUTH RESCUE: don't catch up a user paused for dead Google
+                # tokens — no job, no thread, no retry/alert loop until they
+                # reconnect (auth callback clears reauth_required_at).
+                if self.db.is_reauth_required(primary_uid):
+                    continue
+
                 # The latest digest job is still scoped per-user in the
                 # digest_jobs table (one row per attempt). For a paired
                 # household run we attribute to the primary, so this query
@@ -448,6 +454,14 @@ class MultiUserScheduler:
             billing = get_subscription_status(primary_uid)
             if billing.get('status', '') == 'canceled':
                 print(f"[Scheduler] Skipping household {household_id}: subscription canceled")
+                return
+
+            # RE-AUTH RESCUE: a user paused for re-auth (dead Google tokens) is
+            # skipped entirely — no job row, no retry, no founder alert loop —
+            # until they reconnect (auth callback clears reauth_required_at).
+            if self.db.is_reauth_required(primary_uid):
+                print(f"[Scheduler] Skipping household {household_id}: "
+                      f"primary {primary_uid} paused for re-auth")
                 return
 
             # Create a tracked digest job attributed to the primary

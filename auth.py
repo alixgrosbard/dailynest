@@ -445,6 +445,25 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
 
+    # RE-AUTH RESCUE resume (2026-07-06): a returning user who was PAUSED for
+    # dead Google tokens just reconnected. Clear BOTH reauth columns (so a
+    # future revocation can re-pause + re-send) and resume their schedule the
+    # way /billing/success does, so the next digest fires without waiting for
+    # the 30-min scheduler reload. Fail-open: never block the login.
+    if existing_user:
+        try:
+            db.clear_reauth(user_id)
+        except Exception as _cre:
+            print(f"[Auth] clear_reauth failed (non-fatal): {_cre}")
+        try:
+            from flask import current_app
+            sched = getattr(current_app, '_scheduler', None)
+            if sched:
+                sched.update_user_schedule(user_id)
+                print(f"[Auth] re-auth resume: rescheduled {user_id}")
+        except Exception as _sre:
+            print(f"[Auth] re-auth resume reschedule failed (non-fatal): {_sre}")
+
     # Log referral if this is a new user who came via a referral link
     if not existing_user:
         referrer_id = session.get('referrer_id')

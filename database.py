@@ -700,6 +700,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # RE-AUTH RESCUE (2026-07-06, jsedlis revoked-token incident). When
+            # a user's Google tokens are revoked/expired, the digest pipeline
+            # PAUSES that user (stamps reauth_required_at) instead of failing +
+            # alerting every 30 min. reauth_email_sent_at gates the one-per-
+            # episode branded reconnect email (both cleared on a successful
+            # re-auth so a future episode can re-pause + re-send).
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN reauth_required_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN reauth_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # Marketing/announcement opt-out. Set by the one-click /unsubscribe
             # route. Governs announcement blasts ONLY — never the paid daily
             # digest, which is the product the customer pays for.
@@ -10556,6 +10571,119 @@ class Database:
                 "UPDATE users SET abandoned_billing_email_sent_at = ? WHERE id = ?",
                 (datetime.now().isoformat(), user_id)
             )
+
+    # ===================== RE-AUTH RESCUE (2026-07-06) =====================
+
+    def mark_reauth_required(self, user_id: str) -> bool:
+        """Stamp reauth_required_at on FIRST detection only (WHERE it IS NULL),
+        so the founder gets exactly ONE 'paused for re-auth' alert per episode.
+        Returns True iff this call newly stamped it (was NULL), False if it was
+        already set. Fail-safe -> False."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = ? "
+                    "WHERE id = ? AND reauth_required_at IS NULL",
+                    (datetime.now().isoformat(), user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_reauth_required failed: {e}")
+            return False
+
+    def clear_reauth(self, user_id: str):
+        """Clear BOTH reauth columns on a successful re-auth so the user resumes
+        and a FUTURE revocation can re-pause + re-send. Idempotent; never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = NULL, "
+                    "reauth_email_sent_at = NULL WHERE id = ?",
+                    (user_id,))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] clear_reauth failed: {e}")
+
+    def mark_reauth_email_sent(self, user_id: str):
+        """Record that the one-per-episode reconnect email was sent."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_email_sent_at = ? WHERE id = ?",
+                    (datetime.now().isoformat(), user_id))
+                conn.commit()
+        except Exception as e:
+            print(f"[DB] mark_reauth_email_sent failed: {e}")
+
+    def is_reauth_required(self, user_id: str) -> bool:
+        """True iff the user is currently paused for re-auth. Fail-safe -> False
+        (so a query error never SKIPS a healthy user's digest)."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT reauth_required_at FROM users WHERE id = ?", (user_id,))
+                row = cursor.fetchone()
+                return bool(row and row[0])
+        except Exception as e:
+            print(f"[DB] is_reauth_required failed: {e}")
+            return False
+
+    def get_reauth_email_eligible_users(self) -> List[Dict]:
+        """Paused users who have NOT yet received the reconnect email (one per
+        episode). Eligible: active, reauth_required_at set, reauth_email_sent_at
+        NULL. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT id, email, display_name FROM users
+                    WHERE is_active = 1
+                      AND reauth_required_at IS NOT NULL
+                      AND reauth_email_sent_at IS NULL
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_reauth_email_eligible_users failed: {e}")
+            return []
+
+    def get_users_with_dead_tokens(self) -> List[Dict]:
+        """Active, NOT-yet-paused users in the dead-token state — the backfill
+        set for the live incident. Dead = NO user_tokens row, OR their LATEST
+        digest_jobs row failed with the re-auth error class. Read-only; the
+        caller stamps + alerts. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT u.id, u.email, u.display_name FROM users u
+                    WHERE u.is_active = 1
+                      AND u.reauth_required_at IS NULL
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
+                        OR EXISTS (
+                          SELECT 1 FROM digest_jobs j
+                          WHERE j.user_id = u.id
+                            AND j.status = 'failed'
+                            AND (j.error LIKE '%re-authenticate%'
+                                 OR j.error LIKE '%No OAuth tokens%'
+                                 OR j.error LIKE '%invalid_grant%'
+                                 OR j.error LIKE '%expired or revoked%')
+                            AND j.created_at = (
+                              SELECT MAX(j2.created_at) FROM digest_jobs j2
+                              WHERE j2.user_id = u.id)
+                        )
+                      )
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_users_with_dead_tokens failed: {e}")
+            return []
 
     def mark_user_unsubscribed(self, user_id: str):
         """Opt a user out of marketing/announcement emails (one-click

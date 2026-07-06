@@ -584,6 +584,7 @@ def _start_scheduler():
             process_abandoned_billing_emails,
             process_incomplete_onboarding_emails,
             process_summer_camp_blast,
+            process_reauth_rescue,
         )
         from apscheduler.triggers.interval import IntervalTrigger
 
@@ -635,6 +636,17 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Incomplete-onboarding follow-up processor started (every 1 hour)")
+
+        # Re-auth rescue: hourly backfill-detect dead-token users + send the
+        # one-per-episode reconnect email (email gated on REAUTH_RESCUE_ENABLED).
+        scheduler.scheduler.add_job(
+            func=_threaded(process_reauth_rescue, 'reauth_rescue'),
+            trigger=IntervalTrigger(hours=1),
+            id='reauth_rescue_processor',
+            name='Re-auth rescue processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Re-auth rescue processor started (every 1 hour)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -9617,6 +9629,30 @@ def admin_judge_golden_net():
                     'poll': f'/admin/judge/golden-net?key=...&job={token}'}), 202
 
 
+@app.route('/admin/preview-reauth')
+def admin_preview_reauth():
+    """Founder QA: send the branded re-auth reconnect email to any address,
+    IGNORING the REAUTH_RESCUE_ENABLED flag (the real auto-send stays gated).
+    Usage: /admin/preview-reauth?key=...&to=you@example.com
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    to = (request.args.get('to') or request.args.get('email') or '').strip()
+    if not to:
+        return {'error': "pass &to=<addr>"}, 400
+    from email_service import send_reauth_reconnect_email
+    db = Database()
+    user = db.get_user_by_email(to)
+    name = (user.get('display_name') if user else '') or ''
+    try:
+        send_reauth_reconnect_email(to, name)
+        return jsonify({'sent': True, 'to': to, 'flag_bypassed': True}), 200
+    except Exception as e:
+        return jsonify({'sent': False, 'to': to, 'error': str(e)}), 500
+
+
 @app.route('/admin/preview-drips')
 def admin_preview_drips():
     """Trigger all 4 drip emails to a specified address for preview.
@@ -18358,6 +18394,15 @@ def admin_delivery_audit():
             elif paused_global and not exempt:
                 classification = 'paused'
                 reason = 'DIGESTS_PAUSED is on and this account is not in the founder/preview test bed — run_digest_for_user returns early (job marked paused)'
+            elif db.is_reauth_required(uid):
+                # RE-AUTH RESCUE: a dead-token user is a PAUSE, not failing-token
+                # noise. Precedence above 'errored' so it lands under
+                # paused_reauth even when the last job predates the pause.
+                classification = 'paused_reauth'
+                reason = ('Google tokens revoked/expired — PAUSED for re-auth '
+                          '(reauth_required_at set). Scheduler + catch-up skip '
+                          'this user; a one-click reconnect email is queued. '
+                          'Resumes on the next successful sign-in.')
             elif last_job and last_job['status'] == 'failed':
                 classification = 'errored'
                 reason = 'last digest_job failed: %s' % (last_job.get('error') or '(no error recorded)')

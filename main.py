@@ -1614,6 +1614,83 @@ def _date_auth_of(ev):
         return None
 
 
+def _is_reauth_error(exc) -> bool:
+    """True iff `exc` is the revoked/expired/missing-token class that means the
+    user must reconnect Google (raised by token_manager.get_credentials). Every
+    such raise carries 'Please re-authenticate.'; we also match the underlying
+    invalid_grant / no-tokens phrasings defensively. Never raises."""
+    try:
+        msg = str(exc or '').lower()
+        return ('re-authenticate' in msg
+                or 'no oauth tokens' in msg
+                or 'invalid_grant' in msg
+                or 'expired or revoked' in msg)
+    except Exception:
+        return False
+
+
+def _handle_reauth_pause(db, user_id, user, job_id, exc):
+    """Pause a user whose Google tokens are dead: stamp reauth_required_at, mark
+    the job 'skipped_reauth' (NOT failed, so the retry/alert loop stops), alert
+    the founder ONCE (first detection only), and send the branded reconnect
+    email (flag-gated, once per episode). Returns None (the digest is skipped,
+    not failed). Fully fail-open."""
+    email = (user.get('email') if user else None) or user_id
+    newly = False
+    try:
+        newly = db.mark_reauth_required(user_id)
+    except Exception as _me:
+        print(f"[reauth-pause] mark_reauth_required failed (non-fatal): {_me}")
+    try:
+        db.complete_digest_job(job_id, status='skipped_reauth',
+                               error=f'paused for re-auth: {exc}')
+    except Exception as _je:
+        print(f"[reauth-pause] job mark failed (non-fatal): {_je}")
+    if newly:
+        try:
+            from web_server import _send_admin_alert
+            _send_admin_alert(
+                f"Digest paused for re-auth: {email}",
+                f"User {email} ({user_id}) has revoked or expired Google "
+                f"tokens. The digest is now PAUSED (reauth_required_at stamped) "
+                f"so the scheduler + catch-up skip this user instead of "
+                f"retrying and alerting every 30 minutes. A one-click reconnect "
+                f"email is queued (sends when REAUTH_RESCUE_ENABLED is on). "
+                f"This alert fires once per episode.")
+        except Exception as _ae:
+            print(f"[reauth-pause] founder alert failed (non-fatal): {_ae}")
+    try:
+        _maybe_send_reauth_email(db, user_id)
+    except Exception as _ee:
+        print(f"[reauth-pause] reconnect email failed (non-fatal): {_ee}")
+    print(f"[reauth-pause] {email} paused for re-auth (job {job_id}, "
+          f"first_detection={newly})")
+    return None
+
+
+def _maybe_send_reauth_email(db, user_id):
+    """Send the reconnect email at most once per episode, only when
+    REAUTH_RESCUE_ENABLED is on and the user is currently paused with no email
+    yet sent. Fail-open."""
+    try:
+        from email_service import reauth_rescue_enabled, send_reauth_reconnect_email
+    except Exception as _ie:
+        print(f"[reauth-pause] email module import failed (non-fatal): {_ie}")
+        return
+    if not reauth_rescue_enabled():
+        return
+    user = db.get_user(user_id)
+    if not user or not user.get('email'):
+        return
+    if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
+        return
+    send_reauth_reconnect_email(user['email'], user.get('display_name') or '')
+    try:
+        db.mark_reauth_email_sent(user_id)
+    except Exception as _me:
+        print(f"[reauth-pause] mark_reauth_email_sent failed (non-fatal): {_me}")
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None, render_variant: str = 'prod',
@@ -3727,6 +3804,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         return parsed_data
 
     except Exception as e:
+        # RE-AUTH RESCUE: a revoked/expired/missing-token error is NOT a failure
+        # to retry + alert on every run — it's a PAUSE. Stamp the user, mark the
+        # job 'skipped_reauth', alert the founder once, queue the reconnect
+        # email, and return cleanly so the scheduler/catch-up stop hammering.
+        if _is_reauth_error(e):
+            try:
+                return _handle_reauth_pause(
+                    db, user_id, (user if 'user' in locals() else None), job_id, e)
+            except Exception as _rp_err:
+                print(f"[reauth-pause] handler failed (non-fatal), "
+                      f"falling through to normal failure path: {_rp_err}")
+
         import traceback
         error_msg = f"{type(e).__name__}: {e}"
         full_tb = traceback.format_exc()

@@ -193,6 +193,71 @@ def process_abandoned_billing_emails(db: Database = None):
             print(f"[AbandonedBilling] Founder alert failed for {user['email']}: {e}")
 
 
+def process_reauth_rescue(db: Database = None):
+    """Hourly RE-AUTH RESCUE sweep (2026-07-06, jsedlis incident). Two phases,
+    both fail-open:
+
+    1. BACKFILL DETECT — stamp reauth_required_at on active users ALREADY in the
+       dead-token state (no user_tokens row, OR their latest digest_jobs row
+       failed with the re-auth error class). One founder alert per newly-paused
+       user. This catches users who went dead BEFORE the in-pipeline detector
+       shipped (the live incident) within the hour, no direct data poke needed.
+    2. RECONNECT EMAIL — send the branded reconnect email once per episode to
+       paused users who have not received it yet. Gated on REAUTH_RESCUE_ENABLED
+       (the pause + alert in phase 1 are unconditional; only the email is gated).
+    """
+    db = db or Database()
+
+    # Phase 1 — backfill detection + one-time founder alert.
+    try:
+        dead = db.get_users_with_dead_tokens()
+    except Exception as e:
+        print(f"[ReauthRescue] dead-token query failed: {e}")
+        dead = []
+    if dead:
+        print(f"[ReauthRescue] {len(dead)} dead-token user(s) to pause")
+    for u in dead:
+        try:
+            if db.mark_reauth_required(u['id']):
+                try:
+                    from web_server import _send_admin_alert
+                    _send_admin_alert(
+                        f"Digest paused for re-auth: {u.get('email')}",
+                        f"User {u.get('email')} ({u['id']}) is in the dead-token "
+                        f"state (revoked or expired Google tokens). Paused via the "
+                        f"hourly sweep so the scheduler stops retrying + alerting. "
+                        f"A one-click reconnect email is queued (sends when "
+                        f"REAUTH_RESCUE_ENABLED is on). One alert per episode.")
+                except Exception as _ae:
+                    print(f"[ReauthRescue] founder alert failed for "
+                          f"{u.get('email')}: {_ae}")
+        except Exception as e:
+            print(f"[ReauthRescue] stamp failed for {u.get('email')}: {e}")
+
+    # Phase 2 — reconnect email (flag-gated, once per episode).
+    try:
+        from email_service import (reauth_rescue_enabled,
+                                   send_reauth_reconnect_email)
+    except Exception as e:
+        print(f"[ReauthRescue] email module import failed: {e}")
+        return
+    if not reauth_rescue_enabled():
+        return
+    try:
+        eligible = db.get_reauth_email_eligible_users()
+    except Exception as e:
+        print(f"[ReauthRescue] eligible query failed: {e}")
+        return
+    if eligible:
+        print(f"[ReauthRescue] sending reconnect email to {len(eligible)} user(s)")
+    for u in eligible:
+        try:
+            send_reauth_reconnect_email(u['email'], u.get('display_name') or '')
+            db.mark_reauth_email_sent(u['id'])
+        except Exception as e:
+            print(f"[ReauthRescue] send failed for {u.get('email')}: {e}")
+
+
 # Local hour (24h) at which the summer camp blast goes out in each user's
 # own timezone. The hourly processor fires for a user only when their local
 # clock is exactly this hour.
