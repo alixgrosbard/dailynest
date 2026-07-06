@@ -1452,6 +1452,15 @@ def _hero_horizon_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _instruction_cross_dedup_enabled() -> bool:
+    """FIX 1 (event<->action instruction dedup). DEFAULT OFF — it can remove
+    visible rows, so it validates dark first. Read at call time so a Render
+    env-var flip takes effect on the next send with no redeploy. Truthy =
+    ('1'/'true'/'yes'/'on'); anything else OFF (byte-identical)."""
+    v = (os.environ.get('INSTRUCTION_CROSS_DEDUP') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _narrative_grounding_enabled() -> bool:
     """FIX 2 — grounding guard for the AI narrative opening line. DEFAULT OFF.
 
@@ -5209,6 +5218,129 @@ class DigestSender:
             pass
         return out
 
+    def _v2_dedup_cross_bin_instructions(self, actions, events):
+        """FIX 1 (INSTRUCTION_CROSS_DEDUP, default OFF): a single instruction
+        extracted as BOTH a pending_event AND an action_item (the rain-jacket-4x
+        / Mohawk-app-2x class) renders as an event row + a fold sub-line + a
+        To-do, because no dedup crosses the event/action split. Render-time,
+        in-memory pass — the DB rows stay untouched.
+
+        Two shapes, both near-identical normalized text (_near_identical_text):
+          A) SAME source email -> the same instruction extracted twice. Keep the
+             EVENT (its date header carries the when; the action's affordances
+             ride the event row anyway); drop the action. Event+event / act+act
+             collisions keep the first.
+          B) SIBLING camp email -> DIFFERENT source email of the SAME sender
+             domain within 1 day (Mohawk-app with different date + kid-scope).
+             Keep the MORE kid-attributed copy; drop the other.
+
+        Returns (actions, events) filtered. Fail-open: any error returns the
+        inputs unchanged."""
+        if not _instruction_cross_dedup_enabled():
+            return actions, events
+        try:
+            import re as _re_ci
+            evs = list(events or [])
+            acts = list(actions or [])
+
+            def _txt(it, is_ev):
+                return (it.get('title') if is_ev else it.get('task')) or ''
+
+            def _src(it):
+                return (it.get('source_email_id') or it.get('gmail_id') or '').strip()
+
+            def _dom(it):
+                m = _re_ci.search(r'@([\w.-]+)', it.get('source_sender') or '')
+                return m.group(1).lower() if m else ''
+
+            def _date(it, is_ev):
+                return ((it.get('date') if is_ev else it.get('deadline')) or '')[:10]
+
+            def _kidscore(it):
+                k = (it.get('child') or it.get('child_name') or '').strip().lower()
+                if not k or k in ('family', 'both', 'unknown', 'none', '?'):
+                    return 0
+                return 1 + k.count(',')
+
+            def _within_1_day(d1, d2):
+                if not d1 or not d2:
+                    return False
+                try:
+                    from datetime import datetime as _dt_ci
+                    a = _dt_ci.strptime(d1, '%Y-%m-%d').date()
+                    b = _dt_ci.strptime(d2, '%Y-%m-%d').date()
+                    return abs((a - b).days) <= 1
+                except Exception:
+                    return False
+
+            pool = ([(e, True, i) for i, e in enumerate(evs)]
+                    + [(a, False, j) for j, a in enumerate(acts)])
+            drop_ev, drop_act = set(), set()
+
+            def _dropped(is_ev, idx):
+                return idx in (drop_ev if is_ev else drop_act)
+
+            def _mark(is_ev, idx):
+                (drop_ev if is_ev else drop_act).add(idx)
+
+            for x in range(len(pool)):
+                it_x, ev_x, ix = pool[x]
+                if _dropped(ev_x, ix):
+                    continue
+                tx = _txt(it_x, ev_x)
+                if not tx.strip():
+                    continue
+                for y in range(x + 1, len(pool)):
+                    it_y, ev_y, iy = pool[y]
+                    if _dropped(ev_y, iy):
+                        continue
+                    ty = _txt(it_y, ev_y)
+                    if not _near_identical_text(tx, ty):
+                        continue
+                    same_email = _src(it_x) and _src(it_x) == _src(it_y)
+                    sibling = (not same_email and _dom(it_x)
+                               and _dom(it_x) == _dom(it_y)
+                               and _within_1_day(_date(it_x, ev_x),
+                                                 _date(it_y, ev_y)))
+                    if not (same_email or sibling):
+                        continue
+                    if same_email:
+                        # Keep the dated EVENT; drop the action. Same-bin -> drop y.
+                        if ev_x and not ev_y:
+                            lose_ev, lose_idx = False, iy
+                        elif ev_y and not ev_x:
+                            lose_ev, lose_idx = False, ix
+                        else:
+                            lose_ev, lose_idx = ev_y, iy
+                    else:
+                        # Sibling: keep the more kid-attributed; tie -> drop the
+                        # action, else drop y.
+                        sx, sy = _kidscore(it_x), _kidscore(it_y)
+                        if sy < sx:
+                            lose_ev, lose_idx = ev_y, iy
+                        elif sx < sy:
+                            lose_ev, lose_idx = ev_x, ix
+                        elif ev_x and not ev_y:
+                            lose_ev, lose_idx = False, iy
+                        elif ev_y and not ev_x:
+                            lose_ev, lose_idx = False, ix
+                        else:
+                            lose_ev, lose_idx = ev_y, iy
+                    _mark(lose_ev, lose_idx)
+                    print(f"[instruction-dedup] dropped "
+                          f"{'event' if lose_ev else 'action'} "
+                          f"{(_txt(it_y, ev_y) if (lose_ev==ev_y and lose_idx==iy) else _txt(it_x, ev_x))[:50]!r} "
+                          f"({'same-email' if same_email else 'sibling-camp'})")
+                    if lose_ev == ev_x and lose_idx == ix:
+                        break  # x is gone; stop pairing it
+
+            evs_out = [e for i, e in enumerate(evs) if i not in drop_ev]
+            acts_out = [a for j, a in enumerate(acts) if j not in drop_act]
+            return acts_out, evs_out
+        except Exception as _ci_e:
+            print(f"[instruction-dedup] skipped (non-fatal): {_ci_e}")
+            return actions, events
+
     def _v2_render_sorted_rows(self, actions: list, events: list,
                                row_sink: list = None) -> str:
         """Merge actions + events into a single date-sorted stream and
@@ -5271,6 +5403,12 @@ class DigestSender:
         # section's events (today / rest-of-week / coming-up), not
         # across sections — different action contexts.
         events = self._v2_apply_event_clustering(events or [])
+        # CROSS-BIN INSTRUCTION DEDUP (FIX 1, INSTRUCTION_CROSS_DEDUP default
+        # OFF): a single instruction extracted as BOTH an event and an action
+        # (rain jacket 4x) would render as an event row + fold sub-line + To-do.
+        # Runs FIRST — before the folds — so the duplicate is removed in-memory
+        # once and can't be re-surfaced as a fold sub-line. DB rows untouched.
+        actions, events = self._v2_dedup_cross_bin_instructions(actions, events)
         # CROSS-BIN HONOREE FOLD (2026-06-11): same-day rows about one party
         # from BOTH bins nest under the true party event. Runs HERE — at
         # section render, after every bucket-time filter, dedup, and the
