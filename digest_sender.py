@@ -1420,6 +1420,31 @@ def _narrative_grounding_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _hide_authority_enabled() -> bool:
+    """DB hide-state is authoritative at render. DEFAULT OFF.
+
+    When ON, three render paths honor the recoverable-hidden state stored on a
+    row (hidden_at set, user_unhidden_at NULL) so an item the Judge/marketing
+    filters intentionally hid can never resurface in a rendered digest:
+      1. The today-safety-net re-injection SQL adds a hide predicate (a row the
+         filters hid is not pulled back in on its event/deadline day).
+      2. A defense-in-depth render screen in _v2_render_sorted_rows drops any
+         still-hidden item dict that leaked into a bucket (render-skip + log
+         only; the row stays recoverable via the Hidden-items footer).
+      3. The preheader + subject-lead derive from the POST-filter body-truth
+         (survivor set), never a raw pre-filter list, so a body-filtered item
+         can't headline the email.
+
+    A row the user explicitly recovered (user_unhidden_at NOT NULL) is always
+    kept — the same "user's explicit recovery wins" semantics the durable
+    fetches use. Read at call time so a Render env-var flip takes effect on the
+    next send with no redeploy. Truthy = ('1'/'true'/'yes'/'on'); anything else
+    = OFF, in which case every path is byte-identical to today. Fail-open at
+    every call site (an error keeps/shows the item, never raises)."""
+    v = (os.environ.get('HIDE_AUTHORITY_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _fact_preserving_truncation_enabled() -> bool:
     """FIX 3 — keep the deadline/amount when the actionable-lead description is
     truncated. DEFAULT OFF. A real digest cut "...before 11:00 a.m. Central on…"
@@ -3686,10 +3711,39 @@ class DigestSender:
         # $/payment amount, or a low-confidence item. Skip a blocked candidate
         # and fall through to the next eligible event; if every candidate is
         # blocked, lead_text stays None and we use the clean generic voice.
+        # HIDE_AUTHORITY_ENABLED (default OFF): don't LEAD the subject with an
+        # EVENT that did not survive into the rendered body (dropped by LUP /
+        # render-sanity / the hide-screen). Same availability fallback as the
+        # "+ N more" count: only apply when the body-truth survivor set is
+        # available (rendered_available) — otherwise skip the screen so the
+        # subject is never wrongly suppressed. Schedule-change candidates
+        # (type_rank 0) render in their own always-shown block and are NOT
+        # tracked as op rows, so they are EXEMPT from this event-row screen.
+        try:
+            _ha_subject = _hide_authority_enabled() and rendered_available
+        except Exception:
+            _ha_subject = False
+        _rendered_event_ids = (
+            self._v2_rendered_event_ids() if _ha_subject else None)
+
         chosen_iso = None
         for da, _rank, _o, raw, kid, iso, src in candidates:
             if self._subject_lead_blocked(raw, src):
                 continue
+            if _rendered_event_ids is not None and _rank == 1:
+                _eid = ''
+                for _k in ('event_id', '_event_id', 'id'):
+                    _v = (src or {}).get(_k)
+                    if _v:
+                        _eid = str(_v)
+                        break
+                # Only suppress when we can positively identify the event AND it
+                # is absent from the rendered set. An event with no id can't be
+                # proven non-rendered, so we allow it (never over-suppress).
+                if _eid and _eid not in _rendered_event_ids:
+                    print(f"[hide-authority] subject-lead skip non-rendered "
+                          f"event id={_eid[:8]} title={(raw or '')[:60]!r}")
+                    continue
             cleaned = self._v2_strip_session_qualifier(_clean(raw, kid, src))
             if not cleaned:
                 continue
@@ -4509,6 +4563,78 @@ class DigestSender:
                     qc.append(dict(e))
         return kept
 
+    def _v2_hide_authority_screen(self, actions: list, events: list) -> tuple:
+        """HIDE_AUTHORITY_ENABLED defense-in-depth (default OFF). Drop any item
+        dict already marked recoverable-hidden in the DB (hidden_at set,
+        user_unhidden_at NULL) so a hidden row that leaked into a render bucket
+        (e.g. the today-safety re-injection) never renders. Render-skip + log
+        ONLY — the row stays in the DB (recoverable via the Hidden-items
+        footer), so this must NOT write to or double-log the DB. Flag OFF or any
+        error = pass-through (fail-open)."""
+        try:
+            if not _hide_authority_enabled():
+                return actions, events
+        except Exception:
+            return actions, events
+
+        def _is_hidden(it) -> bool:
+            try:
+                return bool(it.get('hidden_at')) and not it.get('user_unhidden_at')
+            except Exception:
+                return False
+
+        kept_a = []
+        for a in actions or []:
+            if _is_hidden(a):
+                print(f"[hide-authority] render-skip hidden ACTION "
+                      f"id={str(a.get('_action_id') or '')[:8]} "
+                      f"task={(a.get('task') or '')[:60]!r}")
+                continue
+            kept_a.append(a)
+        kept_e = []
+        for e in events or []:
+            if _is_hidden(e):
+                print(f"[hide-authority] render-skip hidden EVENT "
+                      f"id={str(e.get('event_id') or e.get('_event_id') or e.get('id') or '')[:8]} "
+                      f"title={(e.get('title') or '')[:60]!r}")
+                continue
+            kept_e.append(e)
+        return kept_a, kept_e
+
+    def _v2_rendered_event_ids(self) -> set:
+        """HIDE_AUTHORITY_ENABLED helper: the id set of EVENT rows that actually
+        survived into the rendered body this render (post-fold, post-filter).
+        Used by _v2_subject_lead to skip a lead candidate that never rendered.
+        Fail-open to an empty set."""
+        ids: set = set()
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None) or []):
+                if kind != 'event' or not isinstance(it, dict):
+                    continue
+                for k in ('event_id', '_event_id', 'id'):
+                    v = it.get(k)
+                    if v:
+                        ids.add(str(v))
+        except Exception:
+            pass
+        return ids
+
+    def _v2_rendered_today_actions(self, today_str: str) -> list:
+        """HIDE_AUTHORITY_ENABLED helper: the ACTION dicts whose deadline is
+        today AND whose row survived into the rendered body this render. Used by
+        the preheader so it leads from the body truth, never a raw pre-filter
+        action. Fail-open to an empty list."""
+        out: list = []
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None) or []):
+                if kind != 'action' or not isinstance(it, dict):
+                    continue
+                if (it.get('deadline') or '')[:10] == today_str:
+                    out.append(it)
+        except Exception:
+            pass
+        return out
+
     def _v2_render_sorted_rows(self, actions: list, events: list,
                                row_sink: list = None) -> str:
         """Merge actions + events into a single date-sorted stream and
@@ -4524,7 +4650,14 @@ class DigestSender:
         kid_match=registered) are floored above the threshold by
         construction in score_item() — they can never be silently
         hidden regardless of which patterns are active."""
-        actions, events = self._lup_filter_for_render(actions or [], events or [])
+        # HIDE_AUTHORITY_ENABLED (default OFF) defense-in-depth. Drop any item
+        # dict already marked recoverable-hidden in the DB (hidden_at set,
+        # user_unhidden_at NULL) that leaked into a bucket — e.g. via the
+        # today-safety re-injection. Render-skip + log ONLY; the row stays in
+        # the DB and surfaces via the existing Hidden-items footer, so this
+        # never re-hides or double-logs to the DB. No-op when the flag is OFF.
+        actions, events = self._v2_hide_authority_screen(actions or [], events or [])
+        actions, events = self._lup_filter_for_render(actions, events)
         # Render sanity gate (2026-06-11 QA): a garbage action row (empty
         # display title, or a lowercase mid-sentence fragment with a bare URL
         # and no kid/event context) is routed to the recoverable Hidden box
@@ -4619,6 +4752,14 @@ class DigestSender:
                 _tracker = getattr(self, '_v2_rendered_op_rows', None)
                 if _tracker is not None and row_html:
                     _tracker.append(row_html)
+                # Parallel (kind, item) record so HIDE_AUTHORITY_ENABLED can
+                # derive the preheader (survivor today-actions) + subject-lead
+                # (survivor events) from the POST-filter body truth rather than
+                # a raw pre-filter bucket. Populated regardless of the flag
+                # (cheap, output-neutral); only READ when the flag is ON.
+                _itracker = getattr(self, '_v2_rendered_op_items', None)
+                if _itracker is not None and row_html:
+                    _itracker.append((kind, it))
             except Exception:
                 pass
             # row_sink: the final-byte-budget pass (2026-06-10 QA defect 5)
@@ -9937,16 +10078,49 @@ class DigestSender:
                     if (a.get('deadline') or '')[:10] == today_str
                 }
 
+                # HIDE_AUTHORITY_ENABLED (default OFF): when ON, the safety net
+                # must NOT re-inject a row the Judge/marketing filters
+                # intentionally hid (hidden_at set) unless the user explicitly
+                # recovered it (user_unhidden_at NOT NULL) — the same "user's
+                # explicit recovery wins" predicate the durable fetches use
+                # (database.py get_pending_events / get_open_action_items).
+                # Flag OFF keeps today's SQL byte-for-byte.
+                try:
+                    _hide_auth = _hide_authority_enabled()
+                except Exception:
+                    _hide_auth = False
+                _hide_pred = (
+                    " AND (hidden_at IS NULL OR user_unhidden_at IS NOT NULL)"
+                    if _hide_auth else ""
+                )
+
                 with self.db._connection() as _safety_conn:
                     _safety_conn.row_factory = _sq_safety.Row
                     _safety_cur = _safety_conn.cursor()
+
+                    if _hide_auth:
+                        _safety_cur.execute(
+                            """SELECT count(*) FROM pending_events
+                               WHERE user_id = ?
+                                 AND substr(start_time, 1, 10) = ?
+                                 AND dismissed_at IS NULL
+                                 AND (memory_type IS NULL OR memory_type != 'schedule_change')
+                                 AND hidden_at IS NOT NULL
+                                 AND user_unhidden_at IS NULL""",
+                            (self.user_id, today_str),
+                        )
+                        _n_hidden_ev = (_safety_cur.fetchone() or [0])[0] or 0
+                        if _n_hidden_ev:
+                            print(f"[today_safety] hide-authority: "
+                                  f"{_n_hidden_ev} hidden row(s) NOT re-injected")
 
                     _safety_cur.execute(
                         """SELECT * FROM pending_events
                            WHERE user_id = ?
                              AND substr(start_time, 1, 10) = ?
                              AND dismissed_at IS NULL
-                             AND (memory_type IS NULL OR memory_type != 'schedule_change')""",
+                             AND (memory_type IS NULL OR memory_type != 'schedule_change')"""
+                        + _hide_pred,
                         (self.user_id, today_str),
                     )
                     _injected = 0
@@ -9993,12 +10167,29 @@ class DigestSender:
                             f"title={(_row.get('title') or '')[:60]!r}"
                         )
 
+                    if _hide_auth:
+                        _safety_cur.execute(
+                            """SELECT count(*) FROM action_items
+                               WHERE user_id = ?
+                                 AND substr(deadline, 1, 10) = ?
+                                 AND (done IS NULL OR done = 0)
+                                 AND dismissed_at IS NULL
+                                 AND hidden_at IS NOT NULL
+                                 AND user_unhidden_at IS NULL""",
+                            (self.user_id, today_str),
+                        )
+                        _n_hidden_act = (_safety_cur.fetchone() or [0])[0] or 0
+                        if _n_hidden_act:
+                            print(f"[today_safety] hide-authority: "
+                                  f"{_n_hidden_act} hidden row(s) NOT re-injected")
+
                     _safety_cur.execute(
                         """SELECT * FROM action_items
                            WHERE user_id = ?
                              AND substr(deadline, 1, 10) = ?
                              AND (done IS NULL OR done = 0)
-                             AND dismissed_at IS NULL""",
+                             AND dismissed_at IS NULL"""
+                        + _hide_pred,
                         (self.user_id, today_str),
                     )
                     _canon_dropped_actions = getattr(
@@ -10023,6 +10214,12 @@ class DigestSender:
                             'source_subject_full': _row.get('source_subject') or '',
                             '_action_id': aid,
                             '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
+                            # Carry hide-state so the defense-in-depth render
+                            # screen in _v2_render_sorted_rows can drop a still-
+                            # hidden row that leaks past this query (harmless
+                            # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
+                            'hidden_at': _row.get('hidden_at'),
+                            'user_unhidden_at': _row.get('user_unhidden_at'),
                         }
                         if _has_passed_today(a.get('deadline')):
                             continue
@@ -14404,6 +14601,11 @@ class DigestSender:
                 _tracker = getattr(self, '_v2_rendered_op_rows', None)
                 if _tracker is not None and _gs_line_html:
                     _tracker.append(_gs_line_html)
+                # Parallel item record (see _emit) so a schoolwide-compacted
+                # event still counts as a survivor for the subject-lead screen.
+                _itracker = getattr(self, '_v2_rendered_op_items', None)
+                if _itracker is not None and _gs_line_html:
+                    _itracker.append(('event', it))
             except Exception:
                 pass
             # row_sink: exact rendered line + date key for the final byte
@@ -14836,6 +15038,11 @@ class DigestSender:
         # True only after the count is computed, so a subject built without a
         # prior HTML render falls back to DROPPING the count (never guessing).
         self._v2_rendered_op_rows = []
+        # Parallel to _v2_rendered_op_rows: the (kind, item_dict) of every
+        # operational row emitted this render. Feeds the HIDE_AUTHORITY_ENABLED
+        # preheader + subject-lead survivor screens (read only when that flag is
+        # ON). Reset each render so a compact/hard-fit re-render recomputes.
+        self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
 
@@ -16112,14 +16319,31 @@ class DigestSender:
         # fall back to the narrative summary. Saturday recap uses the
         # closing paragraph (or a calm default) since there's no schedule
         # change to lean on.
+        # HIDE_AUTHORITY_ENABLED (default OFF): the preheader leads from the
+        # SURVIVOR set — the today-actions whose row actually rendered into the
+        # body — never a raw pre-filter action, so an item the body filters
+        # (LUP / render-sanity / hide-screen) removed can't headline the email.
+        # Flag OFF: _ph_today_actions is the raw list, byte-identical to today.
+        # Fail-open. If the survivor tracker was never populated (a subject/
+        # preheader built without a prior op-row render), fall back to raw.
+        _ph_today_actions = today_actions
+        try:
+            if (_hide_authority_enabled()
+                    and getattr(self, '_v2_rendered_op_items', None) is not None):
+                _ph_today_actions = self._v2_rendered_today_actions(today_str)
+        except Exception as _hae:
+            print(f"[hide-authority] preheader survivor filter skipped "
+                  f"(non-fatal): {_hae}")
+            _ph_today_actions = today_actions
+
         preheader = ''
         if is_sat_recap:
             cached_closing = getattr(self, '_saturday_closing_cache', '') or ''
             preheader = truncate_at_word(cached_closing, 120) or "This week, kept."
         elif schedule_changes:
             preheader = truncate_at_word((schedule_changes[0].get('change') or ''), 120)
-        elif today_actions:
-            _ph_task = (today_actions[0].get('task') or '')
+        elif _ph_today_actions:
+            _ph_task = (_ph_today_actions[0].get('task') or '')
             # RSVP-promotion parity (2026-06-12): the row renderer leads
             # with the party itself via rsvp_promoted_party_title; the
             # preheader must lead with the SAME party phrase, not the raw
