@@ -1424,8 +1424,9 @@ def _subject_voice_enabled(email: str) -> bool:
     at call time so a Render env-var flip takes effect on the next send with no
     redeploy. A non-cohort address always returns False, so those users are
     byte-identical to today no matter the flag."""
-    if (email or '').strip().lower() not in SUBJECT_VOICE_COHORT:
-        return False
+    # FLEET as of 2026-07-06 (founder: "voice fleet"). The cohort frozenset is
+    # dead-but-parked for rollback; to re-gate, restore the membership check
+    # (see git history). Kill switch unchanged.
     v = (os.environ.get('SUBJECT_VOICE_ENABLED') or '').strip().lower()
     return v not in ('false', '0', 'no', 'off')
 
@@ -1445,8 +1446,8 @@ def _hero_horizon_enabled(email: str) -> bool:
     so a Render env-var flip takes effect on the next send with no redeploy. A
     non-cohort address always returns False, so those users are byte-identical to
     today no matter the flag. Same pattern as SUBJECT_VOICE_ENABLED."""
-    if (email or '').strip().lower() not in HERO_HORIZON_COHORT:
-        return False
+    # FLEET as of 2026-07-06 (founder: "voice fleet"). Cohort frozenset parked
+    # for rollback, same convention as SUBJECT_VOICE above.
     v = (os.environ.get('HERO_HORIZON_ENABLED') or '').strip().lower()
     return v not in ('false', '0', 'no', 'off')
 

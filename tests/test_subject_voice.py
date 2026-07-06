@@ -410,10 +410,12 @@ def test_enabled_for_cohort_by_default(monkeypatch):
     assert _subject_voice_enabled(COHORT) is True
 
 
-def test_disabled_for_non_cohort_regardless_of_flag(monkeypatch):
+def test_fleet_enabled_for_everyone_unless_killed(monkeypatch):
+    # FLEET as of 2026-07-06: any mailbox is enabled unless the kill switch
+    # is set to an off-value.
     monkeypatch.delenv('SUBJECT_VOICE_ENABLED', raising=False)
-    assert _subject_voice_enabled(OUTSIDER) is False
-    monkeypatch.setenv('SUBJECT_VOICE_ENABLED', '1')
+    assert _subject_voice_enabled(OUTSIDER) is True
+    monkeypatch.setenv('SUBJECT_VOICE_ENABLED', 'off')
     assert _subject_voice_enabled(OUTSIDER) is False
 
 
@@ -464,17 +466,18 @@ def test_integration_kill_switch_off_is_byte_identical_to_mechanical(monkeypatch
     # also what a non-cohort mailbox produces for the same digest.
     monkeypatch.setenv('SUBJECT_VOICE_ENABLED', 'off')
     killed = _subj(_sender(COHORT), _FIRST_DAY_PARSED)
-    monkeypatch.delenv('SUBJECT_VOICE_ENABLED', raising=False)
-    outsider = _subj(_sender(OUTSIDER), _FIRST_DAY_PARSED)
-    assert killed == outsider
+    outsider_killed = _subj(_sender(OUTSIDER), _FIRST_DAY_PARSED)
+    assert killed == outsider_killed
     assert 'first day of camp is' not in killed.lower()
 
 
-def test_integration_non_cohort_byte_identical_with_flag_on(monkeypatch):
-    # The flag is ON, but a non-cohort mailbox must never see the voice —
-    # byte-identical to the mechanical lever.
-    monkeypatch.setenv('SUBJECT_VOICE_ENABLED', '1')
-    with_flag = _subj(_sender(OUTSIDER), _FIRST_DAY_PARSED)
+def test_integration_fleet_gets_voice_and_kill_switch_reverts(monkeypatch):
+    # FLEET as of 2026-07-06: every mailbox gets the voice when the kill
+    # switch is not off; the kill switch reverts everyone to the mechanical
+    # lever on the next send.
+    monkeypatch.delenv('SUBJECT_VOICE_ENABLED', raising=False)
+    with_voice = _subj(_sender(OUTSIDER), _FIRST_DAY_PARSED)
+    assert 'first day of camp' in with_voice.lower()
     monkeypatch.setenv('SUBJECT_VOICE_ENABLED', 'off')
     without = _subj(_sender(OUTSIDER), _FIRST_DAY_PARSED)
-    assert with_flag == without
+    assert with_voice != without

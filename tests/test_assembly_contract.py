@@ -244,8 +244,11 @@ def test_c2_removed_today_event_not_resurrected(prod_flags, db, kind, reason):
 #  C3 — SURFACE TRUTH: subject / preheader / hero name only rendered content.
 # =========================================================================== #
 
-def test_c3_mechanical_subject_lead_and_count_match_body(prod_flags, db):
-    # Non-cohort -> the mechanical "Today: <lead> + N more" lever.
+def test_c3_mechanical_subject_lead_and_count_match_body(prod_flags, db, monkeypatch):
+    # Voice killed -> the mechanical "Today: <lead> + N more" lever (the voice
+    # went FLEET on 2026-07-06, so the mechanical path is exercised via the
+    # kill switch rather than a non-cohort address).
+    monkeypatch.setenv('SUBJECT_VOICE_ENABLED', 'off')
     parsed = {
         'events': [{'title': 'Field Day', 'date': TODAY + ' 09:00', 'child': 'Jack'},
                    {'title': 'Pizza Lunch', 'date': TODAY + ' 12:00', 'child': 'Lucie'}],

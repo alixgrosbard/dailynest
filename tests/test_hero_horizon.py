@@ -129,11 +129,14 @@ def test_tomorrow_empty_evening_uses_countdown():
 
 # ---- gating ---------------------------------------------------------------
 
-def test_non_cohort_byte_identical():
+def test_fleet_non_cohort_gets_countdown(monkeypatch):
+    # FLEET as of 2026-07-06: every mailbox gets the countdown hero; the old
+    # contradictory empty copy is gone unless the kill switch is off.
+    monkeypatch.delenv('HERO_HORIZON_ENABLED', raising=False)
     s = _sender(email='someone@else.com')
-    assert _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'All clear, Alix'
+    assert _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Clear until Thursday'
     assert _narr(_sender(email='someone@else.com'), FTD,
-                 DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Nothing on the radar.'
+                 DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW).startswith('Next up:')
 
 
 def test_kill_switch_byte_identical(monkeypatch):
