@@ -1123,6 +1123,17 @@ def _registered_names_in_text(text, first_names):
 # carry 'honoree'). Reused, not per-type, so the rule stays one code path.
 _NAME_BEARING_FIELDS = ('title', 'task', 'change', 'description', 'honoree')
 
+# CM-3 (2026-07-06): the GENERIC-FILL path (filling a blank/Family item that
+# names a kid) excludes ONLY 'description' — the prose field where a name shows
+# up incidentally. It KEEPS title/task/honoree AND 'change': a schedule-change's
+# 'change' text is its headline (the title-equivalent), so a name there is the
+# item's SUBJECT ("Eliana early dismissal"), not incidental prose. The red-team
+# failure mode was specifically a model-summarized DESCRIPTION carrying two
+# incidental names on a genuinely-Family item ("...siblings Ari and Isabelle
+# also attend..."). The confident-override path keeps the full
+# _NAME_BEARING_FIELDS set (description included), unchanged.
+_GENERIC_FILL_FIELDS = ('title', 'task', 'change', 'honoree')
+
 
 def apply_explicit_name_attribution(parsed_data, known_children,
                                     allow_specific_override=False):
@@ -1202,7 +1213,13 @@ def apply_explicit_name_attribution(parsed_data, known_children,
                     it['_routing_source'] = 'explicit_name_corrected'
                     changed += 1
                     continue
-                # GENERIC attribution: fill it in (original behavior).
+                # GENERIC attribution: fill it in. CM-3 — scan the name-anchoring
+                # fields (title/task/change/honoree) but NOT 'description', so an
+                # incidental two-name mention in a genuinely-Family item's prose
+                # doesn't manufacture pills.
+                generic_blob = ' '.join(
+                    str(it.get(f, '') or '') for f in _GENERIC_FILL_FIELDS)
+                names = _registered_names_in_text(generic_blob, first_names)
                 if not names:
                     continue  # 0 registered names -> leave untouched, no guessing
                 value = names[0] if len(names) == 1 else ','.join(names)
