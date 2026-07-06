@@ -1155,9 +1155,15 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
             description = None
     child_name = None if child_name is None else str(child_name)
 
-    # Prepend child name to title
+    # Prepend child name to title. A comma in child_name means a multi-kid
+    # value ("Jack,Lucie") reached this build — the cluster call site sets
+    # child_name=None for merged rows, but a fanout multi-kid value is NOT a
+    # cluster, so guard here too: skip the bracket prefix entirely and let it
+    # be a family-level calendar entry rather than leak "[Jack,Lucie] ..."
+    # into the prefill. Mirrors the cluster intent at the gcal call site.
     display_title = title
-    if child_name and child_name.lower() not in ('family', 'both', 'unknown', ''):
+    if (child_name and ',' not in child_name
+            and child_name.lower() not in ('family', 'both', 'unknown', '')):
         if child_name not in title:
             display_title = f"[{child_name}] {title}"
 
