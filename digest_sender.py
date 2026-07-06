@@ -1403,6 +1403,33 @@ def _subject_lead_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+# SUBJECT_VOICE (2026-07-06). The "assistant voice" subject-line lever: instead
+# of the mechanical "Today: <title> + N more" lead, compose a hand-written
+# SENTENCE from a fixed template set (see subject_voice.py), filling slots ONLY
+# from a body-truth survivor item. Founder-named 4-account test cohort. Non-
+# cohort users are byte-identical to today regardless of the flag.
+SUBJECT_VOICE_COHORT = frozenset({
+    'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'allisonrothbart@gmail.com',
+    'beckykatzdavis@gmail.com',
+})
+
+
+def _subject_voice_enabled(email: str) -> bool:
+    """True only for the 4-account cohort AND when the kill switch is not off.
+
+    SUBJECT_VOICE_ENABLED defaults ON for the cohort (founder-approved test);
+    set it to an off-value ('0'/'false'/'no'/'off') to disable instantly, read
+    at call time so a Render env-var flip takes effect on the next send with no
+    redeploy. A non-cohort address always returns False, so those users are
+    byte-identical to today no matter the flag."""
+    if (email or '').strip().lower() not in SUBJECT_VOICE_COHORT:
+        return False
+    v = (os.environ.get('SUBJECT_VOICE_ENABLED') or '').strip().lower()
+    return v not in ('false', '0', 'no', 'off')
+
+
 def _narrative_grounding_enabled() -> bool:
     """FIX 2 — grounding guard for the AI narrative opening line. DEFAULT OFF.
 
@@ -3274,6 +3301,26 @@ class DigestSender:
         # date token is NOT included here — _thread_unique_subject appends it at
         # send time, which is what preserves Gmail one-thread-per-day. Fail-open:
         # any error falls through to the legacy logic below.
+        # SUBJECT_VOICE (2026-07-06). For the 4-account cohort (kill switch
+        # SUBJECT_VOICE_ENABLED, default ON), try the assistant-voice sentence
+        # FIRST — it supersedes the mechanical lead. It's computed during the
+        # prior HTML render (where the survivor set is known) and cached on
+        # self._v2_voice_subject so subject + preheader companion agree; we
+        # reuse that cache here and only recompute if it's absent (subject
+        # built without a prior render). A None result falls through to the
+        # existing lever below, byte-identical to today. Fail-open.
+        if (getattr(self, '_render_variant', 'prod') != 'old'
+                and _subject_voice_enabled(self._cached_user_email or '')):
+            try:
+                voice = getattr(self, '_v2_voice_subject', None)
+                if voice is None and not getattr(
+                        self, '_v2_voice_computed', False):
+                    voice, _ph = self._v2_compose_voice(parsed_data)
+                if voice:
+                    return voice
+            except Exception as _sve:
+                print(f"[subject voice] failed, using lead lever: {_sve}")
+
         if (getattr(self, '_render_variant', 'prod') != 'old'
                 and _subject_lead_enabled(self._cached_user_email or '')):
             try:
@@ -3580,6 +3627,147 @@ class DigestSender:
               f"headline_ok={review.get('headline_ok')} "
               f"issues={issues} applied_subject={bool(applied)}")
         return new_subject
+
+    def _v2_subject_voice_candidates(self, parsed_data: Dict) -> list:
+        """Normalized candidate dicts for subject_voice, drawn from the SAME
+        body-truth survivor set the current subject lever uses.
+
+        Source of truth = self._v2_rendered_op_items (the (kind, item) list of
+        every operational row that actually rendered into the body this render,
+        post-fold), plus the day's schedule changes (which render in their own
+        always-shown block and are not tracked as op rows). An item that did
+        not render is never a candidate, so the voice subject can never name
+        something absent from the email.
+
+        When the survivor set isn't populated (subject built without a prior
+        HTML render — e.g. an isolated unit test), we fall back to the cached
+        buckets so the function still works; production always renders HTML
+        first, so the survivor path is what ships. Fail-open to [] on error."""
+        out: list = []
+        try:
+            rendered = getattr(self, '_v2_rendered_op_items', None)
+            if rendered:
+                for kind, it in rendered:
+                    if not isinstance(it, dict):
+                        continue
+                    if kind == 'event':
+                        out.append({
+                            'kind': 'event',
+                            'text': it.get('title') or '',
+                            'child_name': (it.get('child')
+                                           or it.get('child_name') or ''),
+                            'date': it.get('date') or it.get('start_time') or '',
+                            'item_type': (it.get('event_type')
+                                          or it.get('item_type') or ''),
+                        })
+                    elif kind == 'action':
+                        out.append({
+                            'kind': 'action',
+                            'text': it.get('task') or it.get('title') or '',
+                            'child_name': (it.get('child')
+                                           or it.get('child_name') or ''),
+                            'date': it.get('deadline') or it.get('date') or '',
+                            'item_type': (it.get('item_type')
+                                          or it.get('action_type') or ''),
+                        })
+            else:
+                # No survivor set — recompute from cached buckets (unit-test /
+                # reordered-pipeline path). No survivor guard here, but the
+                # composer still only leads with a clean, confident match.
+                cached = getattr(self, '_v2_last_buckets', None)
+                if cached and len(cached) == 4:
+                    _sc, _acts, _tw, _cu = cached
+                else:
+                    _sc, _acts, _tw, _cu = self._v2_bucket_items(parsed_data)
+                for e in list(_tw or []) + list(_cu or []):
+                    out.append({
+                        'kind': 'event', 'text': e.get('title') or '',
+                        'child_name': (e.get('child')
+                                       or e.get('child_name') or ''),
+                        'date': e.get('date') or e.get('start_time') or '',
+                        'item_type': e.get('event_type') or '',
+                    })
+                for a in list(_acts or []):
+                    out.append({
+                        'kind': 'action', 'text': a.get('task') or '',
+                        'child_name': (a.get('child')
+                                       or a.get('child_name') or ''),
+                        'date': a.get('deadline') or a.get('date') or '',
+                        'item_type': (a.get('item_type')
+                                      or a.get('action_type') or ''),
+                    })
+            # Schedule changes render in their own block (not op-row tracked);
+            # add them so a closure can lead the voice subject.
+            cached = getattr(self, '_v2_last_buckets', None)
+            _sc = cached[0] if (cached and len(cached) == 4) else None
+            if _sc is None:
+                _sc, _a2, _t2, _c2 = self._v2_bucket_items(parsed_data)
+            for s in list(_sc or []):
+                out.append({
+                    'kind': 'schedule_change',
+                    'text': s.get('change') or s.get('title') or '',
+                    'child_name': (s.get('child')
+                                   or s.get('child_name') or ''),
+                    'date': s.get('date') or '',
+                    'item_type': 'schedule_change',
+                })
+        except Exception as _cand_err:
+            print(f"[subject-voice] candidate build skipped "
+                  f"(non-fatal): {_cand_err}")
+            return []
+        return out
+
+    def _v2_registered_kid_first_names(self) -> list:
+        """First names of the user's registered kids (for the voice signature).
+        Fail-open to []."""
+        try:
+            children = (self.db.get_user_children(self.user_id)
+                        if (self.db and self.user_id) else []) or []
+            names = []
+            for c in children:
+                nm = ((c.get('name') or '').strip().split() or [''])[0]
+                if nm and nm not in names:
+                    names.append(nm)
+            return names
+        except Exception:
+            return []
+
+    def _v2_compose_voice(self, parsed_data: Dict):
+        """Compute the assistant-voice subject + preheader companion.
+
+        Returns (subject_or_None, preheader_or_None). Pure-ish: reads the
+        survivor candidates + registered kids, delegates the wording to the
+        deterministic subject_voice module, and derives the "Also: ..."
+        preheader from the next 1-2 survivors after the chosen lead. Fully
+        fail-open — any error returns (None, None) so the caller keeps the
+        current subject lever + preheader unchanged."""
+        try:
+            import subject_voice as _sv
+            candidates = self._v2_subject_voice_candidates(parsed_data)
+            if not candidates:
+                return (None, None)
+            kids = self._v2_registered_kid_first_names()
+            now_local = self._v2_now_local()
+            subject = _sv.compose_subject_voice(candidates, kids, now_local)
+            if not subject:
+                return (None, None)
+            # Preheader companion: the next survivors, excluding the one whose
+            # text seeded the subject (best-effort by substring), in the order
+            # they'd appear. Fall back to (subject, None) — the caller keeps
+            # its existing preheader — if nothing usable remains.
+            try:
+                lead_low = subject.lower()
+                rest = [c for c in candidates
+                        if (c.get('text') or '').strip()
+                        and (c.get('text') or '').strip().lower()[:18]
+                        not in lead_low]
+                preheader = _sv.compose_preheader_companion(rest)
+            except Exception:
+                preheader = None
+            return (subject, preheader)
+        except Exception as _voice_err:
+            print(f"[subject-voice] compose skipped (non-fatal): {_voice_err}")
+            return (None, None)
 
     def _v2_subject_lead(self, parsed_data: Dict) -> str:
         """Open-rate lever: subject LEADS with the soonest EVENT, framed by
@@ -15096,6 +15284,12 @@ class DigestSender:
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
+        # SUBJECT_VOICE cache — computed at the preheader step below (survivor
+        # set known), consumed by _generate_subject_v2. Reset each render so a
+        # compact/hard-fit re-render recomputes and stale values never leak.
+        self._v2_voice_subject = None
+        self._v2_voice_preheader = None
+        self._v2_voice_computed = False
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
@@ -16411,6 +16605,28 @@ class DigestSender:
             preheader = truncate_at_word((parsed_data.get('summary') or ''), 120)
         else:
             preheader = self._v2_greeting()
+
+        # SUBJECT_VOICE (2026-07-06). Compute the assistant-voice subject HERE —
+        # the operational survivor set (_v2_rendered_op_items) is fully
+        # populated at this point (every section rendered above) but before the
+        # dash chokepoint, so the candidates are the true body-truth rows.
+        # Cache the result for _generate_subject_v2 (so subject + preheader
+        # never disagree) and, when a voice subject is used, replace the
+        # preheader with its "Also: ..." companion. Cohort + kill switch only;
+        # non-cohort = untouched. Fully fail-open: any error leaves the existing
+        # subject lever + preheader exactly as they are.
+        try:
+            if (getattr(self, '_render_variant', 'prod') != 'old'
+                    and _subject_voice_enabled(self._cached_user_email or '')):
+                _voice_subj, _voice_pre = self._v2_compose_voice(parsed_data)
+                self._v2_voice_subject = _voice_subj
+                self._v2_voice_preheader = _voice_pre
+                self._v2_voice_computed = True
+                if _voice_subj and _voice_pre:
+                    preheader = truncate_at_word(_voice_pre, 120) or preheader
+        except Exception as _voice_e:
+            print(f"[subject-voice] preheader-step compose skipped "
+                  f"(non-fatal): {_voice_e}")
 
         html_out = (
             '<!doctype html>\n<html lang="en"><head>\n'

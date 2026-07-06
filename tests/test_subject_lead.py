@@ -24,6 +24,16 @@ from digest_sender import (
 FOUNDER = 'alixgrosbard@gmail.com'
 OTHER = 'someone@else.com'
 
+
+@pytest.fixture(autouse=True)
+def _disable_subject_voice(monkeypatch):
+    """This suite validates the MECHANICAL subject lead lever. The founder is
+    also in the 2026-07-06 SUBJECT_VOICE cohort (default ON), whose assistant-
+    voice sentences supersede the mechanical lever for cohort mailboxes. Pin
+    the voice kill switch OFF here so these tests exercise the mechanical lever
+    in isolation; the voice lever has its own suite (test_subject_voice.py)."""
+    monkeypatch.setenv('SUBJECT_VOICE_ENABLED', 'off')
+
 # A Friday so weekday names are stable.
 TODAY = _dt.datetime(2026, 6, 13, 8, 0)        # Sat Jun 13 8am (morning send)
 TODAY_STR = '2026-06-13'

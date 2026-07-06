@@ -1,0 +1,556 @@
+"""subject_voice.py — the "assistant voice" subject-line lever.
+
+Founder-approved 2026-07-06 for a 4-account test cohort. Instead of the
+mechanical open-rate lead subject ("Today: <title truncated...> + N more"),
+this composes a hand-written SENTENCE from a fixed template set, filling slots
+ONLY from verified fields of an item that actually renders in the body.
+
+Pure + deterministic. The single public entry point,
+``compose_subject_voice``, takes normalized candidate item dicts (built by the
+caller from the body-truth survivor set), the registered kids, and the user's
+local ``now``. It returns a finished subject string or ``None`` — and ``None``
+means "no confident match", so the caller falls back to the CURRENT subject
+lever unchanged. This module never truncates a subject with an ellipsis and
+never emits a dollar amount, an em-dash, or an exclamation mark.
+
+Candidate item schema (what the caller passes in each dict):
+    kind        'event' | 'action' | 'schedule_change'
+    text        the display text (event title / action task / change text)
+    child_name  raw attribution string ('Benji', 'Jack, Lucie', 'Family', '')
+    date        'YYYY-MM-DD' (event date, action deadline, or change date)
+    item_type   optional secondary hint (may be '')
+
+Template set (customer copy — verbatim except slot syntax; sentence case; no
+exclamation marks; no dollar amounts ever):
+    first_day_camp  "First day of camp today"
+                    "{kid}'s first day of camp is {when}"
+    theme_day       "{kid} has {theme} {when}"
+                    "{kid1} & {kid2} have {theme} {when}"
+    form_due        "{kid}'s {thing} {due_phrase}"
+    payment_due     "{org} payment due {when}"   (NEVER an amount)
+    party_invite    "{kid} is invited to {honoree}'s party {when}"
+    rsvp_due        "RSVP for {honoree}'s party by {when}"
+    closure         "No camp {when}" / "School closed {when}"
+    appointment     "{kid}'s {appt} {when}"
+    multi_today     "{n} things need you today"   (n>=2 actionable today)
+    quiet           "All clear today. Next up: {thing} {when}"
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, date
+from typing import Optional, List, Dict, Tuple
+
+# The composed subject (BEFORE the per-day " · <Mon D>" thread stamp the caller
+# appends) may not exceed this. A longer candidate is NOT truncated — the
+# composer returns None and the caller falls back. A subject must never carry an
+# ellipsis.
+MAX_LEN = 65
+
+_KIDLESS_NAMES = frozenset({
+    'family', 'unknown', 'both', 'all', 'kids', 'children', 'everyone', '',
+})
+
+# ---------------------------------------------------------------------------
+# Slot sanitation
+# ---------------------------------------------------------------------------
+
+# Any dollar figure — a payment/appointment/theme slot must never carry one.
+_DOLLAR_RE = re.compile(r'(?:usd\s*)?\$\s*\d[\d,]*(?:\.\d+)?|\b\d[\d,]*\.\d{2}\b',
+                        re.IGNORECASE)
+# Trailing time/date noise the parser sometimes leaves on a title.
+_TRAILING_DATE_RE = re.compile(
+    r'[\s,\-–—]+(?:on\s+)?(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*'
+    r'(?:\s+\w+\s+\d{1,2})?\s*$', re.IGNORECASE)
+
+
+def _sanitize_slot(s: str) -> str:
+    """Strip dollar amounts + em/en-dashes from an extracted slot value.
+
+    A slot is free text pulled from a title/task, so it can contain a stray
+    amount or dash that the templates must never surface. Never raises."""
+    if not s:
+        return ''
+    s = _DOLLAR_RE.sub('', s)
+    s = s.replace('—', ' ').replace('–', ' ').replace('&mdash;', ' ')
+    s = re.sub(r'\s+', ' ', s).strip(' .,:;-')
+    return s
+
+
+def _mid_case(s: str) -> str:
+    """Lowercase for mid-sentence use, preserving ALL-CAPS acronyms (WDS, JCC).
+
+    "Camp health forms" -> "camp health forms"; "WDS forms" -> "WDS forms"."""
+    out = []
+    for w in (s or '').split():
+        if len(w) > 1 and w.isupper():
+            out.append(w)
+        else:
+            out.append(w.lower())
+    return ' '.join(out)
+
+
+# ---------------------------------------------------------------------------
+# Kid-name extraction
+# ---------------------------------------------------------------------------
+
+def _kids_from(child_name: str) -> List[str]:
+    """First name(s) from an item's child_name.
+
+    Comma/&/and separated -> a list. >2 names, or a Family/unknown/blank
+    value -> [] (the caller uses a kid-less template variant). First names
+    only. De-duped, order preserved."""
+    raw = (child_name or '').strip()
+    if raw.lower() in _KIDLESS_NAMES:
+        return []
+    parts = [p.strip() for p in re.split(r',|&|\band\b', raw) if p.strip()]
+    firsts: List[str] = []
+    for p in parts:
+        toks = p.split()
+        if not toks:
+            continue
+        first = toks[0]
+        if first.lower() in _KIDLESS_NAMES:
+            continue
+        if first not in firsts:
+            firsts.append(first)
+    if len(firsts) > 2:
+        return []
+    return firsts
+
+
+def _kid_join(kids: List[str]) -> str:
+    """'Evie' | 'Jack & Lucie'. Caller guarantees len in (1, 2)."""
+    if len(kids) == 1:
+        return kids[0]
+    return f"{kids[0]} & {kids[1]}"
+
+
+# ---------------------------------------------------------------------------
+# When / weekday phrasing
+# ---------------------------------------------------------------------------
+
+def _parse_date(iso: str) -> Optional[date]:
+    try:
+        return datetime.strptime((iso or '')[:10], '%Y-%m-%d').date()
+    except Exception:
+        return None
+
+
+def _rel_of(iso: str, today: date) -> Optional[Tuple[str, str]]:
+    """('today'|'tomorrow'|'future', weekday_name) or None for past/unparseable.
+
+    weekday_name is only meaningful for the 'future' bucket."""
+    d = _parse_date(iso)
+    if d is None:
+        return None
+    delta = (d - today).days
+    if delta < 0:
+        return None
+    if delta == 0:
+        return ('today', '')
+    if delta == 1:
+        return ('tomorrow', '')
+    return ('future', d.strftime('%A'))
+
+
+def _when_word(rel: Tuple[str, str]) -> str:
+    """Bare word for a {when} slot: 'today' | 'tomorrow' | 'Friday'."""
+    kind, weekday = rel
+    if kind == 'future':
+        return weekday
+    return kind
+
+
+def _on_when(rel: Tuple[str, str]) -> str:
+    """{when} for templates that read 'on <weekday>' in the future but a bare
+    'today'/'tomorrow' up close: 'today' | 'tomorrow' | 'on Friday'."""
+    kind, weekday = rel
+    if kind == 'future':
+        return f"on {weekday}"
+    return kind
+
+
+# ---------------------------------------------------------------------------
+# Type detection + slot extraction (conservative regexes)
+# ---------------------------------------------------------------------------
+
+_FIRST_DAY_RE = re.compile(
+    r'\b(first day (?:of |at |back )?|camp (?:starts|begins)|opening day)', re.I)
+
+_THEME_DAY_RE = re.compile(
+    r'\b('
+    r'(?:favou?rite team|spirit|wacky|crazy hair|crazy hat|crazy sock|'
+    r'pajama|pj|twin|tie-?dye|colou?r war|colou?r|costume|dress-?up|'
+    r'super\s*hero|jersey|team|beach|water|neon|hawaiian|t-?shirt|'
+    r'pride|western|backwards|mismatch|holiday|theme|hat)'
+    r'\s+day)\b', re.I)
+
+_FORM_WORD_RE = re.compile(
+    r'\b(permission (?:slip|form)s?|health forms?|medical forms?|'
+    r'consent forms?|waivers?|forms?|paperwork|registration forms?)\b', re.I)
+_DUE_RE = re.compile(
+    r'\b(due|deadline|submit|complete|sign|return|turn in|fill out|send in)\b',
+    re.I)
+
+_PAYMENT_RE = re.compile(
+    r'\b(payment|tuition|invoice|balance|deposit|amount due|autopay|'
+    r'auto-?debit)\b', re.I)
+
+_PARTY_RE = re.compile(r'\b(birthday party|birthday|party|invitation|invited)\b',
+                       re.I)
+_RSVP_RE = re.compile(r'\b(rsvp|respond|reply|please let|kindly let)\b', re.I)
+_HONOREE_RE = re.compile(
+    r"\b([A-Z][a-z]+)(?:'s|’s)\s+(?:\d+(?:st|nd|rd|th)\s+)?"
+    r"(?:birthday|party)", )
+
+_CLOSURE_RE = re.compile(
+    r'\b(no (?:camp|school|session|classes)|(?:camp|school)s?\s+(?:is\s+|will\s+be\s+)?closed|'
+    r'day off|not in session|closed for)\b', re.I)
+
+_APPT_RE = re.compile(
+    r'\b(parent-?teacher conference|conference|appointment|dentist|dental|'
+    r'doctor|pediatrician|orthodontist|check-?up|checkup|physical|'
+    r'well[- ]?(?:child|visit)|eye exam|vision (?:screening|exam)|'
+    r'evaluation|assessment)\b', re.I)
+
+
+def _strip_lead_verb(t: str) -> str:
+    return re.sub(
+        r'^(?:please\s+)?(complete|submit|sign|return|fill out|finish|'
+        r'send in|turn in|pay|rsvp to|rsvp for)\s+', '', t, flags=re.I).strip()
+
+
+def _strip_kid_possessive(t: str, kids: List[str]) -> str:
+    for k in kids:
+        t = re.sub(rf"^{re.escape(k)}(?:'s|’s)?\s+", '', t, flags=re.I)
+    return t.strip()
+
+
+def _extract_form_thing(text: str, kids: List[str]) -> Optional[str]:
+    t = _strip_lead_verb(text or '')
+    t = _strip_kid_possessive(t, kids)
+    # Drop a trailing due/deadline clause.
+    t = re.sub(r'\s*(?:is|are)?\s*(?:due|deadline).*$', '', t, flags=re.I)
+    t = _sanitize_slot(t)
+    if not t or not _FORM_WORD_RE.search(t):
+        return None
+    if len(t) > 32:
+        return None
+    return _mid_case(t)
+
+
+def _due_phrase(thing: str, rel: Tuple[str, str]) -> str:
+    last = thing.split()[-1] if thing else ''
+    verb = 'are' if last.lower().endswith('s') else 'is'
+    return f"{verb} due {_when_word(rel)}"
+
+
+def _extract_org(text: str) -> Optional[str]:
+    """A clean proper-noun org before the payment keyword, e.g.
+    'Camp Walden payment due Friday' -> 'Camp Walden'. None if not clean."""
+    t = _sanitize_slot(text or '')
+    m = _PAYMENT_RE.search(t)
+    if not m:
+        return None
+    before = t[:m.start()].strip(' .,:;-')
+    # Take the trailing run of Capitalized words (1-3) as the org.
+    words = before.split()
+    run: List[str] = []
+    for w in reversed(words):
+        if re.match(r"^[A-Z][A-Za-z&.'\-]*$", w) and w.lower() not in (
+                'the', 'a', 'an', 'your', 'this'):
+            run.insert(0, w)
+            if len(run) == 3:
+                break
+        else:
+            break
+    org = ' '.join(run).strip()
+    if not org or len(org) < 2:
+        return None
+    return org
+
+
+_APPT_LABELS = [
+    (re.compile(r'parent-?teacher conference|conference', re.I),
+     'parent-teacher conference'),
+    (re.compile(r'\b(dentist|dental)\b', re.I), 'dentist appointment'),
+    (re.compile(r'\borthodontist\b', re.I), 'orthodontist appointment'),
+    (re.compile(r'\b(pediatrician|doctor|well[- ]?(?:child|visit)|physical)\b',
+                re.I), "doctor's appointment"),
+    (re.compile(r'\beye exam|vision (?:screening|exam)\b', re.I), 'eye exam'),
+    (re.compile(r'\bcheck-?up|checkup\b', re.I), 'checkup'),
+    (re.compile(r'\b(evaluation|assessment)\b', re.I), 'evaluation'),
+]
+
+
+def _appt_label(text: str) -> Optional[str]:
+    for rx, label in _APPT_LABELS:
+        if rx.search(text or ''):
+            return label
+    if _APPT_RE.search(text or ''):
+        return 'appointment'
+    return None
+
+
+def _short_thing(text: str) -> str:
+    """A short, clean label for the quiet / preheader 'next up' slot."""
+    t = _sanitize_slot(text or '')
+    t = _TRAILING_DATE_RE.sub('', t).strip(' .,:;-')
+    if not t:
+        return ''
+    if len(t) <= 34:
+        return t
+    cut = t[:34].rsplit(' ', 1)[0].strip(' .,:;-')
+    return cut or t[:34].strip()
+
+
+# ---------------------------------------------------------------------------
+# Single-item composer
+# ---------------------------------------------------------------------------
+
+def _compose_one(item: Dict, rel: Tuple[str, str],
+                 max_len: int) -> Optional[Tuple[str, str]]:
+    """Classify one candidate + render its sentence. Returns (type, sentence)
+    or None. The sentence is guaranteed <= max_len; a longer one returns None
+    (the composer never truncates)."""
+    text = (item.get('text') or '').strip()
+    if not text:
+        return None
+    kids = _kids_from(item.get('child_name'))
+    kind = (item.get('kind') or '').strip().lower()
+    when = _when_word(rel)
+
+    # --- closure (schedule change or explicit closure text) --------------
+    if kind == 'schedule_change' or _CLOSURE_RE.search(text):
+        low = text.lower()
+        if 'camp' in low:
+            sent = f"No camp {when}"
+        elif 'school' in low:
+            sent = f"School closed {when}"
+        else:
+            sent = None
+        if sent and len(sent) <= max_len:
+            return ('closure', sent)
+        # A schedule change that isn't a camp/school closure isn't a
+        # confident voice match — fall through to None (caller falls back).
+        if kind == 'schedule_change':
+            return None
+
+    # --- first day of camp ----------------------------------------------
+    if _FIRST_DAY_RE.search(text) and re.search(r'\bcamp\b', text, re.I):
+        if kids and len(kids) <= 2:
+            sent = f"{_kid_join(kids)}'s first day of camp is {when}"
+        else:
+            sent = f"First day of camp {when}"
+        if len(sent) <= max_len:
+            return ('first_day_camp', sent)
+        return None
+
+    # --- theme / spirit day ---------------------------------------------
+    m = _THEME_DAY_RE.search(text)
+    if m and kids:
+        theme = _sanitize_slot(text[m.start(1):m.end(1)])
+        theme = ' '.join(w if (w.isupper() and len(w) > 1) else w.capitalize()
+                         for w in theme.split())
+        if theme:
+            verb = 'has' if len(kids) == 1 else 'have'
+            sent = f"{_kid_join(kids)} {verb} {theme} {_on_when(rel)}"
+            if len(sent) <= max_len:
+                return ('theme_day', sent)
+        return None
+
+    # --- appointment / conference ---------------------------------------
+    appt = _appt_label(text)
+    if appt and kids:
+        sent = f"{_kid_join(kids)}'s {appt} {_on_when(rel)}"
+        if len(sent) <= max_len:
+            return ('appointment', sent)
+        return None
+
+    # --- party invite / RSVP --------------------------------------------
+    # Only a genuine INVITE to another child's party — never the kid's OWN
+    # birthday (an event, handled by the mechanical lever). Requires an
+    # honoree who is not the item's own child, or an explicit RSVP signal.
+    if _PARTY_RE.search(text):
+        hm = _HONOREE_RE.search(text)
+        honoree = _sanitize_slot(hm.group(1)) if hm else ''
+        rsvp_signal = bool(_RSVP_RE.search(text)) or (
+            item.get('item_type') or '').lower() in ('rsvp', 'rsvp_due')
+        own_party = bool(honoree) and honoree.lower() in {
+            k.lower() for k in kids}
+        if honoree and not own_party:
+            if rsvp_signal:
+                sent = f"RSVP for {honoree}'s party by {when}"
+                if len(sent) <= max_len:
+                    return ('rsvp_due', sent)
+                return None
+            if kids:
+                sent = (f"{_kid_join(kids)} is invited to "
+                        f"{honoree}'s party {_on_when(rel)}")
+                if len(sent) <= max_len:
+                    return ('party_invite', sent)
+                return None
+        return None
+
+    # --- payment due -----------------------------------------------------
+    if _PAYMENT_RE.search(text) and _DUE_RE.search(text):
+        org = _extract_org(text)
+        if org:
+            sent = f"{org} payment due {when}"
+        else:
+            sent = f"Payment due {when}"
+        if len(sent) <= max_len:
+            return ('payment_due', sent)
+        return None
+
+    # --- form / permission slip due -------------------------------------
+    if _FORM_WORD_RE.search(text) and (
+            _DUE_RE.search(text)
+            or (item.get('item_type') or '').lower() in (
+                'form', 'permission_slip', 'permission', 'health_form')):
+        if not kids:
+            return None
+        thing = _extract_form_thing(text, kids)
+        if not thing:
+            return None
+        sent = f"{_kid_join(kids)}'s {thing} {_due_phrase(thing, rel)}"
+        if len(sent) <= max_len:
+            return ('form_due', sent)
+        return None
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Public entry points
+# ---------------------------------------------------------------------------
+
+_EVENT_TYPES = frozenset({'first_day_camp', 'theme_day', 'appointment',
+                          'closure'})
+_DEADLINE_TYPES = frozenset({'form_due', 'payment_due', 'rsvp_due',
+                             'party_invite'})
+
+
+def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
+                          now_local, max_len: int = MAX_LEN) -> Optional[str]:
+    """Compose an assistant-voice subject from body-truth survivor candidates.
+
+    Priority (founder spec 2026-07-06):
+      1. A today EVENT (first day / theme / appointment / closure) leads.
+      2. Else today DEADLINES: >=2 actionable -> "N things need you today";
+         exactly 1 -> its specific sentence. (The founder amendment: a
+         deadline due TODAY may lead when there is no today event.)
+      3. Else a tomorrow item (event, then deadline).
+      4. Else, only when today is TRULY empty, the quiet next-up voice.
+    Returns None when nothing classifies confidently — the caller falls back
+    to the current subject lever unchanged. ``kids`` is the registered-kid
+    list (accepted for the stable signature / future validation); slot values
+    come from each item's own child_name.
+
+    Deterministic + pure. Never truncates with an ellipsis; never emits a
+    dollar amount, em-dash, or exclamation mark."""
+    if not candidate_items:
+        return None
+    try:
+        today = now_local.date()
+    except Exception:
+        return None
+
+    annotated: List[Tuple[Tuple[str, str], Dict]] = []
+    has_today_raw = False
+    for it in candidate_items:
+        rel = _rel_of(it.get('date'), today)
+        if rel is None:
+            continue
+        if rel[0] == 'today':
+            has_today_raw = True
+        annotated.append((rel, it))
+
+    def _compose_list(seq):
+        out = []
+        for rel, it in seq:
+            r = _compose_one(it, rel, max_len)
+            if r:
+                out.append((r[0], r[1]))
+        return out
+
+    today_ann = [a for a in annotated if a[0][0] == 'today']
+    tomorrow_ann = [a for a in annotated if a[0][0] == 'tomorrow']
+    future_ann = [a for a in annotated if a[0][0] == 'future']
+
+    # --- TODAY -----------------------------------------------------------
+    # When today has any item, the voice must lead with a TODAY item (or bow
+    # out to the mechanical lever) — it never headlines a future item while
+    # burying today. Events-first; the founder amendment lets a deadline lead
+    # only when there is no today event.
+    if has_today_raw:
+        today_results = _compose_list(today_ann)
+        for typ, sent in today_results:
+            if typ in _EVENT_TYPES:
+                return sent
+        today_deadlines = [(typ, sent) for typ, sent in today_results
+                           if typ in _DEADLINE_TYPES]
+        if len(today_deadlines) >= 2:
+            s = f"{len(today_deadlines)} things need you today"
+            if len(s) <= max_len:
+                return s
+        if today_deadlines:
+            return today_deadlines[0][1]
+        # Today has items but none composed a confident sentence — fall back
+        # to the mechanical lever rather than skip today.
+        return None
+
+    # --- TODAY EMPTY: name the soonest composable item -------------------
+    # Soonest first (tomorrow before future); within a day, events before
+    # deadlines. A future theme/first-day/appointment still gets its own
+    # sentence ("Jack & Lucie have Favorite Team Day on Friday").
+    for seq in (tomorrow_ann, future_ann):
+        results = _compose_list(seq)
+        for typ, sent in results:
+            if typ in _EVENT_TYPES:
+                return sent
+        for typ, sent in results:
+            if typ in _DEADLINE_TYPES:
+                return sent
+
+    # --- quiet: a genuinely calm near-term -------------------------------
+    # Only when BOTH today and tomorrow are empty and the next thing is a
+    # future EVENT (never a to-do — the subject stays events-only, matching
+    # the mechanical lever). If tomorrow has anything, the mechanical lever's
+    # "Tomorrow: ..." lead is the better voice, so we bow out (None).
+    if not tomorrow_ann and future_ann:
+        rel, it = future_ann[0]
+        if (it.get('kind') or '').strip().lower() in ('event',
+                                                       'schedule_change'):
+            thing = _short_thing(it.get('text'))
+            if thing:
+                s = f"All clear today. Next up: {thing} {_when_word(rel)}"
+                if len(s) <= max_len:
+                    return s
+    return None
+
+
+def compose_preheader_companion(next_items: List[Dict],
+                                max_len: int = 120) -> Optional[str]:
+    """"Also: {next item}, {next item}" from the next 1-2 rendered survivors.
+
+    ``next_items`` are the survivors AFTER the one the subject led with. Each
+    is a dict with a 'text' field. Returns None when nothing usable is left,
+    so the caller keeps its existing preheader. No em-dash / dollar / bang."""
+    if not next_items:
+        return None
+    labels: List[str] = []
+    for it in next_items[:2]:
+        lbl = _short_thing(it.get('text'))
+        if lbl and lbl not in labels:
+            labels.append(lbl)
+    if not labels:
+        return None
+    s = "Also: " + ", ".join(labels)
+    if len(s) > max_len:
+        s = "Also: " + labels[0]
+    if len(s) > max_len:
+        return None
+    return s
