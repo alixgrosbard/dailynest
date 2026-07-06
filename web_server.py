@@ -8140,6 +8140,82 @@ def admin_entity_store_dry_run_compare():
 _CRITIC_SWEEP_JOBS = {}
 
 
+@app.route('/admin/fulfill-floor/shadow')
+def admin_fulfill_floor_shadow():
+    """READ-ONLY shadow validation for the durable-judgment Part 0 fulfill-floor
+    LOGISTICS extension: replay the extended detector over the currently-hidden
+    'judge_relevance' rows and report which ones it WOULD now keep, so we can
+    confirm it keeps the real logistics rows (Phone Call / Departure Day /
+    Lesson) and NONE of the register/price/marker junk.
+
+    Usage:
+      /admin/fulfill-floor/shadow?key=...&days=30&limit=500
+      /admin/fulfill-floor/shadow?key=...&email=<addr>   -> scope to one user
+    Changes NOTHING. Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        days = int(request.args.get('days') or 30)
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 365))
+    try:
+        limit = int(request.args.get('limit') or 500)
+    except (TypeError, ValueError):
+        limit = 500
+    limit = max(1, min(limit, 5000))
+    email = (request.args.get('email') or '').strip().lower()
+
+    import judge_consumer as _jc
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+
+    rows = db.get_hidden_judge_relevance_rows(days=days, limit=limit,
+                                              user_id=scope_uid)
+    _roster_cache = {}
+
+    def _kid_names(uid):
+        if uid not in _roster_cache:
+            names = []
+            try:
+                for c in (db.get_user_children(uid) or []):
+                    nm = (c.get('name') or '').strip()
+                    if nm:
+                        names.append(nm.split()[0])
+            except Exception:
+                names = []
+            _roster_cache[uid] = names
+        return _roster_cache[uid]
+
+    would_keep = []
+    for r in rows:
+        try:
+            fires = _jc._has_fulfill_signal(
+                r.get('title') or '', description=r.get('description') or '',
+                sender=r.get('sender') or '', kid_names=_kid_names(r.get('user_id')))
+        except Exception:
+            fires = False
+        if fires:
+            would_keep.append({
+                'kind': r.get('kind'), 'title': r.get('title'),
+                'kid': r.get('child'), 'sender': r.get('sender'),
+                'subject': r.get('subject')})
+
+    return jsonify({
+        'scanned': len(rows), 'days': days, 'limit': limit,
+        'email': email or 'ALL',
+        'would_keep_count': len(would_keep),
+        'would_keep': would_keep[:200],
+    }), 200
+
+
 @app.route('/admin/critic-sweep/preview')
 def admin_critic_sweep_preview():
     """DRY-RUN visibility into the historical-cleanup sweep (2026-06-13):

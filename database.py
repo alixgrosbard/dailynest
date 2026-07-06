@@ -1856,6 +1856,22 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.critic_reviewed_at warning: {e}")
 
+            # Durable-judgment sweep (2026-07-06): a per-row judge_reviewed_at
+            # marker, mirroring critic_reviewed_at, so the after-send judge sweep
+            # (judge_sweep.py) reviews each renderable row ONCE and the backlog
+            # drains across days. NULL = never judged by the sweep. Independent of
+            # critic_reviewed_at so the two sweeps drain their own backlogs.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT judge_reviewed_at FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE {table} ADD COLUMN judge_reviewed_at TIMESTAMP")
+                        print(f"[DB Migration] Added judge_reviewed_at column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.judge_reviewed_at warning: {e}")
+
             # Reversible DEMOTE (2026-06-13, never-destroy fix): the critic
             # sweep's DEMOTE nulled a row's date with no way back — destruction,
             # violating the "removal is a status change, never destroy"
@@ -7701,31 +7717,48 @@ class Database:
     # pull a capped, never-yet-reviewed batch; stamp critic_reviewed_at when a
     # row is judged; null a date on a DEMOTE_DATELESS verdict.
 
+    # The two sweeps that consume this each track their own per-row marker; the
+    # column is interpolated into SQL so it MUST come from this hard whitelist
+    # (a table/column identifier can't be a bound parameter). Never widen without
+    # adding the column to both tables.
+    _SWEEP_MARKER_COLS = frozenset({'critic_reviewed_at', 'judge_reviewed_at'})
+
     def get_renderable_items_for_critic_sweep(self, user_id: str,
-                                              limit: int = 40) -> dict:
+                                              limit: int = 40,
+                                              marker_col: str = 'critic_reviewed_at') -> dict:
         """A CAPPED batch of the user's currently-renderable stored items
         across BOTH bins (pending_events + action_items), prioritizing rows
-        the critic sweep has not yet reviewed (critic_reviewed_at IS NULL)
-        so the backlog drains once across days.
+        the sweep named by `marker_col` has not yet reviewed
+        (<marker_col> IS NULL) so the backlog drains once across days.
+
+        `marker_col` selects WHICH sweep's marker gates the batch — the critic
+        sweep passes 'critic_reviewed_at' (default), the durable-judgment sweep
+        passes 'judge_reviewed_at'. It is HARD-WHITELISTED against
+        _SWEEP_MARKER_COLS because a column identifier cannot be a bound
+        parameter; an unknown value fail-safes to empty bins (never interpolated
+        raw).
 
         Renderable = active: NOT dismissed, NOT done (actions), NOT already
-        hidden. The cap is split across the two bins (unreviewed first, then
-        oldest-reviewed never re-selected because they're excluded by the
-        NULL filter). Returns {'events': [row, ...], 'actions': [row, ...]}.
-        Read-only; fail-safe (returns empty bins on any error)."""
+        hidden. The cap is split across the two bins. Returns
+        {'events': [row, ...], 'actions': [row, ...]}. Read-only; fail-safe
+        (returns empty bins on any error)."""
         out = {'events': [], 'actions': []}
         if limit <= 0:
+            return out
+        if marker_col not in self._SWEEP_MARKER_COLS:
+            print(f"[DB] get_renderable_items_for_critic_sweep: "
+                  f"rejected marker_col={marker_col!r} (not whitelisted)")
             return out
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT * FROM pending_events
+                    f"""SELECT * FROM pending_events
                        WHERE user_id = ?
                          AND dismissed_at IS NULL
                          AND hidden_at IS NULL
-                         AND critic_reviewed_at IS NULL
+                         AND {marker_col} IS NULL
                        ORDER BY created_at ASC
                        LIMIT ?""",
                     (user_id, int(limit)))
@@ -7733,12 +7766,12 @@ class Database:
                 remaining = int(limit) - len(out['events'])
                 if remaining > 0:
                     cursor.execute(
-                        """SELECT * FROM action_items
+                        f"""SELECT * FROM action_items
                            WHERE user_id = ?
                              AND dismissed_at IS NULL
                              AND (done IS NULL OR done = 0)
                              AND hidden_at IS NULL
-                             AND critic_reviewed_at IS NULL
+                             AND {marker_col} IS NULL
                            ORDER BY created_at ASC
                            LIMIT ?""",
                         (user_id, remaining))
@@ -7797,6 +7830,85 @@ class Database:
         except Exception as e:
             print(f"[DB] mark_action_critic_reviewed failed: {e}")
             return False
+
+    def mark_event_judge_reviewed(self, user_id: str, event_id: str) -> bool:
+        """Stamp judge_reviewed_at on an event so the durable-judgment sweep
+        doesn't re-pick it. Idempotent; never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events SET judge_reviewed_at = ? "
+                    "WHERE event_id = ? AND user_id = ?",
+                    (datetime.now(), event_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_event_judge_reviewed failed: {e}")
+            return False
+
+    def mark_action_judge_reviewed(self, user_id: str, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET judge_reviewed_at = ? "
+                    "WHERE item_id = ? AND user_id = ?",
+                    (datetime.now(), item_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_action_judge_reviewed failed: {e}")
+            return False
+
+    def get_hidden_judge_relevance_rows(self, days: int = 30, limit: int = 500,
+                                        user_id: str = None) -> list:
+        """READ-ONLY: currently-hidden rows hidden with reason EXACTLY
+        'judge_relevance' (NOT the ':topic_rematch' children, NOT family_noise /
+        marketing_*) within the last `days`. Powers the fulfill-floor shadow
+        validation endpoint (replays the extended detector over real drops).
+        Returns a flat list of dicts with kind/id/title/child/sender. Fail-safe
+        -> []."""
+        out = []
+        try:
+            since = (datetime.now() - timedelta(days=max(1, int(days)))
+                     ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                _uf = " AND user_id = ?" if user_id else ""
+                _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
+                cursor.execute(
+                    f"""SELECT event_id AS id, title, child_name, source_sender,
+                              source_subject, description, user_id
+                       FROM pending_events
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL AND hidden_at >= ?
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT ?""",
+                    _args_e)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'event', 'id': r['id'], 'title': r['title'],
+                                'child': r['child_name'], 'sender': r['source_sender'],
+                                'subject': r['source_subject'],
+                                'description': r['description'], 'user_id': r['user_id']})
+                cursor.execute(
+                    f"""SELECT item_id AS id, task AS title, child_name, source_sender,
+                              source_subject, user_id
+                       FROM action_items
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL AND hidden_at >= ?
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT ?""",
+                    _args_e)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'action', 'id': r['id'], 'title': r['title'],
+                                'child': r['child_name'], 'sender': r['source_sender'],
+                                'subject': r['source_subject'],
+                                'description': '', 'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_rows failed: {e}")
+        return out
 
     def demote_event_dateless(self, user_id: str, event_id: str) -> bool:
         """DEMOTE_DATELESS on a stored event: clear its date so it leaves the

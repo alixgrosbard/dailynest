@@ -3458,6 +3458,52 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _swe:
             print(f"[critic-sweep] skipped (non-fatal): {_swe}")
 
+        # DURABLE-JUDGMENT SWEEP (judge_sweep, 2026-07-06). Persists the judge's
+        # verdict over the stored backlog the in-digest consumer never reaches:
+        # after the send, founder-first via DURABLE_JUDGMENT_ENABLED, capped per
+        # run (judge_reviewed_at drains the backlog across days). Uses the SAME
+        # judge/context/fulfill-floor as the consumer and enriches on the real
+        # Gmail body via source_fetcher. HIDE_AUTHORITY is on in prod, so a
+        # sweep-hidden row holds at render. Fully fail-open: the digest already
+        # shipped above, so any error here is logged and never propagates.
+        try:
+            import judge_sweep as _js
+            if _js.sweep_enabled(user_email):
+                _js_client = None
+                _js_model = None
+                try:
+                    import yaml as _js_yaml
+                    import anthropic as _js_anthropic
+                    _js_model = (_js_yaml.safe_load(open("config.yaml"))
+                                 .get("claude", {}).get("model")) or "claude-sonnet-4-6"
+                    _js_client = _js_anthropic.Anthropic(
+                        api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+                except Exception as _jce:
+                    print(f"[judge-sweep] client unavailable (skip): {_jce}")
+                    _js_client = None
+
+                def _js_source_fetcher(sid, _gc=gmail_client):
+                    # Real Gmail body for enrichment (F4b). Returns None when the
+                    # body can't be fetched, so the sweep's conservative rule
+                    # treats it as "body not available".
+                    try:
+                        if not _gc or not sid:
+                            return None
+                        em = _gc._get_email_details(sid)
+                        if em:
+                            return em.get('body') or em.get('snippet') or ''
+                    except Exception:
+                        return None
+                    return None
+
+                if _js_client is not None:
+                    _js.sweep_user(db, user_id, user_email,
+                                   client=_js_client, model=_js_model,
+                                   limit=_js.DEFAULT_LIMIT,
+                                   source_fetcher=_js_source_fetcher)
+        except Exception as _jse:
+            print(f"[judge-sweep] skipped (non-fatal): {_jse}")
+
         # Radar structured-export seam (Task 0.3): persist a per-run JSON
         # snapshot of the final parsed_data in the eval harness's Digest
         # shape (radar_export.py), so the eval harness + shadow-diff tool can
