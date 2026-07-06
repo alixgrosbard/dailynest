@@ -204,12 +204,37 @@ Founder decisions queued (each with a mockup in the morning packet):
 - **"Memory kept":** keep as a one-line no-link confirmation, or cut.
 - **Hero/subject coherence** and the blue-italic brand moment in the hero.
 
-## 6) The flag tower (maintenance debt, scheduled not urgent)
+## 6) The patch tower, quantified (audited 2026-07-06) — the demolition plan
 
-60+ env flags, many dead-but-parked. Recommendation: a quarterly demolition
-pass; each ramped flag gets retired (constant + gate deleted together) after
-one clean cycle. First candidates: the eight documented dead-but-parked
-allowlists in CLAUDE.md. Not customer-felt; do it in quiet weeks.
+The soup-to-nuts audit, in numbers (all greppable):
+
+- **The repo is not uniformly big — 58% of app code sits in 4 files**:
+  web_server 26.3k LOC, digest_sender 16.8k, database 12.1k, claude_parser
+  7.3k (out of ~108k app LOC total). Everything else is healthy.
+- **125 env vars, ~95 of them feature toggles** — the patch-tower signature.
+  30 files each hand-parse truthiness; 110 separate `*_enabled` gate
+  functions. Highest-leverage single cleanup: one shared `env_flag()` helper.
+- **~15,700 lines of dead Radar code** (incl. tests, 8.4% of the tree) are
+  now safely deletable — the abandoned rebuild's modules are reachable only
+  from diagnostics, never the live send path. (Two live exceptions: the
+  critic modules stay; one constant must move out of radar_preview first.)
+- **11 dead-but-parked allowlist constants** whose gates are hardcoded on —
+  delete constant + gate together. One stays (the LUP allowlist, a
+  documented one-flip rollback for a known silent-drop class).
+- **~120 hand-maintained regex/keyword entries across ~7 POST-AI filter
+  lists** duplicate judgments the Judge now makes — retire them into the
+  judge prompt once durable judgment ramps fleet-wide. The PRE-AI lists
+  (marketing domains etc.) stay: they earn their keep in saved AI tokens.
+- **The render pipeline is ~15 sequential transforms with no ordering
+  contract** — including one dedup pass that runs TWICE because folds
+  reintroduce duplicates. This is the measured case for the assembly
+  contract (§6.5).
+
+Demolition order: (1) shared env_flag helper, (2) delete the Radar cluster,
+(3) delete the 11 dead allowlists, (4) consolidate the 4 duplicate
+title-normalizers into title_utils, (5) retire POST-AI pattern lists as
+durable judgment ramps. Each step is mechanical, test-guarded, and
+independently shippable in quiet hours.
 
 ## 6.5) Core architecture: what changes, what deliberately doesn't, and the triggers
 
