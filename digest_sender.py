@@ -238,6 +238,21 @@ def _esc(value) -> str:
         return ''
     return html.escape(str(value), quote=True)
 
+
+def _cap_first_name(name) -> str:
+    """Upper-case only the FIRST letter of a first name, leaving the rest
+    untouched. A stored display_name of "laura" (2026-07-04 real digest:
+    hero read "Tomorrow's clear, laura.") must render "Laura", but names
+    with intentional interior capitals ("MacKenzie", "DeShawn") must NOT be
+    mangled the way ``str.capitalize()`` would ("Mackenzie"). Strips
+    surrounding whitespace; returns '' for falsy input.
+    """
+    s = ('' if name is None else str(name)).strip()
+    if not s:
+        return ''
+    return s[:1].upper() + s[1:]
+
+
 from database import Database
 from title_utils import truncate_at_word
 
@@ -12017,7 +12032,7 @@ class DigestSender:
             tod = 'afternoon'
         else:
             tod = 'evening'
-        first_name = self._v2_first_name()
+        first_name = _cap_first_name(self._v2_first_name())
         if first_name:
             return f"Good {tod}, {_esc(first_name)}"
         return f"Good {tod}"
@@ -12302,7 +12317,9 @@ class DigestSender:
 
         # _v2_first_name returns '' when no usable name source exists.
         # Templates check for empty and fall back to name-less variants.
-        first_name = self._v2_first_name()
+        # Capitalize the leading letter so a lowercase stored display_name
+        # ("laura") doesn't render "Tomorrow's clear, laura." (2026-07-04).
+        first_name = _cap_first_name(self._v2_first_name())
 
         # Today bucket counts. Match _v2_narrative_html semantics:
         # actions + events count; schedule_changes are tracked in their
@@ -12461,7 +12478,11 @@ class DigestSender:
         elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
             text = "Nothing on the radar."
         elif state == DIGEST_STATE_TOMORROW_EMPTY:
-            text = "Tomorrow's clear."
+            # The coral hero already reads "Tomorrow's clear, {name}", so the
+            # narrative must NOT repeat it. A real Jul-4 digest rendered
+            # "Tomorrow's clear, laura." then "Tomorrow's clear." back to back.
+            # Pair the hero with a complementary calm line instead.
+            text = "Enjoy the evening." if _eve else "A quiet day ahead."
         else:
             raw_summary = (parsed_data.get('summary') or '').strip()
             # Strip "Hi NAME," / "Good morning, NAME." prefix if present.
