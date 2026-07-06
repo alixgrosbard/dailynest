@@ -2778,6 +2778,18 @@ class DigestSender:
         except (ValueError, IndexError):
             return date_str
 
+    @staticmethod
+    def _text_kid_label(child) -> str:
+        """The kid name to prefix a plaintext line with, or '' when the item is
+        not tied to a specific kid. Drops the internal Family/Both/Unknown/None
+        sentinels (and a missing value) so a kid-less item never renders a raw
+        'Unknown | ...' prefix in the text/plain part (verified in tonight's
+        sends). Mirrors the coming-up section's existing convention."""
+        c = (child or '').strip()
+        if not c or c.lower() in ('family', 'both', 'unknown', 'none', '?'):
+            return ''
+        return c
+
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
         # Defect 1 (2026-06-11): the text-part header read "Friday, June 12,
         # 2026" off the server-UTC clock at a 22:04 ET Thursday send while
@@ -2791,21 +2803,31 @@ class DigestSender:
             "",
         ]
 
+        # Item ordering mirrors the HTML body: schedule changes lead (the
+        # alert block), then events, then action items, then bring items.
+        # A kid-less item drops the prefix (no 'Unknown | '); a missing/None
+        # date renders nothing rather than the literal 'None'.
+        def _pfx(child):
+            lbl = self._text_kid_label(child)
+            return f"{lbl} | " if lbl else ""
+
         for change in parsed_data.get('schedule_changes', []):
-            lines.append(f"  {change.get('child', '?')} | SCHEDULE CHANGE: {change.get('change')}")
+            lines.append(f"  {_pfx(change.get('child'))}SCHEDULE CHANGE: {change.get('change') or ''}")
             if change.get('new_time'):
                 lines.append(f"    New time: {change.get('new_time')}")
 
         for event in parsed_data.get('events', []):
-            lines.append(f"  {event.get('child', '?')} | EVENT: {event.get('title')}")
-            lines.append(f"    {event.get('date', 'TBD')}")
+            lines.append(f"  {_pfx(event.get('child'))}EVENT: {event.get('title') or 'Event'}")
+            _raw_d = (event.get('date') or '').strip()
+            if _raw_d:
+                lines.append(f"    {self._format_date(_raw_d)}")
 
         for item in parsed_data.get('action_items', []):
-            urgency = '[!]' if item.get('urgency') == 'high' else ''
-            lines.append(f"  {item.get('child', '?')} | {urgency} {item.get('task')}")
+            urgency = '[!] ' if item.get('urgency') == 'high' else ''
+            lines.append(f"  {_pfx(item.get('child'))}{urgency}{item.get('task') or ''}")
 
         for item in parsed_data.get('items_to_bring', []):
-            lines.append(f"  {item.get('child', '?')} | BRING: {item.get('item')}")
+            lines.append(f"  {_pfx(item.get('child'))}BRING: {item.get('item') or ''}")
 
         for reminder in parsed_data.get('reminders', []):
             lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
