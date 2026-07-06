@@ -1397,6 +1397,79 @@ def _subject_lead_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _narrative_grounding_enabled() -> bool:
+    """FIX 2 — grounding guard for the AI narrative opening line. DEFAULT OFF.
+
+    The narrative comes from parsed_data['summary'] (parse-time LLM text). A real
+    Jul-2026 digest opened "...book Mermaid Inna on GigSalad" while the rendered
+    item said "Mermaid Entertainment" (quote from "Sultana Taj") — the opening
+    named an entity that contradicts the body. When ON, we veto the summary when
+    a multi-word proper noun in it does not appear anywhere in the rendered items.
+
+    Read at call time so a Render env-var flip takes effect on the next send with
+    no redeploy. Truthy = ('1'/'true'/'yes'/'on'); anything else = OFF (the guard
+    never runs, summary rendered exactly as before). Fail-open at the call site.
+    """
+    v = (os.environ.get('NARRATIVE_GROUNDING_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# Words that are Capitalized in prose but are NOT proper-noun content: calendar
+# words + articles. A multi-word run made only of these is not gated.
+_GROUNDING_COMMON_WORDS = frozenset({
+    'today', 'tomorrow', 'tonight', 'yesterday', 'morning', 'afternoon',
+    'evening', 'weekend', 'week', 'monday', 'tuesday', 'wednesday', 'thursday',
+    'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april',
+    'may', 'june', 'july', 'august', 'september', 'october', 'november',
+    'december', 'the', 'a', 'an', 'this', 'next',
+})
+
+
+def _extract_multiword_proper_nouns(sentence: str, exclude=()) -> list:
+    """Return the multi-word (2+) proper nouns in `sentence`.
+
+    A proper noun here is a maximal run of consecutive Capitalized words with
+    the calendar/common words (see _GROUNDING_COMMON_WORDS) and any `exclude`
+    entries (kid names, the recipient first name) removed. Single-word runs are
+    dropped — they are too false-positive-prone to gate on. The sentence-leading
+    word is kept only when it sits inside a surviving multi-word run (which is
+    exactly "part of a multi-word proper noun"). Pure text-in/list-out.
+
+    Examples:
+      "Sultana Taj booked Mermaid Inna on GigSalad." -> ["Sultana Taj",
+        "Mermaid Inna"]   (GigSalad is single-word, dropped)
+      "Camp Yavneh starts Monday." -> ["Camp Yavneh"]
+      "Today is quiet." -> []
+    """
+    import re as _re_pn
+    exclude_lower = {(e or '').strip().lower() for e in exclude if (e or '').strip()}
+    words = _re_pn.findall(r"[A-Za-z][A-Za-z'&.\-]*", sentence or '')
+    out = []
+
+    def _flush(run):
+        sub = []
+        for w in run:
+            wl = w.lower()
+            if wl in _GROUNDING_COMMON_WORDS or wl in exclude_lower:
+                if len(sub) >= 2:
+                    out.append(' '.join(sub))
+                sub = []
+            else:
+                sub.append(w)
+        if len(sub) >= 2:
+            out.append(' '.join(sub))
+
+    run = []
+    for w in words:
+        if w[:1].isupper():
+            run.append(w)
+        else:
+            _flush(run)
+            run = []
+    _flush(run)
+    return out
+
+
 CAP_PRIORITY_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 
@@ -12545,6 +12618,47 @@ class DigestSender:
                         first_sentence = ''
                 except Exception as _nv_e:
                     print(f"[narrative] evening stale-today guard skipped: {_nv_e}")
+            # Grounding guard (FIX 2, default OFF): a real Jul-2026 opener named
+            # "Mermaid Inna on GigSalad" while the rendered item said "Mermaid
+            # Entertainment". If any MULTI-word proper noun in the summary is
+            # absent from the rendered items' text, drop the summary so the
+            # deterministic fallback takes over. Single-word nouns are too
+            # false-positive-prone to gate on. Fail-open: any error keeps it.
+            if first_sentence and _narrative_grounding_enabled():
+                try:
+                    _kid_names = set()
+                    for _lst in (schedule_changes or [], actions or [],
+                                 this_week or [], coming_up or []):
+                        for _it in _lst:
+                            _c = (_it.get('child') or '').strip()
+                            if _c:
+                                _kid_names.add(_c)
+                    _exclude = list(_kid_names)
+                    try:
+                        _exclude.append(self._v2_first_name() or '')
+                    except Exception:
+                        pass
+                    _nouns = _extract_multiword_proper_nouns(
+                        first_sentence, exclude=_exclude)
+                    if _nouns:
+                        _hay_parts = []
+                        for _lst in (schedule_changes or [], actions or [],
+                                     this_week or [], coming_up or []):
+                            for _it in _lst:
+                                for _k in ('title', 'task', 'description',
+                                           'change'):
+                                    _v = _it.get(_k)
+                                    if isinstance(_v, str) and _v:
+                                        _hay_parts.append(_v)
+                        _hay = ' '.join(_hay_parts).lower()
+                        for _n in _nouns:
+                            if _n.lower() not in _hay:
+                                print(f"[narrative] grounding veto: '{_n}' "
+                                      f"not found in rendered items")
+                                first_sentence = ''
+                                break
+                except Exception as _gg_e:
+                    print(f"[narrative] grounding guard skipped: {_gg_e}")
             if (first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP
                     and not _false_quiet):
                 text = first_sentence
