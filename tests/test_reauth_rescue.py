@@ -210,6 +210,10 @@ def test_reconnect_email_copy_and_no_emdash():
     assert 'Your digest is waiting.' in html
     assert 'Reconnect Gmail' in html
     assert email_service.REAUTH_RECONNECT_URL in html
+    assert email_service.REAUTH_RECONNECT_URL in text
+    # Must force the full consent screen so a revoked-token user gets a fresh
+    # refresh_token (a silent re-auth can return none, leaving them broken).
+    assert 'force_consent=1' in email_service.REAUTH_RECONNECT_URL
     assert 'Hi Jamie,' in html
     # House rule: no em-dashes in customer copy.
     for ch in ('—', '&mdash;'):

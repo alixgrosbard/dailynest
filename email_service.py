@@ -585,7 +585,13 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
 # RE-AUTH RESCUE reconnect email (2026-07-06, jsedlis revoked-token incident)
 # ===========================================================================
 
-REAUTH_RECONNECT_URL = 'https://dailynest.io/auth/google'
+# force_consent=1 forces the FULL Google consent screen. Critical for a
+# revoked/deleted-token user: a silent re-auth (returning-user fast path) can
+# come back with NO refresh_token, so the user would "reconnect" and still be
+# broken — the exact failure this feature exists to fix. force_consent=1 is the
+# honored mechanism (auth_google only honors ?prompt=none; every other prompt
+# value must route through ?force_consent=1 — see web_server.auth_google).
+REAUTH_RECONNECT_URL = 'https://dailynest.io/auth/google?force_consent=1'
 
 
 def reauth_rescue_enabled() -> bool:
