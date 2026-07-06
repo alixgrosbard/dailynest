@@ -36,13 +36,15 @@ import json
 import os
 import traceback
 
-PREVIEW_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',         # founder ONLY — friends paused 2026-06-11
-    # Paused on founder ask ("its in horrible shape") until the morning
-    # side-by-side beats production consistently. Re-add when she says go:
-    # beckykatzdavis@gmail.com, jpkafenbaum@gmail.com,
-    # rachel.senio@gmail.com, samanthasrappaport@gmail.com
-})
+# RADAR ABANDONED (2026-07-06). The "NEW" side-by-side preview email is DEAD.
+# The Radar entity-resolution rebuild was scratched (it failed; see the session
+# handoff docs). The founder was still receiving the NEW preview email and asked
+# to stop it entirely and make the abandonment clear. The allowlist is emptied,
+# preview_enabled() hard-returns False, and run_preview() is a no-op below — so
+# NO "NEW" email can send from ANY path. Do NOT re-add addresses here to revive
+# this: Radar is not coming back. If a future effort wants a new-engine preview,
+# build it fresh under a new name, don't resurrect Radar.
+PREVIEW_ALLOWLIST = frozenset()
 
 # Extract-powered pipeline (2026-06-12 rebuild): the NEW email's SOLE source
 # is radar_extract over the mail itself (this run's scanned emails + a
@@ -115,16 +117,15 @@ def _trace(trace, stage, exc=None, note=None):
 
 
 def preview_enabled(user_email) -> bool:
-    """True when the radar preview should run for this user.
+    """RADAR ABANDONED (2026-07-06) — permanently returns False.
 
-    RADAR_PREVIEW_ENABLED is a kill switch read at CALL time (Render env-var
-    flips take effect without a deploy): 0/false/no/off forces OFF for
-    everyone. Otherwise: allowlisted emails only.
+    The "NEW" side-by-side preview email is dead; the Radar rebuild was
+    scratched. This hard stop is what the digest hook (main._radar_preview_hook)
+    and the /admin/radar/preview route check, so both no-op. The old
+    RADAR_PREVIEW_ENABLED env + PREVIEW_ALLOWLIST gating was removed ON PURPOSE
+    (an env flip alone was reversible and easy to miss). Do not restore it.
     """
-    v = (os.environ.get('RADAR_PREVIEW_ENABLED') or '').strip().lower()
-    if v in ('0', 'false', 'no', 'off'):
-        return False
-    return (user_email or '').lower().strip() in PREVIEW_ALLOWLIST
+    return False
 
 
 # --- resolver LLM call --------------------------------------------------------
@@ -716,6 +717,13 @@ def run_preview(db, user, parsed_data, send=True, emails=None,
     captured exception (WITH full traceback) is appended to it — the preview
     probe emails that trail to the founder. None (the default) costs nothing.
     """
+    # RADAR ABANDONED (2026-07-06): hard no-op. Guarantees no "NEW" preview email
+    # can send from ANY caller — including account_diagnostics' probe, which calls
+    # run_preview directly and bypasses preview_enabled(). Returns the skip-shape
+    # callers already handle (.get('error') is None, sent is False), so the digest
+    # hook and probe both continue cleanly without emailing anything.
+    return {'sent': False, 'send_deduped': False, 'abandoned': True,
+            'error': None, 'resolved': None, 'brief': {}}
     try:
         user = user or {}
         user_id = user.get('id')
