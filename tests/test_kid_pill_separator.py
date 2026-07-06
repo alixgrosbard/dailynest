@@ -1,9 +1,11 @@
-"""P-4 — adjacent kid pills must read as TWO names in text extraction.
+"""P-4 + P-6 — adjacent kid pills must read as TWO names in text extraction.
 
 HTML pills for a multi-kid value ('Chloe,Daniel') rendered side by side joined
 by only a space, so the spot-check AI and any text-extraction client read
-'Chloe Daniel' as one name. A visually-hidden ' and ' separator now sits between
-the pills (pills look byte-identical), and the plaintext label joins with ' & '.
+'Chloe Daniel' as one name. A hairline mute-dot separator (P-6, superseding the
+P-4 hidden separator) now sits between the pills — visible AND text-extractable,
+so extraction reads 'Chloe · Daniel'. Each pill also gets margin-right so titles
+don't butt against the edge. The plaintext label (P-4) joins with ' & '.
 """
 import re
 
@@ -27,36 +29,41 @@ def test_two_pills_extract_as_two_names():
     assert html.count('border-radius:100px') == 2   # still two visual pills
     txt = _text(html)
     assert 'Chloe' in txt and 'Daniel' in txt
-    assert 'and' in txt                              # separator is extractable
-    # The two names are not adjacent bare tokens ("Chloe Daniel").
-    assert not re.search(r'Chloe\s+Daniel', txt)
-    assert 'ChloeDaniel' not in txt.replace(' ', '')  # never fused
+    assert '·' in txt                                # mute-dot separator extractable
+    # The two names are separated by the dot, not the ambiguous bare space.
+    assert 'Chloe · Daniel' in txt
+    assert not re.search(r'Chloe\s+Daniel', txt)     # never a bare "Chloe Daniel"
 
 
-def test_separator_is_visually_hidden():
+def test_separator_is_the_mute_dot():
     html = _pill('Chloe,Daniel')
-    # The separator carries font-size:0 so it adds no visible glyph.
-    assert 'font-size:0' in html
-    assert 'mso-hide:all' in html
+    assert '#C9C2B5' in html            # hairline mute-dot color
+    assert '·' in html
+
+
+def test_pills_have_right_margin():
+    # P-6: titles must not butt against the pill edge.
+    assert 'margin-right:6px' in _pill('Chloe')
+    assert 'margin-right:6px' in _pill('Chloe,Daniel')
 
 
 def test_single_pill_unchanged():
     html = _pill('Chloe')
     assert html.count('border-radius:100px') == 1
-    assert 'mso-hide:all' not in html                # no separator for one kid
+    assert '#C9C2B5' not in html                     # no separator dot for one kid
     assert 'Chloe' in _text(html)
 
 
 def test_three_kids_get_two_separators():
     html = _pill('Chloe,Daniel,Mia')
     assert html.count('border-radius:100px') == 3
-    assert html.count('mso-hide:all') == 2
+    assert html.count('#C9C2B5') == 2
 
 
 def test_family_value_is_single_pill():
     html = _pill('Family')
     assert html.count('border-radius:100px') == 1
-    assert 'mso-hide:all' not in html
+    assert '#C9C2B5' not in html
 
 
 # ---- plaintext label ------------------------------------------------------

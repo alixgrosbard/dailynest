@@ -4528,14 +4528,13 @@ class DigestSender:
             parts = [p.strip() for p in name.split(',') if p.strip()]
             parts = [p for p in parts if p.lower() not in ('', 'unknown')]
             if len(parts) >= 2:
-                # P-4: adjacent pills joined by only a space read as ONE name
-                # ("Chloe Daniel") to the spot-check AI and any text-extraction
-                # client. Insert a VISUALLY-HIDDEN (font-size:0, transparent,
-                # mso-hide) ' & ' between pills so the extracted text is
-                # "Chloe & Daniel"; the trailing space preserves the 4px gap, so
-                # the pills look byte-identical.
-                _sep = ('<span style="font-size:0;line-height:0;'
-                        'color:transparent;mso-hide:all;"> and </span> ')
+                # P-6 (design review): a hairline mute dot separates adjacent
+                # pills. Visible + text-extractable, so it also fixes the P-4
+                # problem — extraction reads "Chloe · Daniel" (two names), not
+                # "Chloe Daniel" (one). The spaces around the dot keep the two
+                # names as separate tokens for the spot-check AI. Supersedes the
+                # P-4 hidden separator; the P-4 plaintext ' & ' join stands.
+                _sep = ('<span style="color:#C9C2B5;padding:0 2px;"> · </span>')
                 return _sep.join(self._v2_kid_pill(p) for p in parts)
             if len(parts) == 1:
                 name = parts[0]
@@ -4549,7 +4548,7 @@ class DigestSender:
             f'color:{colors["fg"]};'
             f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:11px;font-weight:600;letter-spacing:0;'
-            f'padding:3px 11px;border-radius:100px;'
+            f'padding:3px 11px;border-radius:100px;margin-right:6px;'
             f'vertical-align:1px;">{_esc(name)}</span>'
         )
 
