@@ -4559,6 +4559,22 @@ class DigestSender:
             f'text-transform:uppercase;margin:34px 0 14px 0;">{_esc(label)}</div>'
         )
 
+    @staticmethod
+    def _v2_date_eyebrow(date_label: str) -> str:
+        """The small uppercase date eyebrow above an event/action row title.
+        Returns '' when there is no date label (Today/Tomorrow rows) so an EMPTY
+        eyebrow div never emits a dead ~6px gap that reads as uneven spacing
+        against dated rows (P-7)."""
+        label = (date_label or '').strip()
+        if not label:
+            return ''
+        return (
+            '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            'font-weight:800;color:#8a8a94;letter-spacing:1.6px;'
+            'text-transform:uppercase;margin:0 0 6px 0;">'
+            f'{_esc(label)}</div>'
+        )
+
     def _v2_render_undated_block(self, parsed_data: Dict) -> str:
         """S5: the date-provenance guard strips a GUESSED date (_date_stripped)
         rather than show a fabricated day. This renders those items in a visible
@@ -8415,10 +8431,7 @@ class DigestSender:
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
-            f'font-weight:800;color:#8a8a94;letter-spacing:1.6px;'
-            f'text-transform:uppercase;margin:0 0 6px 0;">'
-            f'{_esc(date_label)}</div>'
+            f'{self._v2_date_eyebrow(date_label)}'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{_pill_html}{_esc(task)}</div>'
@@ -9153,10 +9166,7 @@ class DigestSender:
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:11px;'
-            f'font-weight:800;color:#8a8a94;letter-spacing:1.6px;'
-            f'text-transform:uppercase;margin:0 0 6px 0;">'
-            f'{_esc(date_label)}</div>'
+            f'{self._v2_date_eyebrow(date_label)}'
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
             f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
             f'{_pill_html}{_esc(title)}{time_html}</div>'
