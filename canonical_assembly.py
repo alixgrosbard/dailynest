@@ -148,6 +148,47 @@ def matches_dismissed_scoped(title, kid, item_kind, dismissed_items, registered)
         return True
     return False
 
+def matches_hidden_topic_strict(title, kid, item_kind, hidden_items, registered):
+    """STRICT-kid-scope topic match for the durable-judgment content-following
+    hides (red-team F1/F2/F3). Unlike matches_dismissed_scoped — where a
+    shared/Family dismiss applies BROADLY — a born-hide must be far more
+    conservative:
+
+      * F2: a shared/Family hidden topic must NEVER bury a kid-scoped candidate,
+        and a kid-scoped hidden topic must never bury a shared candidate. Match
+        only when the hidden topic's kid-slug EXACTLY equals the candidate's
+        (both a specific registered kid, or BOTH shared/Family).
+      * F3: never cross KIND — a hidden EVENT topic never buries an ACTION
+        candidate (and vice versa). The `kind` carried on each hidden topic
+        gates this.
+
+    Kid-slug + kind filtering happens HERE; topic-core equality + the cross-type
+    full-title guard are delegated to matches_dismissed_scoped over the filtered
+    subset, so the two matchers share one core-equality implementation. Pure;
+    the dismiss callers of matches_dismissed_scoped are untouched."""
+    reg = set()
+    for c in (registered or []):
+        nm = (c.get('name') if isinstance(c, dict) else c) or ''
+        nm = str(nm).strip().lower()
+        if nm:
+            reg.add(nm)
+    cand_slug = _kid_slug(kid, reg)
+    scoped = []
+    for di in (hidden_items or []):
+        if isinstance(di, str):
+            d_kid, d_kind = None, None
+        else:
+            d_kid, d_kind = di.get('kid'), di.get('kind')
+        if _kid_slug(d_kid, reg) != cand_slug:
+            continue                       # F2: exact kid-slug scope only
+        if d_kind and item_kind and d_kind != item_kind:
+            continue                       # F3: never cross kind for a born-hide
+        scoped.append(di)
+    if not scoped:
+        return False
+    return matches_dismissed_scoped(title, kid, item_kind, scoped, registered)
+
+
 _GENERIC_KIDS = {'', 'family', 'both', 'unknown'}
 
 

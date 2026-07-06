@@ -290,7 +290,11 @@ def _reason_is_floored(reason: str) -> bool:
         return False
     if r in ('marketing_sender', 'family_noise'):
         return False
-    if r in ('grade_mismatch', 'judge_relevance'):
+    if r == 'grade_mismatch':
+        return True
+    # 'judge_relevance' AND its ':topic_rematch' child (durable-judgment
+    # content-following hide) stay under the named-kid floor.
+    if r.startswith('judge_relevance'):
         return True
     if r.startswith('critic_cleanup'):
         return True
@@ -7909,6 +7913,121 @@ class Database:
         except Exception as e:
             print(f"[DB] get_hidden_judge_relevance_rows failed: {e}")
         return out
+
+    def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
+        """The user's recently-hidden JUDGE topics — the seed set for the
+        durable-judgment content-following (born-hide) pass. SEEDED ONLY from
+        hidden_reason 'judge_relevance' and its ':topic_rematch' children
+        (red-team F5): NOT 'family_noise', NOT 'marketing_sender', NOT
+        'marketing_content' — those are sender/source-class hides that must never
+        drive a content match. Each topic carries title + kid + KIND (F3) so the
+        born-hide matcher can enforce strict kid + kind scope. Read-only,
+        fail-safe -> []."""
+        out = []
+        try:
+            since = (datetime.now() - timedelta(days=max(1, int(days)))
+                     ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT title, child_name FROM pending_events
+                       WHERE user_id = ? AND hidden_at IS NOT NULL
+                         AND hidden_at >= ? AND dismissed_at IS NULL
+                         AND (hidden_reason = 'judge_relevance'
+                              OR hidden_reason LIKE 'judge_relevance:%')""",
+                    (user_id, since))
+                for r in cursor.fetchall():
+                    out.append({'title': r['title'], 'kid': r['child_name'],
+                                'kind': 'event'})
+                cursor.execute(
+                    """SELECT task, child_name FROM action_items
+                       WHERE user_id = ? AND hidden_at IS NOT NULL
+                         AND hidden_at >= ? AND dismissed_at IS NULL
+                         AND (hidden_reason = 'judge_relevance'
+                              OR hidden_reason LIKE 'judge_relevance:%')""",
+                    (user_id, since))
+                for r in cursor.fetchall():
+                    out.append({'title': r['task'], 'kid': r['child_name'],
+                                'kind': 'action'})
+        except Exception as e:
+            print(f"[DB] get_hidden_topics failed: {e}")
+        return out
+
+    def get_user_unhidden_topics(self, user_id: str) -> list:
+        """Topics the user has EXPLICITLY recovered (clicked Add) — the recovered
+        veto for the born-hide pass: never re-bury something the parent pulled
+        back. unhide_event/unhide_action NULL both hidden_at AND hidden_reason and
+        stamp user_unhidden_at, so we key on user_unhidden_at ONLY (red-team F9).
+        Each carries title + kid + kind. Read-only, fail-safe -> []."""
+        out = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT title, child_name FROM pending_events
+                       WHERE user_id = ? AND user_unhidden_at IS NOT NULL""",
+                    (user_id,))
+                for r in cursor.fetchall():
+                    out.append({'title': r['title'], 'kid': r['child_name'],
+                                'kind': 'event'})
+                cursor.execute(
+                    """SELECT task, child_name FROM action_items
+                       WHERE user_id = ? AND user_unhidden_at IS NOT NULL""",
+                    (user_id,))
+                for r in cursor.fetchall():
+                    out.append({'title': r['task'], 'kid': r['child_name'],
+                                'kind': 'action'})
+        except Exception as e:
+            print(f"[DB] get_user_unhidden_topics failed: {e}")
+        return out
+
+    def mass_unhide_topic_rematch(self, execute: bool = False,
+                                  user_id: str = None) -> dict:
+        """ESCAPE HATCH (durable-judgment F6): clear every born-hide
+        (hidden_reason='judge_relevance:topic_rematch') so a misfiring
+        content-following feature can be reversed in one call. Touches ONLY the
+        topic_rematch reason — never a plain 'judge_relevance' judge drop or any
+        other hide. dry-run (default) returns count + sample; execute=True clears
+        hidden_at + hidden_reason. Fail-safe -> {'count':0,...} on error."""
+        res = {'count': 0, 'events': 0, 'actions': 0, 'sample': [],
+               'executed': bool(execute)}
+        try:
+            _uf = " AND user_id = ?" if user_id else ""
+            _args = [user_id] if user_id else []
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT title FROM pending_events
+                        WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                    _args)
+                _ev = [r['title'] for r in cursor.fetchall()]
+                cursor.execute(
+                    f"""SELECT task FROM action_items
+                        WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                    _args)
+                _ac = [r['task'] for r in cursor.fetchall()]
+                res['events'] = len(_ev)
+                res['actions'] = len(_ac)
+                res['count'] = len(_ev) + len(_ac)
+                res['sample'] = (_ev + _ac)[:25]
+                if execute and res['count']:
+                    cursor.execute(
+                        f"""UPDATE pending_events
+                            SET hidden_at = NULL, hidden_reason = NULL
+                            WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                        _args)
+                    cursor.execute(
+                        f"""UPDATE action_items
+                            SET hidden_at = NULL, hidden_reason = NULL
+                            WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                        _args)
+                    conn.commit()
+        except Exception as e:
+            print(f"[DB] mass_unhide_topic_rematch failed: {e}")
+        return res
 
     def demote_event_dateless(self, user_id: str, event_id: str) -> bool:
         """DEMOTE_DATELESS on a stored event: clear its date so it leaves the

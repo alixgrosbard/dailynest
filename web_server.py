@@ -8138,6 +8138,8 @@ def admin_entity_store_dry_run_compare():
 # the same endpoint with &job=<token>). Best-effort, lost on restart — that's
 # fine, it's a manual dry-run inspection surface.
 _CRITIC_SWEEP_JOBS = {}
+# Same best-effort in-memory job store for the durable-judgment sweep preview.
+_JUDGE_SWEEP_JOBS = {}
 
 
 @app.route('/admin/fulfill-floor/shadow')
@@ -8214,6 +8216,155 @@ def admin_fulfill_floor_shadow():
         'would_keep_count': len(would_keep),
         'would_keep': would_keep[:200],
     }), 200
+
+
+@app.route('/admin/durable-judgment/mass-unhide')
+def admin_durable_judgment_mass_unhide():
+    """ESCAPE HATCH (durable-judgment F6): reverse the content-following
+    born-hides in one call. Clears hidden_at/hidden_reason on every row hidden
+    with reason 'judge_relevance:topic_rematch' (never any other hide).
+
+    Usage:
+      /admin/durable-judgment/mass-unhide?key=...              -> dry run (count + sample)
+      /admin/durable-judgment/mass-unhide?key=...&execute=1    -> clear them
+      &email=<addr>  -> scope to one user
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    email = (request.args.get('email') or '').strip().lower()
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+    res = db.mass_unhide_topic_rematch(execute=execute, user_id=scope_uid)
+    res['email'] = email or 'ALL'
+    return jsonify(res), 200
+
+
+@app.route('/admin/topic-rematch/preview')
+def admin_topic_rematch_preview():
+    """DRY-RUN (read-only) for the durable-judgment content-following born-hide:
+    which of the user's LIVE renderable rows WOULD be born-hidden, and against
+    WHICH prior hidden topic. Applies every guard the live pass does (F1
+    registered-kid skip, F9 recovered-topic skip, F2 strict kid-scope, F3 kind
+    scope). Changes NOTHING. Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &email=<addr>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user['id']
+
+    from canonical_assembly import _topic_core, matches_hidden_topic_strict
+    import judge_sweep as _js
+    hidden_topics = db.get_hidden_topics(uid, days=30)
+    children = db.get_user_children(uid) or []
+    recovered_cores = set()
+    for _rt in (db.get_user_unhidden_topics(uid) or []):
+        _c = _topic_core(_rt.get('title') or '')
+        if len(_c) >= 2:
+            recovered_cores.add(frozenset(_c))
+
+    would_hide = []
+    live_events = db.get_week_ahead_events(uid) or []
+    live_actions = db.get_open_action_items(uid) or []
+    for kind, rows, tkey in (('event', live_events, 'title'),
+                             ('action', live_actions, 'task')):
+        for r in rows:
+            t = r.get(tkey) or ''
+            kid = r.get('child_name') or r.get('child')
+            if _js._child_resolves_registered(kid, children):
+                continue
+            if frozenset(_topic_core(t)) in recovered_cores:
+                continue
+            if not matches_hidden_topic_strict(t, kid, kind, hidden_topics, children):
+                continue
+            against = next(
+                (h.get('title') for h in hidden_topics
+                 if matches_hidden_topic_strict(t, kid, kind, [h], children)), None)
+            would_hide.append({'kind': kind, 'title': t, 'kid': kid,
+                               'against': against})
+    return jsonify({
+        'email': email, 'hidden_topics': len(hidden_topics),
+        'recovered_topics': len(recovered_cores),
+        'live_rows': len(live_events) + len(live_actions),
+        'would_hide_count': len(would_hide), 'would_hide': would_hide[:200],
+    }), 200
+
+
+@app.route('/admin/judge-sweep/preview')
+def admin_judge_sweep_preview():
+    """DRY-RUN visibility into the durable-judgment after-send sweep: what it
+    WOULD hide vs stamp on a user's stored backlog, WITHOUT changing anything.
+    Does LLM work, so it runs in a background thread + returns a job token to
+    poll (mirrors the critic-sweep preview). Bodyless (no Gmail session in an
+    admin request), so a not-self-sufficient drop is conservatively KEPT — the
+    preview under-reports body-needing rows by design. Fail-closed on the key."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    job = request.args.get('job', '')
+    if job:
+        rec = _JUDGE_SWEEP_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &email=<addr>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    try:
+        limit = int(request.args.get('limit') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _JUDGE_SWEEP_JOBS[token] = {'status': 'running', 'email': email,
+                               'dry_run': True}
+
+    def _run(app_context, uid, addr, lim):
+        with app_context:
+            try:
+                import judge_sweep as _js
+                import yaml as _yaml
+                import anthropic as _anthropic
+                model = (_yaml.safe_load(open("config.yaml"))
+                         .get("claude", {}).get("model")) or "claude-sonnet-4-6"
+                client = _anthropic.Anthropic(
+                    api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+                summary = _js.sweep_user(
+                    Database(), uid, addr, client=client, model=model,
+                    limit=(lim or _js.DEFAULT_LIMIT), source_fetcher=None,
+                    dry_run=True)
+                _JUDGE_SWEEP_JOBS[token] = {'status': 'done', 'email': addr,
+                                           'dry_run': True, 'summary': summary}
+            except Exception as e:  # noqa: BLE001
+                _JUDGE_SWEEP_JOBS[token] = {'status': 'error', 'email': addr,
+                                           'error': str(e)}
+
+    threading.Thread(
+        target=_run, args=(app.app_context(), user['id'], email, limit),
+        daemon=True).start()
+    return jsonify({'status': 'running', 'job': token, 'email': email,
+                    'poll': f'/admin/judge-sweep/preview?key=...&job={token}'}), 202
 
 
 @app.route('/admin/critic-sweep/preview')

@@ -2947,6 +2947,88 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] dismiss pass skipped (non-fatal): {_e}")
 
+                # (A2) CONTENT-FOLLOWING born-hide (durable-judgment Part B).
+                # If the judge hid a topic before, a fresh re-send / sibling of
+                # the SAME topic is born hidden (recoverable, reason
+                # 'judge_relevance:topic_rematch') so the parent stops seeing the
+                # weekly Zimriyah/Alumni/Performances copies they never want.
+                # Founder-first + fully fail-open (any error leaves items shown).
+                # Hard red-team guards, all mandatory:
+                #   F1 — NEVER hide a row whose child_name resolves to ANY
+                #        registered kid (attribution-based, incl. comma-multi).
+                #   F2 — STRICT kid-scope match (a shared hidden topic never
+                #        buries a kid candidate; handled in the matcher).
+                #   F3 — never cross kind (event-hide never buries an action).
+                #   F9 — never re-bury a topic the parent explicitly recovered.
+                try:
+                    import judge_sweep as _js_bh
+                    if _js_bh.sweep_enabled(user_email):
+                        from canonical_assembly import (
+                            _topic_core as _tc,
+                            matches_hidden_topic_strict as _match_hidden)
+                        _hidden_topics = db.get_hidden_topics(user_id, days=30)
+                        _bh_children = _dismiss_registered or (
+                            db.get_user_children(user_id) or [])
+                        _recovered_cores = []
+                        for _rt in (db.get_user_unhidden_topics(user_id) or []):
+                            _rc = _tc(_rt.get('title') or '')
+                            if len(_rc) >= 2:
+                                _recovered_cores.append(frozenset(_rc))
+                        _bh_hidden = 0
+                        if _hidden_topics:
+                            for _key, _is_event in (('events', True),
+                                                    ('coming_up', True),
+                                                    ('schedule_changes', True),
+                                                    ('action_items', False),
+                                                    ('items_to_bring', False)):
+                                _lst = parsed_data.get(_key)
+                                if not isinstance(_lst, list) or not _lst:
+                                    continue
+                                _keep = []
+                                for _it in _lst:
+                                    _hit = False
+                                    try:
+                                        if isinstance(_it, dict) and not _it.get('_resurface_override'):
+                                            _t = (_it.get('title') or _it.get('task')
+                                                  or _it.get('item') or _it.get('change') or '')
+                                            _kind = ('action' if (_it.get('task') or _it.get('item'))
+                                                     else 'event')
+                                            _kid = _it.get('child') or _it.get('child_name')
+                                            # F1: a registered kid is never born-hidden.
+                                            _reg = _js_bh._child_resolves_registered(_kid, _bh_children)
+                                            # F9: never re-bury a recovered topic.
+                                            _rec = frozenset(_tc(_t)) in _recovered_cores
+                                            if (not _reg) and (not _rec) and _match_hidden(
+                                                    _t, _kid, _kind, _hidden_topics, _bh_children):
+                                                _hit = True
+                                    except Exception:
+                                        _hit = False
+                                    if _hit:
+                                        _pid = (_it.get('event_id') or _it.get('_action_id')
+                                                or _it.get('item_id') or '')
+                                        if _pid:
+                                            try:
+                                                if _is_event:
+                                                    db.mark_event_hidden(user_id, _pid,
+                                                                         'judge_relevance:topic_rematch')
+                                                    _predropped_event_ids.add(str(_pid))
+                                                else:
+                                                    db.mark_action_hidden(user_id, _pid,
+                                                                          'judge_relevance:topic_rematch')
+                                                    _predropped_action_ids.add(str(_pid))
+                                            except Exception as _mhe:
+                                                print(f"[topic-rematch] mark_hidden "
+                                                      f"failed {_pid}: {_mhe}")
+                                        _bh_hidden += 1
+                                        continue
+                                    _keep.append(_it)
+                                parsed_data[_key] = _keep
+                        if _bh_hidden:
+                            print(f"[topic-rematch] born-hid {_bh_hidden} item(s) "
+                                  f"for {user.get('email')} (recoverable)")
+                except Exception as _bhe:
+                    print(f"[topic-rematch] pass skipped (non-fatal): {_bhe}")
+
                 # (B) Grade-mismatch guard on the UNIFIED set — the parse-time
                 # guard only saw this-run items; this catches the resurfaced
                 # Coming Up + any action/bring, in one place. HARD-DROPS a
