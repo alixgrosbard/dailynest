@@ -107,6 +107,16 @@ _RX_PERFORMANCE = re.compile(
     r"\bshow\s*\(|\bplay\s*\(", re.I)
 _RX_RSVP = re.compile(r"\brsvp\b", re.I)
 _RX_FORM_WORD = re.compile(r"\bforms?\b", re.I)
+# LOGISTICS (2026-07-06, durable-judgment Part 0): camp/program day-of logistics
+# whose ACTION is the title — a departure/return day, a scheduled parent phone
+# call home, a lesson slot. Camp enrollment is rarely in children.camp so these
+# resolve to Family/Unknown and the judge leans 'drop', mislabeling a real
+# fulfill day. Context co-signal + every existing veto still apply (a
+# "register for lessons $400" is vetoed by COLD_JOIN/PRICE). Word-boundaried so
+# "department"/"lessening" don't trip. "call #\d" catches "Phone Call #1".
+_RX_LOGISTICS = re.compile(
+    r"\bdeparture\b|\bdepart\b|\breturn transportation\b|\bgoes home\b|"
+    r"\bphone call\b|\bcall home\b|\bcall #?\d|\blessons?\b", re.I)
 
 # CONTEXT co-signal (kid/camp/school). Word-boundaried so "campaign"/"campus"
 # don't trip \bcamp\b and "classic" doesn't trip \bclass\b.
@@ -234,9 +244,10 @@ def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> boo
         pack_other = bool(_RX_PACK_OTHER.search(ttl))
         perf = bool(_RX_PERFORMANCE.search(ttl))
         rsvp = bool(_RX_RSVP.search(ttl))
+        logistics = bool(_RX_LOGISTICS.search(ttl))
 
         if not (med_strong or form_generic or closure or costume
-                or pack_join or pack_other or perf or rsvp):
+                or pack_join or pack_other or perf or rsvp or logistics):
             return False
 
         # ---- VETOES + CONTEXT read over the FULL text (title + description) ----
@@ -264,8 +275,8 @@ def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> boo
         if (form_generic or pack_join) and ctx:
             return True
 
-        # CLOSURE / COSTUME / PACK-other / PERFORMANCE: need context.
-        if (closure or costume or pack_other or perf) and ctx:
+        # CLOSURE / COSTUME / PACK-other / PERFORMANCE / LOGISTICS: need context.
+        if (closure or costume or pack_other or perf or logistics) and ctx:
             return True
 
         # RSVP: keep ONLY with a child-honoree/kid co-signal (no adult birthday).
@@ -278,6 +289,60 @@ def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> boo
         return False
     except Exception:  # noqa: BLE001 — fail-open
         return False
+
+
+def _is_marketing_solicitation(title, body="") -> bool:
+    """True iff the text carries a RETAIL / catalog-price / cold-join (register/
+    enroll/reserve/book) marketing signal — the 'marketing/solicitation-class'
+    the durable-judgment sweep is still allowed to hide even for a registered
+    kid. Reuses the fulfill detector's OWN veto regexes so the two stay in sync.
+    Deterministic + fail-open (any error -> False, i.e. NOT marketing, which is
+    the SAFER call: it protects the row from a registered-kid hide)."""
+    try:
+        full = ((title or "") + " " + (body or "")).lower()
+        if not full.strip():
+            return False
+        return bool(_RX_RETAIL.search(full) or _RX_RETAIL_AMT.search(full)
+                    or _RX_COLD_JOIN.search(full) or _RX_PRICE.search(full))
+    except Exception:  # noqa: BLE001 — fail-open: treat as NOT marketing
+        return False
+
+
+def build_kids_context(db, user_id):
+    """Build the judge's kids roster context — registered children PLUS the
+    detected-camps fold (camp_detection) folded into every roster kid's camp
+    field. Shared by the in-digest consumer AND the durable-judgment sweep so
+    both reason with the IDENTICAL context (red-team F4a). Fail-open: any error
+    returns whatever roster was assembled so far."""
+    kids = []
+    try:
+        for c in (db.get_user_children(user_id) or []):
+            kids.append({"name": c.get("name"),
+                         "grade": str(c.get("grade") or c.get("current_grade") or ""),
+                         "school": c.get("school") or "", "camp": c.get("camp") or ""})
+    except Exception as _ke:  # noqa: BLE001
+        print(f"[judge] kids roster load skipped: {_ke}")
+    # PATTERN 3 (2026-06-27): most parents never fill children.camp, so an
+    # enrolled-camp item reads as un-attributable. Feed the DETECTED camps into
+    # the camp context. Detected camps are household-level -> fold their names
+    # into every roster kid's camp field. Fail-open — any error leaves the
+    # roster field as-is.
+    try:
+        _detected = []
+        if hasattr(db, "get_detected_camps"):
+            for dc in (db.get_detected_camps(user_id) or []):
+                nm = (dc.get("camp_name") if isinstance(dc, dict)
+                      else (dc[1] if isinstance(dc, (list, tuple)) and len(dc) > 1 else "")) or ""
+                nm = str(nm).strip()
+                if nm:
+                    _detected.append(nm)
+        if _detected:
+            _extra = "; ".join(dict.fromkeys(_detected))
+            for k in kids:
+                k["camp"] = (k["camp"] + "; " + _extra) if k.get("camp") else _extra
+    except Exception as _dce:  # noqa: BLE001
+        print(f"[judge] detected-camps context skipped: {_dce}")
+    return kids
 
 
 def render_enabled() -> bool:
@@ -598,31 +663,9 @@ def maybe_run_consumer(db, user_id, parsed_data, user_email=None):
             or "claude-sonnet-4-6"
         client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"),
                                      timeout=60.0)
-        kids = []
-        for c in (db.get_user_children(user_id) or []):
-            kids.append({"name": c.get("name"),
-                         "grade": str(c.get("grade") or c.get("current_grade") or ""),
-                         "school": c.get("school") or "", "camp": c.get("camp") or ""})
-        # PATTERN 3 (2026-06-27): most parents never fill children.camp, so an
-        # enrolled-camp item reads as un-attributable. Feed the DETECTED camps
-        # (camp_detection) into the camp context the judge reasons over. Detected
-        # camps are household-level, so fold their names into every roster kid's
-        # camp field. Fail-open — any error just leaves the roster field as-is.
-        try:
-            _detected = []
-            if hasattr(db, "get_detected_camps"):
-                for dc in (db.get_detected_camps(user_id) or []):
-                    nm = (dc.get("camp_name") if isinstance(dc, dict)
-                          else (dc[1] if isinstance(dc, (list, tuple)) and len(dc) > 1 else "")) or ""
-                    nm = str(nm).strip()
-                    if nm:
-                        _detected.append(nm)
-            if _detected:
-                _extra = "; ".join(dict.fromkeys(_detected))
-                for k in kids:
-                    k["camp"] = (k["camp"] + "; " + _extra) if k.get("camp") else _extra
-        except Exception as _dce:  # noqa: BLE001
-            print(f"[judge-consumer] detected-camps context skipped: {_dce}")
+        # Shared roster+detected-camps context so the sweep judges with the SAME
+        # context as this consumer (red-team F4a).
+        kids = build_kids_context(db, user_id)
         _summary = apply_judge(db, user_id, parsed_data, kids, client, model,
                                shadow=shadow_mode())
         globals()["LAST_CONSUMER_RUN"] = {
