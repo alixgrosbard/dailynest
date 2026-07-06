@@ -3536,6 +3536,23 @@ class DigestSender:
         r'balance\s+due|balance|past\s+due|auto-?debit|autopay|payment\s+(?:due|'
         r'reminder|confirmation|received|scheduled)|pay\s+(?:the\s+|your\s+|now|\$)|'
         r'\bbill\b|deposit\s+due|owe[sd]?\b)', re.IGNORECASE)
+    # FIX 2a (founder 2026-07-06: "rain jacket led the subject"). A
+    # PACKING / GEAR / CLOTHING-PREP instruction is body content, never a
+    # headline — even when the parser typed it as an event. Vetoes it as a
+    # subject/preheader lead so the picker skips to the next candidate. Pure
+    # veto (no flag): worst case a more generic but still-true lead.
+    _GEAR_LEAD_RE = re.compile(
+        r'send (?:your )?child\b.*\bwearing\b'
+        r'|\bwear(?:s|ing)?\b'
+        r'|\bdress(?:ed|es)?\b.*\bin\b'
+        r'|\bpack\b'
+        r'|\bbring\b'
+        r'|\blabel(?:led|ed)?\b'
+        r'|\bname[\s-]?tags?\b'
+        r'|\brain\s+jacket\b'
+        r'|\bwater\s+bottle\b'
+        r'|\bsunscreen\b'
+        r'|\btowels?\b', re.IGNORECASE)
     # A $-amount token to excise from a financial title. Optionally eats a
     # preceding connective ("of $6,060" / "for $40") so the strip doesn't leave
     # a dangling preposition ("Tuition payment of due Aug 1").
@@ -3629,6 +3646,14 @@ class DigestSender:
                 pass
             if isinstance(item, dict) and item.get('low_confidence'):
                 return True
+            # PACKING/GEAR/CLOTHING-PREP never leads (FIX 2a). Always-on veto —
+            # pure safety, no flag: the item still renders in the body, only the
+            # subject/preheader PICK skips it for the next eligible candidate.
+            try:
+                if self._GEAR_LEAD_RE.search(t):
+                    return True
+            except Exception:
+                pass
             try:
                 import os as _os
                 if _os.environ.get('MARKETING_CONTENT_GUARD', '1').strip().lower() \
