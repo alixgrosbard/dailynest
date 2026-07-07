@@ -112,29 +112,6 @@ def _estimate_cost(token_usage):
     return it / 1_000_000 * _PRICE_IN_PER_M + ot / 1_000_000 * _PRICE_OUT_PER_M
 
 
-def _comparator_needs_eyes(radar_comparison):
-    """Fail-open wrapper around radar_comparator.comparison_needs_eyes."""
-    if not radar_comparison:
-        return False
-    try:
-        from radar_comparator import comparison_needs_eyes
-        return comparison_needs_eyes(radar_comparison)
-    except Exception as e:
-        print(f"[digest_qa] comparator status check failed: {e}")
-        return False
-
-
-def _comparator_lines(radar_comparison):
-    """Fail-open wrapper around radar_comparator.render_comparator_section."""
-    try:
-        from radar_comparator import render_comparator_section
-        return render_comparator_section(radar_comparison)
-    except Exception as e:
-        print(f"[digest_qa] comparator render failed: {e}")
-        return ["Old vs new engine (the test accounts):",
-                "  - the comparison section errored while rendering."]
-
-
 def quality_topline(gate_stats):
     """The measurable certification line for the founder's "100% sure of
     the quality" bar (strict gate mode, 2026-06-12):
@@ -222,7 +199,7 @@ def digest_health_section(db, today_iso=None):
 
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
-                    stale_users=None, radar_comparison=None, gate_stats=None,
+                    stale_users=None, gate_stats=None,
                     recall_summary=None, detected_camps_summary=None,
                     health_section=''):
     """Assemble the plain-text founder QA email. Returns (subject, body).
@@ -238,12 +215,6 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                  None when nothing was ever sent). Excluded from content
                  review; listed in their own section because "this account
                  stopped getting digests" is itself the finding.
-    radar_comparison: result of radar_comparator.run_radar_comparison (or its
-                 {'error': ...} fail-open form), rendered as the "Old vs new
-                 engine" section between camp coverage and self-checks. A
-                 non-GREEN roll-up counts as a finding; GREEN keeps a clean
-                 day clean (section still rides along when an email goes out
-                 for other reasons).
     gate_stats:  yesterday's pre-send safety-gate outcomes
                  ({sent, alerted, held, released} from db.gate_day_stats),
                  rendered as the "Quality pass rate" topline right under the
@@ -273,7 +244,6 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     cov = list(coverage_findings or [])
     has_findings = bool(novel or known or cov)
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
-    comp_alert = _comparator_needs_eyes(radar_comparison)
 
     # PROACTIVE RECALL one-liner: fleet-wide count of likely-missed emails
     # (classifier false negatives caught in our own capture_log) + camps with
@@ -293,7 +263,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     detected_alert = bool(detected_gaps)
 
     # --- Subject ---
-    if (not has_findings and not reg_failing and not stale and not comp_alert
+    if (not has_findings and not reg_failing and not stale
             and not recall_alert and not detected_alert):
         subject = f"Digest spot-check: all clear ({n_read} read)"
     elif novel:
@@ -309,8 +279,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                    f"likely-missed email{'s' if recall_missed != 1 else ''} "
                    f"({n_read} read)")
     else:
-        subject = (f"Digest spot-check: old vs new engine needs a look "
-                   f"({n_read} read)")
+        subject = f"Digest spot-check: needs a look ({n_read} read)"
 
     # --- Body ---
     cost = _estimate_cost(token_usage)
@@ -318,7 +287,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
 
     topline = quality_topline(gate_stats)
 
-    if (not has_findings and not reg_failing and not stale and not comp_alert
+    if (not has_findings and not reg_failing and not stale
             and not recall_alert and not detected_alert):
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
@@ -399,10 +368,6 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         if kids_without_camp_count:
             lines.append(f"  ({kids_without_camp_count} kids have no camp on file, "
                          "so we couldn't check those.)")
-        lines.append("")
-
-    if radar_comparison:
-        lines += _comparator_lines(radar_comparison)
         lines.append("")
 
     if reg_failing:
@@ -695,22 +660,6 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] detected-camps summary failed (fail-open): {e}")
 
-    # --- Old vs new engine comparator (radar_comparator) ---
-    # Cheap local-DB diff of the NEW Radar engine's view vs what production
-    # actually shipped, for the 5 preview accounts. Fail-open: a crash
-    # becomes an errored section, never a blocked QA email. Fake DBs without
-    # the radar accessors (tests) skip the section entirely.
-    radar_comparison = None
-    if (hasattr(db, "get_latest_radar_run_snapshot")
-            and hasattr(db, "get_radar_items_for_user")):
-        try:
-            import radar_comparator
-            radar_comparison = radar_comparator.run_radar_comparison(
-                db, now_utc=now)
-        except Exception as e:
-            print(f"[digest_qa] old-vs-new comparator failed (fail-open): {e}")
-            radar_comparison = {"error": f"{type(e).__name__}: {e}"}
-
     # --- Yesterday's safety-gate outcomes (the "Quality pass rate" topline)
     # Fail-open: fake DBs without the accessor, or a failed read, just mean
     # no topline — never a blocked QA email.
@@ -732,7 +681,6 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
                                     stale_users=stale_users,
-                                    radar_comparison=radar_comparison,
                                     gate_stats=gate_stats,
                                     recall_summary=recall_summary,
                                     detected_camps_summary=detected_camps_summary,
@@ -743,15 +691,12 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     # a failing system self-check, or an account that stopped getting digests
     # (the stale list IS a finding — "heather hasn't gotten one since May 29").
     # (kids-without-camp alone is not a problem.)
-    # A non-GREEN old-vs-new comparison (missing/merged items, nothing
-    # compared, or an errored run) is a finding too; GREEN stays silent.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
     has_digest_findings = any(r["findings"] for r in reviewed)
     recall_missed = int((recall_summary or {}).get("likely_missed", 0) or 0)
     detected_gaps = int((detected_camps_summary or {}).get("gaps", 0) or 0)
     should_send = bool(has_digest_findings or coverage or reg_failing
-                       or stale_users or recall_missed or detected_gaps
-                       or _comparator_needs_eyes(radar_comparison))
+                       or stale_users or recall_missed or detected_gaps)
     sent = False
     if should_send:
         try:
@@ -769,9 +714,6 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         "skipped_stale": len(stale_users),
         "recall": recall_summary,
         "detected_camps": detected_camps_summary,
-        "radar_compare": ({"error": radar_comparison.get("error")}
-                          if radar_comparison and radar_comparison.get("error")
-                          else (radar_comparison or {}).get("rollup")),
         "tokens": usage_total,
         "subject": subject,
         "sent": sent,
