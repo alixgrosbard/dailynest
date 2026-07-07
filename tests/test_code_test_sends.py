@@ -71,6 +71,6 @@ class TestProcessor:
         assert s['errors'] == 1 and s['sent'] == 1
 
     def test_live_queue_entries_are_allowlisted(self):
-        from radar_preview import PREVIEW_ALLOWLIST
+        from preview_allowlist import PREVIEW_ALLOWLIST
         for _key, email in cts.TEST_SEND_QUEUE:
             assert email in PREVIEW_ALLOWLIST

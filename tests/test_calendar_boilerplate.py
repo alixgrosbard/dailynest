@@ -160,20 +160,3 @@ def test_distinct_description_still_renders_alongside_sublines():
     })
     assert "Doors open 30 minutes early" in row
     assert "Drop off at the blue gym doors" in row
-
-
-# ---- (a) new engine: the same chrome never reaches a radar row ----
-
-def test_radar_clean_item_text_strips_chrome():
-    from radar_brief import _clean_item_text
-    it = _clean_item_text({
-        "title": "Daniel's 4th Birthday Party",
-        "kind": "dated",
-        "description": f"{BOILER_ADD} {BOILER_GOING}",
-        "facets": [{"text": BOILER_VIEW}, {"text": "Bring a wrapped book"}],
-        "kids": ["Jack"],
-    })
-    assert "Add event on" not in (it.get("description") or "")
-    texts = [f.get("text") for f in it["facets"]]
-    assert "Bring a wrapped book" in texts
-    assert all("Google Calendar" not in (t or "") for t in texts)

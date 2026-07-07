@@ -392,58 +392,6 @@ class TestPromptContent:
         assert 't0' in prompt
 
 
-class TestResolveThingsWiring:
-    """End-to-end through resolve_things: critic-rejected things land in the
-    store as DISMISSED (recoverable), survivors resolve to active items."""
-
-    FOUNDER = 'parent@example.com'
-
-    def _user(self, temp_db):
-        return temp_db.create_user(self.FOUNDER, 'g-critic-1', 'Parent')
-
-    def test_rejected_thing_stored_dismissed(self, temp_db):
-        from radar_resolver import resolve_things
-        uid = self._user(temp_db)
-        doc = {'id': 'em-c1', 'subject': 'Profile', 'date': None,
-               'body': 'Send written notice to opt out of the arbitration '
-                       'agreement. Owen birthday party June 20.'}
-        things = [
-            _thing('Send written notice to opt out of the arbitration '
-                   'agreement', kind='deadline', date='2026-06-20',
-                   span='June 20', kids=['Julian']),
-            _thing("Owen's birthday party", kind='dated', date='2026-06-20',
-                   span='June 20', kids=['Tess']),
-        ]
-        # No critic LLM injected; deterministic floor drops the ToS clause.
-        summary = resolve_things(temp_db, uid, self.FOUNDER, [(doc, things)],
-                                 '2026-06-13', critic_llm_call=None)
-        active = temp_db.get_radar_items_for_user(uid, status='active')
-        dismissed = temp_db.get_radar_items_for_user(uid, status='dismissed')
-        active_titles = [i['title'] for i in active]
-        assert "Owen's birthday party" in active_titles
-        assert any('arbitration' in (i['title'] or '') for i in dismissed)
-        # The dismissed row carries an auditable critic/floor reason.
-        ds = [i for i in dismissed if 'arbitration' in (i['title'] or '')][0]
-        assert (ds.get('status_reason') or '').startswith(
-            ('legal_boilerplate', 'critic_drop'))
-        assert summary['critic_dropped'] >= 1
-
-    def test_ai_drop_stored_dismissed(self, temp_db):
-        from radar_resolver import resolve_things
-        uid = self._user(temp_db)
-        doc = {'id': 'em-c2', 'subject': 'Gala', 'date': None,
-               'body': 'Annual parent gala June 21.'}
-        things = [_thing('Annual parent gala', kind='dated', date='2026-06-21',
-                         span='June 21', audience='adult')]
-        crit = _fake_llm({'t0': ('DROP', 0.95, 'adult gala no kid')})
-        resolve_things(temp_db, uid, self.FOUNDER, [(doc, things)],
-                       '2026-06-13', critic_llm_call=crit)
-        dismissed = temp_db.get_radar_items_for_user(uid, status='dismissed')
-        assert any('gala' in (i['title'] or '').lower() for i in dismissed)
-        ds = [i for i in dismissed if 'gala' in (i['title'] or '').lower()][0]
-        assert (ds.get('status_reason') or '').startswith('critic_drop')
-
-
 class TestReportCounts:
     """The summary helper reports dropped/demoted/kept/errors."""
 

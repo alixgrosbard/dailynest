@@ -17,79 +17,14 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import pytest
-
 from digest_sender import DigestSender
-from radar_resolver import resolve_run
 
-FOUNDER = 'alixgrosbard@gmail.com'
 BOILER_TITLE = 'Add the June 12 event to your calendar'
 
 
-@pytest.fixture
-def user(temp_db):
-    temp_db.create_user(FOUNDER, 'g-cal-boiler', 'Alix Grosbard')
-    return temp_db.get_user_by_email(FOUNDER)
-
-
 # ---------------------------------------------------------------------------
-# NEW engine (resolver)
-# ---------------------------------------------------------------------------
-
-class TestResolverBoilerplateItem:
-    def test_nests_onto_same_day_same_kid_dated_item(self, temp_db, user):
-        uid = user['id']
-        parsed = {'events': [
-            {'title': "Daniel's 4th Birthday Party", 'date': '2026-06-12',
-             'time': '14:00', 'child': 'Lucie', 'source_email_id': 'em-d1'},
-            {'title': BOILER_TITLE, 'date': '2026-06-12', 'time': '14:00',
-             'child': 'Lucie', 'source_email_id': 'em-d1'},
-        ]}
-        summary = resolve_run(temp_db, uid, FOUNDER, parsed, '2026-06-11')
-        assert summary['calendar_boilerplate'] == 1
-        active = temp_db.get_radar_items_for_user(uid, status='active')
-        assert len(active) == 1
-        assert active[0]['title'] == "Daniel's 4th Birthday Party"
-        # The chrome line lives on as a facet (provenance; the brief's
-        # render-side stripper keeps it out of customer-visible output).
-        facet_texts = [f.get('text') for f in (active[0]['facets'] or [])]
-        assert BOILER_TITLE in facet_texts
-
-    def test_no_home_is_dismissed_recoverably(self, temp_db, user):
-        uid = user['id']
-        parsed = {'events': [
-            {'title': BOILER_TITLE, 'date': '2026-06-12', 'time': '14:00',
-             'child': 'Lucie', 'source_email_id': 'em-d1'},
-        ]}
-        summary = resolve_run(temp_db, uid, FOUNDER, parsed, '2026-06-11')
-        assert summary['calendar_boilerplate'] == 1
-        assert temp_db.get_radar_items_for_user(uid, status='active') == []
-        all_items = temp_db.get_radar_items_for_user(uid)
-        assert len(all_items) == 1
-        assert all_items[0]['status'] == 'dismissed'
-        assert all_items[0]['status_reason'] == 'calendar_boilerplate'
-
-    def test_never_nests_across_kids(self, temp_db, user):
-        uid = user['id']
-        parsed = {'events': [
-            {'title': "Jack's soccer game", 'date': '2026-06-12',
-             'child': 'Jack', 'source_email_id': 'em-j1'},
-            {'title': BOILER_TITLE, 'date': '2026-06-12',
-             'child': 'Lucie', 'source_email_id': 'em-d1'},
-        ]}
-        resolve_run(temp_db, uid, FOUNDER, parsed, '2026-06-11')
-        active = temp_db.get_radar_items_for_user(uid, status='active')
-        assert len(active) == 1
-        facet_texts = [f.get('text') for f in (active[0]['facets'] or [])]
-        assert BOILER_TITLE not in facet_texts
-        dismissed = [i for i in temp_db.get_radar_items_for_user(uid)
-                     if i['status'] == 'dismissed']
-        assert len(dismissed) == 1
-        assert dismissed[0]['status_reason'] == 'calendar_boilerplate'
-
-
-# ---------------------------------------------------------------------------
-# OLD engine (render-sanity hide, recoverable)
+# Render-sanity hide (recoverable): a row whose ENTIRE title is calendar-invite
+# chrome is routed to the recoverable Hidden path, never rendered standalone.
 # ---------------------------------------------------------------------------
 
 def _sender():
