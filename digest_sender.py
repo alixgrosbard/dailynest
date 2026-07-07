@@ -3936,6 +3936,11 @@ class DigestSender:
         _SUBJECT_LEAD_MAX while the prefix + suffix survive intact. Falls back
         to the empty-day voice when there is no leadable event.
         """
+        # FOUR-SET CONTRACT: reset the chosen-lead identity each render so the
+        # enforce path can tell whether the subject's LEAD row was later
+        # subtracted. Set to the chosen item's key at the pick below; stays None
+        # when no event leads. Output-neutral; read only by the contract check.
+        self._v2_subject_lead_key = None
         # Reuse the buckets the HTML generator already computed.
         cached = getattr(self, '_v2_last_buckets', None)
         if cached and len(cached) == 4:
@@ -4128,6 +4133,13 @@ class DigestSender:
                       f"(non-fatal): {_dg_err}")
             lead_text = cleaned
             chosen_iso = iso
+            # FOUR-SET CONTRACT: remember which item the subject leads with, so
+            # an enforce subtraction of that exact row swaps the subject to the
+            # fallback rather than leaving it naming a row the reader can't find.
+            try:
+                self._v2_subject_lead_key = _assembly_item_key('event', src)
+            except Exception:
+                self._v2_subject_lead_key = None
             break
 
         # No leadable EVENT. Founder rule: the subject leads with events only,
@@ -5055,6 +5067,105 @@ class DigestSender:
         except Exception:
             return "DailyNest"
 
+    def _contract_fallback_hero_html(self) -> str:
+        """Deterministic, proper-noun-free hero <h1> for an enforce (d) swap.
+        Uses the time-of-day greeting (kid/recipient names are grounded by
+        definition and excluded from the (d) gate), so the swap is never blank
+        and never re-introduces an ungrounded proper noun. Chrome mirrors the
+        composed hero so the replace-in-place stays visually seamless."""
+        try:
+            greet = self._v2_greeting() or 'Good morning'
+        except Exception:
+            greet = 'Good morning'
+        return (
+            '<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'
+            'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
+            'margin:0 0 14px 0;letter-spacing:-0.5px;">'
+            f'{greet}.</h1>'
+        )
+
+    def _contract_surviving_op_row_count(self, html: str) -> int:
+        """DISTINCT operational rows that still survive into `html` — the
+        body-truth count after an enforce subtraction. Mirrors the finalize-time
+        survivor scan (dedup, then presence-in-html) so the recomputed "+ N more"
+        agrees with what the reader sees. Fail-open to 0."""
+        n = 0
+        try:
+            seen = set()
+            for r in (getattr(self, '_v2_rendered_op_rows', None) or []):
+                if not r or r in seen:
+                    continue
+                seen.add(r)
+                if r in (html or ''):
+                    n += 1
+        except Exception:
+            return 0
+        return n
+
+    def _contract_dropped_tokens(self, subtracted_keys) -> set:
+        """Distinctive lowercased title tokens (>=4 chars, non-calendar) of the
+        SUBTRACTED rows. Used to tell whether a surface (e.g. the "Also:" voice
+        preheader) still names a row that no longer renders. Fail-open to
+        empty."""
+        toks: set = set()
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None) or []):
+                if not isinstance(it, dict):
+                    continue
+                if _assembly_item_key(kind, it) not in subtracted_keys:
+                    continue
+                title = (it.get('title') or it.get('task') or it.get('item')
+                         or it.get('change') or '')
+                for w in re.findall(r"[A-Za-z][A-Za-z'&.\-]{3,}", title):
+                    wl = w.lower()
+                    if wl not in _GROUNDING_COMMON_WORDS:
+                        toks.add(wl)
+        except Exception:
+            pass
+        return toks
+
+    def _contract_reconcile_after_subtraction(self, subject, html,
+                                               subtracted, surfaces):
+        """After an enforce row SUBTRACTION, reconcile the composed surfaces
+        with the surviving body:
+          1. LEAD row dropped   -> swap the subject to the deterministic
+             (count-free) fallback (its named item is gone from the body).
+          2. otherwise          -> recompute the subject's "+ N more" from the
+             surviving operational-row count. rest = surviving - 1 (the lead).
+          3. preheader names a dropped row's tokens -> drop it.
+        Never emits a count that disagrees with the final body. Fail-open: any
+        error returns (subject, html) unchanged."""
+        try:
+            lead_key = getattr(self, '_v2_subject_lead_key', None)
+            if lead_key and lead_key in subtracted:
+                print("[contract] enforce: subject lead row dropped -> fallback")
+                subject = self._contract_fallback_subject()
+            elif re.search(r'\+\s*\d+\s+more', subject or ''):
+                surviving = self._contract_surviving_op_row_count(html)
+                rest = max(0, surviving - 1)
+                if rest >= 1:
+                    subject = re.sub(r'\s*\+\s*\d+\s+more',
+                                     f" + {rest} more", subject)
+                else:
+                    subject = re.sub(r'\s*\+\s*\d+\s+more', '', subject)
+                print(f"[contract] enforce: subject count recomputed "
+                      f"(+{rest} more)")
+
+            pre = surfaces.get('preheader') or ''
+            if pre:
+                toks = self._contract_dropped_tokens(subtracted)
+                pre_l = pre.lower()
+                if toks and any(t in pre_l for t in toks):
+                    for cand in (_esc(pre), pre):
+                        if cand and cand in html:
+                            html = html.replace(cand, '')
+                            print("[contract] enforce: preheader dropped "
+                                  "(named a subtracted row)")
+                            break
+        except Exception as _rc_e:
+            print(f"[contract] reconcile skipped (non-fatal): {_rc_e}")
+        return subject, html
+
     def _contract_exclude_names(self, parsed_data) -> list:
         """Kid first names + recipient first name — excluded from (d) proper-noun
         gating (a kid's name is grounded by definition, not an ungrounded claim)."""
@@ -5082,17 +5193,57 @@ class DigestSender:
 
     def _contract_alert(self, email, mode, violations):
         """Founder alert for a contract violation (observe + enforce). Uses the
-        same notifications.send_alert_email path the pre-send review uses. Fully
-        fail-open — an alert failure never affects the send."""
+        same notifications.send_alert_email path the pre-send review uses.
+
+        FLEET-WIDE DAILY THROTTLE: a systemic contract bug could fire on every
+        send, so the alert EMAIL is capped at <=1 per calendar day fleet-wide.
+        A later violation the same day is RECORDED (contract_alert_suppressed
+        marker) but not emailed; its count is batched into the next sent alert
+        so nothing is lost, only the email volume. Fully fail-open — any error
+        (throttle check, send, or marker write) never affects the send."""
         try:
+            # Throttle: if today's alert already went out, record the occurrence
+            # for the next batch and stop (no second email today).
+            if self.db is not None:
+                try:
+                    if self.db.contract_alert_sent_today():
+                        self.db.record_contract_alert_suppressed(
+                            f"{mode} {email or self.user_id}")
+                        print("[contract] alert throttled (already alerted "
+                              "today; occurrence batched into next alert)")
+                        return
+                except Exception as _te:
+                    print(f"[contract] alert throttle check skipped "
+                          f"(non-fatal): {_te}")
             import notifications
             lines = [f"ASSEMBLY_CONTRACT {mode} flagged the digest for "
                      f"{email or self.user_id}:", '']
             for code, detail in violations:
                 lines.append(f"- ({code}) {detail}")
+            # Batch: report any occurrences suppressed since the last sent alert.
+            suppressed = 0
+            if self.db is not None:
+                try:
+                    suppressed = \
+                        self.db.count_contract_alerts_suppressed_since_last()
+                except Exception:
+                    suppressed = 0
+            if suppressed:
+                lines.append('')
+                lines.append(f"(+{suppressed} earlier contract violation(s) "
+                             f"suppressed by the daily throttle since the last "
+                             f"alert)")
             notifications.send_alert_email(
                 f"DailyNest assembly-contract {mode} violation: {email or self.user_id}",
                 '\n'.join(lines))
+            # Mark today's alert as sent ONLY after a successful send, so a send
+            # failure doesn't throttle tomorrow's genuine alert.
+            if self.db is not None:
+                try:
+                    self.db.record_contract_alert(f"{mode} {email or self.user_id}")
+                except Exception as _re:
+                    print(f"[contract] alert marker write skipped "
+                          f"(non-fatal): {_re}")
         except Exception as _ae:
             print(f"[contract] alert failed (non-fatal): {_ae}")
 
@@ -5188,21 +5339,49 @@ class DigestSender:
 
         # ENFORCE — safe SUBTRACTION only. Rows are DB-recoverable; surfaces swap
         # to a deterministic fallback. The send always proceeds.
+        subtracted = set()
         for k in (f_hits | b_hits):
             h = key_html.get(k)
             if h and h in html:
                 html = html.replace(h, '')
+                subtracted.add(k)
                 print(f"[contract] enforce: subtracted row key={str(k)[:8]}")
+
+        # COUNT RECOMPUTE AFTER SUBTRACTION. Dropping a row from base_html can
+        # leave the already-composed subject carrying a stale "+ N more" count,
+        # leading with a row that no longer renders, or a preheader that names a
+        # dropped row. Reconcile all three against the surviving body so a
+        # surface never disagrees with what the reader actually sees.
+        if subtracted:
+            subject, html = self._contract_reconcile_after_subtraction(
+                subject, html, subtracted, surfaces)
+
         if 'subject' in d_bad:
             subject = self._contract_fallback_subject()
             print("[contract] enforce: subject swapped to fallback")
+        if 'hero' in d_bad:
+            hero_html = getattr(self, '_contract_hero_html', '') or ''
+            if hero_html and hero_html in html:
+                html = html.replace(
+                    hero_html, self._contract_fallback_hero_html())
+                print("[contract] enforce: hero surface swapped to fallback")
+            else:
+                print("[contract] enforce: hero surface not cleanly "
+                      "swappable (left as-is)")
         for sname in ('narrative', 'preheader'):
             if sname in d_bad:
                 sval = surfaces.get(sname) or ''
-                if sval and sval in html:
-                    repl = ('' if sname == 'preheader'
-                            else self._v2_greeting())
-                    html = html.replace(sval, repl)
+                # The preheader renders HTML-escaped in the hidden preview span,
+                # so try the escaped form too before giving up.
+                repl = ('' if sname == 'preheader'
+                        else self._v2_greeting())
+                swapped = False
+                for cand in (sval, _esc(sval) if sname == 'preheader' else None):
+                    if cand and cand in html:
+                        html = html.replace(cand, repl)
+                        swapped = True
+                        break
+                if swapped:
                     print(f"[contract] enforce: {sname} surface swapped")
                 else:
                     print(f"[contract] enforce: {sname} surface not cleanly "
@@ -15938,6 +16117,12 @@ class DigestSender:
         self._v2_voice_preheader = None
         self._v2_voice_computed = False
 
+        # FOUR-SET CONTRACT: reset the hero-surface capture + subject-lead
+        # identity each render so a prior render's value never leaks when the
+        # composing helper doesn't run this pass. Set at their compose sites.
+        self._contract_hero_html = ''
+        self._v2_subject_lead_key = None
+
         # FOUR-SET ASSEMBLY CONTRACT ledger (ASSEMBLY_CONTRACT). Reset every
         # render. Populated at existing sink points (fail-open); read once by
         # _assembly_contract_check before the safety gate. Recording never
@@ -17038,6 +17223,24 @@ class DigestSender:
                     f'<em style="font-style:italic;font-weight:400;color:#4A7AE5;">'
                     f'ahead, {_esc(_first)}.</em></h1>'
                 )
+
+        # FOUR-SET CONTRACT: capture the HERO headline surface. The hero string
+        # is composed inline here (an f-string, unlike narrative/preheader which
+        # have their own helper), so this is the one place to stash it. We record
+        # the raw TEXT (tags stripped, entities unescaped) for the (d) grounding
+        # check and the exact greeting_html for a clean enforce swap. Recap sends
+        # (greeting_html == '') carry no hero surface — their headline lives in
+        # top_block_html and is grounded by construction. Output-neutral; fail-open.
+        self._contract_hero_html = greeting_html or ''
+        try:
+            if greeting_html:
+                _hero_txt = html.unescape(
+                    ' '.join(re.sub(r'<[^>]+>', ' ', greeting_html).split()))
+                _led = getattr(self, '_assembly_ledger', None)
+                if _led is not None and _hero_txt:
+                    _led['surfaces']['hero'] = _hero_txt
+        except Exception:
+            pass
 
         # In-digest survey card: 'Do you receive a weekly recap email
         # from your kid's school?' Renders at the very top of the digest
