@@ -67,26 +67,24 @@ def test_claim_blocks_double_run_across_boot_and_interval(temp_db, monkeypatch):
 
 
 def test_boot_lane_runner_runs_all_queues_with_log(temp_db, monkeypatch, capsys):
-    """web_server._run_boot_lane_queues runs all four queue processors and
-    emits a greppable [boot-lane] start + complete log. Each processor is
-    monkeypatched to a no-op so the test is hermetic."""
+    """web_server._run_boot_lane_queues runs both remaining queue processors
+    (general diagnostics + render-probe; the radar preview-probe + extract-trial
+    lanes were removed with the Radar demolition) and emits a greppable
+    [boot-lane] start + complete log. Each processor is monkeypatched to a no-op
+    so the test is hermetic."""
     import web_server as ws
 
     calls = []
     for name in ("process_queued_diagnostics",
-                 "process_queued_preview_probes",
-                 "process_queued_render_probes",
-                 "process_queued_extract_trials"):
+                 "process_queued_render_probes"):
         monkeypatch.setattr(ad, name,
                             (lambda n: (lambda *a, **k: calls.append(n)))(name))
-    # Force the probe/trial kill switches OFF so all four lanes run.
+    # Force the render-probe kill switch OFF so that lane runs.
     monkeypatch.delenv("RENDER_PROBES_DISABLED", raising=False)
-    monkeypatch.delenv("EXTRACT_TRIALS_DISABLED", raising=False)
 
     ws._run_boot_lane_queues(label="interval")
     assert set(calls) == {
-        "process_queued_diagnostics", "process_queued_preview_probes",
-        "process_queued_render_probes", "process_queued_extract_trials"}
+        "process_queued_diagnostics", "process_queued_render_probes"}
     out = capsys.readouterr().out
     assert "[boot-lane]" in out
     assert "interval" in out
