@@ -232,12 +232,15 @@ services:
   # Daily Digest Spot-Check QA email (reporter only — never blocks a send).
   # Samples ~8 sent digests, runs deterministic checks + a Claude review on
   # each, plus a fleet-wide camp/summer coverage sweep, and emails the founder
-  # one plain-language summary. Runs at 13:00 UTC, after the morning digests.
+  # one plain-language summary. Runs at 23:45 UTC (7:45pm ET) — moved from
+  # 13:00 UTC on 2026-07-06 (founder request) so the report grades TODAY'S
+  # sends the same evening, including the 7pm ET digests, and the overnight
+  # agent run can fix findings before the next morning's sends.
   # NEW service — create manually via "+ New service" (Render won't auto-add it).
   - type: cron
     name: dailynest-digest-qa
     runtime: python
-    schedule: "0 13 * * *"
+    schedule: "45 23 * * *"
     buildCommand: pip install requests
     startCommand: python cron_digest_qa.py
     envVars:
