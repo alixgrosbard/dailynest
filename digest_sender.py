@@ -1478,6 +1478,62 @@ def _narrative_grounding_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _empty_state_hidden_guard_enabled() -> bool:
+    """Soften 'Nothing on the radar' when hidden items exist. DEFAULT OFF.
+
+    When ON and the digest state is TODAY_EMPTY_NO_TOMORROW (nothing visible
+    today or tomorrow), but the hidden-items footer has items, the narrative
+    paragraph uses calm softer copy ('Quiet this morning.') instead of the
+    assertive 'Nothing on the radar.' which contradicts an immediately
+    following footer saying 'N items were reviewed and held.'
+
+    Read at call time; Render env-var flip takes effect on the next send.
+    Truthy = ('1'/'true'/'yes'/'on'). Fail-open: any error keeps the
+    original copy byte-identical.
+    """
+    v = (os.environ.get('EMPTY_STATE_HIDDEN_GUARD_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _past_deadline_filter_enabled() -> bool:
+    """Drop action items whose deadline has already passed. DEFAULT OFF.
+
+    When ON, action items and items-to-bring with a deadline/date_needed
+    before today (in the user's local TZ) are silently dropped at render
+    time, the same way get_open_action_items excludes them from the durable
+    store. Fixes the class of 'stale deadline showing as actionable' (e.g.
+    a June 28 RSVP appearing in a July 6 digest from a freshly-rescanned
+    email). Does NOT affect undated items (no deadline = always shown).
+
+    Read at call time; Render env-var flip takes effect on the next send.
+    Truthy = ('1'/'true'/'yes'/'on'). Fail-open.
+    """
+    v = (os.environ.get('PAST_DEADLINE_FILTER_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _multi_kid_conj_enabled() -> bool:
+    """Upgrade single-kid attribution to multi-kid via explicit conjunction. DEFAULT OFF.
+
+    When ON, items already attributed to exactly ONE registered kid are
+    checked for an explicit conjunction pattern naming a SECOND registered
+    kid: 'Kid1 & Kid2', 'Kid1/Kid2', or 'both Kid1 and Kid2' (in either
+    order). When matched, the item is upgraded to a comma-multi-kid
+    attribution so both kids receive a pill. Handles parser misses like
+    'Oliver & Millie invited' stored with child='oliver', and
+    'covers both Benji and Jonah' stored with child='jonah'.
+
+    Only fires for items with exactly one registered kid already assigned
+    (not for Family / Unknown / empty). Only matches the '&', '/', and
+    explicit 'both ... and ...' forms -- plain 'and' alone is too loose.
+
+    Read at call time; Render env-var flip takes effect on the next send.
+    Truthy = ('1'/'true'/'yes'/'on'). Fail-open.
+    """
+    v = (os.environ.get('MULTI_KID_CONJ_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _hide_authority_enabled() -> bool:
     """DB hide-state is authoritative at render. DEFAULT OFF.
 
@@ -13648,7 +13704,15 @@ class DigestSender:
             text = ("Here's what's coming up." if _eve
                     else "Quiet morning. Here's what's coming up.")
         elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
-            text = "Nothing on the radar."
+            # EMPTY_STATE_HIDDEN_GUARD (default OFF): when hidden items exist
+            # the assertive 'Nothing on the radar.' contradicts the footer
+            # that immediately says 'N items were reviewed and held.' Use
+            # softer copy that doesn't claim nothing happened.
+            _has_hidden = getattr(self, '_v2_has_hidden_items', False)
+            if _empty_state_hidden_guard_enabled() and _has_hidden:
+                text = "Quiet this evening." if _eve else "Quiet this morning."
+            else:
+                text = "Nothing on the radar."
         elif state == DIGEST_STATE_TOMORROW_EMPTY:
             # The coral hero already reads "Tomorrow's clear, {name}", so the
             # narrative must NOT repeat it. A real Jul-4 digest rendered
@@ -16929,6 +16993,9 @@ class DigestSender:
                 for _qh in getattr(self, '_qc_hidden', None) or []:
                     hidden.setdefault('actions' if 'task' in _qh else 'events', []).append(_qh)
                 hidden_html = self._v2_render_hidden_items_block(hidden)
+                # Cache for EMPTY_STATE_HIDDEN_GUARD -- narrative is built
+                # after this block and reads this flag (fail-open default).
+                self._v2_has_hidden_items = bool(hidden_html)
                 if hidden_html:
                     sections.append(hidden_html)
         except Exception as e:
