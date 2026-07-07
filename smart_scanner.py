@@ -93,9 +93,8 @@ COMMON_WORD_KID_NAMES = {'jay', 'mason', 'hayes', 'riley', 'nash'}
 # call time so a Render env-var flip applies on the next scan run, not
 # the next deploy.
 def _promotions_hard_suppress_enabled() -> bool:
-    return os.environ.get('PROMOTIONS_HARD_SUPPRESS_ENABLED', '').strip().lower() in (
-        '1', 'true', 'yes', 'on',
-    )
+    from user_config import env_flag
+    return env_flag('PROMOTIONS_HARD_SUPPRESS_ENABLED', default_on=False)
 
 
 def _marketing_leak_fix_enabled() -> bool:
@@ -107,9 +106,8 @@ def _marketing_leak_fix_enabled() -> bool:
     AI classifier — so these never become events / narrative / General School.
     OFF by default; flip MARKETING_LEAK_FIX_ENABLED=1 in Render to enable.
     Read at call time so the flip applies on the next scan, no redeploy."""
-    return os.environ.get('MARKETING_LEAK_FIX_ENABLED', '').strip().lower() in (
-        '1', 'true', 'yes', 'on',
-    )
+    from user_config import env_flag
+    return env_flag('MARKETING_LEAK_FIX_ENABLED', default_on=False)
 
 
 def _capture_log_enabled() -> bool:

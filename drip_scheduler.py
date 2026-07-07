@@ -268,9 +268,8 @@ def _summer_camp_blast_enabled() -> bool:
     """Arm switch + kill switch for the summer camp blast, read at call time
     (a Render env flip takes effect on the next hourly tick). Off by default
     so the feature deploys dormant and the founder arms it when ready."""
-    import os
-    return os.environ.get('SUMMER_CAMP_BLAST_ENABLED', '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('SUMMER_CAMP_BLAST_ENABLED', default_on=False)
 
 
 def process_summer_camp_blast(db: Database = None, now_utc=None, sender=None):

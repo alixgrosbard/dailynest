@@ -268,9 +268,8 @@ def _party_invite_reframe_enabled() -> bool:
     card, so the date-required recovery skipped them and only the to-do survived.
     A reminder for the same party dedupes by honoree (never a second row). Read at
     call time. Date from the card is a follow-up (link-fetch)."""
-    import os as _os
-    return (_os.environ.get('PARTY_INVITE_REFRAME', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('PARTY_INVITE_REFRAME', default_on=False)
 
 
 def _explicit_name_attribution_enabled() -> bool:
@@ -301,9 +300,8 @@ def _named_kid_attr_override_enabled() -> bool:
     wrong-kid medical mis-tags (Hannah's-inhaler tagged Lily, Bodie's-inhaler
     tagged Lyla, etc.). Higher-risk than the generic-fill, so it's a SEPARATE
     flag from the hide floor. Read at call time. OFF = generic-fill only."""
-    import os as _os
-    return (_os.environ.get('NAMED_KID_ATTR_OVERRIDE', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('NAMED_KID_ATTR_OVERRIDE', default_on=False)
 
 
 def _shared_camp_fanout_enabled() -> bool:
@@ -313,9 +311,8 @@ def _shared_camp_fanout_enabled() -> bool:
     that name a specific kid are left alone. Wrong-kid is the cardinal sin, so
     this ships dark. Read at call time so a Render env flip takes effect on the
     next parse with no redeploy. OFF = byte-identical to today."""
-    import os as _os
-    return (_os.environ.get('SHARED_CAMP_FANOUT', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('SHARED_CAMP_FANOUT', default_on=False)
 
 
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
@@ -1494,9 +1491,8 @@ def _camp_range_firstday_enabled():
     rng[1] — fixing the bug where end_date only attached when the AI/cue date
     already equaled the start. Deterministic: both dates are literally in the
     body, nothing is guessed. Read at call time. Rollback: unset the env var."""
-    import os as _os
-    return (_os.environ.get('CAMP_RANGE_FIRSTDAY_ENABLED', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('CAMP_RANGE_FIRSTDAY_ENABLED', default_on=False)
 
 
 def _camp_cue_extend_enabled():
@@ -1505,9 +1501,8 @@ def _camp_cue_extend_enabled():
     arrival cues ('buses depart', 'leaves for camp', 'visiting day', ...) can
     mint a dated event when an ABSOLUTE date sits in cue proximity. Read at call
     time. Rollback: unset the env var."""
-    import os as _os
-    return (_os.environ.get('CAMP_CUE_EXTEND_ENABLED', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('CAMP_CUE_EXTEND_ENABLED', default_on=False)
 
 
 def _camp_milestone_multimint_enabled():
@@ -1528,9 +1523,8 @@ def _camp_milestone_multimint_enabled():
     fail-open) preserving the scaffolding + 19 tests for a FUTURE approach that uses
     the AI parser's semantic disambiguation rather than regex proximity. See
     memory/camp-milestone-multimint-keep-off.md and OVERNIGHT_MORNING_FLIPLIST.md."""
-    import os as _os
-    return (_os.environ.get('CAMP_MILESTONE_MULTIMINT', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('CAMP_MILESTONE_MULTIMINT', default_on=False)
 
 
 def _camp_parse_range(text, anchor=None):
@@ -1689,9 +1683,8 @@ def _camp_session_safe_date_enabled():
     guard fires we DEGRADE the would-be event to 'date to confirm' (never select
     a session, never mint a wrong date). Read at call time. Rollback: unset the
     env var."""
-    import os as _os
-    return (_os.environ.get('CAMP_SESSION_SAFE_DATE', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+    from user_config import env_flag
+    return env_flag('CAMP_SESSION_SAFE_DATE', default_on=False)
 
 
 def _mark_event_date_to_confirm(e):
