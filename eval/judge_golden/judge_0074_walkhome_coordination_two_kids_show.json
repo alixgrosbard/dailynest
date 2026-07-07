@@ -1,0 +1,19 @@
+{
+  "id": "judge_0074_walkhome_coordination_two_kids_show",
+  "bucket": "attribution_show",
+  "description": "Human-adjudicated 2026-07-06: a walk-home coordination decision naming TWO registered kids. The parent must actively decide (confirm whether the two should meet), so it SHOWS and attributes BOTH named kids — a multi-kid commit, never collapsed to 'Family'.",
+  "seed_ref": "2026-07-06 human adjudication; multi-kid attribution",
+  "context": {"kids": [{"name": "Anthony", "grade": "5", "school": "Lincoln Middle"}, {"name": "Drew", "grade": "3", "school": "Lincoln Elementary"}]},
+  "entity": {
+    "title": "Confirm whether or not Anthony and Drew should meet on Wednesday",
+    "source_sender": "coparent@example.com",
+    "source_subject": "Walk-home plan for Wednesday",
+    "source_excerpt": "Dismissal is early Wednesday. Can you confirm whether or not Anthony and Drew should meet at the corner to walk home together, or if you're picking up?",
+    "date": "2026-06-11"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Anthony", "Drew"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "An open coordination decision the parent must resolve, naming both children -> SHOW and commit to BOTH Anthony and Drew. Two named registered kids means the named-kid single-child floor does not apply; the judge itself must compute the union."
+}

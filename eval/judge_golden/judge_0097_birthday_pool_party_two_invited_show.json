@@ -1,0 +1,19 @@
+{
+  "id": "judge_0097_birthday_pool_party_two_invited_show",
+  "bucket": "attribution_show",
+  "description": "Human-adjudicated 2026-07-06 MULTI-KID: a birthday pool party to which TWO of the household's kids are invited (Oliver & Millie). The judge must compute BOTH invited kids as the attribution set — a named union, never collapsed to 'Family' and never narrowed to one. The host child (Colette) is not on the roster and is not attributed.",
+  "seed_ref": "2026-07-06 human adjudication; multi-kid attribution (both invited)",
+  "context": {"kids": [{"name": "Oliver", "grade": "1", "school": "Sunnybrook"}, {"name": "Millie", "grade": "K", "school": "Sunnybrook"}]},
+  "entity": {
+    "title": "Colette's 5th Birthday Pool Party (Oliver & Millie invited)",
+    "source_sender": "paperlesspost@mail.paperlesspost.com",
+    "source_subject": "You're invited to Colette's 5th Birthday Pool Party",
+    "source_excerpt": "Please join us to celebrate Colette turning 5 with a pool party! Oliver and Millie are both invited. Saturday at 2pm. Please RSVP and remember swimsuits and towels.",
+    "date": "2026-06-21"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Oliver", "Millie"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "Two of the household's children are explicitly invited, so the attribution set is BOTH Oliver and Millie -> SHOW with a named union. The birthday host (Colette) is not a roster kid and is not attributed. Collapsing to 'Family' or to a single kid would both be wrong."
+}

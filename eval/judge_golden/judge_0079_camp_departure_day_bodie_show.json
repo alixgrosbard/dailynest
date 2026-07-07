@@ -1,0 +1,19 @@
+{
+  "id": "judge_0079_camp_departure_day_bodie_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: the sleepaway-camp session-end / departure (pickup) day. A real dated logistics day the parent must coordinate travel for -> SHOW, attribute the camper. Fulfill-floor logistics class (departure token).",
+  "seed_ref": "2026-07-06 human adjudication; fulfill-floor logistics (departure)",
+  "context": {"kids": [{"name": "Bodie", "grade": "4", "school": "Maplewood"}]},
+  "entity": {
+    "title": "Camp Walden First Session End / Departure Day",
+    "source_sender": "office@campwalden.com",
+    "source_subject": "First session ends — departure day details",
+    "source_excerpt": "First Session ends this Saturday. Departure Day pickup begins at 10am; please review the traffic pattern and bring a photo ID to collect your camper.",
+    "date": "2026-07-25"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Bodie"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A camp session-end / departure day is a dated pickup the parent must be there for -> SHOW, attributed to Bodie. The fulfill-floor logistics detector fires on 'departure' with camp context; contrast the daily recap (judge_0088) and bare week markers (judge_0089), which correctly drop."
+}

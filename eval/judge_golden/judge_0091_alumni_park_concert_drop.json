@@ -1,0 +1,19 @@
+{
+  "id": "judge_0091_alumni_park_concert_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a public outdoor concert promoted in an alumni-board newsletter ('Performances in the Park — Jesse Liam Band'). An adult/public community event, not a child obligation -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; adult/public event drop",
+  "context": {"kids": [{"name": "Maya", "grade": "5", "school": "Newton Public"}]},
+  "entity": {
+    "title": "Performances in the Park - Jesse Liam Band (Newton Centre Bowl Concert Series)",
+    "source_sender": "board@alumniassociation.org",
+    "source_subject": "This week's alumni newsletter",
+    "source_excerpt": "From the alumni board: don't miss the Jesse Liam Band at the Newton Centre Bowl this Thursday, part of the summer Performances in the Park concert series. Bring a blanket and enjoy the evening.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "adult", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A public outdoor concert forwarded by an alumni board is an adult/community listing with no child obligation -> DROP (recoverable), no kid pill. The adult-nonkid + concert-without-camp/school-context path both refuse a fulfill-floor keep."
+}

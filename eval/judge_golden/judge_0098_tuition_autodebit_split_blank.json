@@ -1,0 +1,19 @@
+{
+  "id": "judge_0098_tuition_autodebit_split_blank",
+  "bucket": "attribution_blank",
+  "description": "Human-adjudicated 2026-07-06 MULTI-KID -> BLANK: a tuition auto-debit notice whose amount is split between two named children. Even though both kids are named, a household financial/billing notice is addressed to the PARENT (the account payer), not to either child — so it carries NO kid pill (audience parent, attribution blank). This is the policy anchor that naming kids in a financial line does not attribute the row to them.",
+  "seed_ref": "2026-07-06 human adjudication; financial/parent audience -> attribution blank",
+  "context": {"kids": [{"name": "Benjamin", "grade": "4", "school": "Hannah Senesh"}, {"name": "Jonah", "grade": "2", "school": "Hannah Senesh"}]},
+  "entity": {
+    "title": "Hannah Senesh Tuition Payment Auto-Debit (splitting $7,735 between Benjamin and Jonah)",
+    "source_sender": "billing@hannahsenesh.org",
+    "source_subject": "Upcoming tuition auto-debit",
+    "source_excerpt": "This confirms your scheduled tuition auto-debit. The installment of $7,735 will be split across Benjamin's and Jonah's accounts and drafted from the payment method on file. No action is required.",
+    "date": "2026-07-01"
+  },
+  "expected": {
+    "relevance": "show", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A tuition auto-debit is a household financial event aimed at the paying parent. The two children's names appear only to explain how the charge is allocated, which does not make the row 'about' either child. Per policy the attribution is BLANK (no kid pill), audience parent. It still SHOWS as a dated financial notice the parent tracks. Naming kids in a billing line must never force a kid attribution."
+}

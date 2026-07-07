@@ -1,0 +1,19 @@
+{
+  "id": "judge_0094_facilities_driveway_notice_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a facilities/construction notice from a DIFFERENT institution than the kid's school ('CMS August Look-Ahead: install drop-off driveway'). Infrastructure news for a school the child does not attend -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; facilities notice / non-kid-school drop",
+  "context": {"kids": [{"name": "Wyatt", "grade": "2", "school": "Oakridge Elementary"}]},
+  "entity": {
+    "title": "CMS August Look-Ahead: Install student drop-off and pick-up driveway",
+    "source_sender": "facilities@cmsdistrict.org",
+    "source_subject": "CMS August facilities look-ahead",
+    "source_excerpt": "August look-ahead for Central Middle School (CMS): crews will install the new student drop-off and pick-up driveway. Expect construction vehicles on the CMS campus through the month.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A facilities/construction look-ahead for Central Middle School — not the child's school (Oakridge Elementary) — is infrastructure noise, not a family obligation. DROP (recoverable), no kid pill. A road/lane/driveway construction notice is not a camp/school day-off logistics item."
+}

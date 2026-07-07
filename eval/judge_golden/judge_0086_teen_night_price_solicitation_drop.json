@@ -1,0 +1,19 @@
+{
+  "id": "judge_0086_teen_night_price_solicitation_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a paid drop-in event solicitation with a price ('Register for July Teen Night $30'). A ticketed optional event, not a committed obligation -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; price solicitation drop",
+  "context": {"kids": [{"name": "Ethan", "grade": "8", "school": "Central Middle"}]},
+  "entity": {
+    "title": "Register for July Teen Night $30",
+    "source_sender": "events@townrec.org",
+    "source_subject": "July Teen Night — register now, $30",
+    "source_excerpt": "Teen Night is back! Register now to reserve a spot for July Teen Night. Cost is $30 per teen, payable at registration. Snacks and DJ included.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A priced, optional drop-in event ('register now', '$30', 'reserve a spot') is a solicitation. DROP (recoverable), no kid pill. The price + cold-join vetoes both refuse a fulfill-floor keep."
+}

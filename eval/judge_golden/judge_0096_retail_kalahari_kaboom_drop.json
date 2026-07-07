@@ -1,0 +1,19 @@
+{
+  "id": "judge_0096_retail_kalahari_kaboom_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a resort booking promo ('Book stay or day pass for Kalahari KABOOM! 4th of July event before it sells out'). Commerce with scarcity urgency, family-adjacent but still a solicitation -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; retail / cold-join booking drop",
+  "context": {"kids": [{"name": "Wyatt", "grade": "2", "school": "Oakridge Elementary"}]},
+  "entity": {
+    "title": "Book stay or day pass for Kalahari KABOOM! 4th of July event before it sells out",
+    "source_sender": "reservations@kalahariresorts.com",
+    "source_subject": "KABOOM! 4th of July — book before it sells out",
+    "source_excerpt": "Celebrate the 4th at Kalahari's KABOOM! Book your overnight stay or a day pass to the waterpark before it sells out. Rates from $299/night. Reserve now.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A resort booking promo ('book your stay', 'before it sells out', 'rates from $299/night', 'reserve now') is a commercial solicitation even though it's family-adjacent -> DROP (recoverable), no kid pill. The retail + price + cold-join vetoes all block a fulfill-floor keep."
+}

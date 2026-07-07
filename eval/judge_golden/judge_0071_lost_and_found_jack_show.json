@@ -1,0 +1,19 @@
+{
+  "id": "judge_0071_lost_and_found_jack_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a deadline-bound Lost & Found logistics item naming ONE registered kid was wrongly hidden in June by the grade-guard over-fire. It carries a real consequence (items donated if not claimed) and names the child -> SHOW, attribute the named kid. Encodes the named-kid floor's ground truth: a judge/grade heuristic must never silently drop a row about a specific child.",
+  "seed_ref": "2026-07-06 human adjudication; grade-guard over-fire remediation; named-kid floor",
+  "context": {"kids": [{"name": "Jack", "grade": "2", "school": "Greenfield Elementary"}]},
+  "entity": {
+    "title": "Check Lost and Found for Jack's missing items",
+    "source_sender": "office@greenfieldelementary.org",
+    "source_subject": "Lost & Found clear-out before summer",
+    "source_excerpt": "Our Lost & Found is overflowing. Please check for Jack's missing items by Friday, June 20 — remaining items will be donated to charity over the break.",
+    "date": "2026-06-20"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Jack"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A dated, consequence-bound logistics task (unclaimed items are donated) that names the child. It SHOWS and attributes Jack. This is exactly the class the grade-guard wrongly hid in June; the named-kid floor now refuses any grade/judge hide of a single-named-kid row."
+}

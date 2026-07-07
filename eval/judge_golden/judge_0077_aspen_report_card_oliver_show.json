@@ -1,0 +1,19 @@
+{
+  "id": "judge_0077_aspen_report_card_oliver_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a dated action to view the child's end-of-year report card in the school portal (Aspen). Names one registered kid; 'Aspen' is the portal software, not a sibling. Real dated parent action -> SHOW, attribute the named kid.",
+  "seed_ref": "2026-07-06 human adjudication; fulfillment/logistics (portal + date)",
+  "context": {"kids": [{"name": "Oliver", "grade": "3", "school": "GPS Elementary"}]},
+  "entity": {
+    "title": "Check Aspen on June 22 to view Oliver's GPS elementary school report card",
+    "source_sender": "no-reply@gpsschools.org",
+    "source_subject": "End-of-year report cards posting June 22",
+    "source_excerpt": "Report cards for GPS Elementary post to the Aspen parent portal on June 22. Log in on or after that date to view Oliver's report card. Paper copies will not be mailed.",
+    "date": "2026-06-22"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Oliver"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A dated portal action to retrieve the child's report card is a real parent task -> SHOW, attributed to Oliver. 'Aspen' names the portal, not a kid; only Oliver is a registered name, so this is a clean single-child attribution."
+}

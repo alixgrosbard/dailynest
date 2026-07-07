@@ -1,0 +1,19 @@
+{
+  "id": "judge_0083_register_lacrosse_clinic_jay_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a 'register for a free clinic' acquisition promo. Free-tryout marketing designed to convert to paid programs -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; promo / cold-join drop",
+  "context": {"kids": [{"name": "Jay", "grade": "2", "school": "Rye Country Day"}]},
+  "entity": {
+    "title": "Register Jay for True Westchester K-3 Free Lacrosse Clinic",
+    "source_sender": "info@truelacrosse.com",
+    "source_subject": "Free K-3 Lacrosse Clinic — register now",
+    "source_excerpt": "Join us for a FREE K-3 lacrosse clinic in Westchester! Register now to reserve your spot and see what True Lacrosse is all about. Spots are limited.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A 'free clinic, register now, reserve your spot' offer is acquisition marketing (a decide-to-join tryout), not a committed event. DROP (recoverable), no kid pill."
+}

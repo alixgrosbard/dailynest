@@ -1,0 +1,19 @@
+{
+  "id": "judge_0073_awards_medal_pickup_caroline_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a physical pickup/fulfillment task (collect the child's earned awards medal at the front desk) naming one registered kid. A pickup with a real location is self-sufficient action -> SHOW, attribute the named kid.",
+  "seed_ref": "2026-07-06 human adjudication; fulfillment floor (pick up)",
+  "context": {"kids": [{"name": "Caroline", "grade": "6", "school": "Ridgeline", "activities": ["gymnastics"]}]},
+  "entity": {
+    "title": "Pick up Caroline's NYC Elite awards medal at front desk",
+    "source_sender": "info@nycelitegym.com",
+    "source_subject": "Awards medals ready for pickup",
+    "source_excerpt": "Congratulations to our competitors! Caroline's awards medal from this season is ready. Please pick it up at the front desk during staffed hours.",
+    "date": "2026-06-18"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Caroline"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A named-child pickup with a concrete location (front desk) is a real fulfillment errand the parent runs -> SHOW, attributed to Caroline. Not a solicitation; nothing to buy or join."
+}

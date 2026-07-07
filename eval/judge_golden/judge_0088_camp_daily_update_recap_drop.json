@@ -1,0 +1,19 @@
+{
+  "id": "judge_0088_camp_daily_update_recap_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a camp daily recap ('Daily Update: PepFest & Fireworks'). A read-only what-happened-today bulletin with no parent action -> DROP (recoverable), no kid pill. Contrast the dated departure/phone-call logistics (judge_0078/0079), which SHOW.",
+  "seed_ref": "2026-07-06 human adjudication; camp daily recap drop",
+  "context": {"kids": [{"name": "Bodie", "grade": "4", "school": "Maplewood"}]},
+  "entity": {
+    "title": "Camp Walden Daily Update: PepFest & Fireworks",
+    "source_sender": "office@campwalden.com",
+    "source_subject": "Daily Update from Camp Walden",
+    "source_excerpt": "What a day at Walden! Campers cheered at the all-camp PepFest and capped the night with fireworks over the lake. Check the photo gallery for today's shots.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A daily recap of what already happened requires nothing of the parent -> DROP (recoverable), no kid pill. The fulfill-floor's non-fulfill list explicitly excludes 'daily recap from the bunk'; only dated, action-bearing camp logistics show."
+}

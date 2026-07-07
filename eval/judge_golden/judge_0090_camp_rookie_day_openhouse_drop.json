@@ -1,0 +1,19 @@
+{
+  "id": "judge_0090_camp_rookie_day_openhouse_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a prospective-camper open house ('Camp Walden Rookie Day'). An acquisition event for families who have NOT enrolled -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; open-house / prospective drop",
+  "context": {"kids": [{"name": "Bodie", "grade": "4", "school": "Maplewood"}]},
+  "entity": {
+    "title": "Camp Walden Rookie Day",
+    "source_sender": "admissions@campwalden.com",
+    "source_subject": "Join us for Rookie Day — meet the camp",
+    "source_excerpt": "Considering Camp Walden for next summer? Join us for Rookie Day! Prospective campers and families can tour the grounds, meet counselors, and learn about enrollment. RSVP to reserve your spot.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A 'Rookie Day' open house is a prospective-family acquisition event ('considering ... for next summer', 'learn about enrollment', 'RSVP to reserve') — a solicitation, not a current camper's logistics. DROP (recoverable), no kid pill. The fulfill-floor's cold-join veto lists 'rookie day' and 'open house' explicitly."
+}

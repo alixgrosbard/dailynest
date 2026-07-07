@@ -1,0 +1,19 @@
+{
+  "id": "judge_0085_blue_starz_reenrollment_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a fall re-enrollment solicitation (subject 'Last Call for Priority Fall Registration'). A re-enrollment marketing push -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; re-enrollment solicitation drop",
+  "context": {"kids": [{"name": "Ava", "grade": "1", "school": "Blue Starz"}]},
+  "entity": {
+    "title": "Blue Starz Fall 2026 Classes Begin",
+    "source_sender": "enroll@bluestarz.com",
+    "source_subject": "Last Call for Priority Fall Registration",
+    "source_excerpt": "Last call! Secure your priority spot for Blue Starz Fall 2026 classes before registration opens to the public. Re-enroll now to keep your preferred class times.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A 'last call for priority registration / re-enroll now' push is a re-enrollment solicitation, not a dated obligation. DROP (recoverable), no kid pill. The cold-join veto also blocks any fulfill-floor keep."
+}

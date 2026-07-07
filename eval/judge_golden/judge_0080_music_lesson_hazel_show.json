@@ -1,0 +1,19 @@
+{
+  "id": "judge_0080_music_lesson_hazel_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a scheduled 1:1 music lesson slot ('Silver Music Lesson with Sage Cole', Sage Cole being the instructor). A recurring dated appointment the parent drives to -> SHOW, attribute the enrolled kid. Fulfill-floor logistics class (lesson token). 'Sage' here is the teacher's name, not a kid.",
+  "seed_ref": "2026-07-06 human adjudication; fulfill-floor logistics (lesson)",
+  "context": {"kids": [{"name": "Hazel", "grade": "5", "school": "Oakdale", "activities": ["piano"]}]},
+  "entity": {
+    "title": "Silver Music Lesson with Sage Cole",
+    "source_sender": "lessons@silvermusicacademy.com",
+    "source_subject": "Your lesson this week",
+    "source_excerpt": "This is a reminder of Hazel's Silver Music private lesson with instructor Sage Cole this week at the usual time. Please arrive a few minutes early to warm up.",
+    "date": "2026-06-16"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Hazel"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A scheduled 1:1 lesson is a real dated appointment the parent manages -> SHOW, attributed to Hazel. The fulfill-floor logistics detector fires on 'lesson' with an academy sender for context. The instructor's name (Sage Cole) is not a roster kid, so attribution stays on Hazel."
+}

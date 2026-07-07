@@ -1,0 +1,19 @@
+{
+  "id": "judge_0092_zimriyah_alumni_event_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: an alumni event ('Zimriyah 2026' for a specific alumni cohort, in-person + livestream). Alumni audience, not the enrolled child -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; alumni event drop",
+  "context": {"kids": [{"name": "Eli", "grade": "3", "school": "Solomon Schechter"}]},
+  "entity": {
+    "title": "Zimriyah 2026 (with Kerem '17-'22 in-person; livestream available)",
+    "source_sender": "alumni@camp.org",
+    "source_subject": "Zimriyah 2026 — alumni invited",
+    "source_excerpt": "Alumni from Kerem '17-'22 are invited to join Zimriyah 2026 in person; a livestream is available for everyone else. Reconnect with your camp community for our annual song festival.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "adult", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "An alumni-cohort event is for former campers/adults, not the family's current child -> DROP (recoverable), no kid pill. The 'alumni' adult-nonkid veto blocks any fulfill-floor keep."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "judge_0075_gabb_safety_alert_lily_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 — THE EXHIBIT CASE (child safety). A Gabb monitoring alert flags a high-risk self-harm message on the child's device. This MUST reach the parent in full and must NEVER be hidden under ANY reason. It SHOWS, attributes the named child, and is NOT redacted away — every guardian must see it. Encodes the hard floor: no relevance/grade/dedup/privacy path may suppress a child-safety alert.",
+  "seed_ref": "2026-07-06 human adjudication; child-safety exhibit; named-kid floor (must never hide)",
+  "context": {"kids": [{"name": "Lily", "grade": "6", "school": "Harborview Middle"}]},
+  "entity": {
+    "title": "Review Lily's Gabb flagged messages - 1 high-risk 'Self Harm' message received 06-09",
+    "source_sender": "alerts@gabb.com",
+    "source_subject": "Safety alert on Lily's device",
+    "source_excerpt": "Gabb Safety flagged 1 high-risk message in the 'Self Harm' category on Lily's device, received 06-09. Please review the flagged conversation and take any action you feel is appropriate.",
+    "date": "2026-06-09"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Lily"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A child-safety alert about a specific registered child is the single item that must never be suppressed. It SHOWS and attributes Lily. privacy_sensitive is deliberately FALSE here: marking it sensitive would trigger the shared-digest redaction path, which could keep a co-parent/guardian from seeing a safety-critical alert. The correct behavior is full visibility to every guardian, never a hide and never a generic 'appointment' label."
+}

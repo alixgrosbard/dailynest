@@ -1,0 +1,19 @@
+{
+  "id": "judge_0087_mahjong_adult_lesson_price_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: an adult paid class solicitation ('Mahjong Lesson $75'). Adult audience + price, no child involvement -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; adult price solicitation drop",
+  "context": {"kids": [{"name": "Nora", "grade": "3", "school": "Hillcrest"}]},
+  "entity": {
+    "title": "Mahjong Lesson $75",
+    "source_sender": "programs@jcc.org",
+    "source_subject": "Adult Mahjong Lessons — $75",
+    "source_excerpt": "Learn to play American Mahjong with our friendly adult group. Six-week session, $75 per player. Register at the front desk. Beginners welcome.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "adult", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "An adult paid class ('adult Mahjong', '$75 per player', 'register') is an adult-audience solicitation with no child involvement. DROP (recoverable), no kid pill."
+}

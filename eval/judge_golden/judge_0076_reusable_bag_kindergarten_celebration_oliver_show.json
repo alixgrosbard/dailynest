@@ -1,0 +1,19 @@
+{
+  "id": "judge_0076_reusable_bag_kindergarten_celebration_oliver_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a bring-item fulfillment task for a dated kid event (bring a reusable bag to the Kindergarten Celebration to carry home keepsakes). Names one registered kid, has a concrete action -> SHOW, attribute the named kid.",
+  "seed_ref": "2026-07-06 human adjudication; fulfillment floor (bring)",
+  "context": {"kids": [{"name": "Oliver", "grade": "K", "school": "Sunnybrook Elementary"}]},
+  "entity": {
+    "title": "Bring a reusable bag to Oliver's Kindergarten Celebration to carry home keepsakes",
+    "source_sender": "kteam@sunnybrook.org",
+    "source_subject": "Kindergarten Celebration — what to bring",
+    "source_excerpt": "We can't wait to celebrate our kindergartners! Please bring a reusable bag to Oliver's Kindergarten Celebration so he can carry home a year's worth of keepsakes and artwork.",
+    "date": "2026-06-19"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Oliver"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A bring-item instruction tied to a dated child event is a genuine fulfillment task -> SHOW, attributed to Oliver. The action (bring a bag) is the point of the row, not a program solicitation."
+}

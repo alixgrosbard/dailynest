@@ -1,0 +1,19 @@
+{
+  "id": "judge_0078_camp_phone_call_bodie_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a scheduled sleepaway-camp parent phone call home ('Phone Call #1'). Camp enrollment is rarely in children.camp so this resolves to Family/Unknown and the judge leans drop, but it is a real dated logistics slot the parent must be present for -> SHOW. This is the fulfill-floor logistics class (durable-judgment Part 0).",
+  "seed_ref": "2026-07-06 human adjudication; fulfill-floor logistics (phone call / call #)",
+  "context": {"kids": [{"name": "Bodie", "grade": "4", "school": "Maplewood"}]},
+  "entity": {
+    "title": "Camp Walden Phone Call #1",
+    "source_sender": "office@campwalden.com",
+    "source_subject": "Your first scheduled phone call",
+    "source_excerpt": "Parents, your first scheduled call home from Camp Walden (Phone Call #1) is this week. Please be available at your assigned time — calls are brief and on a fixed schedule.",
+    "date": "2026-07-08"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Bodie"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A scheduled call home from sleepaway camp is a dated logistics commitment the parent must keep -> SHOW, attributed to the camper Bodie. The fulfill-floor logistics detector fires on 'phone call'/'call #' with the camp context (sender + 'camp'), keeping it even when the judge would otherwise drop an un-attributable camp row."
+}

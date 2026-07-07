@@ -1,0 +1,19 @@
+{
+  "id": "judge_0082_register_blueprint_camp_jay_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a 'last chance, spots filling fast' camp registration promo. Scarcity/urgency marketing to drive a signup -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; promo / cold-join drop",
+  "context": {"kids": [{"name": "Jay", "grade": "2", "school": "Rye Country Day"}]},
+  "entity": {
+    "title": "Register Jay for True Blueprint Camp — last chance, spots filling fast",
+    "source_sender": "marketing@truelacrosse.com",
+    "source_subject": "Last chance — spots filling fast for Blueprint Camp",
+    "source_excerpt": "Don't miss out! Spots are filling fast for True Blueprint Camp. Register Jay today before we sell out — last chance for early bird pricing.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "Scarcity marketing ('last chance', 'spots filling fast', 'register today') is a decide-to-join promo, not a fulfillment task. DROP (recoverable), no kid pill — even though the child's name appears, a solicitation is not attributed."
+}

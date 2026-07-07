@@ -1,0 +1,19 @@
+{
+  "id": "judge_0084_dance_private_lessons_upsell_kinsley_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a conditional upsell ('sign up for July private lessons IF she is a former performance team dancer'). A paid add-on offer gated on a condition, not an obligation -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; upsell / cold-join drop",
+  "context": {"kids": [{"name": "Kinsley", "grade": "4", "school": "Westview", "activities": ["dance"]}]},
+  "entity": {
+    "title": "Sign up Kinsley for 8 Count Dance Academy July private lessons if she is a former performance team dancer",
+    "source_sender": "studio@8countdance.com",
+    "source_subject": "July private lessons now open",
+    "source_excerpt": "Former performance team dancers can now sign up for July private lessons to keep skills sharp. Limited slots — reserve yours today. Not required to keep your fall spot.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A conditional, optional paid upsell ('sign up ... if ...', 'reserve yours today', 'not required') is a solicitation, not a fulfillment task. DROP (recoverable), no kid pill despite the named child."
+}

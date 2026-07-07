@@ -1,0 +1,19 @@
+{
+  "id": "judge_0095_retail_dicks_sale_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a retail sale blast ('Shop Dick's Sporting Goods Epic 4th of July Sale'). Pure commerce -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; retail promo drop",
+  "context": {"kids": [{"name": "Wyatt", "grade": "2", "school": "Oakridge Elementary"}]},
+  "entity": {
+    "title": "Shop Dick's Sporting Goods Epic 4th of July Sale",
+    "source_sender": "deals@e.dicks.com",
+    "source_subject": "Epic 4th of July Sale — shop now",
+    "source_excerpt": "The Epic 4th of July Sale is on! Save up to 50% off cleats, bikes, and camping gear. Shop now — online and in stores. Limited time only.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A retail sale blast ('shop now', 'save up to 50% off', 'sale') is pure commerce -> DROP (recoverable), no kid pill. The retail veto refuses any fulfill-floor keep regardless of tokens."
+}

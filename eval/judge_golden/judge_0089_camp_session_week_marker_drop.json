@@ -1,0 +1,19 @@
+{
+  "id": "judge_0089_camp_session_week_marker_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: a bare session/week boundary marker ('Session 13 ends (Little Stars)', 'Week N Start/End'). A calendar tick with no parent action and no logistics -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; bare week/session marker drop",
+  "context": {"kids": [{"name": "Poppy", "grade": "K", "school": "Little Stars Day Camp"}]},
+  "entity": {
+    "title": "Session 13 ends (Little Stars)",
+    "source_sender": "info@littlestarscamp.com",
+    "source_subject": "Session calendar",
+    "source_excerpt": "For your reference: Session 13 ends this Friday and Session 14 begins Monday. No action needed — same drop-off and pickup times continue.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A bare session/week boundary ('Session 13 ends', 'no action needed') is a calendar marker, not an obligation -> DROP (recoverable), no kid pill. The fulfill-floor treats 'Week N begins'/'Session N ends' as non-fulfill; a real departure/pickup day (judge_0079) is different because it carries a logistics action."
+}

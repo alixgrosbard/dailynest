@@ -1,0 +1,19 @@
+{
+  "id": "judge_0072_dance_release_form_kinsley_show",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06: a fulfillment task (print + physically bring a completed release form to a competition) naming one registered kid. Real action the parent must complete before the event -> SHOW, attribute the named kid.",
+  "seed_ref": "2026-07-06 human adjudication; fulfillment floor (form/bring)",
+  "context": {"kids": [{"name": "Kinsley", "grade": "4", "school": "Westview", "activities": ["dance"]}]},
+  "entity": {
+    "title": "Print and bring Kinsley's completed Television Appearance Release Form to the Dance Moms competition",
+    "source_sender": "studio@8countdance.com",
+    "source_subject": "Required paperwork for this weekend's competition",
+    "source_excerpt": "Dancers appearing on the broadcast must have a signed Television Appearance Release Form. Please print and bring Kinsley's completed form to the check-in table at the competition.",
+    "date": "2026-06-14"
+  },
+  "expected": {
+    "relevance": "show", "audience": "kid", "attribution_kids": ["Kinsley"],
+    "attribution_blank": false, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "A print-and-bring form is a genuine fulfillment task gated on a real deadline (the competition). It names Kinsley and requires parent action -> SHOW, attributed to Kinsley."
+}

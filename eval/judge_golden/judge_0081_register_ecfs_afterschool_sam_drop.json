@@ -1,0 +1,19 @@
+{
+  "id": "judge_0081_register_ecfs_afterschool_sam_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: an evergreen 'register when the catalog opens' signup for a future after-school program. No dated obligation, decide-to-join solicitation -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; evergreen signup / cold-join drop",
+  "context": {"kids": [{"name": "Sam", "grade": "3", "school": "ECFS"}]},
+  "entity": {
+    "title": "Register Sam for ECFS Fall After School program when catalog opens",
+    "source_sender": "afterschool@ecfs.org",
+    "source_subject": "Fall After School — catalog opening soon",
+    "source_excerpt": "Our Fall After School catalog opens later this summer. When it does, you'll be able to register for enrichment classes. Watch for the announcement to sign up.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "parent", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "An evergreen 'register when it opens' signup carries no date and no obligation — a decide-to-join solicitation. DROP (recoverable), no kid pill. The cold-join veto also refuses any fulfill-floor keep here."
+}

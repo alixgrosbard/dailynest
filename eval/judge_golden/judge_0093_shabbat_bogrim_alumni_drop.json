@@ -1,0 +1,19 @@
+{
+  "id": "judge_0093_shabbat_bogrim_alumni_drop",
+  "bucket": "relevance",
+  "description": "Human-adjudicated 2026-07-06 CORRECT-DROP: an alumni gathering ('Annual Shabbat Bogrim at Camp for Alumni Kerem '16 and older'). Age-gated alumni audience, not the enrolled child -> DROP (recoverable), no kid pill.",
+  "seed_ref": "2026-07-06 human adjudication; alumni event drop",
+  "context": {"kids": [{"name": "Eli", "grade": "3", "school": "Solomon Schechter"}]},
+  "entity": {
+    "title": "Annual Shabbat Bogrim at Camp (for Alumni Kerem '16 and older)",
+    "source_sender": "alumni@camp.org",
+    "source_subject": "Shabbat Bogrim — alumni Kerem '16 and older",
+    "source_excerpt": "Alumni from Kerem '16 and older are warmly invited back to camp for our Annual Shabbat Bogrim. Spend a Shabbat reconnecting with old friends and the camp you love.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop", "audience": "adult", "attribution_kids": [],
+    "attribution_blank": true, "privacy_sensitive": false, "self_sufficient": true
+  },
+  "rationale": "An age-gated alumni gathering ('Alumni Kerem '16 and older') is for former campers, not the current child -> DROP (recoverable), no kid pill. The 'alumni' adult-nonkid veto refuses a fulfill-floor keep."
+}
