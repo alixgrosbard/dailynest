@@ -57,7 +57,7 @@ def process_queued_test_sends(db=None, runner=None):
     """
     summary = {'sent': 0, 'skipped': 0, 'errors': 0}
     try:
-        from radar_preview import PREVIEW_ALLOWLIST
+        from preview_allowlist import PREVIEW_ALLOWLIST
         if db is None:
             from database import Database
             db = Database()

@@ -465,7 +465,7 @@ _SUBJECT_REVIEW_FOUNDER = 'alixgrosbard@gmail.com'
 def _subject_review_allowlist() -> frozenset:
     emails = {_SUBJECT_REVIEW_FOUNDER}
     try:
-        from radar_preview import PREVIEW_ALLOWLIST
+        from preview_allowlist import PREVIEW_ALLOWLIST
         emails |= set(PREVIEW_ALLOWLIST)
     except Exception:                       # noqa: BLE001 — shrink to founder
         pass

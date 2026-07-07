@@ -49,7 +49,7 @@ def _test_cohort_emails():
     sending to a friendly (never the reverse)."""
     emails = {'alixgrosbard@gmail.com'}
     try:
-        from radar_preview import PREVIEW_ALLOWLIST
+        from preview_allowlist import PREVIEW_ALLOWLIST
         emails |= set(PREVIEW_ALLOWLIST)
     except Exception as e:
         print(f"[winback] could not import PREVIEW_ALLOWLIST ({e}); "

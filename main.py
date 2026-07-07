@@ -1608,8 +1608,8 @@ def _date_auth_of(ev):
     only in-memory). Fail-safe to None (-> read as original): never block a persist.
     """
     try:
-        import entity_store as _es
-        return _es._date_authority(ev if isinstance(ev, dict) else {})
+        from date_authority import date_authority as _date_authority
+        return _date_authority(ev if isinstance(ev, dict) else {})
     except Exception:
         return None
 

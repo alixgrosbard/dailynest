@@ -54,7 +54,7 @@ DEFAULT_LIMIT = 40
 def sweep_allowlist() -> frozenset:
     emails = {FOUNDER_EMAIL}
     try:
-        from radar_preview import PREVIEW_ALLOWLIST
+        from preview_allowlist import PREVIEW_ALLOWLIST
         emails |= set(PREVIEW_ALLOWLIST)
     except Exception:                       # noqa: BLE001 — shrink to founder
         pass

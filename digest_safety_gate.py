@@ -85,7 +85,7 @@ def _exempt_emails() -> frozenset:
     """
     emails = {FOUNDER_EMAIL}
     try:
-        from radar_preview import PREVIEW_ALLOWLIST
+        from preview_allowlist import PREVIEW_ALLOWLIST
         emails |= set(PREVIEW_ALLOWLIST)
     except Exception:
         pass
