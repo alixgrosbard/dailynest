@@ -10078,6 +10078,45 @@ class DigestSender:
             current_raw = it.get('child') or it.get('child_name') or ''
             current = current_raw.strip().lower()
             if current and current not in ('family', 'unknown', ''):
+                # MULTI_KID_CONJ (default OFF): item already has ONE
+                # registered kid -- check if a SECOND registered kid appears
+                # in conjunction ('X & Y', 'X/Y', 'both X and Y'). If so,
+                # upgrade to comma-multi-kid. Fixes 'Oliver & Millie invited'
+                # stored with child='oliver', 'both Benji and Jonah' stored
+                # with child='jonah'. Uses import-level `re` from outer scope.
+                if _multi_kid_conj_enabled() and current in registered_lower:
+                    _conj_text = ' '.join([
+                        str(it.get('title') or ''),
+                        str(it.get('task') or ''),
+                        str(it.get('item') or ''),
+                        str(it.get('description') or ''),
+                    ]).lower()
+                    for _other in kid_names:
+                        _other_lower = _other.lower()
+                        if _other_lower == current:
+                            continue
+                        # Match only high-precision conjunction forms:
+                        # 'Kid1 & Kid2', 'Kid1/Kid2', 'both Kid1 and Kid2'
+                        _conj_re = re.compile(
+                            r'\b' + re.escape(current) + r'\b\s*[&/]\s*\b'
+                            + re.escape(_other_lower) + r'\b'
+                            r'|\b' + re.escape(_other_lower) + r'\b\s*[&/]\s*\b'
+                            + re.escape(current) + r'\b'
+                            r'|\bboth\s+\b' + re.escape(current) + r'\b\s+and\s+\b'
+                            + re.escape(_other_lower) + r'\b'
+                            r'|\bboth\s+\b' + re.escape(_other_lower) + r'\b\s+and\s+\b'
+                            + re.escape(current) + r'\b',
+                            re.IGNORECASE
+                        )
+                        if _conj_re.search(_conj_text):
+                            _new_child = ','.join(sorted([current, _other_lower]))
+                            if 'child' in it:
+                                it['child'] = _new_child
+                            if 'child_name' in it:
+                                it['child_name'] = _new_child
+                            if 'child' not in it and 'child_name' not in it:
+                                it['child'] = _new_child
+                            break
                 continue
 
             haystack_title = ' '.join([
