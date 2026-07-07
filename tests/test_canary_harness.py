@@ -35,6 +35,22 @@ from eval.canary import run_canary as rc
 ANCHOR = dt.date(2026, 7, 6)
 
 
+@pytest.fixture(autouse=True)
+def _no_env_leak():
+    """The harness pins prod flags into os.environ at call time (pin_prod_flags).
+    Snapshot and fully restore os.environ around every test so those flags never
+    bleed into later tests in the session. The module-stub install
+    (ensure_stub_deps) is now strictly non-destructive, so sys.modules needs no
+    teardown — it only ever fills GENUINELY-missing modules and never overwrites
+    conftest's fakes."""
+    saved = dict(os.environ)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
 # --------------------------------------------------------------------------- #
 #  Corpus + fixture well-formedness
 # --------------------------------------------------------------------------- #

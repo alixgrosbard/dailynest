@@ -130,11 +130,24 @@ def ensure_stub_deps() -> None:
             setattr(_ensure(parts[0]), parts[1], mock)
         return mock
 
+    # Only stub modules that are genuinely missing. Never touch a module that is
+    # already present (real OR another harness's/conftest's stub) — that is how
+    # this leaked before: overwriting tests/conftest.py's round-tripping
+    # _FakeFernet / _FakeCredentials with a bare MagicMock corrupted later tests
+    # in the same session (pairing-flow store_tokens got MagicMock credentials).
     for name in _STUB_MODULES:
         _ensure(name)
-    # Minimal niceties the pipeline imports need at import time.
+
+    def _is_auto_mock(obj):
+        # A bare MagicMock module auto-creates attributes as MagicMock instances;
+        # a properly-installed fake is a real class/type. Only fill in the former.
+        return isinstance(obj, MagicMock)
+
+    # Minimal niceties the pipeline imports need at import time — set ONLY when
+    # the attribute is still an auto-generated mock (i.e. WE just created the
+    # module), so a pre-existing proper fake is left untouched.
     fernet = sys.modules.get('cryptography.fernet')
-    if fernet is not None and not hasattr(fernet.Fernet, 'generate_key'):
+    if fernet is not None and _is_auto_mock(getattr(fernet, 'Fernet', None)):
         class _FakeFernet:
             def __init__(self, *a, **k): pass
             def encrypt(self, d): return b'enc:' + d
@@ -143,10 +156,10 @@ def ensure_stub_deps() -> None:
             def generate_key(): return b'fake-fernet-key-for-testing-only!'
         fernet.Fernet = _FakeFernet
     creds = sys.modules.get('google.oauth2.credentials')
-    if creds is not None and isinstance(creds, MagicMock):
+    if creds is not None and _is_auto_mock(getattr(creds, 'Credentials', None)):
         creds.Credentials = MagicMock
     errors = sys.modules.get('googleapiclient.errors')
-    if errors is not None and isinstance(errors, MagicMock):
+    if errors is not None and _is_auto_mock(getattr(errors, 'HttpError', None)):
         errors.HttpError = type('HttpError', (Exception,), {})
     if 'gmail_client' not in sys.modules:
         import types as _t
