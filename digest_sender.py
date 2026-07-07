@@ -10370,14 +10370,29 @@ class DigestSender:
         except Exception:
             _is_pkg_noise = lambda _t: False
         actions = []
+        _past_dl_filter = False
+        try:
+            _past_dl_filter = _past_deadline_filter_enabled()
+        except Exception:
+            pass
         for a in parsed_data.get('action_items', []) or []:
             if not (a.get('task') or '').strip():
                 continue
             # Drop today's actions whose deadline TIME has already passed.
             # The date filter alone keeps "submit form by 3 PM today"
-            # in the 7 PM digest — useless to the parent at that point.
+            # in the 7 PM digest -- useless to the parent at that point.
             if _has_passed_today(a.get('deadline')):
                 continue
+            # PAST_DEADLINE_FILTER (default OFF): drop freshly-parsed actions
+            # whose deadline date is before today. get_open_action_items
+            # already excludes these from the durable store; this guard
+            # closes the same gap for items arriving from the current scan
+            # batch (e.g. a June 28 RSVP in a July 6 digest). Undated items
+            # (deadline=None/'') always pass through.
+            if _past_dl_filter:
+                _dl_date = (a.get('deadline') or '')[:10]
+                if _dl_date and _dl_date < today_str:
+                    continue
             # Building/mailroom package-pickup notice (BuildingLink) — household
             # logistics, not a kid to-do. Drop at render so already-committed
             # ones disappear too (the family-noise guard only hides them on a
@@ -10402,6 +10417,10 @@ class DigestSender:
                 continue
             if _has_passed_today(b.get('date_needed')):
                 continue
+            if _past_dl_filter:
+                _dn_date = (b.get('date_needed') or '')[:10]
+                if _dn_date and _dn_date < today_str:
+                    continue
             ba = dict(b)
             ba['task'] = f"Bring: {b.get('item').strip()}"
             ba['deadline'] = b.get('date_needed') or ''
