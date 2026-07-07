@@ -4,12 +4,37 @@ Loads user-specific configuration from the database.
 """
 
 import json
+import os
 from typing import Dict, List, Optional
 from pathlib import Path
 
 import yaml
 
 from database import Database
+
+# Truthy/falsy tokens for env_flag — the two values the codebase has always used
+# for feature-flag env vars. Case-insensitive, whitespace-stripped.
+_ENV_TRUTHY = ('1', 'true', 'yes', 'on')
+_ENV_FALSY = ('0', 'false', 'no', 'off')
+
+
+def env_flag(name: str, default_on: bool = False) -> bool:
+    """Read a boolean feature-flag environment variable, at CALL TIME (never
+    cached — a Render env-var flip takes effect on the next call, no redeploy).
+
+    Two house semantics, selected by ``default_on``:
+
+    - ``default_on=False`` (a default-OFF flag): returns True only when the
+      value is one of ``{'1','true','yes','on'}``. Unset, empty, or any other
+      string ('garbage') is False.
+    - ``default_on=True`` (a default-ON kill switch): returns True UNLESS the
+      value is one of ``{'0','false','no','off'}``. Unset, empty, or any other
+      string stays True (on).
+    """
+    raw = (os.environ.get(name) or '').strip().lower()
+    if default_on:
+        return raw not in _ENV_FALSY
+    return raw in _ENV_TRUTHY
 
 
 def load_system_config() -> Dict:
