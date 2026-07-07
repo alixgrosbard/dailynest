@@ -40,21 +40,23 @@
         </div>
 
         <div class="form-group">
-            <label for="school">School</label>
-            <input type="text" id="school" name="school" placeholder="e.g., PS 234">
+            <label for="school">School{% if require_kid_fields %} <span class="req-mark">required</span>{% endif %}</label>
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234"{% if require_kid_fields %} required{% endif %}>
+            {% if require_kid_fields %}<small class="text-muted">School tells us which senders matter.</small>{% endif %}
         </div>
 
         {% with programs = [], scope = 'onboard' %}{% include '_program_rows.html' %}{% endwith %}
+        {% if summer_camp_nudge %}<small class="text-muted" style="display:block; margin:-8px 0 16px;">Add camps now and we'll catch their emails from day one.</small>{% endif %}
 
         <div class="form-group">
-            <label for="grade">Grade</label>
-            <select id="grade" name="grade">
+            <label for="grade">Grade{% if require_kid_fields %} <span class="req-mark">required</span>{% endif %}</label>
+            <select id="grade" name="grade"{% if require_kid_fields %} required{% endif %}>
                 <option value="">Select a grade…</option>
                 {% for value, label in grade_labels %}
                 <option value="{{ value }}">{{ label }}</option>
                 {% endfor %}
             </select>
-            <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
+            {% if require_kid_fields %}<small class="text-muted">We use the grade to filter out other grades' noise.</small>{% else %}<small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>{% endif %}
         </div>
 
         <details style="margin: 8px 0 16px; padding: 0; border: none;">
@@ -126,6 +128,14 @@
 </div>
 
 <style>
+.req-mark {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--coral-deep, #C25750);
+    margin-left: 6px;
+}
 details summary::-webkit-details-marker { display: none; }
 details[open] summary span:first-child { transform: rotate(90deg); }
 

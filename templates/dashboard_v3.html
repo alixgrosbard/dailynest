@@ -731,6 +731,80 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
 </style>
 {% endif %}
 
+{# The .dn-banner styles are defined inside the partner-banner {% if %} above,
+   which may not render. Re-declare them here (idempotent CSS) so the readiness
+   banners are styled whether or not the partner banner is present. #}
+{% if grade_advance_prompts or roster_reconfirm_due %}
+<style>
+.dn-banner {
+  background: var(--cream-deep, #E4DCD0);
+  border: 1px solid var(--line, #E4DCD0);
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.dn-banner-body { flex: 1; font-size: 14px; line-height: 1.5; color: var(--text, #1A1A1F); }
+.dn-banner-body strong { color: var(--ink, #1A1A1F); }
+.dn-banner-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.dn-banner-cta {
+  background: var(--blue, #4A7AE5); color: #fff; border: none;
+  font-family: Nunito, sans-serif; font-weight: 700; font-size: 13px;
+  padding: 8px 16px; border-radius: 999px; cursor: pointer;
+}
+.dn-banner-cta:hover { filter: brightness(1.08); }
+.dn-banner-dismiss {
+  background: transparent; color: var(--text-mute, #6e6e78); border: none;
+  font-size: 13px; cursor: pointer; padding: 8px 12px;
+}
+@media (max-width: 640px) {
+  .dn-banner { flex-direction: column; align-items: flex-start; }
+}
+</style>
+{% endif %}
+
+{# ===== September readiness: grade-advance prompt (GRADE_ADVANCE_PROMPT) =====
+   One banner per kid due to advance this fall. Never silent — the parent
+   confirms. "Yes, advance" bumps the grade; "No, edit" opens the kid editor. #}
+{% for gp in grade_advance_prompts %}
+<div class="dn-banner">
+  <div class="dn-banner-body">
+    <strong>Is {{ gp.first_name }} starting {{ gp.next_grade_label }} this fall?</strong>
+    We have {{ gp.first_name }} in {{ gp.current_grade_label }}. Confirm so we keep filtering out other grades' noise.
+  </div>
+  <div class="dn-banner-actions">
+    <form action="{{ url_for('grade_advance_confirm', child_id=gp.child_id) }}" method="POST" style="margin:0;">
+      <button type="submit" class="dn-banner-cta">Yes, advance</button>
+    </form>
+    <form action="{{ url_for('grade_advance_dismiss', child_id=gp.child_id) }}" method="POST" style="margin:0;">
+      <button type="submit" class="dn-banner-dismiss">No, edit</button>
+    </form>
+  </div>
+</div>
+{% endfor %}
+
+{# ===== September readiness: roster re-confirm nudge (ROSTER_RECONFIRM_PROMPT) =====
+   Shown once per season when the roster was last confirmed > ~180 days ago. #}
+{% if roster_reconfirm_due %}
+<div class="dn-banner">
+  <div class="dn-banner-body">
+    <strong>Anything change for fall?</strong>
+    New school, new activities, or a new kid? Take a look so your digests stay accurate.
+  </div>
+  <div class="dn-banner-actions">
+    <form action="{{ url_for('roster_reconfirm') }}" method="POST" style="margin:0;">
+      <input type="hidden" name="review" value="1">
+      <button type="submit" class="dn-banner-cta">Review kids</button>
+    </form>
+    <form action="{{ url_for('roster_reconfirm') }}" method="POST" style="margin:0;">
+      <button type="submit" class="dn-banner-dismiss">All current</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
 <!-- ===== HERO (de-carded) ===== -->
 <div class="dash3-hero">
     <div class="dash3-hero-eyebrow">

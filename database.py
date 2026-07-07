@@ -263,6 +263,21 @@ def _derive_camp_from_programs(programs) -> Optional[str]:
     return ', '.join(names) if names else None
 
 
+def _grade_int_to_current_grade_text(n) -> Optional[str]:
+    """Map an integer grade to the current_grade TEXT token the grade-mismatch
+    guard understands. Mirrors the ordinal arm of web_server._admin_grade_to_fields
+    (kept here so advance_child_grade is self-contained). Only the post-advance
+    range 1..12 (K advances to 1st) is exercised; other values return None."""
+    if n is None:
+        return None
+    if n == 0:
+        return 'kindergarten'
+    if 1 <= n <= 12:
+        suf = 'th' if 10 <= (n % 100) <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+        return f'{n}{suf} grade'
+    return None
+
+
 def _named_kid_hide_floor_enabled() -> bool:
     """Default-OFF flag (NAMED_KID_HIDE_FLOOR). On = a recoverable hide under a
     FLOORED reason (grade_mismatch / judge_relevance / critic_cleanup* /
@@ -911,6 +926,19 @@ class Database:
             try:
                 cursor.execute("ALTER TABLE children ADD COLUMN current_grade TEXT")
                 print("[DB Migration] Added current_grade column to children")
+            except sqlite3.OperationalError:
+                pass
+
+            # grade_confirmed_at (TIMESTAMP) — the per-kid, per-season gate for
+            # the September grade-advance prompt (GRADE_ADVANCE_PROMPT). Stamped
+            # to NOW when the parent affirmatively answers the "Is <kid> starting
+            # <grade+1>?" dashboard prompt (either "Yes, advance" or "No, edit"),
+            # so the prompt shows at most once per fall window per kid. NULL =
+            # never prompted/confirmed. Grade is NEVER advanced silently — this
+            # column only ever moves as a side effect of a parent action.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN grade_confirmed_at TIMESTAMP")
+                print("[DB Migration] Added grade_confirmed_at column to children")
             except sqlite3.OperationalError:
                 pass
 
@@ -3734,6 +3762,61 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM children WHERE id = ?", (child_id,))
             conn.commit()
+
+    def advance_child_grade(self, child_id: str) -> Optional[int]:
+        """Advance a child one grade and stamp grade_confirmed_at (fall
+        grade-advance prompt, GRADE_ADVANCE_PROMPT).
+
+        Only ever called after a parent explicitly answers "Yes, advance" —
+        never silent. Writes BOTH children.grade (INTEGER, the Settings
+        display + legacy guard fallback) AND children.current_grade (TEXT,
+        the token the grade-mismatch guard reads FIRST) so the advanced
+        grade both displays and filters. Mirrors _admin_grade_to_fields.
+
+        Refuses to advance sentinel grades (<= -1 pre-K/nursery/not-in-school,
+        or >= 12 already the top grade) — those are excluded by the prompt
+        builder too, but the guard here makes the DB method safe on its own.
+
+        Returns the new integer grade on success, None if the row was missing
+        or the current grade was ineligible.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT grade FROM children WHERE id = ?", (child_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            cur = row['grade']
+            if cur is None or cur < 0 or cur >= 12:
+                return None
+            new_grade = cur + 1
+            new_text = _grade_int_to_current_grade_text(new_grade)
+            cursor.execute(
+                "UPDATE children SET grade = ?, current_grade = ?, "
+                "grade_confirmed_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (new_grade, new_text, child_id),
+            )
+            conn.commit()
+            return new_grade
+
+    def dismiss_grade_prompt(self, child_id: str) -> bool:
+        """Stamp children.grade_confirmed_at without changing the grade —
+        used when a parent answers "No, edit" on the fall grade-advance
+        prompt. Records that the parent addressed the prompt this season so
+        it doesn't re-surface, while leaving the grade untouched (the parent
+        fixes it themselves on the kid-edit surface). Returns True if a row
+        was updated.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE children SET grade_confirmed_at = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
+                (child_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
 
     # ============ DISCOVERED KIDS (auto-detected from email patterns) ============
 

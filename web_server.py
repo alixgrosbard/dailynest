@@ -1457,6 +1457,117 @@ def _parse_grade_field(raw: str):
     return n if -3 <= n <= 12 else None
 
 
+# ---- Onboarding data-quality + September-readiness flags ----
+# All three default OFF and are read at call time, so a Render env flip takes
+# effect on the next request with no redeploy. Flag-off = current behavior.
+
+def _onboard_required_fields_enabled() -> bool:
+    """Default-OFF (ONBOARD_REQUIRED_FIELDS). On = the new-signup kid form
+    REQUIRES grade + school per kid (with a plain 'why we ask' line under
+    each) and shows a summer camp nudge. Off = the form is byte-identical to
+    today (grade + school optional). New-signup path only; existing users are
+    untouched."""
+    return (os.environ.get('ONBOARD_REQUIRED_FIELDS', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _grade_advance_prompt_enabled() -> bool:
+    """Default-OFF (GRADE_ADVANCE_PROMPT). On = the fall grade-advance dashboard
+    banner renders during the Aug 20–Sep 15 window. Never silent-advances —
+    the banner asks, the parent confirms."""
+    return (os.environ.get('GRADE_ADVANCE_PROMPT', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _roster_reconfirm_prompt_enabled() -> bool:
+    """Default-OFF (ROSTER_RECONFIRM_PROMPT). On = a once-per-season dashboard
+    prompt appears when the roster was last confirmed > ~180 days ago."""
+    return (os.environ.get('ROSTER_RECONFIRM_PROMPT', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _in_summer_months(now=None) -> bool:
+    """True May–Aug (months 5–8) — when the camp-onboarding nudge is relevant."""
+    now = now or datetime.now()
+    return 5 <= now.month <= 8
+
+
+def _grade_advance_window_open(now=None) -> bool:
+    """True inside the fall grade-advance window Aug 20 – Sep 15 (inclusive)."""
+    now = now or datetime.now()
+    return (now.month == 8 and now.day >= 20) or (now.month == 9 and now.day <= 15)
+
+
+def _grade_advance_prompts(children, now=None):
+    """Build the list of per-kid grade-advance prompts for the dashboard banner.
+
+    Pure/testable: takes the children list + a datetime, returns a list of
+    {child_id, name, first_name, current_grade_label, next_grade, next_grade_label}.
+
+    Rules:
+      - Only inside the Aug 20 – Sep 15 window (else []).
+      - Only kids with a registered INTEGER grade in 0..11 — sentinel grades
+        (<= -1 pre-K/nursery/not-in-school) and grade 12 (already the top) are
+        excluded, so grade+1 is always a real grade.
+      - Once per season: skip a kid whose grade_confirmed_at is on/after this
+        year's Aug 20 (they already answered the prompt this fall).
+    """
+    now = now or datetime.now()
+    if not _grade_advance_window_open(now):
+        return []
+    season_start = now.replace(month=8, day=20, hour=0, minute=0,
+                               second=0, microsecond=0)
+    prompts = []
+    for c in (children or []):
+        grade = c.get('grade')
+        if not isinstance(grade, int) or grade < 0 or grade >= 12:
+            continue
+        confirmed = (c.get('grade_confirmed_at') or '').strip()
+        if confirmed:
+            # Compare at date granularity — CURRENT_TIMESTAMP is 'YYYY-MM-DD ...'.
+            try:
+                confirmed_dt = datetime.strptime(confirmed[:10], '%Y-%m-%d')
+                if confirmed_dt >= season_start.replace(hour=0):
+                    continue
+            except ValueError:
+                # Unparseable stamp — treat as unconfirmed rather than skip,
+                # so a bad value never permanently suppresses the prompt.
+                pass
+        name = (c.get('name') or '').strip()
+        if not name:
+            continue
+        prompts.append({
+            'child_id': c.get('id'),
+            'name': name,
+            'first_name': name.split()[0],
+            'current_grade_label': GRADE_LABEL_BY_INT.get(grade, ''),
+            'next_grade': grade + 1,
+            'next_grade_label': GRADE_LABEL_BY_INT.get(grade + 1, ''),
+        })
+    return prompts
+
+
+def _roster_reconfirm_due(roster_confirmed_at, now=None, threshold_days=180) -> bool:
+    """True when the roster was last confirmed more than ~180 days ago.
+
+    NULL/empty (never confirmed, or skipped onboarding) → False: the re-confirm
+    prompt is only for parents who once confirmed and might have fall changes;
+    the empty-roster case is handled by the separate add-kids nudge.
+    """
+    s = (roster_confirmed_at or '').strip()
+    if not s:
+        return False
+    now = now or datetime.now()
+    try:
+        confirmed_dt = datetime.strptime(s[:19], '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        try:
+            confirmed_dt = datetime.strptime(s[:10], '%Y-%m-%d')
+        except ValueError:
+            return False
+    return (now - confirmed_dt).days > threshold_days
+
+
 def _is_valid_email(email: str) -> bool:
     """Strict email check. Rejects scanner payloads (SQLi, XSS) that contain quotes, spaces, semicolons, etc."""
     if not email or len(email) > 254:
@@ -1952,6 +2063,24 @@ def onboard_children():
         activities = _csv_to_list(request.form.get('activities', ''))
         grade = _parse_grade_field(request.form.get('grade'))
 
+        # ONBOARD_REQUIRED_FIELDS (default OFF): grade + school become required
+        # per kid on the new-signup path. Server-side enforcement so the rule
+        # holds even if the client-side `required` attributes are bypassed.
+        # Fail-safe: flag-off skips this block entirely (form unchanged).
+        if name and _onboard_required_fields_enabled():
+            missing = []
+            if not school:
+                missing.append('school')
+            if grade is None:
+                missing.append('grade')
+            if missing:
+                flash(
+                    "Add a school and grade for each kid so we can route their "
+                    "emails correctly.",
+                    'error',
+                )
+                return redirect(url_for('onboard_children'))
+
         if name:
             db.add_child(
                 user_id, name,
@@ -1974,6 +2103,10 @@ def onboard_children():
         'onboard/children.html',
         children=children,
         grade_labels=GRADE_LABELS,
+        require_kid_fields=_onboard_required_fields_enabled(),
+        summer_camp_nudge=(
+            _onboard_required_fields_enabled() and _in_summer_months()
+        ),
     )
 
 
@@ -2012,6 +2145,89 @@ def onboard_children_continue():
                 f"exc_type={type(e).__name__} exc={e!r}"
             )
     return redirect(url_for('onboard_recipients'))
+
+
+def _resolve_state_owner_uid(db, user):
+    """The user_id that owns shared household state (kids, roster confirm).
+    For a partner, that's the household primary; otherwise the user itself.
+    Mirrors the resolution inside dashboard()."""
+    if not user:
+        return None
+    uid = user['id']
+    if user.get('role') == 'partner' and user.get('household_id'):
+        hh = db.fetch_household(user['household_id'])
+        if hh and hh.get('primary_user_id'):
+            return hh['primary_user_id']
+    return uid
+
+
+@app.route('/grade-advance/<child_id>/confirm', methods=['POST'])
+@onboarding_required
+def grade_advance_confirm(child_id):
+    """PART 2 — parent clicked "Yes, advance" on the fall grade-advance prompt.
+    Advances the kid one grade and stamps grade_confirmed_at (once-per-season
+    gate). Ownership-checked against the household state owner. Never silent:
+    this only runs on an explicit POST from the banner button."""
+    db = Database()
+    user = db.get_user(session['user_id'])
+    owner_uid = _resolve_state_owner_uid(db, user)
+    if not owner_uid or not db.verify_ownership('children', child_id, owner_uid):
+        flash('Child not found.', 'error')
+        return redirect(url_for('dashboard'))
+    try:
+        new_grade = db.advance_child_grade(child_id)
+        if new_grade is not None:
+            label = GRADE_LABEL_BY_INT.get(new_grade, 'the next grade')
+            flash(f'Updated to {label}.', 'success')
+        else:
+            flash("We couldn't advance that grade. You can edit it in Settings.", 'error')
+    except Exception as e:
+        print(f"[grade-advance] confirm failed child={child_id[:8]}: "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        flash("Something went wrong. You can edit the grade in Settings.", 'error')
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/grade-advance/<child_id>/dismiss', methods=['POST'])
+@onboarding_required
+def grade_advance_dismiss(child_id):
+    """PART 2 — parent clicked "No, edit". Stamp grade_confirmed_at (so the
+    prompt doesn't re-surface this season) WITHOUT changing the grade, then
+    send them to the kid-edit surface to fix it themselves."""
+    db = Database()
+    user = db.get_user(session['user_id'])
+    owner_uid = _resolve_state_owner_uid(db, user)
+    if not owner_uid or not db.verify_ownership('children', child_id, owner_uid):
+        flash('Child not found.', 'error')
+        return redirect(url_for('dashboard'))
+    try:
+        db.dismiss_grade_prompt(child_id)
+    except Exception as e:
+        print(f"[grade-advance] dismiss failed child={child_id[:8]}: "
+              f"exc_type={type(e).__name__} exc={e!r}")
+    return redirect(url_for('settings_children'))
+
+
+@app.route('/roster/reconfirm', methods=['POST'])
+@onboarding_required
+def roster_reconfirm():
+    """PART 3 — parent responded to the seasonal roster re-confirm nudge.
+    Stamps roster_confirmed_at (resets the ~180-day clock, so once-per-season)
+    on the household state owner. If they chose "Review kids", send them to the
+    edit surface; otherwise back to the dashboard."""
+    db = Database()
+    user = db.get_user(session['user_id'])
+    owner_uid = _resolve_state_owner_uid(db, user)
+    if owner_uid:
+        try:
+            db.mark_roster_confirmed(owner_uid)
+        except Exception as e:
+            print(f"[roster-reconfirm] mark failed user={owner_uid[:8]}: "
+                  f"exc_type={type(e).__name__} exc={e!r}")
+    if (request.form.get('review') or '').strip().lower() in ('1', 'on', 'true', 'yes'):
+        return redirect(url_for('settings_children'))
+    flash("Thanks — we've got your roster marked current.", 'success')
+    return redirect(url_for('dashboard'))
 
 
 @app.route('/onboard/priorities', methods=['GET', 'POST'])
@@ -2514,6 +2730,21 @@ def dashboard():
         except Exception:
             pass
 
+    # September-readiness dashboard prompts (both default-OFF, read at call
+    # time). Grade-advance prompts come from the shared household roster; the
+    # roster re-confirm nudge reads the state-owning user's confirm timestamp.
+    grade_advance_prompts = []
+    if _grade_advance_prompt_enabled():
+        grade_advance_prompts = _grade_advance_prompts(children)
+    roster_reconfirm_due = False
+    if _roster_reconfirm_prompt_enabled():
+        state_owner = (
+            db.get_user(state_owner_uid) if state_owner_uid != user_id else user
+        )
+        roster_reconfirm_due = _roster_reconfirm_due(
+            (state_owner or {}).get('roster_confirmed_at')
+        )
+
     return render_template(template_name,
                           user=user,
                           digests=digests,
@@ -2532,7 +2763,9 @@ def dashboard():
                           user_role=user_role,
                           now_iso=now_iso,
                           household_cadence=household_cadence,
-                          prorated_upgrade_amount=prorated_upgrade_amount)
+                          prorated_upgrade_amount=prorated_upgrade_amount,
+                          grade_advance_prompts=grade_advance_prompts,
+                          roster_reconfirm_due=roster_reconfirm_due)
 
 
 def _build_on_deck_items(db, user_id):

@@ -1,0 +1,123 @@
+"""PART 1 — required onboarding fields (ONBOARD_REQUIRED_FIELDS, default OFF).
+
+With the flag ON, the new-signup kid form requires grade + school per kid
+(enforced server-side too) and shows a summer camp nudge. With the flag OFF the
+form and route behave byte-identically to today (both optional). Existing users
+are never touched — this is the onboarding POST path only.
+"""
+import os
+import sys
+from datetime import datetime
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+os.environ.setdefault('SECRET_KEY', 'test')
+
+import web_server as ws
+
+
+# ---------------- flag reader ----------------
+
+def test_flag_defaults_off(monkeypatch):
+    monkeypatch.delenv('ONBOARD_REQUIRED_FIELDS', raising=False)
+    assert ws._onboard_required_fields_enabled() is False
+
+
+def test_flag_on(monkeypatch):
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', 'on')
+    assert ws._onboard_required_fields_enabled() is True
+
+
+# ---------------- summer months ----------------
+
+def test_summer_months_true_may_through_aug():
+    for m in (5, 6, 7, 8):
+        assert ws._in_summer_months(datetime(2026, m, 15)) is True
+
+
+def test_summer_months_false_off_season():
+    for m in (1, 2, 3, 4, 9, 10, 11, 12):
+        assert ws._in_summer_months(datetime(2026, m, 15)) is False
+
+
+# ---------------- route: flag OFF is unchanged ----------------
+
+def _post_children(app, uid, data):
+    from flask import session
+    with app.test_request_context('/onboard/children', method='POST', data=data):
+        session['user_id'] = uid
+        return ws.onboard_children()
+
+
+def test_flag_off_adds_child_without_school_or_grade(app, temp_db, mock_user, monkeypatch):
+    monkeypatch.delenv('ONBOARD_REQUIRED_FIELDS', raising=False)
+    uid = temp_db.create_user(mock_user['email'], mock_user['google_id'], 'P')
+    resp = _post_children(app, uid, {'name': 'Jack'})
+    assert resp.status_code == 302
+    assert len(temp_db.get_user_children(uid)) == 1
+
+
+# ---------------- route: flag ON enforces both fields ----------------
+
+def test_flag_on_rejects_missing_school(app, temp_db, mock_user, monkeypatch):
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
+    uid = temp_db.create_user('s1@x.com', 'g1', 'P')
+    resp = _post_children(app, uid, {'name': 'Jack', 'grade': '2'})
+    assert resp.status_code == 302
+    assert temp_db.get_user_children(uid) == []  # not added
+
+
+def test_flag_on_rejects_missing_grade(app, temp_db, mock_user, monkeypatch):
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
+    uid = temp_db.create_user('s2@x.com', 'g2', 'P')
+    resp = _post_children(app, uid, {'name': 'Jack', 'school': 'PS 234'})
+    assert resp.status_code == 302
+    assert temp_db.get_user_children(uid) == []
+
+
+def test_flag_on_adds_when_both_present(app, temp_db, mock_user, monkeypatch):
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
+    uid = temp_db.create_user('s3@x.com', 'g3', 'P')
+    resp = _post_children(app, uid, {'name': 'Jack', 'school': 'PS 234', 'grade': '2'})
+    assert resp.status_code == 302
+    kids = temp_db.get_user_children(uid)
+    assert len(kids) == 1
+    assert kids[0]['grade'] == 2
+
+
+def _get_children_page(app, uid):
+    from flask import session
+    with app.test_request_context('/onboard/children', method='GET'):
+        session['user_id'] = uid
+        return ws.onboard_children()
+
+
+def test_form_renders_required_markers_when_flag_on(app, temp_db, monkeypatch):
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
+    # Force summer so the camp nudge line renders too.
+    monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: True)
+    uid = temp_db.create_user('r1@x.com', 'gr1', 'P')
+    html = _get_children_page(app, uid)
+    assert 'School tells us which senders matter.' in html
+    assert "We use the grade to filter out other grades' noise." in html
+    assert "Add camps now and we'll catch their emails from day one." in html
+    assert 'required' in html
+
+
+def test_form_unchanged_when_flag_off(app, temp_db, monkeypatch):
+    monkeypatch.delenv('ONBOARD_REQUIRED_FIELDS', raising=False)
+    uid = temp_db.create_user('r2@x.com', 'gr2', 'P')
+    html = _get_children_page(app, uid)
+    assert 'School tells us which senders matter.' not in html
+    assert "Add camps now and we'll catch their emails from day one." not in html
+    # Legacy grade helper copy still present.
+    assert 'Helps DailyNest filter out events meant for other grades.' in html
+
+
+def test_flag_on_grade_negative_sentinel_counts_as_present(app, temp_db, monkeypatch):
+    # A registered pre-K/nursery kid (grade -1/-2/-3) is a real answer, not
+    # "missing" — the required check only rejects an unselected grade (None).
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
+    uid = temp_db.create_user('s4@x.com', 'g4', 'P')
+    resp = _post_children(app, uid, {'name': 'Lila', 'school': 'Tiny Tots', 'grade': '-2'})
+    assert resp.status_code == 302
+    assert len(temp_db.get_user_children(uid)) == 1
