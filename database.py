@@ -12253,6 +12253,69 @@ class Database:
             reasons='DIGESTS_PAUSED daily founder alert marker',
             html=None, status='pause_alert')
 
+    # ---------- ASSEMBLY_CONTRACT fleet-wide daily alert throttle
+    # Mirrors the pause-alert markers above: a systemic contract bug could fire
+    # once per send fleet-wide, so we cap the founder alert email at <=1 per
+    # calendar day (UTC, matching created_at's CURRENT_TIMESTAMP). Every
+    # throttled occurrence still writes a 'contract_alert_suppressed' marker so
+    # the next sent alert can report a batch count — the email volume is capped,
+    # but no violation is silently lost.
+
+    def contract_alert_sent_today(self) -> bool:
+        """True when today's fleet-wide contract-violation alert email already
+        went out (UTC day) — the <=1 alert per calendar day throttle."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM held_digests WHERE status = 'contract_alert' "
+                "  AND date(created_at) = date('now') LIMIT 1"
+            ).fetchone()
+        return row is not None
+
+    def record_contract_alert(self, reasons: str = None) -> int:
+        """Daily marker for a SENT contract-violation alert (throttle marker,
+        no html — never a hold). One per calendar day fleet-wide."""
+        return self.create_held_digest(
+            user_id='system', user_email='assembly-contract',
+            reasons=(reasons or 'ASSEMBLY_CONTRACT daily alert marker'),
+            html=None, status='contract_alert')
+
+    def record_contract_alert_suppressed(self, reasons: str = None) -> int:
+        """Marker for a contract violation whose alert email was THROTTLED (a
+        later occurrence the same calendar day). Batched into the next sent
+        alert's body so nothing is lost, only the email volume."""
+        return self.create_held_digest(
+            user_id='system', user_email='assembly-contract',
+            reasons=(reasons or 'ASSEMBLY_CONTRACT suppressed occurrence'),
+            html=None, status='contract_alert_suppressed')
+
+    def count_contract_alerts_suppressed_since_last(self) -> int:
+        """How many contract violations had their alert email throttled since
+        the last SENT alert — the batch count the next alert reports so no
+        occurrence is silently dropped. Counts ALL suppressed markers when no
+        alert has ever been sent."""
+        with self._connection() as conn:
+            last = conn.execute(
+                "SELECT MAX(created_at) FROM held_digests "
+                "WHERE status = 'contract_alert'"
+            ).fetchone()
+            last_at = last[0] if last else None
+            if last_at:
+                # >= (not >) because a suppressed occurrence recorded in the
+                # same clock-second as the sent alert is still AFTER it (the
+                # sent marker is written first); the status filter guarantees we
+                # never count the sent marker itself.
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM held_digests "
+                    "WHERE status = 'contract_alert_suppressed' "
+                    "  AND created_at >= ?", (last_at,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM held_digests "
+                    "WHERE status = 'contract_alert_suppressed'"
+                ).fetchone()
+        return int(row[0] if row else 0)
+
     # ------------------- QA topline (Quality pass rate) backing math
 
     def gate_day_stats(self, day_iso: str = None) -> Dict:
