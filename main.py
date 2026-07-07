@@ -332,46 +332,6 @@ def _build_gmail_client_from_creds(creds):
     return gmail_client
 
 
-def _radar_preview_hook(db, user, parsed_data, emails=None,
-                        gmail_client=None):
-    """Radar side-by-side preview (Task R3): founder-only second email built
-    from the persistent radar store (read -> resolve -> brief -> send to the
-    user's OWN address only).
-
-    NEVER raises and tolerates emails=None / gmail_client=None (a run that
-    never built a Gmail client still gets a preview from the existing
-    store). The production digest has already shipped by the time this is
-    called; any failure here is logged LOUDLY (with traceback) and never
-    propagates.
-    """
-    try:
-        from radar_preview import preview_enabled, run_preview
-        _rp_email = (user.get('email') or '') if user else ''
-        if not preview_enabled(_rp_email):
-            return
-        # Extract-powered (2026-06-12): the preview reads THIS run's
-        # scanned email dicts itself (radar_extract) — parsed_data rides
-        # along only for the legacy path / summaries.
-        _rp = run_preview(db, user, parsed_data, send=True,
-                          emails=emails, gmail_client=gmail_client)
-        if _rp.get('error'):
-            print(f"[radar-preview] skipped (non-fatal): {_rp['error']}")
-            if _rp.get('traceback'):
-                print(f"[radar-preview] traceback:\n{_rp['traceback']}")
-        elif _rp.get('send_deduped'):
-            _rp_brief = _rp.get('brief') or {}
-            print(f"[radar-preview] send deduped (already sent today): "
-                  f"{_rp_brief.get('subject')} ({_rp_brief.get('bytes')}b)")
-        else:
-            _rp_brief = _rp.get('brief') or {}
-            print(f"[radar-preview] sent: {_rp_brief.get('subject')} "
-                  f"({_rp_brief.get('bytes')}b)")
-    except Exception as _rpe:               # noqa: BLE001 — fully fail-open
-        import traceback as _tb
-        print(f"[radar-preview] skipped (non-fatal): {_rpe}\n"
-              f"{_tb.format_exc()}")
-
-
 def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     """Scan every active member's inbox and return the merged + deduped
     pool of kid-related raw emails for the household.
@@ -2761,53 +2721,6 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _sre:
             print(f"[Digest] semantic-reconcile skipped (non-fatal): {_sre}")
 
-        # ====== Persistent entity store — write-time linkage (Phase 1) ======
-        # The recurring digest defects trace to the pipeline resolving/attributing
-        # per-email at render time and discarding it nightly; this links each
-        # freshly-persisted row to a PERSISTENT entity (event_entities) that
-        # accumulates facts across emails and across nights. The resolver matching
-        # was validated clean on the founder's real inbox via the read-only
-        # dry-run (2026-06-22) before this write path was wired.
-        #
-        # FOUNDER-FIRST + FLAG-GATED: default-OFF env gate (ENTITY_STORE_SHADOW),
-        # scoped to ONE inbox first (ENTITY_STORE_SHADOW_ALLOWLIST), read at call
-        # time — so flipping it on for the founder's inbox populates only her
-        # store. It writes event_entities + entity_links + the dead canonical_id
-        # back-pointer; it reads NOTHING the live render reads and changes NO
-        # digest output (still invisible to customers until step 3, the judge).
-        # Fail-open: any error leaves the digest untouched. Runs LAST so it sees
-        # the post-consolidation rows, each already carrying its persisted DB id.
-        # The /admin/entity-store/compare endpoint confirms the PERSISTED store
-        # matches a fresh in-memory dry-run; /admin/entity-store/dry-run-compare
-        # stays the permanent read-only regression gate for resolver changes.
-        try:
-            import entity_store as _es
-            if _es.shadow_enabled(user_email):
-                _hh = user.get('household_id')
-                _ev_rows = []
-                for _k in ('events', 'coming_up', 'schedule_changes'):
-                    for _r in (parsed_data.get(_k) or []):
-                        if isinstance(_r, dict) and _r.get('event_id'):
-                            _ev_rows.append(_r)
-                _ev_sum = _es.link_run_to_entities(
-                    db, user_id, _ev_rows, kind='event', household_id=_hh)
-                _ac_rows = []
-                for _k in ('action_items', 'items_to_bring'):
-                    for _r in (parsed_data.get(_k) or []):
-                        if isinstance(_r, dict) and _r.get('_action_id'):
-                            _ac_rows.append(dict(_r, item_id=_r['_action_id']))
-                _ac_sum = _es.link_run_to_entities(
-                    db, user_id, _ac_rows, kind='action', household_id=_hh)
-                print(f"[entity-store] {user_email}: "
-                      f"events seen={_ev_sum['rows_seen']} "
-                      f"linked={_ev_sum['rows_linked']} "
-                      f"new_entities={_ev_sum['entities_created']}; "
-                      f"actions seen={_ac_sum['rows_seen']} "
-                      f"linked={_ac_sum['rows_linked']} "
-                      f"new_entities={_ac_sum['entities_created']}")
-        except Exception as _ese:
-            print(f"[entity-store] skipped (non-fatal): {_ese}")
-
         # New names heads-up: surface kids whose names FIRST appeared in
         # this 24h window. The digest renderer shows these above the
         # schedule-changes block as a "first time we've seen X — flag if
@@ -3662,45 +3575,6 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                                    source_fetcher=_js_source_fetcher)
         except Exception as _jse:
             print(f"[judge-sweep] skipped (non-fatal): {_jse}")
-
-        # Radar structured-export seam (Task 0.3): persist a per-run JSON
-        # snapshot of the final parsed_data in the eval harness's Digest
-        # shape (radar_export.py), so the eval harness + shadow-diff tool can
-        # mechanically compare "what we extracted" vs "what shipped". Fully
-        # fail-open: ANY error here is logged and never affects the digest
-        # that already shipped above. NOTE: the email is derived from the
-        # `user` dict loaded at the top — not from a maybe-unbound local.
-        try:
-            from radar_export import export_digest_snapshot
-            import uuid as _rx_uuid
-            from time_utils import today_iso as _rx_today_iso
-            _rx_email = (user.get('email') or '') if user else ''
-            _rx_snapshot = export_digest_snapshot(
-                parsed_data, _rx_email,
-                run_meta={'job_id': job_id,
-                          'recipient_count': len(recipient_emails or []),
-                          'email_count': len(emails or []),
-                          'render_variant': render_variant},
-                today=_rx_today_iso(user_tz))
-            db.add_radar_run_snapshot(
-                snapshot_id=str(_rx_uuid.uuid4()), user_id=user_id,
-                user_email=_rx_email, digest_json=_rx_snapshot)
-            print(f"[radar-export] snapshot saved for {_rx_email} "
-                  f"({len(_rx_snapshot.get('items') or [])} items, "
-                  f"{len(_rx_snapshot.get('unmapped') or [])} unmapped)")
-        except Exception as _rxe:
-            print(f"[radar-export] snapshot skipped (non-fatal): {_rxe}")
-
-        # Radar side-by-side preview (Task R3): founder-only second email
-        # built from the persistent radar store (resolve -> brief -> send to
-        # the user's OWN address only). Fully fail-open and self-contained
-        # (see _radar_preview_hook): the production digest already shipped
-        # above, so ANY error here is logged (with traceback) and never
-        # propagates. emails/gmail_client are pre-bound near the top of this
-        # function, so the hook can never NameError even on a branch that
-        # skipped the scan stage.
-        _radar_preview_hook(db, user, parsed_data, emails=emails,
-                            gmail_client=gmail_client)
 
         # Founder A/B (2026-05-31): alongside the normal scheduled digest, also
         # send the NEW-system holistic briefing so the founder gets BOTH at her
