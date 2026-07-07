@@ -2666,17 +2666,8 @@ def dashboard():
 
     done_actions = db.get_done_actions(state_owner_uid, limit=20)
 
-    # Dashboard v3 went to every user May 7 2026 after a 4-day allowlist
-    # test (alixgrosbard, beckykatzdavis, jpkafenbaum). The constant is
-    # kept as a code-level marker for fast narrow-back if a regression
-    # surfaces; the gate is now always-True for any signed-in user.
-    # Full removal of the constant is a follow-up cleanup once we're a
-    # couple weeks past stable.
-    DASHBOARD_V3_ALLOWLIST = {
-        'alixgrosbard@gmail.com',
-        'beckykatzdavis@gmail.com',
-        'jpkafenbaum@gmail.com',
-    }
+    # Dashboard v3 went to every user May 7 2026 (after a 4-day allowlist test);
+    # v2 (dashboard.html) is no longer rendered to anyone.
     use_v3 = True
 
     on_deck_items = []
@@ -5921,10 +5912,8 @@ def on_deck_add_someone(item_kind, item_id):
 
 
 # ============ FIX IT (kid + date editing from email) ============
-# Allowlisted while we validate the picker UX. The email-side affordance
-# is rendered only for users in digest_sender.FIX_IT_ALLOWLIST. The
-# routes themselves accept any signed token — the allowlist is purely
-# about who SEES the link in their digest.
+# The email-side edit affordance is rendered for all users. The routes
+# themselves accept any signed token.
 
 EDIT_PAGE_TEMPLATE = """
 <!DOCTYPE html>
@@ -12103,8 +12092,7 @@ def admin_dedupe_timeline():
 def admin_test_recap():
     """Run the new weekly-recap pipeline against arbitrary uploaded
     .eml files and render the resulting digest inline. Lets the founder
-    preview the FROM THIS WEEK hero block against real school newsletters
-    before flipping the EXPERIMENTAL_DIGEST_EMAILS gate.
+    preview the FROM THIS WEEK hero block against real school newsletters.
 
     Side effects:
       - Calls Anthropic API (one parse pass + verifier + summary).
@@ -12198,7 +12186,7 @@ def admin_test_recap():
     for it in parsed.get('items_to_bring', []):
         it.setdefault('_done_url', '#')
 
-    # Render via the v2 layout regardless of EXPERIMENTAL_DIGEST_EMAILS.
+    # Render via the v2 layout (live for all users).
     from digest_sender import DigestSender
     sender = DigestSender(None, request.url_root.rstrip('/'), db, user_id=user_id)
     sender._use_v2_layout = True

@@ -257,11 +257,10 @@ from database import Database
 from title_utils import truncate_at_word, truncate_preserving_fact
 
 
-# === V2 layout (alpha) — flag-gated rollout =================================
-# Recipients in this set get the new structural digest layout (Action Needed /
-# This week / Coming up / Reminders + Fraunces brand chrome). Every other user
-# sees the existing format unchanged.
-EXPERIMENTAL_DIGEST_EMAILS = {'alixgrosbard@gmail.com'}
+# === V2 layout ==============================================================
+# The structural digest layout (Action Needed / This week / Coming up /
+# Reminders + Fraunces brand chrome) is live for every user (see
+# _use_v2_layout, hardcoded True below).
 
 # Kid pills — subtle editorial palette. Each registered kid gets a
 # stable color from the cycle (assigned by registration order in
@@ -333,13 +332,9 @@ DAILY_HEAVY_CLOSERS = (
 # ============================================================================
 # Two-state digest framing (Grace fix, May 2026).
 #
-# Allowlist controls who gets the new state-aware rendering. All other users
-# stay on the existing single-state path so a bug here can't break every
-# customer's digest. Widen the allowlist to roll out; remove the if-check
-# entirely once stable.
-DIGEST_V3_ALLOWLIST = {
-    'alixgrosbard@gmail.com',
-}
+# State-aware v3 rendering is live for all users (see _v2_is_v3_user, hardcoded
+# True). Section rendering is wrapped in try/except so a v3 bug on any single
+# state falls back to legacy for that send.
 
 # LUP Phase D.1 — silent-hide pattern-filtered items in the digest
 # body. Three layers of safety:
@@ -428,8 +423,7 @@ def _lup_user_in_allowlist(email: str) -> bool:
     Returns True for all callers. The frozenset
     LUP_DIGEST_ALLOWLIST_INTENDED is kept above as a dead-but-parked
     rollback artifact (per the project convention documented in
-    CLAUDE.md "Dead-but-parked allowlists" — same pattern as
-    DASHBOARD_V3_ALLOWLIST, DIGEST_V3_ALLOWLIST, etc.).
+    CLAUDE.md "Dead-but-parked allowlists").
 
     To contract back to a specific cohort: replace the body of this
     function with `return (email or '').lower().strip() in LUP_DIGEST_ALLOWLIST_INTENDED`.
@@ -1281,13 +1275,6 @@ CLOSERS_EVENING = [
 ]
 
 
-FIX_IT_ALLOWLIST = {
-    'alixgrosbard@gmail.com',
-    'jpkafenbaum@gmail.com',
-    'beckykatzdavis@gmail.com',
-}
-
-
 # "Needs you" pinned open-decisions block.
 #
 # DISABLED 2026-05-30 (NEEDS_YOU_ENABLED=False) after the first-on-self test.
@@ -1379,25 +1366,14 @@ _COHERENCE_REVIEW_EMAILS = frozenset({'alixgrosbard@gmail.com'})
 # possible subject error. When the body truth isn't available the count is
 # dropped, never guessed.
 #
-# RAMPED TO ALL USERS 2026-06-13 (dead-but-parked). The frozenset below is
-# preserved for one-line rollback only — _subject_lead_enabled no longer
-# consults it. SUBJECT_LEAD_ENABLED is the Render-flippable fleet kill switch
-# (default ON); flip it to an off-value to disable for everyone instantly with
-# no redeploy. To re-gate to the allowlist: restore the membership check in
-# _subject_lead_enabled (the parked body is in the comment there).
-SUBJECT_LEAD_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
-
-
+# RAMPED TO ALL USERS 2026-06-13. SUBJECT_LEAD_ENABLED is the Render-flippable
+# fleet kill switch (default ON); flip it to an off-value to disable for everyone
+# instantly with no redeploy.
 def _subject_lead_enabled(email: str) -> bool:
     """True for ALL users (ramped 2026-06-13) UNLESS the kill switch is flipped
     off. SUBJECT_LEAD_ENABLED is read at call time so a Render env-var flip
     takes effect on the next send with no redeploy. Set it to a falsy string
     ('0'/'false'/'no'/'off') to disable fleet-wide instantly.
-
-    Dead-but-parked: the allowlist (SUBJECT_LEAD_ALLOWLIST) is no longer
-    consulted. To roll back to founder-only, restore the parked check below:
-        if (email or '').strip().lower() not in SUBJECT_LEAD_ALLOWLIST:
-            return False
     """
     v = (os.environ.get('SUBJECT_LEAD_ENABLED') or '').strip().lower()
     return v not in ('false', '0', 'no', 'off')
@@ -1893,11 +1869,10 @@ class DigestSender:
         self._v2_hard_fit_mode = False
 
     def _compute_fix_it_enabled(self) -> bool:
-        """Edit affordance is now live for every user. The 3-account
-        FIX_IT_ALLOWLIST has been retired — the picker had been live
-        for the testers without issue and is safe to render for all.
-        We still cache user_email here for downstream paths that
-        consult it. Always returns True if we have a user context."""
+        """Edit affordance is now live for every user (the 3-account
+        allowlist test was retired 2026-05-07). We still cache user_email
+        here for downstream paths that consult it. Always returns True if
+        we have a user context."""
         if not self.user_id or not self.db:
             return False
         try:
@@ -1924,9 +1899,7 @@ class DigestSender:
             print(f"[judge-shadow] hook skipped (non-fatal): {_js_e}")
 
         # V2 layout — rolled out to all customers on May 1, 2026 after the
-        # founder's morning digest validation. EXPERIMENTAL_DIGEST_EMAILS
-        # kept as a kill-switch in case we need to roll back a specific
-        # account, but defaults to "everyone gets v2." Fall-through inside
+        # founder's morning digest validation. Fall-through inside
         # _generate_html still safely reverts to v1 if v2 raises.
         self._use_v2_layout = True
 
@@ -3395,8 +3368,8 @@ class DigestSender:
         lines.append("DailyNest")
         return '\n'.join(lines)
 
-    # === V2 layout methods (alpha) ============================================
-    # Flag-gated to EXPERIMENTAL_DIGEST_EMAILS. Wraps the existing parsed_data
+    # === V2 layout methods =====================================================
+    # Live for all users. Wraps the existing parsed_data
     # in a new structural layout: Action Needed / This week / Coming up + brand
     # chrome (cream bg, Fraunces, neutral kid pills). All affordance URLs
     # (calendar, source email, mark done) reuse the existing helpers.
@@ -3453,8 +3426,8 @@ class DigestSender:
             sat_class_life = getattr(self, '_v2_sat_class_life', None) or []
             return self._v2_subject_for_saturday_recap(sat_class_life)
 
-        # v3 two-state framing — state-driven subject. Fires only for
-        # users in DIGEST_V3_ALLOWLIST (gated by _v2_is_v3_user).
+        # v3 two-state framing — state-driven subject (gated by _v2_is_v3_user,
+        # now True for all users).
         if self._v2_is_v3_user():
             v3_state = getattr(self, '_v2_digest_state', None)
             if v3_state == DIGEST_STATE_TODAY_POPULATED:
@@ -5996,13 +5969,7 @@ class DigestSender:
     # ============ ON DECK render helpers ============
 
     # On Deck is now generally available (rolled out 2026-05-03 alongside
-    # the new landing page that promotes the feature). The original
-    # allowlist set kept here for historical reference / quick rollback.
-    ON_DECK_ALLOWLIST = {
-        'alixgrosbard@gmail.com',
-        'beckykatzdavis@gmail.com',
-        'jpkafenbaum@gmail.com',
-    }
+    # the new landing page that promotes the feature).
 
     def _v2_on_deck_enabled(self) -> bool:
         """On Deck is enabled for all users."""
@@ -6010,18 +5977,11 @@ class DigestSender:
 
     # ============ Smart Dismiss helpers ============
     #
-    # Allowlisted test (Alix + Becky + Jordan, May 2026). Adds a small
-    # "Dismiss" link on event rows that the parser flagged as low-confidence
-    # or that came from a soft routing/extraction path. Each click marks
-    # the pending_event row as dismissed_at = now() AND drops a row in
-    # dismiss_signals so we can mine "what does this user not care about"
-    # later (sender domain, normalized title hash). Reversible via Undo.
-    SMART_DISMISS_ALLOWLIST = {
-        'alixgrosbard@gmail.com',
-        'beckykatzdavis@gmail.com',
-        'jpkafenbaum@gmail.com',
-    }
-
+    # Adds a small "Dismiss" link on event rows that the parser flagged as
+    # low-confidence or that came from a soft routing/extraction path. Each
+    # click marks the pending_event row as dismissed_at = now() AND drops a
+    # row in dismiss_signals so we can mine "what does this user not care
+    # about" later (sender domain, normalized title hash). Reversible via Undo.
     SMART_DISMISS_SOFT_ROUTING_SOURCES = {
         'school_promotion',
         'activity',
@@ -6031,17 +5991,8 @@ class DigestSender:
     }
 
     def _dismiss_enabled(self) -> bool:
-        """Smart Dismiss is now live for every user. The 3-account
-        allowlist (alixgrosbard, beckykatzdavis, jpkafenbaum) was
-        retired 2026-05-07 — same reasoning as the FIX_IT_ALLOWLIST
-        drop the night before. We've been collecting signal from the
-        3 testers for weeks; gating Dismiss out of customer digests
-        defeats the whole point of letting them tell us what's noise.
-        Jenny's 7 PM digest tonight had +Calendar/Who's got it?/See
-        email but no Dismiss — visibly missing a feature peers have.
-
-        SMART_DISMISS_ALLOWLIST kept as a code-level constant so we
-        can narrow back fast if we ever need to. Returns True for any
+        """Smart Dismiss is now live for every user (the 3-account
+        allowlist test was retired 2026-05-07). Returns True for any
         signed-in user with a DB context."""
         if not self.user_id or not self.db:
             return False
@@ -13273,8 +13224,6 @@ class DigestSender:
         after Alix confirmed her empty-state digest rendered correctly
         ("Good morning, Alix. Today's clear. Here's what's coming.").
 
-        DIGEST_V3_ALLOWLIST kept as a code-level constant in case we
-        need to narrow back to a subset for diagnostic isolation.
         Section rendering is wrapped in try/except below so a v3 bug
         on any single state falls back to legacy for that send.
         """

@@ -1,6 +1,6 @@
 """Open-rate subject-line lever: "lead with the most important thing".
 
-Founder-gated (SUBJECT_LEAD_ALLOWLIST + SUBJECT_LEAD_ENABLED kill switch).
+Live for all users, behind the SUBJECT_LEAD_ENABLED kill switch (default ON).
 The subject names the single highest-priority item in the digest plus a count
 of the rest, while a per-day date stamp (added by _thread_unique_subject) keeps
 Gmail threading one-thread-per-day. Non-allowlisted mailboxes keep the legacy
@@ -16,7 +16,6 @@ import pytest
 
 from digest_sender import (
     DigestSender,
-    SUBJECT_LEAD_ALLOWLIST,
     _subject_lead_enabled,
     DIGEST_STATE_TODAY_POPULATED,
 )
@@ -123,10 +122,6 @@ def _parse_plus_n(subj):
 # --------------------------------------------------------------------------- #
 #  Gating
 # --------------------------------------------------------------------------- #
-
-def test_founder_is_allowlisted():
-    assert FOUNDER in SUBJECT_LEAD_ALLOWLIST
-
 
 def test_enabled_for_founder_by_default(monkeypatch):
     monkeypatch.delenv('SUBJECT_LEAD_ENABLED', raising=False)

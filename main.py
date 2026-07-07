@@ -34,11 +34,6 @@ from digest_sender import DigestSender
 from smart_scanner import SmartScanner
 
 
-# Same-event consolidation (2026-06-05). RAMPED TO ALL USERS 2026-06-05 — this
-# constant is now dead-but-parked (the gate in run_digest_for_user runs for everyone;
-# kept only for a one-line rollback). See event_consolidation.py.
-EVENT_CONSOLIDATION_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
-
 # A3 — pre-send distribution sanity check thresholds.
 # Trigger only on enough volume to make distribution meaningful
 # (random fluctuation at low counts shouldn't cross into Family).
@@ -1800,9 +1795,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # + the scanner allowlist; a no-op (writes nothing) when off. Fail-soft —
         # detection must never break a digest.
         # RAMPED 2026-06-13: fleet-wide behind the env kill switch. No longer
-        # gated on CAMP_DETECTION_ALLOWLIST membership (parked constant) — runs
-        # for any user when _camp_detection_enabled() is true. Writes nothing
-        # (clean no-op) when off or when nothing is detected. Fail-soft.
+        # runs for any user when _camp_detection_enabled() is true. Writes
+        # nothing (clean no-op) when off or when nothing is detected. Fail-soft.
         try:
             from smart_scanner import _camp_detection_enabled as _cde
             if _cde() and user_id:
@@ -2647,12 +2641,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # re-scanned invite drifts its parsed date. This pass groups same-event
         # facets -> one rich survivor (earliest/reschedule-aware date, kid-set
         # union, bus/packing folded into the description). Scoped so different-
-        # date camp rows (theme days) NEVER merge. Gated to a single founder
-        # account while it bakes; non-fatal. See event_consolidation.py +
+        # date camp rows (theme days) NEVER merge. Runs for ALL users
+        # (ramped 2026-06-05). See event_consolidation.py +
         # docs/superpowers/specs/2026-06-05-event-consolidation-design.md.
-        # Ramped to ALL users 2026-06-05 (founder go). EVENT_CONSOLIDATION_ALLOWLIST
-        # is now dead-but-parked for one-line rollback: re-wrap the body in
-        #   if (user_email or '').lower().strip() in EVENT_CONSOLIDATION_ALLOWLIST:
         # Fail-open: any error leaves parsed_data untouched.
         try:
             from event_consolidation import consolidate_event_lists

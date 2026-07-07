@@ -236,15 +236,8 @@ _CALENDAR_CANCEL_SUBJECT_RE = _re_camp.compile(
 # detected_camps), so once a camp is detected from the family's own inbox, every
 # future email from it is captured regardless of the empty children.camp field.
 # This is purely ADDITIVE (force-INCLUDE can never drop anything) so it's
-# low-risk. Ramped to all users 2026-06-13; CAMP_DETECTION_ALLOWLIST is now
-# dead-but-parked (kept only for reference / fast rollback, NOT consulted at
-# runtime), mirroring the other dead-but-parked allowlists.
-CAMP_DETECTION_ALLOWLIST = frozenset({
-    # Ramped to all 2026-06-13; constant parked for reference/rollback. The
-    # scanner force-include load and the main.py detection-run hook no longer
-    # gate on membership here — they run for any user when the env gate is on.
-    'alixgrosbard@gmail.com',
-})
+# low-risk. Ramped to all users 2026-06-13; the force-include load and the
+# main.py detection-run hook run for any user when the env gate below is on.
 
 
 def _camp_detection_enabled() -> bool:
@@ -1229,8 +1222,7 @@ Return ONLY the JSON, no other text."""
         # byte-identical to before.
         self._detected_camp_domains = set()
         try:
-            # RAMPED 2026-06-13: fleet-wide behind the env kill switch. No longer
-            # gated on CAMP_DETECTION_ALLOWLIST membership (parked constant). Runs
+            # RAMPED 2026-06-13: fleet-wide behind the env kill switch. Runs
             # for any user with a user_id + db when the env gate is on; no-ops to
             # an empty set when the user has no detected_camps rows yet.
             if (_camp_detection_enabled() and self.user_id and self.db

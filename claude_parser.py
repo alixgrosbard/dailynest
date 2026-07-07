@@ -2217,10 +2217,6 @@ def dedup_raw_emails(raw_emails):
 # not grounded in the source are dropped before they reach pending_events
 # / the digest. Verifier runs for ALL users (rolled out from alpha
 # pre-launch). Fail-open on errors / UNSURE answers.
-#
-# EXPERIMENTAL_VERIFIER_EMAILS is kept for backwards-compat in case any
-# code still imports it. It's no longer consulted at runtime.
-EXPERIMENTAL_VERIFIER_EMAILS = set()
 VERIFIER_MODEL = 'claude-haiku-4-5-20251001'
 
 # === Activity synonym map ===================================================
