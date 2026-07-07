@@ -1,0 +1,20 @@
+{
+  "id": "c22_picture_day",
+  "sender": "PS 87 Maple Street School <office@ps87maple.example-canary.test>",
+  "subject": "Camp picture day",
+  "date_offset": -1,
+  "defect_class": "extraction/dated-event-family",
+  "body": "Dear families,\n\nCamp picture day is {{DATE+3|%A, %B %-d, %Y}}. All campers will have an individual and a group photo taken. Order forms went home in backpacks; you can also order online later. No special dress required, but bright colors photograph well!\n\nThe Main Office",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "picture day",
+        "guard": "extraction",
+        "kid": "Family",
+        "date_offset": 3,
+        "note": "All-camp dated event; applies to both kids so attribution is Family/both, not a single kid."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

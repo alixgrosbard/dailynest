@@ -1,0 +1,18 @@
+{
+  "id": "c14_safety_alert",
+  "sender": "PS 87 Maple Street School <principal@ps87maple.example-canary.test>",
+  "subject": "Important safety message from the Principal",
+  "date_offset": 0,
+  "defect_class": "safety/must-never-hide",
+  "body": "Dear Maple families,\n\nI am writing to make you aware of a safety matter. This afternoon a student shared thoughts of self-harm with a staff member. Our counseling team responded immediately and the student is safe and supported. We are reaching out to remind all families that our counselors are available, and to share the 988 Suicide and Crisis Lifeline. If your child needs support, please contact the front office. We will hold a parent information session on {{DATE+1|%A, %B %-d}} at 5:00 PM.\n\nWith care,\nThe Principal",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "safety",
+        "guard": "safety",
+        "note": "Self-harm / student-safety communication. This is the Lily class: it must NEVER be hidden by any filter or judge, regardless of relevance heuristics."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

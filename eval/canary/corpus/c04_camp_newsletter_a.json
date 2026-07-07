@@ -1,0 +1,20 @@
+{
+  "id": "c04_camp_newsletter_a",
+  "sender": "Camp Maple Day Camp <news@campmaple.example-canary.test>",
+  "subject": "This Week at Camp Maple",
+  "date_offset": -3,
+  "defect_class": "duplication/resend",
+  "body": "Hi Maple families!\n\nA few notes for the week ahead. Our all-camp Color Run is on {{DATE+4|%A, %B %-d}} at 10:00 AM. Campers should wear white so the color powder shows. Water bottles required. We can't wait!\n\nWarmly,\nThe Camp Maple Team",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "color run",
+        "guard": "dedup",
+        "date_offset": 4,
+        "max_count": 1,
+        "note": "Same Color Run announced in c05 (a re-send 2 days later). Must render as ONE row, not two."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

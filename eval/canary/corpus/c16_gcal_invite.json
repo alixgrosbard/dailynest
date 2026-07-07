@@ -1,0 +1,20 @@
+{
+  "id": "c16_gcal_invite",
+  "sender": "Google Calendar <calendar-notification@google.example-canary.test>",
+  "subject": "Invitation: Eli parent-teacher conference @ {{DATE+5|%a %b %-d}} 3:30pm",
+  "date_offset": -1,
+  "defect_class": "extraction/calendar-invite",
+  "body": "You have been invited to the following event.\n\nEli parent-teacher conference\n\nWhen: {{DATE+5|%A, %B %-d, %Y}} 3:30 PM - 4:00 PM (Eastern Time)\nWhere: PS 87 Maple Street School, Room K-2\nCalendar: parent.maple@example-canary.test\nWho: Ms. Okafor (organizer), Parent Maple\n\nGoing? Yes - Maybe - No",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "conference",
+        "guard": "extraction",
+        "kid": "Eli",
+        "date_offset": 5,
+        "note": "Google Calendar invite with a structured When: line. Must become a dated event attributed to Eli."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

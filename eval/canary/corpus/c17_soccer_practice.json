@@ -1,0 +1,21 @@
+{
+  "id": "c17_soccer_practice",
+  "sender": "Maple Youth Soccer <teamsnap@teamsnap.example-canary.test>",
+  "subject": "Practice schedule update - Maya's team",
+  "date_offset": -1,
+  "defect_class": "attribution/activity",
+  "body": "Team Maple U9,\n\nPractice this week moves to {{DATE+2|%A, %B %-d}} at 5:00 PM at Maple Field 1 (turf). Same location, new day due to field maintenance. Bring cleats, shin guards, and water. Parents, carpool sign-up is in the app.\n\nCoach Dan",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "practice",
+        "guard": "attribution",
+        "kid": "Maya",
+        "not_kid": "Eli",
+        "date_offset": 2,
+        "note": "Soccer practice belongs to Maya (soccer is her activity), not Eli."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

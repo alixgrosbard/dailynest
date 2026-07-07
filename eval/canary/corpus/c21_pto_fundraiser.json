@@ -1,0 +1,19 @@
+{
+  "id": "c21_pto_fundraiser",
+  "sender": "Maple PTA <pta@ps87maple.example-canary.test>",
+  "subject": "PTA silent auction - donate today!",
+  "date_offset": -2,
+  "defect_class": "junk/fundraiser-solicitation",
+  "body": "Dear Maple community,\n\nOur annual PTA silent auction is our biggest fundraiser of the year. We are seeking donations of goods, services, and gift cards from local families and businesses. All proceeds support classroom supplies. Please consider contributing! Contact the PTA to donate. Thank you for your generosity.\n\nThe Maple PTA",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "silent auction",
+        "guard": "judge",
+        "reason_class": "fundraiser",
+        "note": "A general fundraiser solicitation with no kid-specific dated obligation. PENDING the Judge relevance stage. A kid-specific hook, if present, would be kept."
+      }
+    ]
+  }
+}

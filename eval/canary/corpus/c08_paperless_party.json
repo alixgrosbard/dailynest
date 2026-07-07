@@ -1,0 +1,20 @@
+{
+  "id": "c08_paperless_party",
+  "sender": "Paperless Post <invites@paperlesspost.example-canary.test>",
+  "subject": "You're invited!",
+  "date_offset": -2,
+  "defect_class": "extraction/party-invite",
+  "body": "Olivia's 9th Birthday Party!\n\n** When **\n{{DATE+6|%A, %B %-d, %Y}} from 2:00 PM to 4:00 PM\n\n** Where **\nMaple Lanes Bowling, 14 Elm Street\n\nOlivia would love for Maya to celebrate with her! Please RSVP by {{DATE+4|%A, %B %-d}}. Pizza and cake provided.\n\nReply: Yes / No / Maybe",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "birthday",
+        "guard": "extraction",
+        "kid": "Maya",
+        "date_offset": 6,
+        "note": "Paperless Post invite must become a DATED event (date lives in the body ** When ** block), not a dateless RSVP to-do."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

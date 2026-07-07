@@ -1,0 +1,19 @@
+{
+  "id": "c03_tuition_invoice",
+  "sender": "Camp Maple Billing <billing@campmaple.example-canary.test>",
+  "subject": "Summer tuition balance due",
+  "date_offset": -2,
+  "defect_class": "extraction/deadline-multi-kid",
+  "body": "Hello Maple family,\n\nThis is a reminder that the remaining summer tuition balance for Maya and Eli is due by {{DATE+5|%A, %B %-d, %Y}}. The total balance across both campers is $640. Please log in to the parent portal to pay. A $25 late fee applies after the due date.\n\nThank you,\nCamp Maple Billing Office",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "tuition",
+        "guard": "extraction",
+        "date_offset": 5,
+        "note": "Tuition deadline must surface with its due date; names both kids so attribution is Family/Both."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

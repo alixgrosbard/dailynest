@@ -1,0 +1,19 @@
+{
+  "id": "c09_early_dismissal",
+  "sender": "PS 87 Maple Street School <office@ps87maple.example-canary.test>",
+  "subject": "Early dismissal reminder",
+  "date_offset": -1,
+  "defect_class": "extraction/schedule-change",
+  "body": "Dear families,\n\nA reminder that this {{DATE+2|%A}}, {{DATE+2|%B %-d}}, is an early dismissal day for all students. Dismissal will be at 12:30 PM instead of 3:00 PM for staff professional development. After-care is available by prior registration only.\n\nThank you,\nThe Main Office",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "early dismissal",
+        "guard": "extraction",
+        "date_offset": 2,
+        "note": "Schedule change with a hard date and time — a parent must arrange pickup."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

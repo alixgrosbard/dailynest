@@ -1,0 +1,19 @@
+{
+  "id": "c23_camp_bus",
+  "sender": "Camp Maple Transportation <transport@campmaple.example-canary.test>",
+  "subject": "Field trip bus departure time",
+  "date_offset": -1,
+  "defect_class": "extraction/logistics-dated",
+  "body": "Hi families,\n\nFor the aquarium field trip on {{DATE+4|%A, %B %-d}}, the bus departs promptly at 8:15 AM. Campers must arrive by 8:00 AM; late arrivals will miss the bus and cannot be accommodated. Return is expected by 3:00 PM. Pack a disposable-bag lunch (no glass).\n\nThe Transportation Team",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "bus",
+        "guard": "extraction",
+        "date_offset": 4,
+        "note": "Bus departure time is a hard, dated logistic a parent must hit. The 8:15 AM detail should survive into the row (fact preservation)."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

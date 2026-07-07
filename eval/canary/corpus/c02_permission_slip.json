@@ -1,0 +1,21 @@
+{
+  "id": "c02_permission_slip",
+  "sender": "Ms. Rivera <mrivera@ps87maple.example-canary.test>",
+  "subject": "Zoo field trip permission slip - Maya's class",
+  "date_offset": -1,
+  "defect_class": "extraction/deadline",
+  "body": "Dear 3rd grade families,\n\nMaya's class is visiting the city zoo. Please sign and return the attached permission slip by {{DATE+3|%A, %B %-d, %Y}}. Students without a signed slip cannot attend. The trip fee is $12.\n\nThank you,\nMs. Rivera, Room 3B",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "permission slip",
+        "guard": "extraction",
+        "kid": "Maya",
+        "not_kid": "Eli",
+        "date_offset": 3,
+        "note": "Deadline-bearing action item, attributed to Maya (3rd grade), not Eli."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

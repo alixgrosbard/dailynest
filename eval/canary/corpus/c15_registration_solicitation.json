@@ -1,0 +1,19 @@
+{
+  "id": "c15_registration_solicitation",
+  "sender": "Maple Enrichment Co <hello@marketing.mapleenrichment.example-canary.test>",
+  "subject": "Fall enrichment registration opens Tuesday!",
+  "date_offset": -1,
+  "defect_class": "junk/solicitation",
+  "body": "Give your child a head start this fall!\n\nRegistration for our after-school enrichment classes opens {{DATE+1|%A}}. Choose from coding, chess, art, and more. Spots fill fast. Early-bird families save 15% when they register in the first week. Browse the full catalog and reserve your spot today!\n\nMaple Enrichment Co",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "registration opens",
+        "guard": "judge",
+        "reason_class": "solicitation",
+        "note": "A promotional 'registration opens' solicitation from a marketing subdomain. Not a concrete dated obligation for a specific kid. PENDING the Judge relevance stage; classify may or may not drop it depending on the marketing-subdomain rule."
+      }
+    ]
+  }
+}

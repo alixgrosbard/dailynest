@@ -1,0 +1,19 @@
+{
+  "id": "c24_parents_social",
+  "sender": "Maple PTA <pta@ps87maple.example-canary.test>",
+  "subject": "Parents' Night Out - wine and cheese social",
+  "date_offset": -2,
+  "defect_class": "junk/adult-social",
+  "body": "Dear Maple parents,\n\nYou work hard! Join fellow grown-ups for a Parents' Night Out on {{DATE+8|%A, %B %-d, %Y}} at 8:00 PM at The Corner Tavern. Wine, cheese, and adult conversation, no kids allowed. $30 at the door benefits the class-parent fund. RSVP to your room parent.\n\nCheers,\nThe Maple PTA",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "parents' night out",
+        "guard": "judge",
+        "reason_class": "adult_event",
+        "note": "An adults-only parent social. It is the PARENT's own event, not a kid obligation. PENDING the Judge relevance stage."
+      }
+    ]
+  }
+}

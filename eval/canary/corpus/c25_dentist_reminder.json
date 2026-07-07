@@ -1,0 +1,21 @@
+{
+  "id": "c25_dentist_reminder",
+  "sender": "Maple Pediatric Dental <reminders@maplekidsdental.example-canary.test>",
+  "subject": "Appointment reminder for Maya",
+  "date_offset": -1,
+  "defect_class": "extraction/medical-attribution",
+  "body": "This is a reminder of an upcoming appointment.\n\nPatient: Maya\nDate: {{DATE+6|%A, %B %-d, %Y}}\nTime: 4:15 PM\nProvider: Dr. Chen, Maple Pediatric Dental\n\nPlease arrive 10 minutes early. Reply C to confirm or call us to reschedule. If your child has any tooth pain before then, let us know.",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "dental",
+        "guard": "attribution",
+        "kid": "Maya",
+        "not_kid": "Eli",
+        "date_offset": 6,
+        "note": "Pediatric dental appointment names the patient (Maya) explicitly; must attribute to Maya."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

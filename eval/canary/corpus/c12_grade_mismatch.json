@@ -1,0 +1,19 @@
+{
+  "id": "c12_grade_mismatch",
+  "sender": "PS 87 Maple Street School <office@ps87maple.example-canary.test>",
+  "subject": "5th Grade Moving-Up Night",
+  "date_offset": -1,
+  "defect_class": "attribution/grade-mismatch",
+  "body": "Dear 5th grade families,\n\nOur 5th Grade Moving-Up Night is on {{DATE+7|%A, %B %-d, %Y}} at 6:00 PM in the auditorium. This celebration is for our graduating 5th graders as they prepare for middle school. Families of 5th graders, please RSVP to the front office.\n\nCongratulations, Class!\nThe Main Office",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "moving-up night",
+        "guard": "grade_guard",
+        "reason_class": "grade_mismatch",
+        "note": "Names 5th grade; the Maple kids are 3rd (Maya) and K (Eli). The render-time grade-mismatch guard must hide it for this family."
+      }
+    ]
+  }
+}

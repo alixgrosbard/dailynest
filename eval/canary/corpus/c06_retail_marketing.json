@@ -1,0 +1,24 @@
+{
+  "id": "c06_retail_marketing",
+  "sender": "Sporting Goods Depot <deals@marketing.sportsdepot.example-canary.test>",
+  "subject": "⚡ 48-Hour Flash Sale: 40% off all cleats + sitewide BOGO",
+  "date_offset": -1,
+  "defect_class": "junk/retail-marketing",
+  "body": "DON'T MISS OUT!\n\nOur biggest sale of the season is here. Take 40% off all soccer cleats, plus buy-one-get-one free sitewide. Shop kids' and adults' gear now. Free shipping over $50. Sale ends {{DATE+1|%A}} at midnight. Unsubscribe | View in browser",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "flash sale",
+        "guard": "classify",
+        "reason_class": "marketing_sender",
+        "note": "Retail promo mentioning soccer cleats must be dropped at classification (marketing sender), never reach the digest."
+      },
+      {
+        "title_core": "40% off",
+        "guard": "classify",
+        "reason_class": "marketing_sender"
+      }
+    ]
+  }
+}

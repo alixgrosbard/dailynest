@@ -1,0 +1,20 @@
+{
+  "id": "c11_bland_subject",
+  "sender": "Coach Dan <coachdan@maplesoccer.example-canary.test>",
+  "subject": "A quick note",
+  "date_offset": -1,
+  "defect_class": "recognition/bland-subject",
+  "body": "Hi everyone,\n\nGreat practice this week. Just confirming that Maya's soccer team has its first scrimmage this {{DATE+4|%A}}, {{DATE+4|%B %-d}}, at 9:00 AM at Maple Field 2. Please have players arrive 20 minutes early in their red jerseys with shin guards and a full water bottle.\n\nGo Maple!\nCoach Dan",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "scrimmage",
+        "guard": "extraction",
+        "kid": "Maya",
+        "date_offset": 4,
+        "note": "Bland subject ('A quick note') but real dated content in the body. Recognition must ingest it (kid name + activity), extraction must produce the dated event."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

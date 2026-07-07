@@ -1,0 +1,19 @@
+{
+  "id": "c13_date_in_body",
+  "sender": "PS 87 Maple Street School <office@ps87maple.example-canary.test>",
+  "subject": "Save the date",
+  "date_offset": -2,
+  "defect_class": "extraction/date-in-body-only",
+  "body": "Dear families,\n\nMark your calendars: our school-wide Spring Concert will take place on {{DATE+8|%A, %B %-d, %Y}} at 6:30 PM in the gymnasium. All students in grades K through 5 will perform. Doors open at 6:00 PM. More details to follow closer to the date.\n\nThe Music Department",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "spring concert",
+        "guard": "extraction",
+        "date_offset": 8,
+        "note": "The subject is bland ('Save the date'); the actual date lives only in the body. Extraction must pull it."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

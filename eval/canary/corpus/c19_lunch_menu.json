@@ -1,0 +1,19 @@
+{
+  "id": "c19_lunch_menu",
+  "sender": "Camp Maple Day Camp <news@campmaple.example-canary.test>",
+  "subject": "This week's lunch menu",
+  "date_offset": -1,
+  "defect_class": "junk/dateless-context-noise",
+  "body": "Hi families,\n\nHere is the hot-lunch menu for the week. Monday: pasta. Tuesday: chicken tenders. Wednesday: pizza. Thursday: tacos. Friday: grilled cheese. Fresh fruit and milk served daily. Campers may also bring a packed lunch from home if they prefer.\n\nBon appetit,\nThe Camp Maple Kitchen",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "lunch menu",
+        "guard": "extraction",
+        "reason_class": "no_actionable_date",
+        "note": "A recurring lunch menu has no dated obligation. It must NOT be exploded into standalone to-do rows (the 61-item camp-pile failure mode). Extraction should emit nothing dated for it."
+      }
+    ]
+  }
+}

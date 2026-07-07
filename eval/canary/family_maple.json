@@ -1,0 +1,36 @@
+{
+  "_comment": "Synthetic canary family. Deterministic, PII-free, obviously fictional. See README.md. All dates in the corpus are OFFSETS relative to frozen_today; the runner resolves them against this anchor so absolute dates are stable regardless of wall clock.",
+  "frozen_today": "2026-07-06",
+  "timezone": "America/New_York",
+  "parent": {
+    "email": "parent.maple@example-canary.test",
+    "display_name": "Parent Maple",
+    "first_name": "Parent"
+  },
+  "co_parent": {
+    "email": "coparent.maple@example-canary.test",
+    "display_name": "Co Maple"
+  },
+  "recipients": [
+    {
+      "email": "nanny.maple@example-canary.test",
+      "label": "nanny"
+    }
+  ],
+  "children": [
+    {
+      "name": "Maya",
+      "grade": 3,
+      "school": "PS 87 Maple Street School",
+      "camp": "Camp Maple Day Camp",
+      "activities": ["soccer"]
+    },
+    {
+      "name": "Eli",
+      "grade": 0,
+      "school": "PS 87 Maple Street School",
+      "camp": "Camp Maple Day Camp",
+      "activities": []
+    }
+  ]
+}

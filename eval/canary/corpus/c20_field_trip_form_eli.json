@@ -1,0 +1,21 @@
+{
+  "id": "c20_field_trip_form_eli",
+  "sender": "Ms. Okafor <mokafor@ps87maple.example-canary.test>",
+  "subject": "Kindergarten farm visit - form due",
+  "date_offset": -1,
+  "defect_class": "extraction/attribution-deadline",
+  "body": "Dear Kindergarten families,\n\nEli's class is visiting Sunny Acres Farm. Please complete the health-and-consent form and return it by {{DATE+2|%A, %B %-d, %Y}}. Campers, sorry, students should wear closed-toe shoes and bring a labeled water bottle. Chaperone spots are limited.\n\nMs. Okafor, Room K-2",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "consent form",
+        "guard": "attribution",
+        "kid": "Eli",
+        "not_kid": "Maya",
+        "date_offset": 2,
+        "note": "Kindergarten farm-visit form is Eli's; deadline-bearing action item."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "c18_school_closed",
+  "sender": "PS 87 Maple Street School <office@ps87maple.example-canary.test>",
+  "subject": "No camp - holiday closure",
+  "date_offset": -1,
+  "defect_class": "extraction/schedule-change",
+  "body": "Dear families,\n\nPlease note that Camp Maple and the school building will be CLOSED on {{DATE+5|%A, %B %-d, %Y}} in observance of the summer holiday. Camp resumes the following day at the usual time. Plan childcare accordingly.\n\nThe Main Office",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "closed",
+        "guard": "extraction",
+        "date_offset": 5,
+        "note": "A closure day is a schedule change a parent must plan around."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

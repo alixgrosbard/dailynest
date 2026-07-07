@@ -1,0 +1,20 @@
+{
+  "id": "c10_packing_gear",
+  "sender": "Camp Maple Day Camp <news@campmaple.example-canary.test>",
+  "subject": "Swim day is coming up",
+  "date_offset": -1,
+  "defect_class": "extraction/context-vs-todo",
+  "body": "Hi families!\n\nThis {{DATE+3|%A}}, {{DATE+3|%B %-d}}, is our first swim day of the summer. Please send your camper with a labeled swimsuit, a towel, and a change of clothes in a separate bag. Sunscreen should be applied before drop-off. Non-swimmers still participate in shallow-water games.\n\nSee you poolside,\nThe Camp Maple Team",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "swim day",
+        "guard": "extraction",
+        "date_offset": 3,
+        "max_count": 1,
+        "note": "Swim day is a dated event; the packing details are logistics that belong WITH it, not exploded into their own separate to-do rows. One row, not several."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

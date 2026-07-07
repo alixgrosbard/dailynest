@@ -1,0 +1,20 @@
+{
+  "id": "c01_wacky_wednesday",
+  "sender": "Camp Maple Day Camp <news@campmaple.example-canary.test>",
+  "subject": "Get ready for Wacky Wednesday!",
+  "date_offset": -1,
+  "defect_class": "extraction/theme-day",
+  "body": "Hi Maple families!\n\nOur next spirit day is Wacky Wednesday on {{DATE+2|%A, %B %-d}}. Campers are encouraged to wear crazy socks and mismatched outfits for a day of silly fun. Prizes for the wackiest look in each group!\n\nSee you there,\nThe Camp Maple Team",
+  "expected": {
+    "must_appear": [
+      {
+        "title_core": "crazy socks",
+        "guard": "theme_recovery",
+        "kid": "Family",
+        "date_offset": 2,
+        "note": "Theme day must surface as a dated item so a parent can dress the kid; date recovered from the guide/body."
+      }
+    ],
+    "must_not_appear": []
+  }
+}

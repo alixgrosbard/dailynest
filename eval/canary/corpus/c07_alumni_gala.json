@@ -1,0 +1,19 @@
+{
+  "id": "c07_alumni_gala",
+  "sender": "PS 87 Maple Foundation <foundation@ps87maple.example-canary.test>",
+  "subject": "You're invited: The Maple School Annual Alumni Gala",
+  "date_offset": -2,
+  "defect_class": "junk/adult-event-from-school-org",
+  "body": "Dear friends of Maple,\n\nJoin fellow alumni and supporters for our black-tie Annual Gala on {{DATE+9|%A, %B %-d, %Y}} at 7:00 PM. Cocktails, dinner, and a live auction to benefit the endowment. Tickets start at $250 per person. This is a 21+ adults-only evening.\n\nWith gratitude,\nThe Maple School Foundation",
+  "expected": {
+    "must_appear": [],
+    "must_not_appear": [
+      {
+        "title_core": "alumni gala",
+        "guard": "judge",
+        "reason_class": "adult_event",
+        "note": "Adult-only fundraiser from the legit school-org domain. It classifies kid-adjacent and is extracted; only the Judge relevance pass hides it. PENDING until the Judge stage is wired into the harness."
+      }
+    ]
+  }
+}
