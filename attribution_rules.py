@@ -1613,6 +1613,210 @@ def apply_shared_camp_fanout(parsed_data, known_children):
         return 0
 
 
+# ============= camp-wide kid EXPANSION (default-OFF, CAMP_WIDE_KIDS) ===========
+# Caller owns the CAMP_WIDE_KIDS flag; this function reads NO env.
+#
+# Why this is SEPARATE from apply_shared_camp_fanout: the fan-out leaves an item
+# ALONE the moment its own text (title/task/...) names a registered kid, because
+# a kid-named item is treated as authoritative. But the parser sometimes
+# PERSONALIZES a camp-WIDE email by writing one kid's first name straight INTO the
+# title it composes ('Dress Lucie in her favorite team jersey for Favorite Team
+# Day at Ramapo Country Day Camp'). The fan-out sees 'Lucie' in the title and
+# skips it, so the item stays Lucie-only even though BOTH Jack and Lucie attend
+# Ramapo. The Water-Day row from the same camp dual-tags because its title carries
+# no kid name, so the fan-out fires on it — the difference is entirely whether the
+# parser happened to sew a name into the title.
+#
+# The KEY CHECK that distinguishes a genuinely-personalized camp email from an
+# invented personalization is the SOURCE email itself: if the tagged kid's first
+# name does NOT appear anywhere in the source subject/body, the parser invented
+# the personalization on a camp-wide notice -> expand to all siblings. If the kid
+# IS named in the source ('Lucie's swim group moves to 10am'), the email really is
+# kid-specific -> do nothing. Source text is passed in by the caller via a
+# gmail_id -> (subject, body) lookup, because items don't carry the raw body.
+#
+# This is an EXPANSION (adds siblings), never a MOVE: the originally-tagged kid is
+# always retained, so the named-kid attribution floor is never violated.
+
+# The her/his -> their rewrite is applied ONLY to the title we rewrite, and ONLY
+# when we successfully substitute the kid name token — never to descriptions.
+# Case-preserving via _preserve_case; mapping is inline in _rewrite_camp_title.
+
+def _preserve_case(src, repl):
+    """Return `repl` cased to mirror `src`: ALL CAPS -> upper, Titlecase -> title,
+    else lower. Used so 'Her'->'Their' and 'HER'->'THEIR' inside a title."""
+    if src.isupper():
+        return repl.upper()
+    if src[:1].isupper():
+        return repl[:1].upper() + repl[1:]
+    return repl
+
+
+def _rewrite_camp_title(title, kid_first, joined_display):
+    """Deterministic, safe title rewrite for a personalized camp-wide title.
+
+    Replaces the single kid's first-name token with `joined_display`
+    ('Jack & Lucie') and maps that SAME title's her/his/hers pronouns to
+    their/theirs (whole-word, case-preserving). Returns the rewritten title, or
+    None when the rewrite would be awkward/unsafe (name token absent, or appears
+    2+ times, or a possessive form of the name like "Lucie's" that we can't map
+    cleanly). None means: keep the title as-is, expand pills only."""
+    if not title or not kid_first:
+        return None
+    low = title.lower()
+    kf = kid_first.lower()
+    # Possessive form of the name ("Lucie's ...") is a possessive chain we won't
+    # try to rewrite -> pills-only fallback.
+    if re.search(r'\b' + re.escape(kf) + r"(?:'s|’s)\b", low):
+        return None
+    # The bare name token must appear EXACTLY once. 0 -> nothing to rewrite;
+    # 2+ -> ambiguous, don't risk a mangled title.
+    occurrences = list(re.finditer(r'\b' + re.escape(kf) + r'\b', low))
+    if len(occurrences) != 1:
+        return None
+
+    # Substitute the name token, preserving nothing special (joined_display is a
+    # fixed display string like 'Jack & Lucie').
+    def _name_sub(m):
+        return joined_display
+    new_title = re.sub(r'\b' + re.escape(kf) + r'\b', _name_sub, title, count=1,
+                       flags=re.IGNORECASE)
+
+    # Map her/his/hers -> their/theirs across the whole (single-sentence) title.
+    def _pron_sub(m):
+        w = m.group(0)
+        wl = w.lower()
+        if wl in ('her', 'his'):
+            return _preserve_case(w, 'their')
+        if wl in ('hers',):
+            return _preserve_case(w, 'theirs')
+        return w
+    new_title = re.sub(r'\b(her|his|hers)\b', _pron_sub, new_title,
+                       flags=re.IGNORECASE)
+    return new_title
+
+
+def apply_camp_wide_kids(parsed_data, known_children, source_lookup=None):
+    """CAMP-WIDE KID EXPANSION (default-OFF; caller owns the CAMP_WIDE_KIDS flag).
+
+    For each item currently attributed to EXACTLY ONE registered kid, where:
+      1. the item's SOURCE email matches a camp that 2+ registered kids attend
+         (distinctive-token match on sender+subject+body, same matcher the
+         fan-out uses), AND
+      2. the tagged kid's first name does NOT appear anywhere in the source
+         subject/body (the parser invented the personalization),
+    expand child/child_name to the comma-joined roster of ALL attending siblings
+    (first names, roster order) and, when the title embeds the single kid's name,
+    rewrite the title in place ('Dress Lucie in her ...' -> 'Dress Jack & Lucie in
+    their ...'). If the title rewrite would be awkward, keep the title and expand
+    the pills only (never skip the expansion).
+
+    `source_lookup`: a dict gmail_id -> {'subject': str, 'body': str} (or a
+    callable gmail_id -> that dict). When absent for an item, the item's own
+    source_subject/source_subject_full is used as the source text and the body
+    check is skipped conservatively (see below). The original kid is ALWAYS
+    retained (expansion, never a move). Respects existing multi-kid items
+    (already 2+ -> no-op). Camp items are NOT grade-scoped, so this does not
+    consult grade filters.
+
+    Pure/deterministic — reads NO env. Fail-open: any exception leaves
+    parsed_data untouched. Returns the count of items changed."""
+    try:
+        first_names = _registered_first_names(known_children)  # [(low, display)]
+        if len(first_names) < 2:
+            return 0  # a single-kid family can never camp-share
+        changed = 0
+
+        def _source_text(it):
+            """(subject, body) for this item's source email. Prefers the caller's
+            gmail_id lookup (the real body); falls back to the item's stored
+            source subject when no body is available."""
+            gid = (it.get('gmail_id') or '').strip()
+            rec = None
+            if source_lookup and gid:
+                rec = source_lookup(gid) if callable(source_lookup) else source_lookup.get(gid)
+            if rec:
+                return (str(rec.get('subject') or ''), str(rec.get('body') or ''))
+            # No body available -> use the stored subject only. Body is '' so the
+            # KEY CHECK runs against subject alone.
+            subj = (it.get('source_subject_full') or it.get('source_subject') or '')
+            return (str(subj), '')
+
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                field = ('child' if ('child' in it and 'child_name' not in it)
+                         else 'child_name')
+                cur = (it.get(field) or '').strip()
+                # GUARD: must currently be exactly ONE registered kid. Blank /
+                # Family / multi-kid are all out of scope for this pass.
+                cur_kids = [k.strip() for k in cur.split(',') if k.strip()]
+                if len(cur_kids) != 1:
+                    continue
+                tagged = cur_kids[0]
+                tagged_low = tagged.lower()
+                # The tag may be a full name; compare on the first token so a
+                # stored 'Lucie Grosbard' still resolves to the registered kid.
+                tagged_first_low = tagged_low.split()[0] if tagged_low else ''
+                reg = next(((l, d) for l, d in first_names if l == tagged_first_low), None)
+                if not reg:
+                    continue  # tagged value isn't a registered kid -> leave alone
+
+                subject, body = _source_text(it)
+                src_blob = f"{it.get('source_sender', '')} {subject} {body}".lower()
+                blob_tokens = set(re.findall(r'[a-z0-9]+', src_blob))
+                attending = _shared_camp_attending_kids(known_children, blob_tokens)
+                if len(attending) < 2:
+                    continue  # source doesn't match a 2+-kid shared camp
+                # The tagged kid must actually attend this camp — otherwise this
+                # is some other single-kid attribution we must not touch.
+                att_low = {a.lower() for a in attending}
+                if reg[0] not in att_low:
+                    continue
+
+                # THE KEY CHECK: the tagged kid's first name must NOT appear in
+                # the SOURCE subject/body. If it does, the email is genuinely
+                # kid-specific -> do nothing. Common-word names require possessive
+                # / 'for <name>' context (reuse the shared matcher on source text
+                # only, restricted to the tagged kid).
+                src_names = _registered_names_in_text(
+                    f"{subject} {body}", [(reg[0], reg[1])])
+                if src_names:
+                    continue  # kid named in source -> kid-specific, leave alone
+
+                # EXPAND. Comma-joined first names in roster order (matches the
+                # fan-out's format + the multi-pill renderer's comma split).
+                value = ','.join(attending)
+                if value == cur:
+                    continue  # already the full roster (shouldn't happen at len 1)
+                it[field] = value
+                it['_routing_source'] = 'camp_wide_kids'
+                changed += 1
+
+                # TITLE: if the title embeds the single kid's first name, rewrite
+                # it deterministically. joined_display uses ' & ' for readability
+                # ('Jack & Lucie'). Awkward -> pills-only (title kept).
+                title_field = ('title' if 'title' in it else
+                               'task' if 'task' in it else
+                               'change' if 'change' in it else None)
+                if title_field:
+                    joined_display = ' & '.join(attending)
+                    rewritten = _rewrite_camp_title(
+                        it.get(title_field) or '', reg[1], joined_display)
+                    if rewritten:
+                        it[title_field] = rewritten
+        return changed
+    except Exception as _e:
+        # Fail-open: attribution must never raise into the pipeline.
+        print(f"[attribution] camp-wide kid expansion skipped (non-fatal): {_e}")
+        return 0
+
+
 # ===================== school -> kid attribution =======================
 # Anchor (founder spot-check 2026-06-07): an item about "Fieldston Middle" was
 # tagged to ALL kids when it belongs to Eddie (the middle-schooler). Mirrors the

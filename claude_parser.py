@@ -325,6 +325,21 @@ def _shared_camp_fanout_enabled() -> bool:
     return env_flag('SHARED_CAMP_FANOUT', default_on=False)
 
 
+def _camp_wide_kids_enabled() -> bool:
+    """Default-OFF flag (CAMP_WIDE_KIDS). Sibling of SHARED_CAMP_FANOUT that
+    catches the case the fan-out CANNOT: when the parser PERSONALIZED a camp-wide
+    email by writing one kid's name INTO the item title ('Dress Lucie in her
+    favorite team jersey for Favorite Team Day at Ramapo'). The fan-out treats a
+    kid-named title as authoritative and leaves it alone; this pass instead reads
+    the SOURCE email body — if the named kid does NOT appear anywhere in the
+    source subject/body, the personalization was invented and the camp-wide item
+    is expanded to ALL enrolled siblings (never a move — the original kid always
+    stays). Read at call time so a Render env flip takes effect on the next parse
+    with no redeploy. OFF = byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('CAMP_WIDE_KIDS', default_on=False)
+
+
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
 # net. The block is emitted ONLY when date_provenance.provenance_enabled(user)
 # is True (see the emit site), so every milestone date this rule captures passes
@@ -3308,6 +3323,34 @@ class ClaudeParser:
                         print(f"[parser] shared-camp fan-out: {fanned} camp-wide item(s) attributed to all attending siblings")
             except Exception as _fan_e:
                 print(f"[parser] shared-camp fan-out skipped (non-fatal): {_fan_e}")
+
+            # Camp-wide kid EXPANSION (default-OFF, CAMP_WIDE_KIDS). Catches the
+            # case the fan-out CANNOT: an item currently tagged to ONE kid whose
+            # name the parser sewed into the title ('Dress Lucie in her favorite
+            # team jersey for Favorite Team Day at Ramapo') on a camp-WIDE email.
+            # The KEY CHECK reads the SOURCE email body via a gmail_id lookup — if
+            # the tagged kid isn't named in the source, the personalization was
+            # invented, so expand to all attending siblings (+ safe title rewrite
+            # 'Lucie'/'her' -> 'Jack & Lucie'/'their'). Expansion only — the
+            # original kid always stays. Fail-open inside the function.
+            try:
+                if _camp_wide_kids_enabled():
+                    from attribution_rules import apply_camp_wide_kids
+                    _src_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if _gid:
+                            _src_lookup[_gid] = {
+                                'subject': _e.get('subject') or '',
+                                'body': (_e.get('body') or _e.get('snippet') or ''),
+                            }
+                    expanded = apply_camp_wide_kids(
+                        all_results, self.known_children or [],
+                        source_lookup=_src_lookup)
+                    if expanded:
+                        print(f"[parser] camp-wide kids: {expanded} personalized camp-wide item(s) expanded to all attending siblings")
+            except Exception as _cw_e:
+                print(f"[parser] camp-wide kids skipped (non-fatal): {_cw_e}")
 
             # Explicit-name attribution (default-OFF, EXPLICIT_NAME_ATTRIBUTION).
             # The strongest signal: a registered kid NAMED in the item's own text
