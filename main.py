@@ -3269,8 +3269,37 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # fail-open — never raises into the pipeline.
                 try:
                     import judge_consumer as _jc
-                    _jc.maybe_run_consumer(db, user_id, parsed_data,
-                                           user_email=user.get('email'))
+                    _jc_summary = _jc.maybe_run_consumer(
+                        db, user_id, parsed_data, user_email=user.get('email'))
+                    # RENDER/HIDE RECONCILE (JUDGE_RENDER_RECONCILE, default OFF).
+                    # Prod forensics (allisonrothbart Jul 7): a judge-dropped event
+                    # was removed from the in-memory parsed_data by the consumer AND
+                    # persisted hidden in the DB, yet still shipped in the rendered
+                    # HTML — the today-safety-net re-queried pending_events for today
+                    # and re-injected the hidden row, because its DB-side hide
+                    # predicate lives behind the SEPARATE HIDE_AUTHORITY_ENABLED flag
+                    # and the judge-dropped id was in NONE of the dropped-sets the
+                    # safety net + assembly-contract consult. Fix the CLASS: fold the
+                    # consumer's applied drops into _predropped_*_ids, which flow into
+                    # _canonical_dropped_*_ids (main.py:~3364) — the exact keys the
+                    # safety-net skip-gate (digest_sender ~11250) and assembly
+                    # contract (~5443) already honor. Deterministic, cheap, no new
+                    # keying. OFF = byte-identical. Fail-open: any error leaves the
+                    # dropped-set as-is (the consumer's in-memory removal still held).
+                    if _jc_summary and _jc.render_reconcile_enabled():
+                        _rc_ev = {str(x) for x
+                                  in (_jc_summary.get('dropped_event_ids') or []) if x}
+                        _rc_ac = {str(x) for x
+                                  in (_jc_summary.get('dropped_action_ids') or []) if x}
+                        if _rc_ev:
+                            _predropped_event_ids |= _rc_ev
+                        if _rc_ac:
+                            _predropped_action_ids |= _rc_ac
+                        if _rc_ev or _rc_ac:
+                            print(f"[judge-consumer] RECONCILE folded "
+                                  f"{len(_rc_ev)} event + {len(_rc_ac)} action "
+                                  f"judge-drop(s) into the dropped-set for "
+                                  f"{user.get('email')}")
                 except Exception as _jce:
                     print(f"[judge-consumer] hook skipped (non-fatal): {_jce}")
 
@@ -3363,6 +3392,50 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # the very rows we removed.
                 parsed_data['_canonical_dropped_event_ids'] = sorted(_dropped_event_ids)
                 parsed_data['_canonical_dropped_action_ids'] = sorted(_dropped_action_ids)
+
+                # (C.5) FINAL RENDER RECONCILE (JUDGE_RENDER_RECONCILE, default
+                # OFF). Deterministic backstop that makes the render INPUT provably
+                # hide-consistent: re-filter EVERY render list against the combined
+                # dropped-id set (dismiss + judge-consumer + canonical collapse) so
+                # a dropped id can never survive in ANY bucket the renderer reads —
+                # not just today-dated (safety net) or contract-gated paths. Closes
+                # the render/hide ordering leak at the source. Cheap set membership,
+                # no new keying. OFF = byte-identical (the block is skipped whole).
+                # Fail-open: any error leaves parsed_data as the passes left it.
+                try:
+                    import judge_consumer as _jc_rc
+                    if _jc_rc.render_reconcile_enabled():
+                        _rc_ev_all = set(_dropped_event_ids)
+                        _rc_ac_all = set(_dropped_action_ids)
+                        _rc_removed = 0
+                        for _rckey, _rc_is_event in (
+                                ('events', True), ('coming_up', True),
+                                ('schedule_changes', True),
+                                ('action_items', False), ('items_to_bring', False)):
+                            _rclst = parsed_data.get(_rckey)
+                            if not (isinstance(_rclst, list) and _rclst):
+                                continue
+                            _rckeep = []
+                            _rcdrop = _rc_ev_all if _rc_is_event else _rc_ac_all
+                            for _rcit in _rclst:
+                                if not isinstance(_rcit, dict):
+                                    _rckeep.append(_rcit)
+                                    continue
+                                _rcpid = str(
+                                    _rcit.get('event_id') or _rcit.get('_action_id')
+                                    or _rcit.get('item_id') or '')
+                                if _rcpid and _rcpid in _rcdrop:
+                                    _rc_removed += 1
+                                    continue  # dropped upstream -> never render
+                                _rckeep.append(_rcit)
+                            parsed_data[_rckey] = _rckeep
+                        if _rc_removed:
+                            print(f"[judge-consumer] RECONCILE final pass removed "
+                                  f"{_rc_removed} dropped row(s) from render lists "
+                                  f"for {user.get('email')}")
+                except Exception as _rce:
+                    print(f"[judge-consumer] reconcile final pass skipped "
+                          f"(non-fatal): {_rce}")
 
                 # (D) Leak detector — if anything that SURVIVED still topic-
                 # matches a dismissed title (and isn't an intentional resurface),

@@ -37,6 +37,7 @@ class _SeqClient:
 class _FakeDB:
     def __init__(self):
         self.hidden = []
+        self.reviewed = []          # (kind, id) stamped judge_reviewed_at
 
     def mark_event_hidden(self, user_id, eid, reason):
         self.hidden.append(("event", eid, reason))
@@ -44,6 +45,14 @@ class _FakeDB:
 
     def mark_action_hidden(self, user_id, iid, reason):
         self.hidden.append(("action", iid, reason))
+        return True
+
+    def mark_event_judge_reviewed(self, user_id, eid):
+        self.reviewed.append(("event", eid))
+        return True
+
+    def mark_action_judge_reviewed(self, user_id, iid):
+        self.reviewed.append(("action", iid))
         return True
 
 
@@ -245,3 +254,99 @@ def test_correction_never_blanks_a_prior_kid(monkeypatch):
     s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
     assert s["blank_kept_prior"] == 1 and s["attr_corrected"] == 0
     assert pd["events"][0]["child_name"] == "Lyla"     # never erased
+
+
+# ---------------------------------------------------------------------------
+# COVERAGE STAMP (2026-07-07): the consumer stamps judge_reviewed_at on every row
+# it actually judged (show OR drop), in APPLY mode only. Cap-overflow rows are
+# never reached -> never stamped, which is what makes a cap overflow
+# distinguishable from a judge 'show' miss.
+# ---------------------------------------------------------------------------
+
+def test_consumer_stamps_reviewed_on_show_apply():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Magic Show", "child_name": "Jack"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"])])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert db.reviewed == [("event", "e1")]
+    assert s["reviewed_stamped"] == 1
+
+
+def test_consumer_stamps_reviewed_on_drop_apply():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Art Farm Week 1 Theme",
+                      "child_name": "Family", "description": "promo"}]}
+    client = _SeqClient([_v(rel="drop")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert db.reviewed == [("event", "e1")]     # dropped row still stamped reviewed
+    assert s["reviewed_stamped"] == 1 and s["hidden"] == 1
+
+
+def test_consumer_shadow_never_stamps():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Magic Show", "child_name": "Jack"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"])])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
+    assert db.reviewed == [] and s["reviewed_stamped"] == 0
+
+
+def test_cap_overflow_rows_stay_unstamped(monkeypatch):
+    # A cap overflow (past JUDGE_MAX_PER_LIST) is never judged -> never stamped.
+    # This is the signal ops uses to tell a cap overflow from a judge 'show' miss.
+    monkeypatch.setenv("JUDGE_MAX_PER_LIST", "2")
+    db = _FakeDB()
+    pd = {"events": [
+        {"event_id": "e0", "title": "E0", "start_time": "2026-07-01"},
+        {"event_id": "e1", "title": "E1", "start_time": "2026-07-02"},
+        {"event_id": "e2", "title": "E2", "start_time": "2026-07-03"},
+        {"event_id": "e3", "title": "E3", "start_time": "2026-07-04"},
+    ]}
+    client = _SeqClient([_v(rel="show")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    # Only the 2 earliest-dated (render-priority head) are judged + stamped.
+    assert {r[1] for r in db.reviewed} == {"e0", "e1"}
+    assert s["reviewed_stamped"] == 2 and s["skipped_over_cap"] == 2
+
+
+# ---------------------------------------------------------------------------
+# RENDER/HIDE RECONCILE (Task 1): the consumer surfaces the pids it actually hid
+# so the caller can re-filter the render input against them (closing the
+# safety-net re-injection leak). dropped_*_ids are populated ONLY on real applied
+# hides, regardless of the JUDGE_RENDER_RECONCILE flag (main.py decides to fold).
+# ---------------------------------------------------------------------------
+
+def test_dropped_ids_populated_on_applied_hide():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Contact Rose to buy Liberty tickets",
+                      "child_name": "Family", "description": "Venmo capri319@gmail.com"}],
+          "action_items": [{"item_id": "a1", "task": "Register for JUNK camp"}]}
+    client = _SeqClient([_v(rel="drop"), _v(rel="drop")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["dropped_event_ids"] == ["e1"]
+    assert s["dropped_action_ids"] == ["a1"]
+
+
+def test_dropped_ids_empty_in_shadow():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "promo", "child_name": "Family"}]}
+    client = _SeqClient([_v(rel="drop")])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=True)
+    assert s["dropped_event_ids"] == [] and s["dropped_action_ids"] == []
+
+
+def test_dropped_ids_empty_on_show():
+    db = _FakeDB()
+    pd = {"events": [{"event_id": "e1", "title": "Magic Show", "child_name": "Jack"}]}
+    client = _SeqClient([_v(rel="show", kids=["Jack"])])
+    s = jc.apply_judge(db, "u1", pd, KIDS, client, "m", shadow=False)
+    assert s["dropped_event_ids"] == [] and s["dropped_action_ids"] == []
+
+
+def test_reconcile_flag_default_off(monkeypatch):
+    monkeypatch.delenv("JUDGE_RENDER_RECONCILE", raising=False)
+    assert jc.render_reconcile_enabled() is False
+
+
+def test_reconcile_flag_on(monkeypatch):
+    monkeypatch.setenv("JUDGE_RENDER_RECONCILE", "1")
+    assert jc.render_reconcile_enabled() is True

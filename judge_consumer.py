@@ -350,6 +350,24 @@ def render_enabled() -> bool:
         in ("1", "true", "yes", "on")
 
 
+def render_reconcile_enabled() -> bool:
+    """Default-OFF flag (JUDGE_RENDER_RECONCILE). On = the consumer's applied
+    drops (the pids it hid this send) are surfaced to the caller so the render
+    input can be re-filtered against them before generate_and_send — closing the
+    render/hide ordering leak where a judge-dropped row removed from the in-memory
+    parsed_data was pulled back out of the DB by the today-safety-net (which only
+    honors DB hide-state when the SEPARATE HIDE_AUTHORITY_ENABLED flag is on).
+
+    OFF = byte-identical to today: the consumer still returns dropped_event_ids /
+    dropped_action_ids on its summary (cheap, always), but main.py only folds them
+    into the dropped-set when this flag is on. Read at call time; fail-open False."""
+    try:
+        return (os.environ.get("JUDGE_RENDER_RECONCILE", "") or "").strip().lower() \
+            in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
 def shadow_mode() -> bool:
     """True (default) = shadow (log only). Set JUDGE_RENDER_SHADOW to an off-value
     to APPLY. Default-ON so a consumer that is enabled but not explicitly flipped to
@@ -438,7 +456,8 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
                "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,
-               "fulfill_floor_kept": 0,
+               "fulfill_floor_kept": 0, "reviewed_stamped": 0,
+               "dropped_event_ids": [], "dropped_action_ids": [],
                "shadow": bool(shadow), "items": []}
 
     fulfill_floor_on = _judge_fulfill_floor_enabled()
@@ -535,6 +554,23 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                    or item.get("item_id") or "")
             prior_kid = _confident_prior_kid(item)
 
+            # COVERAGE STAMP (2026-07-07): in APPLY mode, stamp judge_reviewed_at
+            # on every row the consumer actually judged (show OR drop). This makes
+            # in-digest coverage auditable and lets ops distinguish a cap-overflow
+            # (never reached here -> never stamped) from a genuine judge 'show'
+            # miss. Cheap idempotent UPDATE; a drop that goes on to hide re-stamps
+            # harmlessly via mark_*_hidden's own reviewed stamp. Shadow mode never
+            # stamps (changes nothing). Fail-open: any error leaves the row
+            # unstamped and never raises.
+            if (not shadow) and pid:
+                try:
+                    _st = (db.mark_event_judge_reviewed(user_id, pid) if is_event
+                           else db.mark_action_judge_reviewed(user_id, pid))
+                    if _st:
+                        summary["reviewed_stamped"] += 1
+                except Exception as _se:  # noqa: BLE001 — fail-open
+                    print(f"[judge-consumer] reviewed-stamp failed {pid}: {_se}")
+
             would = {
                 "list": key, "title": (ent["title"] or "")[:70],
                 "relevance": rel, "prior_kid": prior_kid,
@@ -587,6 +623,13 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                         if ok:
                             would["action"] = "hidden"
                             summary["hidden"] += 1
+                            # RECONCILE (JUDGE_RENDER_RECONCILE): surface the pid we
+                            # actually hid so the caller can re-filter every render
+                            # list against it (the safety-net can otherwise pull the
+                            # DB row back on its today-date). Recorded regardless of
+                            # the flag — cheap; main.py decides whether to fold it in.
+                            (summary["dropped_event_ids"] if is_event
+                             else summary["dropped_action_ids"]).append(str(pid))
                             # dropped -> NOT appended to kept (recoverable in footer)
                         else:
                             would["action"] = "user_recovered_keep"
@@ -641,6 +684,7 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
           f"show={summary['show']} compress={summary['compress']} "
           f"drop={summary['drop']} hidden={summary['hidden']} "
           f"fulfill_floor_kept={summary['fulfill_floor_kept']} "
+          f"reviewed_stamped={summary['reviewed_stamped']} "
           f"blank_kept_prior={summary['blank_kept_prior']} "
           f"attr_added={summary['attr_added']} attr_corrected={summary['attr_corrected']} "
           f"errors={summary['errors']}")
