@@ -16199,6 +16199,18 @@ class DigestSender:
                             kind=kind, detail=f'surface_{sname}_{verdict}')
                     except Exception:
                         pass
+            # Per-run heartbeat, PERSISTED. Without this, a send where the
+            # editor ran clean (0 proposals) and a send where it never ran are
+            # indistinguishable in the DB — the shadow-week validation needs
+            # "ran, N proposals" per send, not just per-proposal rows
+            # (2026-07-08: 12 of 13 evening sends were ambiguous).
+            try:
+                self.db.log_quality_event(
+                    user_id=self.user_id, user_email=self._cached_user_email,
+                    kind=kind,
+                    detail=f'run_summary rows={n} surfaces={len(surface_verdicts or {})}')
+            except Exception:
+                pass
             _pfx = (self._cached_user_email or self.user_id or '')[:12]
             print(f"[editor-{'shadow' if not apply_mode else 'apply'}] "
                   f"{_pfx} {n} row would-decisions, "
@@ -16364,6 +16376,13 @@ class DigestSender:
                     print(f"[editor] {_a}")
         except Exception as _ede:
             print(f"[editor] pass skipped (no-op): {_ede}")
+            try:
+                self.db.log_quality_event(
+                    user_id=self.user_id, user_email=self._cached_user_email,
+                    kind='editor_shadow', detail=f'run_error {str(_ede)[:48]}',
+                    severity='high')
+            except Exception:
+                pass
 
         # Compact SCHOOLWIDE block (founder test, gated). Pull a school
         # newsletter's GENERAL events (same-sender pile >=6, no explicit grade,
