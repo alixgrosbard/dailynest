@@ -2851,6 +2851,34 @@ class Database:
                 "ON digest_quality_events(created_at, kind)"
             )
 
+            # qa_findings — durable per-digest QA findings (digest_qa.py,
+            # 2026-07-07). run_digest_qa computes findings in memory, emails a
+            # capped display (_SECTION_CAP), and USED to discard the rest — the
+            # '...and N more' beyond the cap existed only in the sent email and
+            # the overnight fixer agent had no durable worklist. Every finding
+            # from every run is INSERTed here (all, not just the rendered ones)
+            # so agents can pull the full list via /admin/qa/findings. Additive
+            # telemetry: append-only, never user-facing, never blocks a send.
+            # bucket: 'novel' | 'known' | 'most_important'. digest_date is the
+            # sampled digest's sent-date label ('Jun 10'); severity may be NULL.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS qa_findings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_date TEXT NOT NULL,
+                    user_email TEXT,
+                    bucket TEXT,
+                    severity TEXT,
+                    check_id TEXT,
+                    message TEXT,
+                    digest_date TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_qa_findings_run_date "
+                "ON qa_findings(run_date, bucket)"
+            )
+
             # Migration: record WHICH build attempted a hold's auto-rerun, so
             # the stale-hold sweep can re-arm ONE more rerun after a new
             # deploy (loop-safe per commit). 2026-06-11: 3 held digests sat
@@ -12472,3 +12500,54 @@ class Database:
         except Exception as e:                       # noqa: BLE001
             print(f"[quality-events] summary skipped (non-fatal): {e}")
         return out
+
+    def record_qa_findings(self, run_date: str, findings: List[Dict]) -> int:
+        """Persist a batch of daily Digest Spot-Check QA findings (digest_qa.py).
+
+        Each finding dict carries: user_email, bucket ('novel'|'known'|
+        'most_important'), severity (may be None), check_id, message,
+        digest_date ('Jun 10' label, may be None). Every finding from the run
+        is stored — the email's _SECTION_CAP only caps DISPLAY, so the durable
+        worklist keeps them all. Returns the count inserted. Fail-soft:
+        additive telemetry must never affect a QA run's send outcome.
+        """
+        rows = list(findings or [])
+        if not rows:
+            return 0
+        try:
+            with self._connection() as conn:
+                conn.executemany(
+                    "INSERT INTO qa_findings "
+                    "(run_date, user_email, bucket, severity, check_id, "
+                    " message, digest_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(run_date, f.get('user_email'), f.get('bucket'),
+                      f.get('severity'), f.get('check_id'), f.get('message'),
+                      f.get('digest_date')) for f in rows])
+                conn.commit()
+            return len(rows)
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[qa-findings] record skipped (non-fatal): {e}")
+            return 0
+
+    def get_qa_findings(self, run_date: str) -> List[Dict]:
+        """Return all persisted QA findings for a run_date (YYYY-MM-DD).
+
+        Powers /admin/qa/findings so the overnight fixer agent can pull the
+        full list, not just the ~10 the email rendered. Ordered by severity
+        (catastrophic first) then user, so the most urgent lead. Read-only."""
+        order = ("CASE severity WHEN 'catastrophic' THEN 0 WHEN 'high' THEN 1 "
+                 "WHEN 'major' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 "
+                 "ELSE 2 END")
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    f"SELECT id, run_date, user_email, bucket, severity, "
+                    f"check_id, message, digest_date, created_at "
+                    f"FROM qa_findings WHERE run_date = ? "
+                    f"ORDER BY {order}, user_email",
+                    (run_date,)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                       # noqa: BLE001
+            print(f"[qa-findings] read skipped (non-fatal): {e}")
+            return []

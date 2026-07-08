@@ -15364,6 +15364,33 @@ def admin_qa_spot_check():
     return {'status': 'started', 'note': 'running in background; founder email on completion'}, 202
 
 
+@app.route('/admin/qa/findings')
+def admin_qa_findings():
+    """Full durable list of a day's Digest Spot-Check QA findings (JSON).
+
+    The QA email caps display at 10 per section ('...and N more'); this returns
+    ALL persisted findings for the run so the overnight fixer agent has the
+    complete worklist. Read-only. Defaults to today (UTC).
+
+    Usage: /admin/qa/findings?key=...&date=YYYY-MM-DD
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    from datetime import datetime as _dt
+    date = (request.args.get('date') or '').strip()
+    if not date:
+        date = _dt.utcnow().strftime('%Y-%m-%d')
+
+    try:
+        findings = Database().get_qa_findings(date)
+    except Exception as e:
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+    return {'date': date, 'count': len(findings), 'findings': findings}, 200
+
+
 @app.route('/admin/forget-emails')
 def admin_forget_processed_emails():
     """B-21: delete processed_emails rows so the next scheduled scan

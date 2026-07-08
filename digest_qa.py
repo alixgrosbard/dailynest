@@ -106,6 +106,51 @@ def _render_section(findings, date_by_user=None):
     return lines
 
 
+def _persistable_findings(reviewed, coverage_findings):
+    """Flatten a run's findings into row dicts for db.record_qa_findings.
+
+    Mirrors build_qa_report's bucketing: per-digest findings split novel vs
+    known, camp coverage its own 'known' bucket. Emits ALL of them (no cap),
+    plus one extra 'most_important' marker row for the single highest-severity
+    finding so the fixer agent's worklist leads with what the email spotlit.
+    digest_date is the sampled digest's sent-date label. Pure; never raises."""
+    rows = []
+    date_by_user = {}
+    for r in (reviewed or []):
+        label = r.get("sent_label")
+        if label and r.get("user"):
+            date_by_user[str(r["user"]).lower()] = label
+
+    def _row(f, bucket):
+        user = getattr(f, "user", "") or ""
+        return {
+            "user_email": user,
+            "bucket": bucket,
+            "severity": getattr(f, "severity", None),
+            "check_id": getattr(f, "check_id", None),
+            "message": getattr(f, "message", ""),
+            "digest_date": date_by_user.get(user.lower()),
+        }
+
+    novel, known = [], []
+    for r in (reviewed or []):
+        for f in (r.get("findings") or []):
+            (novel if getattr(f, "bucket", "known") == "novel" else known).append(f)
+    cov = list(coverage_findings or [])
+
+    for f in novel:
+        rows.append(_row(f, "novel"))
+    for f in known:
+        rows.append(_row(f, "known"))
+    for f in cov:
+        rows.append(_row(f, "known"))
+
+    spotlight = sorted(novel + known + cov, key=_sev_key)
+    if spotlight:
+        rows.append(_row(spotlight[0], "most_important"))
+    return rows
+
+
 def _estimate_cost(token_usage):
     it = int((token_usage or {}).get("input_tokens", 0) or 0)
     ot = int((token_usage or {}).get("output_tokens", 0) or 0)
@@ -685,6 +730,18 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     recall_summary=recall_summary,
                                     detected_camps_summary=detected_camps_summary,
                                     health_section=health)
+
+    # --- Persist EVERY finding (Fix 1, 2026-07-07) ---
+    # The email caps DISPLAY at _SECTION_CAP; the durable worklist keeps them
+    # all, so the overnight fixer agent can pull the full list via
+    # /admin/qa/findings. Additive telemetry, fail-soft: a persistence error
+    # never affects the send.
+    if hasattr(db, "record_qa_findings"):
+        try:
+            db.record_qa_findings(today_iso,
+                                  _persistable_findings(reviewed, coverage))
+        except Exception as e:
+            print(f"[digest_qa] persist findings skipped (fail-open): {e}")
 
     # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
     # Send only when there's something real: a digest finding, a coverage gap,
