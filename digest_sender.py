@@ -16349,8 +16349,10 @@ class DigestSender:
                               for _c in _ed_children if _c.get('name')]
                 _ed_new, self._qc_hidden, _ed_audit = _editor.apply_qc_decisions(
                     _ed_secs, _ed_rows, db=self.db, user_id=self.user_id,
+                    user_email=self._cached_user_email,
                     children=_ed_children, roster_first_names=_roster_names,
-                    kid_names=_kid_first, apply_mode=_apply)
+                    kid_names=_kid_first, apply_mode=_apply,
+                    edit_descriptions_active=False)
                 if _apply:
                     actions = _ed_new.get('actions', actions)
                     this_week = _ed_new.get('this_week', this_week)

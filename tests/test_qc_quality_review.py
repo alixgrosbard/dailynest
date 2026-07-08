@@ -116,14 +116,15 @@ def test_unknown_id_leaves_item_untouched():
     assert out['coming_up'] == [a] and hidden == []
 
 
-# ---- apply: reattribute (roster-only) ----
-def test_reattribute_to_family_keeps_item():
+# ---- apply: reattribute (roster-only; 'Family' maps to BLANK per policy) ----
+def test_reattribute_family_maps_to_blank():
+    # Founder policy: there is no Family fallback — 'family' becomes blank.
     a = _ev('Coffee with the Principals', 'Charlie', eid='E1')
     out, hidden, _ = apply_qc_decisions(
         {'coming_up': [a]}, [_dec(a, 'reattribute', target_child='Family')],
         roster_first_names=['Charlie'])
     assert len(out['coming_up']) == 1
-    assert out['coming_up'][0]['child'] == 'Family'
+    assert out['coming_up'][0]['child'] == ''      # blank, never a Family pill
     assert hidden == []
 
 

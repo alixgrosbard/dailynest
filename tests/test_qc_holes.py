@@ -46,14 +46,19 @@ def test_one_decision_does_not_drop_the_collision_twin():
 
 
 def test_merge_drop_is_recoverable_in_footer():
+    # The duplicate A merges into the surviving B (a kept row) — CM2 requires a
+    # valid, kept target id.
     a = {'title': 'Spring Concert', 'date': '2026-06-10', 'child': 'Family',
          'source_email_id': 'A', 'event_id': 'E-A'}
-    sections = {'events': [a]}
-    decisions = [{'item_id': qc_item_id(a), 'decision': 'merge_into', 'reason': 'dup'}]
+    b = {'title': 'Spring Concert', 'date': '2026-06-10', 'child': 'Family',
+         'source_email_id': 'B', 'event_id': 'E-B'}
+    sections = {'events': [a, b]}
+    decisions = [{'item_id': qc_item_id(a), 'decision': 'merge_into',
+                  'merge_into_id': qc_item_id(b), 'reason': 'dup'}]
     db = _FakeDB()
     new_sec, hidden, audit = apply_qc_decisions(sections, decisions, db=db,
                                                 user_id='u1')
-    assert new_sec['events'] == []
+    assert new_sec['events'] == [b]              # survivor stays
     assert len(hidden) == 1                      # footered, not silently deleted
     assert hidden[0]['_filter_reason'] == 'editor:duplicate'
     assert db.hidden == [('event', 'E-A', 'editor:duplicate')]

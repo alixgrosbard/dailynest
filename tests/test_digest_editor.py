@@ -120,13 +120,41 @@ def test_edit_description_substring_only():
     assert any('REJECTED' in x for x in audit)
 
 
-def test_edit_description_accepts_verbatim_substring():
+def test_edit_description_ignored_in_live_by_default():
+    # CM3: edit_description is a no-op in live modes unless explicitly enabled;
+    # shadow logs it. Default apply (edit_descriptions_active=False) applies
+    # nothing.
     full = "Come to the party. We're expecting ~20 kids. Bring a gift."
     a = dict(_ev('Party'), description=full)
-    sub = "Come to the party. "        # a real substring (deletion of the tail)
-    out, _, _ = ed.apply_qc_decisions(
+    sub = "Come to the party. We're expecting ~20 kids. "   # whole-sentence tail cut
+    out, _, audit = ed.apply_qc_decisions(
         {'coming_up': [a]}, [_dec(a, 'edit_description', stripped_text=sub)])
+    assert out['coming_up'][0]['description'] == full        # unchanged
+    assert any('shadow/ignored' in x for x in audit)
+
+
+def test_edit_description_applies_only_when_activated():
+    # When explicitly turned on AND whole-sentence AND no negation/medical text,
+    # the deletion applies.
+    full = "Come to the party. We're expecting ~20 kids."
+    a = dict(_ev('Party'), description=full)
+    sub = "Come to the party. "        # whole-sentence tail deletion
+    out, _, _ = ed.apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'edit_description', stripped_text=sub)],
+        edit_descriptions_active=True)
     assert out['coming_up'][0]['description'] == sub
+
+
+def test_edit_description_vetoes_negation_even_when_active():
+    # "Do not send medication" -> removing it would invert safety; vetoed.
+    full = "Bring a snack. Do not send medication."
+    a = dict(_ev('Snack day'), description=full)
+    sub = "Bring a snack. "
+    out, _, audit = ed.apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'edit_description', stripped_text=sub)],
+        edit_descriptions_active=True)
+    assert out['coming_up'][0]['description'] == full        # unchanged
+    assert any('VETOED' in x for x in audit)
 
 
 def test_reattribute_rejects_novel_name():

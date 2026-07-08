@@ -1995,6 +1995,32 @@ class Database:
                     print(f"[DB Migration] dismiss_signals.source column warning: {e}")
 
             # ============ LEARNING FOUNDATION (gate-1 approved) ============
+            # editor_actions — a DURABLE, append-only audit trail of every
+            # digest-editor mutation that was APPLIED (not shadow). Deliberately
+            # SEPARATE from attribution_corrections: that table is a LEARNING
+            # dataset the parser/router reads; the editor must never feed
+            # learning (red-team CM1), so its reattributions are recorded HERE
+            # only, purely for after-the-fact audit ("why did the editor move
+            # this row"). Never read back into any routing decision.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS editor_actions (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id             TEXT,
+                    user_email          TEXT,
+                    digest_history_id   INTEGER,
+                    item_kind           TEXT,
+                    item_id             TEXT,
+                    action              TEXT NOT NULL,
+                    from_value          TEXT,
+                    to_value            TEXT,
+                    reason_class        TEXT,
+                    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_editor_actions_user "
+                "ON editor_actions(user_id, created_at DESC)")
+
             # C2 — attribution_corrections: one row per field changed via
             # the Fix It picker. The dataset that tells us which routing
             # layer is failing and how often.
@@ -12473,6 +12499,30 @@ class Database:
                 conn.commit()
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[quality-events] log skipped (non-fatal): {e}")
+
+    def log_editor_action(self, user_id: str = None, user_email: str = None,
+                          digest_history_id: int = None, item_kind: str = None,
+                          item_id: str = None, action: str = '',
+                          from_value: str = None, to_value: str = None,
+                          reason_class: str = None) -> None:
+        """Append one DURABLE digest-editor audit row (editor_actions). Records
+        an APPLIED editor mutation (reattribute / hide / merge) for after-the-
+        fact audit ONLY — never read back into any routing/learning decision
+        (red-team CM1). Fail-soft: a logging failure must never affect a send."""
+        if not action:
+            return
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT INTO editor_actions "
+                    "(user_id, user_email, digest_history_id, item_kind, "
+                    " item_id, action, from_value, to_value, reason_class) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, user_email, digest_history_id, item_kind,
+                     item_id, action, from_value, to_value, reason_class))
+                conn.commit()
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[editor-actions] log skipped (non-fatal): {e}")
 
     def quality_events_summary(self, start_iso: str, end_iso: str) -> Dict:
         """Aggregate quality events in [start_iso, end_iso) (UTC days) for the
