@@ -1,31 +1,20 @@
 """Render-time description hygiene for digest item bodies.
 
-Two independent, deterministic, fail-open text transforms applied to a single
-item's description/why line at render time in digest_sender._v2_why_subtitle:
+dedup_repeated_sentences (FIX 4, PURE-ADDITIVE SAFE, no flag) collapses an EXACT
+(normalized) repeated sentence in one description to a single occurrence. The
+audiology case shipped "Bring necessary documents if new patient or have
+updates" twice in one line. Can ONLY remove an exact repeat — never rewords,
+never drops a distinct sentence — so it is safe to run fleet-wide with no env
+flag.
 
-  * dedup_repeated_sentences  (FIX 4, PURE-ADDITIVE SAFE, no flag)
-        Collapses an EXACT (normalized) repeated sentence in one description to a
-        single occurrence. The audiology case shipped "Bring necessary documents
-        if new patient or have updates" twice in one line. Can ONLY remove an
-        exact repeat — never rewords, never drops a distinct sentence — so it is
-        safe to run fleet-wide with no env flag.
-
-  * strip_host_planning  (FIX 2, gated on CONTENT_QUALITY_FIXES by the caller)
-        Drops host-side planning fragments that give the RECIPIENT parent no
-        action: guest counts ("25 guests attending"), RSVP tallies ("18 have
-        RSVP'd"), host-checklist phrasing ("we are expecting 30"). The full text
-        always stays one click away via the row's "See email" affordance, so
-        this is recoverable. Narrow allowlist of patterns — a legitimate
-        actionable instruction like "bring 2 snacks" is never touched.
-
-Both operate on plain text (the description is verbatim extracted email copy,
-already unescaped) and return plain text. Neither raises: the caller keeps the
+Operates on plain text (the description is verbatim extracted email copy,
+already unescaped) and returns plain text. Never raises: the caller keeps the
 original string on any exception.
 """
 
 import re
 
-__all__ = ['dedup_repeated_sentences', 'strip_host_planning']
+__all__ = ['dedup_repeated_sentences']
 
 
 # A sentence splitter that keeps the terminator with the sentence so we can
@@ -73,66 +62,6 @@ def dedup_repeated_sentences(text):
                 continue
             seen.add(key)
             kept.append(stripped)
-        if not removed:
-            return text
-        return ' '.join(kept)
-    except Exception:
-        return text
-
-
-# Host-side planning fragments the recipient parent can't act on. Each pattern
-# matches a WHOLE sentence-ish fragment (we split first, then test each piece)
-# so we only ever drop a self-contained clause, never a substring of an
-# actionable instruction. Anchored, case-insensitive.
-#
-# Deliberately narrow — every pattern requires the host-planning shape (a count
-# of guests/attendees/RSVPs, or "we are expecting N"), never a bare number, so
-# "bring 2 snacks" / "arrive by 3" / "2 chaperones needed from parents" survive.
-_HOST_PLANNING_PATTERNS = [
-    # "25 guests attending", "30 guests invited", "12 kids attending"
-    re.compile(r'^\d+\s+(?:guests?|kids?|children|attendees?|people|adults?)\s+'
-               r'(?:are\s+)?(?:attending|invited|confirmed|coming|expected)\b',
-               re.IGNORECASE),
-    # "attending: 25", "guests invited: 30"
-    re.compile(r'^(?:guests?|attendees?|attending|rsvps?|headcount)\s*:?\s*\d+\b',
-               re.IGNORECASE),
-    # "18 have RSVP'd", "20 people have responded", "12 yes so far"
-    re.compile(r'^\d+\s+(?:have\s+)?(?:rsvp|rsvpd|responded|replied)\b',
-               re.IGNORECASE),
-    re.compile(r'^\d+\s+(?:guests?|people|families)?\s*'
-               r'(?:have\s+)?(?:rsvp|rsvpd|responded|confirmed)\b',
-               re.IGNORECASE),
-    re.compile(r'^\d+\s+(?:yes|no|maybe)\s+so\s+far\b', re.IGNORECASE),
-    # "we are expecting 30", "we're expecting about 25 guests", "expecting 40"
-    re.compile(r'^we(?:\s+are|\'re)?\s+expecting\s+(?:about\s+|around\s+)?\d+\b',
-               re.IGNORECASE),
-    re.compile(r'^(?:currently\s+)?expecting\s+(?:about\s+|around\s+)?\d+\s+'
-               r'(?:guests?|kids?|children|attendees?|people)\b', re.IGNORECASE),
-    # "so far N guests/people have signed up/RSVP'd"
-    re.compile(r'^so\s+far\s+\d+\b', re.IGNORECASE),
-]
-
-
-def strip_host_planning(text):
-    """Drop host-side planning fragments (guest counts, RSVP tallies, "we are
-    expecting N") that give the recipient no action. Sentence-level: splits the
-    description, removes any sentence matching a host-planning pattern, re-joins
-    the rest. Returns the original text when nothing matches (byte-identical) or
-    on any exception. Recoverable — full text remains via "See email"."""
-    try:
-        if not text or not isinstance(text, str):
-            return text
-        parts = [p for p in _SENT_SPLIT_RE.split(text) if p and p.strip()]
-        if not parts:
-            return text
-        kept = []
-        removed = False
-        for p in parts:
-            s = p.strip()
-            if any(pat.search(s) for pat in _HOST_PLANNING_PATTERNS):
-                removed = True
-                continue
-            kept.append(s)
         if not removed:
             return text
         return ' '.join(kept)

@@ -1791,11 +1791,12 @@ def _cap_priority_enabled(email: str) -> bool:
 
 
 def _content_quality_fixes_enabled() -> bool:
-    """Batch flag for the 2026-07-08 spot-check content-quality fixes (host-
-    planning noise strip + org-name prefix canonicalization). DEFAULT OFF, read
-    at call time so a Render env-var flip takes effect on the next render with no
-    redeploy. ON only when CONTENT_QUALITY_FIXES is a truthy string
-    ('1'/'true'/'yes'/'on'). OFF = byte-identical to prior render.
+    """Batch flag for the 2026-07-08 spot-check content-quality fixes. In this
+    renderer it gates FIX 3 (org-name prefix canonicalization to the user's
+    detected-camp name). DEFAULT OFF, read at call time so a Render env-var flip
+    takes effect on the next render with no redeploy. ON only when
+    CONTENT_QUALITY_FIXES is a truthy string ('1'/'true'/'yes'/'on'). OFF =
+    byte-identical to prior render.
 
     Note: the duplicate-sentence dedup (FIX 4) is pure-additive-safe (can only
     remove an EXACT repeated sentence) and is NOT gated on this flag."""
@@ -7283,16 +7284,11 @@ class DigestSender:
         # repeated sentence within one description to a single occurrence (the
         # audiology "Bring necessary documents..." shipped twice). Can only
         # remove an exact normalized repeat, so it runs fleet-wide with no flag.
-        # FIX 2 (gated CONTENT_QUALITY_FIXES): drop host-side planning fragments
-        # ("25 guests attending") that give the recipient no action — recoverable
-        # via See email. Both fail-open inside the helpers.
+        # Fail-open inside the helper.
         if why:
             try:
-                from description_hygiene import (
-                    dedup_repeated_sentences, strip_host_planning)
+                from description_hygiene import dedup_repeated_sentences
                 why = dedup_repeated_sentences(why)
-                if _content_quality_fixes_enabled():
-                    why = strip_host_planning(why)
             except Exception:
                 pass
         # Defect 6 (b): when this row's SUB-LINES already carry this text

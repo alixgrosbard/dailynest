@@ -1,8 +1,7 @@
-"""FIX 2 (host-planning strip) + FIX 4 (duplicate-sentence dedup).
+"""FIX 4 — duplicate-sentence dedup.
 
 description_hygiene.dedup_repeated_sentences is pure-additive-safe (runs with no
-flag); strip_host_planning is gated on CONTENT_QUALITY_FIXES in the caller but
-the function itself is deterministic and tested directly here.
+flag): it can only remove an EXACT normalized repeated sentence.
 """
 
 import os
@@ -10,10 +9,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from description_hygiene import dedup_repeated_sentences, strip_host_planning
+from description_hygiene import dedup_repeated_sentences
 
-
-# ---------------- FIX 4: dedup_repeated_sentences ----------------
 
 class TestDedupRepeatedSentences:
     def test_exact_repeat_deduped(self):
@@ -63,65 +60,3 @@ class TestDedupRepeatedSentences:
         s = "Wear closed-toe shoes. Wear closed-toe shoes. Wear closed-toe shoes."
         out = dedup_repeated_sentences(s)
         assert out.count("Wear closed-toe shoes") == 1
-
-
-# ---------------- FIX 2: strip_host_planning ----------------
-
-class TestStripHostPlanning:
-    def test_guest_count_dropped(self):
-        s = ("Birthday party at the trampoline park. "
-             "25 guests attending.")
-        out = strip_host_planning(s)
-        assert "25 guests attending" not in out
-        assert "Birthday party at the trampoline park." in out
-
-    def test_guests_invited_dropped(self):
-        assert strip_host_planning("30 guests invited.") == ''
-
-    def test_rsvp_tally_dropped(self):
-        s = "Please RSVP by Friday. 18 have RSVP'd."
-        out = strip_host_planning(s)
-        assert "18 have RSVP" not in out
-        assert "Please RSVP by Friday." in out
-
-    def test_we_are_expecting_dropped(self):
-        s = "Pizza party in the gym. We are expecting 30 guests."
-        out = strip_host_planning(s)
-        assert "expecting 30" not in out
-        assert "Pizza party in the gym." in out
-
-    def test_expecting_about_variant_dropped(self):
-        assert strip_host_planning("We're expecting about 25 guests.") == ''
-
-    def test_headcount_colon_dropped(self):
-        assert strip_host_planning("Headcount: 40.") == ''
-
-    def test_legitimate_bring_n_items_kept(self):
-        s = "Bring 2 snacks to share and a water bottle."
-        assert strip_host_planning(s) == s
-
-    def test_actionable_arrive_by_kept(self):
-        s = "Arrive by 3pm. Drop-off is at the side entrance."
-        assert strip_host_planning(s) == s
-
-    def test_chaperones_needed_kept(self):
-        # Names a count but is a real ask of the recipient, not a host tally.
-        s = "2 chaperones needed from each family for the field trip."
-        assert strip_host_planning(s) == s
-
-    def test_no_match_is_byte_identical(self):
-        s = "Field day is Friday. Wear the class color."
-        assert strip_host_planning(s) == s
-
-    def test_empty_and_none_safe(self):
-        assert strip_host_planning('') == ''
-        assert strip_host_planning(None) is None
-
-    def test_mixed_keeps_action_drops_tally(self):
-        s = ("Bring a signed permission slip. "
-             "22 kids attending. "
-             "Drop-off at 8am.")
-        out = strip_host_planning(s)
-        assert "22 kids attending" not in out
-        assert "Bring a signed permission slip." in out
-        assert "Drop-off at 8am." in out
