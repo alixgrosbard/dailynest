@@ -322,7 +322,21 @@ def _event_haystack_tokens(event):
     return {t for t in raw if len(t) >= 3 and t not in _CAMP_STOPWORDS}
 
 
-def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=None):
+def _captured_mail_tokens(captured_camp_mail):
+    """Distinctive tokens present in the sender/subject of camp-tier CAPTURED
+    mail. Used to tell 'no mail at all' from 'mail captured, nothing extracted'
+    (the Horace Mann state) — a camp whose tokens appear in captured mail but not
+    in any extracted event is an EXTRACTION gap, not a recognition gap."""
+    toks = set()
+    for m in (captured_camp_mail or []):
+        blob = " ".join(str((m or {}).get(k) or "") for k in ("sender", "subject"))
+        raw = re.split(r"[^a-z0-9]+", blob.lower())
+        toks.update(t for t in raw if len(t) >= 3 and t not in _CAMP_STOPWORDS)
+    return toks
+
+
+def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=None,
+                        captured_camp_mail=None):
     """Coverage check: for every kid with a camp on file, did we ingest
     anything about that camp?
 
@@ -332,7 +346,17 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
     household's whole event list. Matching keys on token overlap so word-order
     variants match ("Camp Ramapo" vs "Ramapo Country Day Camp").
 
-    Emits camp_coverage_missing when a kid has a camp but nothing was ingested.
+    When a camp is UNCOVERED, the finding splits two distinct states so the
+    dashboard stops conflating them (the Horace Mann gap):
+      - camp_extraction_gap: mail from this camp WAS captured (its distinctive
+        tokens appear in `captured_camp_mail`) but no dated event came out. The
+        real problem is EXTRACTION, not recognition — the fix is the parser
+        fallback, not "we're missing the camp's messages."
+      - camp_coverage_missing: nothing about the camp was ingested AND no captured
+        mail matches it — a genuine recognition/recall gap.
+    When `captured_camp_mail` is not supplied, every uncovered camp defaults to
+    camp_coverage_missing (byte-identical to the pre-split behavior).
+
     Kids with no camp on file are counted by count_kids_without_camp(), not
     flagged per-kid here. Bias: when unsure, flag missing — a false "covered"
     would defeat the point.
@@ -344,6 +368,7 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
     event_tokens = [(_event_haystack_tokens(e),
                      (e.get("kid_name") or e.get("child") or "").strip())
                     for e in events]
+    captured_tokens = _captured_mail_tokens(captured_camp_mail)
 
     for c in (children or []):
         name = (c.get("name") or "").strip()
@@ -376,15 +401,32 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
                     covered = True
                     break
             if not covered:
-                findings.append(Finding(
-                    check_id="camp_coverage_missing",
-                    layer="coverage",
-                    severity="high",
-                    message=(f"{name} is signed up for \"{camp}\", but no emails about "
-                             "it have come through — we may be missing that camp's "
-                             "messages."),
-                    user=user,
-                    bucket="known",
-                    can_pre_send=False,
-                ))
+                # Split 'no mail' vs 'mail captured, nothing extracted'. If this
+                # camp's distinctive tokens appear in captured mail, it's an
+                # EXTRACTION gap (Horace Mann), not a recognition gap.
+                if wanted and (wanted & captured_tokens):
+                    findings.append(Finding(
+                        check_id="camp_extraction_gap",
+                        layer="coverage",
+                        severity="high",
+                        message=(f"{name}'s camp \"{camp}\" is sending emails and we're "
+                                 "receiving them, but none of its dates made it into the "
+                                 "digest — we're reading the mail but not pulling the dates "
+                                 "out."),
+                        user=user,
+                        bucket="known",
+                        can_pre_send=False,
+                    ))
+                else:
+                    findings.append(Finding(
+                        check_id="camp_coverage_missing",
+                        layer="coverage",
+                        severity="high",
+                        message=(f"{name} is signed up for \"{camp}\", but no emails about "
+                                 "it have come through — we may be missing that camp's "
+                                 "messages."),
+                        user=user,
+                        bucket="known",
+                        can_pre_send=False,
+                    ))
     return findings

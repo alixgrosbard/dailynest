@@ -344,7 +344,13 @@ def coverage_report(db, user_id: str, days: int = 60) -> Dict:
     try:
         from digest_qa_checks import check_camp_coverage
         events = _events_for_coverage(db, user_id)
-        findings = check_camp_coverage(children, events, user=user_id)
+        # Captured-mail evidence lets check_camp_coverage split 'no mail' from
+        # 'mail captured but nothing extracted' (the Horace Mann state). Pass the
+        # senders/subjects we've CAPTURED so a camp whose mail arrives but whose
+        # dates never extract surfaces as an EXTRACTION gap, not a recall gap.
+        captured_camp_mail = _captured_camp_mail(db, user_id)
+        findings = check_camp_coverage(children, events, user=user_id,
+                                       captured_camp_mail=captured_camp_mail)
         for f in findings:
             # Pull the camp name back out of the finding for a structured field.
             msg = getattr(f, 'message', '') or ''
@@ -353,6 +359,7 @@ def coverage_report(db, user_id: str, days: int = 60) -> Dict:
                 'camp': m.group(1) if m else '',
                 'message': msg,
                 'severity': getattr(f, 'severity', 'high'),
+                'check_id': getattr(f, 'check_id', 'camp_coverage_missing'),
             })
     except Exception:
         gaps = []
@@ -362,6 +369,27 @@ def coverage_report(db, user_id: str, days: int = 60) -> Dict:
         'camp_coverage_gaps': gaps,
         'always_dropped_senders': _always_dropped_senders(db, user_id),
     }
+
+
+def _captured_camp_mail(db, user_id: str) -> List[Dict]:
+    """Camp-tier CAPTURED mail from the capture log — {sender, subject} for each
+    email captured by a camp force-include tier (camp_recall / camp_detected /
+    registered). This is the evidence that lets the coverage check tell 'no mail'
+    from 'mail captured but nothing extracted'. Read-only; fail-open to []."""
+    try:
+        rows = db.get_capture_log_for_user(user_id, limit=2000) or []
+    except Exception:
+        return []
+    camp_tiers = {'camp_recall', 'camp_detected'}
+    out: List[Dict] = []
+    for r in rows:
+        if (r.get('verdict') or '') != 'captured':
+            continue
+        if (r.get('tier') or '') not in camp_tiers:
+            continue
+        out.append({'sender': r.get('sender') or '',
+                    'subject': r.get('subject') or ''})
+    return out
 
 
 def recall_rescan(scanner, db, user_id: str, days: int = 35) -> Dict:
