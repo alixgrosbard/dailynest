@@ -12206,7 +12206,13 @@ class Database:
                     "  AND released_at IS NOT NULL "
                     "  AND resolved_followup_sent_at IS NULL "
                     "  AND (julianday(released_at) - julianday(reminder_sent_at)) "
-                    "      * 24.0 * 60.0 BETWEEN 0 AND ?",
+                    "      * 24.0 * 60.0 BETWEEN 0 AND ? "
+                    # Recency bound: only holds released in the last 24h. The first
+                    # deploy had no bound and backfilled follow-ups for every
+                    # HISTORICAL qualifying hold — a 16-email burst to the founder
+                    # (2026-07-07 incident). This is a live-race notice, not an
+                    # archaeology report.
+                    "  AND released_at >= datetime('now', '-1 day')",
                     (float(within_minutes),)
                 ).fetchall()
             return [dict(r) for r in rows]
