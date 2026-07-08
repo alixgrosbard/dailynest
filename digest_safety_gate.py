@@ -526,9 +526,10 @@ def check_unfolded_source(html, parsed_data=None):
             date = source_day(it, kind)
             if not src or not date:
                 continue
-            groups[(src, date)] = groups.get((src, date), 0) + 1
+            groups.setdefault((src, date), []).append(it)
     worst = 0
-    for (src, date), n in groups.items():
+    for (src, date), rows in groups.items():
+        n = len(rows)
         if n < UNFOLDED_SOURCE_MIN:
             continue
         if html and _fold_marker(src, date) in html:
@@ -538,9 +539,7 @@ def check_unfolded_source(html, parsed_data=None):
         # consolidated into one/few rows (e.g. 13 forms folded into one "Forms
         # Due" row with the rest in its description) even though no fold MARKER
         # was stamped — that is NOT a wall. Only a render where the rows ARE a
-        # wall (>= threshold actually rendered) flags. rendered==0 means an
-        # untagged render path / no html — fall back to the data count so a true
-        # explosion through an un-instrumented path is still caught.
+        # wall (>= threshold actually rendered) flags.
         if html:
             rendered = html.count(f'data-dn-src="{_row_src_token(src, date)}"')
             if rendered:
@@ -548,6 +547,26 @@ def check_unfolded_source(html, parsed_data=None):
                     continue              # consolidated into few rows — not a wall
                 worst = max(worst, rendered)
                 continue
+            # rendered == 0 for THIS (src,date). Before treating it as an
+            # un-instrumented explosion, look for evidence the source
+            # legitimately went through the render under a DIFFERENT shape:
+            #   (a) consolidation-into-span keyed the rows under OTHER dates, so
+            #       the SAME src's rows carry a data-dn-src tag for some other
+            #       date (heather's hold 91: 12 same-day rows became one row each
+            #       for Jul 6/7/8/10 — a perfect render the old fallback held);
+            #   (b) the pile rendered FOLDED under some date (fold marker present).
+            # Both are keyed by the src hash alone (date-independent) so any date
+            # of that src counts.
+            _sh = hashlib.sha1(str(src or '').encode('utf-8')).hexdigest()[:12]
+            if f'dn-src:{_sh}:' in html or f'dn-fold:{_sh}:' in html:
+                continue                  # legit render/fold under other dates
+        # No rendered trace at all (or no html). A pile the pipeline HID leaves a
+        # hide record on its rows (hidden_at) — that explains the empty render and
+        # is not a wall either. Only a source with NO rendered/fold trace AND no
+        # hide record is the genuine un-instrumented explosion the fallback
+        # exists for.
+        if any(isinstance(r, dict) and r.get('hidden_at') for r in rows):
+            continue
         worst = max(worst, n)
     if worst:
         return [Finding(
