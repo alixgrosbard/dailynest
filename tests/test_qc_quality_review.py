@@ -1,17 +1,39 @@
-"""Safety + correctness of the AI quality-check applier and parser.
+"""Safety + correctness of the digest editor's deterministic layer.
 
-The AI call itself can't run in tests (needs Opus + a key), and it's fail-open.
-What MUST be bulletproof is the deterministic layer: parse the model's JSON
-robustly, and apply decisions WITHOUT ever silently deleting a real item or
-letting a runaway response gut the digest.
+The AI call itself can't run in tests (needs a key), and it's fail-open. What
+MUST be bulletproof is the deterministic layer: parse the model's response
+robustly, and apply decisions WITHOUT ever silently deleting a real item, ever
+authoring novel text, or letting a runaway response gut the digest.
 """
 from qc_quality_review import (
-    parse_decisions, apply_qc_decisions, qc_item_id, qc_user_allowed,
+    parse_decisions, parse_editor_response, apply_qc_decisions, qc_item_id,
+    qc_user_allowed,
 )
 
 
-def _ev(title, child='Family', date='2026-06-04'):
-    return {'title': title, 'child': child, 'date': date}
+class _FakeDB:
+    def __init__(self, recovered=None):
+        self.hidden = []
+        self._recovered = set(recovered or [])   # ids the user already un-hid
+
+    def mark_event_hidden(self, uid, eid, reason):
+        if eid in self._recovered:
+            return False
+        self.hidden.append(('event', eid, reason))
+        return True
+
+    def mark_action_hidden(self, uid, iid, reason):
+        if iid in self._recovered:
+            return False
+        self.hidden.append(('action', iid, reason))
+        return True
+
+
+def _ev(title, child='Family', date='2026-06-04', eid=None):
+    d = {'title': title, 'child': child, 'date': date}
+    if eid:
+        d['event_id'] = eid
+    return d
 
 
 def _dec(item, decision, **kw):
@@ -19,15 +41,15 @@ def _dec(item, decision, **kw):
             'grounding': 'g', **kw}
 
 
-# ---- parse_decisions ----
+# ---- parse_decisions (legacy rows-array) ----
 def test_parse_plain_array():
     txt = '[{"item_id":"abc","decision":"keep","reason":"r","grounding":"g"}]'
     assert parse_decisions(txt) == [{"item_id": "abc", "decision": "keep", "reason": "r", "grounding": "g"}]
 
 
 def test_parse_json_fence():
-    txt = '```json\n[{"item_id":"x","decision":"drop_vague"}]\n```'
-    assert parse_decisions(txt)[0]['decision'] == 'drop_vague'
+    txt = '```json\n[{"item_id":"x","decision":"hide"}]\n```'
+    assert parse_decisions(txt)[0]['decision'] == 'hide'
 
 
 def test_parse_prose_then_array():
@@ -46,6 +68,27 @@ def test_parse_drops_invalid_decisions():
     assert len(out) == 1 and out[0]['item_id'] == 'y'
 
 
+# ---- parse_editor_response (rows + surfaces object) ----
+def test_parse_editor_object():
+    txt = ('{"rows":[{"item_id":"x","decision":"hide","reason_class":"quality"}],'
+           '"surfaces":{"subject":"rewrite_fallback","preheader":"replace"}}')
+    rows, surfaces = parse_editor_response(txt)
+    assert rows[0]['decision'] == 'hide'
+    assert surfaces == {'subject': 'rewrite_fallback', 'preheader': 'replace'}
+
+
+def test_parse_editor_drops_unknown_surface_verdict():
+    txt = '{"rows":[],"surfaces":{"subject":"make it pretty","opener":"ok"}}'
+    rows, surfaces = parse_editor_response(txt)
+    assert rows == [] and surfaces == {'opener': 'ok'}
+
+
+def test_parse_editor_bare_array_is_rows_only():
+    txt = '[{"item_id":"x","decision":"keep"}]'
+    rows, surfaces = parse_editor_response(txt)
+    assert len(rows) == 1 and surfaces == {}
+
+
 # ---- qc_item_id ----
 def test_item_id_stable_and_distinct():
     a = _ev('Coffee with the Principals', 'Family', '2026-06-04')
@@ -53,7 +96,7 @@ def test_item_id_stable_and_distinct():
     assert qc_item_id(a) != qc_item_id(_ev('Shabbat Dinner', 'Family', '2026-06-04'))
 
 
-# ---- apply_qc_decisions ----
+# ---- apply: keep / no-op ----
 def test_empty_decisions_noop():
     secs = {'coming_up': [_ev('A'), _ev('B')]}
     out, hidden, _ = apply_qc_decisions(secs, [])
@@ -66,54 +109,95 @@ def test_keep_stays():
     assert out['coming_up'] == [a] and hidden == []
 
 
-def test_re_attribute_changes_child_keeps_item():
-    a = _ev('Coffee with the Principals', 'Charlie')
-    out, hidden, _ = apply_qc_decisions({'coming_up': [a]}, [_dec(a, 're_attribute', target_child='Family')])
+def test_unknown_id_leaves_item_untouched():
+    a = _ev('A')
+    out, hidden, _ = apply_qc_decisions({'coming_up': [a]},
+                                        [{'item_id': 'nope', 'decision': 'hide'}])
+    assert out['coming_up'] == [a] and hidden == []
+
+
+# ---- apply: reattribute (roster-only) ----
+def test_reattribute_to_family_keeps_item():
+    a = _ev('Coffee with the Principals', 'Charlie', eid='E1')
+    out, hidden, _ = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'reattribute', target_child='Family')],
+        roster_first_names=['Charlie'])
     assert len(out['coming_up']) == 1
     assert out['coming_up'][0]['child'] == 'Family'
     assert hidden == []
 
 
-def test_drop_vague_moves_to_hidden_not_deleted():
-    a = _ev('First week')
-    out, hidden, _ = apply_qc_decisions({'coming_up': [a]}, [_dec(a, 'drop_vague')])
+def test_reattribute_to_roster_name():
+    a = _ev('Recital', 'Family', eid='E1')
+    out, _, _ = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'reattribute', target_child='Lucie')],
+        roster_first_names=['Lucie', 'Jack'])
+    assert out['coming_up'][0]['child'] == 'Lucie'
+
+
+def test_reattribute_non_roster_target_rejected():
+    a = _ev('Recital', 'Family', eid='E1')
+    out, _, audit = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'reattribute', target_child='Beyonce')],
+        roster_first_names=['Lucie', 'Jack'])
+    assert out['coming_up'][0]['child'] == 'Family'   # unchanged
+    assert any('REJECTED' in a for a in audit)
+
+
+def test_reattribute_blank_clears_child():
+    a = _ev('All-School Field Day', 'Jack', eid='E1')
+    out, _, _ = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'reattribute', target_child='')],
+        roster_first_names=['Jack'])
+    assert out['coming_up'][0]['child'] == ''
+
+
+# ---- apply: hide (DB-recoverable) ----
+def test_hide_removes_and_footers_via_db():
+    a = _ev('Faculty meeting', 'Family', eid='E1')
+    db = _FakeDB()
+    out, hidden, _ = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'hide', reason_class='adult_content')],
+        db=db, user_id='u1')
     assert out['coming_up'] == []
-    assert len(hidden) == 1 and hidden[0]['_filter_reason'] == 'qc_drop_vague'
+    assert len(hidden) == 1 and hidden[0]['_filter_reason'] == 'editor:adult_content'
+    assert db.hidden == [('event', 'E1', 'editor:adult_content')]
 
 
-def test_demote_moves_to_hidden():
-    a = _ev('Maybe a thing')
-    out, hidden, _ = apply_qc_decisions({'coming_up': [a]}, [_dec(a, 'demote_to_hidden')])
-    assert out['coming_up'] == [] and len(hidden) == 1
+def test_hide_without_db_keeps_item():
+    a = _ev('Faculty meeting', 'Family', eid='E1')
+    out, hidden, _ = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'hide', reason_class='quality')])
+    assert out['coming_up'] == [a] and hidden == []   # no DB -> can't hide -> keep
 
 
-def test_merge_drop_is_footer_recoverable():
-    # CHANGED (audit #28): a merged item is now routed to the recoverable
-    # footer, not silently dropped — a WRONG merge of two distinct items must
-    # never vanish with no way back.
-    a, b = _ev('Shabbat Dinner', 'Family'), _ev('All-School Shabbat Dinner', 'Charlie')
-    out, hidden, _ = apply_qc_decisions({'coming_up': [a, b]}, [_dec(a, 'merge_into', merge_into_index=1)])
-    assert out['coming_up'] == [b]      # the survivor stays
-    assert len(hidden) == 1 and hidden[0]['_filter_reason'] == 'qc_merge_into'
-
-
-def test_unknown_id_leaves_item_untouched():
-    a = _ev('A')
-    out, hidden, _ = apply_qc_decisions({'coming_up': [a]}, [{'item_id': 'nope', 'decision': 'drop_vague'}])
+def test_hide_of_user_recovered_row_keeps_it():
+    a = _ev('Faculty meeting', 'Family', eid='E1')
+    db = _FakeDB(recovered={'E1'})
+    out, hidden, _ = apply_qc_decisions(
+        {'coming_up': [a]}, [_dec(a, 'hide', reason_class='quality')],
+        db=db, user_id='u1')
     assert out['coming_up'] == [a] and hidden == []
 
 
+# ---- apply: circuit breaker (hide + reattr + merge combined) ----
 def test_circuit_breaker_discards_runaway_response():
-    items = [_ev(f'Event {i}') for i in range(10)]
-    # 6 of 10 (60% > 40%) marked drop -> circuit breaker discards ALL decisions.
-    decs = [_dec(items[i], 'drop_vague') for i in range(6)]
-    out, hidden, audit = apply_qc_decisions({'coming_up': items}, decs)
+    items = [_ev(f'Event {i}', eid=f'E{i}') for i in range(10)]
+    db = _FakeDB()
+    # 6 of 10 (60% > 40%) mutated -> breaker discards ALL decisions.
+    decs = ([_dec(items[i], 'hide', reason_class='quality') for i in range(4)]
+            + [_dec(items[4], 'reattribute', target_child='Family'),
+               _dec(items[5], 'merge_into')])
+    out, hidden, audit = apply_qc_decisions({'coming_up': items}, decs, db=db,
+                                            user_id='u1', roster_first_names=[])
     assert len(out['coming_up']) == 10 and hidden == []
+    assert db.hidden == []
     assert any('CIRCUIT BREAKER' in a for a in audit)
 
 
-def test_allowlist_gate():
-    assert qc_user_allowed('meg.murphy07@gmail.com')
-    assert qc_user_allowed('SAMANTHASRAPPAPORT@gmail.com')
+# ---- founder frozenset (retired QC allowlist shim) ----
+def test_founder_gate():
+    assert qc_user_allowed('alixgrosbard@gmail.com')
+    assert qc_user_allowed('ALIXGROSBARD@gmail.com')
     assert not qc_user_allowed('random@gmail.com')
     assert not qc_user_allowed('')

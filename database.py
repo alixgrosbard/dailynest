@@ -311,6 +311,13 @@ def _reason_is_floored(reason: str) -> bool:
     # content-following hide) stay under the named-kid floor.
     if r.startswith('judge_relevance'):
         return True
+    # 'editor:<class>' — the digest-editor hide (qc_quality_review). Same
+    # class of heuristic content hide as the judge, so it gets the same
+    # named-kid floor at the DB layer (belt-and-suspenders: the editor's
+    # apply already floor-checks, but a hide that reaches mark_*_hidden by
+    # any path must still respect the floor).
+    if r.startswith('editor:'):
+        return True
     if r.startswith('critic_cleanup'):
         return True
     if 'duplicate' in r or 'dedup' in r:
