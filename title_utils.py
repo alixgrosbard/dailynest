@@ -311,6 +311,84 @@ def ends_with_actionable_fact(text) -> bool:
         return False
 
 
+# ---- Preheader completeness (FIX 2a, 2026-07-08) ---------------------------
+# The inbox-preview preheader was cut with truncate_at_word(text, 120), which
+# appends an ellipsis. A real digest shipped a preheader that "trails off with
+# '…' mid-sentence", and a founder opener clipped mid-list ("Complete Jack's
+# Over the Counter, Contact ..."). A preheader must never end on an ellipsis or
+# a dangling connector — the reader sees only this snippet, so a complete-but-
+# shorter clause reads far better than a longer clipped one.
+
+# Words that must never be the last word of a preheader (dangling connectors /
+# prepositions / articles that promise more text the reader can't see).
+_DANGLING_TAIL_WORDS = frozenset({
+    'and', 'or', 'but', 'so', 'for', 'nor', 'yet', 'to', 'of', 'in', 'on',
+    'at', 'by', 'with', 'from', 'the', 'a', 'an', 'as', 'if', 'that', 'this',
+    'your', 'our', 'their', 'his', 'her', 'its', 'my', 'contact', 'complete',
+    'plus', 'also', 'via', 'per', 'about', 'into', 'onto', 'over', 'before',
+    'after', 'up', 'out', 'off', 'is', 'are', 'was', 'were', 'be', 'will',
+    'has', 'have', 'regarding', 're', 'concerning', 'including', 'without',
+    'within', 'toward', 'towards', 'because', 'while', 'when', 'where',
+})
+
+# Clause boundaries we can fall back to (a comma / semicolon / dash / colon),
+# so a mid-list cut retreats to the last WHOLE item.
+_CLAUSE_SEP_RE = re.compile(r'[;,:]|\s[-–—]\s')
+
+
+def preheader_clean(text, limit: int = 120) -> str:
+    """Fit `text` into `limit` chars WITHOUT an ellipsis and WITHOUT a dangling
+    connector/preposition tail.
+
+    Strategy:
+      1. Fits already -> returned stripped of any trailing separator.
+      2. Otherwise cut at a word boundary within the limit (no ellipsis), then
+         retreat over any trailing dangling word (a/the/to/and/contact/...).
+      3. If a clause separator (comma/semicolon/dash/colon) sits inside the cut,
+         prefer the text up to the LAST such separator — a whole clause beats a
+         clipped one ("Complete Jack's form, Contact Ramapo" over
+         "Complete Jack's form, Contact Ram").
+    The result never ends mid-word, never ends on a connector, never carries an
+    ellipsis. Pure; never raises. Returns '' only for empty input."""
+    try:
+        t = ('' if text is None else str(text)).strip()
+        if not t or limit <= 0:
+            return ''
+        if len(t) <= limit:
+            return t.rstrip(' \t,;:&·–—-')
+        # Word-boundary cut, no ellipsis.
+        cut = t[:limit]
+        if ' ' in cut.strip():
+            cut = cut[:cut.rfind(' ')]
+        cut = cut.rstrip(' \t,;:&·–—-')
+        # Retreat over dangling tail words.
+        words = cut.split()
+        while words and words[-1].strip(".,;:&'\"").lower() in \
+                _DANGLING_TAIL_WORDS:
+            words.pop()
+        cut = ' '.join(words).rstrip(' \t,;:&·–—-')
+        # If a clause boundary sits inside the cut, prefer the last WHOLE clause
+        # so we never surface a half-named item after a comma.
+        seps = list(_CLAUSE_SEP_RE.finditer(cut))
+        if seps:
+            head = cut[:seps[-1].start()].rstrip(' \t,;:&·–—-')
+            # Only retreat to the clause boundary when what follows it looks
+            # incomplete (ends on a dangling word or is very short).
+            tail = cut[seps[-1].end():].strip()
+            tail_last = (tail.split()[-1].strip(".,;:&'\"").lower()
+                         if tail else '')
+            if head and (not tail or len(tail.split()) < 2
+                         or tail_last in _DANGLING_TAIL_WORDS):
+                cut = head
+        return cut.strip()
+    except Exception:
+        # Never worse than the old behavior on error.
+        try:
+            return truncate_at_word(text, limit)
+        except Exception:
+            return ''
+
+
 # ---- Calendar-invite boilerplate (defect 6, 2026-06-11 founder screenshot) --
 # Google-Calendar/.ics invite emails carry machine chrome that is NOT content:
 # "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar",

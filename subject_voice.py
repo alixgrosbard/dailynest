@@ -672,17 +672,66 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     return None
 
 
+# FIX 2b (2026-07-08) — an adult contact's birthday leaked into a teaser:
+# "Also: Nino Mier's Birthday, ...". A possessive PERSONAL name + "birthday"
+# with NO registered kid tied to the item is a personal-contact event, not
+# family news. Skip it in the "Also:" companion + the mechanical preheader pick.
+_POSSESSIVE_NAME_BDAY_RE = re.compile(
+    r"^\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})(?:'s|’s)\s+"
+    r"(?:\d+(?:st|nd|rd|th)\s+)?(?:birthday|bday|b-day)\b", re.I)
+
+
+def is_adult_birthday_teaser(text: str, child_name: str,
+                             registered_kids: List[str] = ()) -> bool:
+    """True when ``text`` is a possessive-name birthday event with no registered
+    kid tied to it — the adult-contact-birthday shape that must not teaser.
+
+    A birthday named "{Kid}'s birthday" where {Kid} IS a registered kid, or an
+    item with a real child_name attribution, is family news and returns False.
+    Pure; never raises."""
+    try:
+        t = (text or '').strip()
+        if not t:
+            return False
+        m = _POSSESSIVE_NAME_BDAY_RE.match(t)
+        if not m:
+            return False
+        honoree = (m.group(1) or '').strip().lower()
+        reg = {(k or '').strip().lower() for k in (registered_kids or [])
+               if (k or '').strip()}
+        # If the honoree's first name is a registered kid, it's the kid's own
+        # birthday — family news, keep it.
+        honoree_first = honoree.split()[0] if honoree else ''
+        if honoree_first and honoree_first in reg:
+            return False
+        # A real per-kid attribution also means it's tied to the family.
+        kids = _kids_from(child_name)
+        if kids:
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def compose_preheader_companion(next_items: List[Dict],
-                                max_len: int = 120) -> Optional[str]:
+                                max_len: int = 120,
+                                registered_kids: List[str] = ()) -> Optional[str]:
     """"Also: {next item}, {next item}" from the next 1-2 rendered survivors.
 
     ``next_items`` are the survivors AFTER the one the subject led with. Each
     is a dict with a 'text' field. Returns None when nothing usable is left,
-    so the caller keeps its existing preheader. No em-dash / dollar / bang."""
+    so the caller keeps its existing preheader. No em-dash / dollar / bang.
+
+    FIX 2b: an adult-contact-birthday item (possessive personal name + birthday
+    with no registered kid) is skipped — it is not family news."""
     if not next_items:
         return None
     labels: List[str] = []
     for it in next_items[:2]:
+        if is_adult_birthday_teaser(it.get('text') or '',
+                                    it.get('child_name') or '',
+                                    registered_kids):
+            continue
         lbl = _short_thing(it.get('text'))
         if lbl and lbl not in labels:
             labels.append(lbl)
