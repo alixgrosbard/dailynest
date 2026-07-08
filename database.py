@@ -5715,6 +5715,57 @@ class Database:
                        for r in cur.fetchall())
         return [d for d in out if d['title']]
 
+    def get_dismissed_items_detailed(self, user_id: str, days: int = 60,
+                                     limit: int = 400) -> list:
+        """Dismissed events + action items for the user-facing "Dismissed
+        items" restore page. Carries the row id, kind, title, kid, the item's
+        own date, and when it was dismissed so each row can render a Restore
+        button. Scoped to the last `days` of dismissals (default 60). Newest
+        dismiss first across both kinds.
+
+        Distinct from get_dismissed_items (which the durable-dismiss matcher
+        uses and which carries no ids/dates)."""
+        out = []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT event_id AS id, title, child_name, start_time,
+                          dismissed_at
+                   FROM pending_events
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                     AND dismissed_at >= datetime('now', ?)
+                   ORDER BY dismissed_at DESC LIMIT ?""",
+                (user_id, f'-{int(days)} days', limit))
+            for r in cur.fetchall():
+                out.append({
+                    'id': r['id'], 'kind': 'event',
+                    'title': (r['title'] or '').strip(),
+                    'kid': r['child_name'],
+                    'item_date': (r['start_time'] or '')[:10] or None,
+                    'dismissed_at': r['dismissed_at'],
+                })
+            cur.execute(
+                """SELECT item_id AS id, task, child_name, deadline,
+                          dismissed_at
+                   FROM action_items
+                   WHERE user_id = ? AND dismissed_at IS NOT NULL
+                     AND dismissed_at >= datetime('now', ?)
+                   ORDER BY dismissed_at DESC LIMIT ?""",
+                (user_id, f'-{int(days)} days', limit))
+            for r in cur.fetchall():
+                out.append({
+                    'id': r['id'], 'kind': 'action',
+                    'title': (r['task'] or '').strip(),
+                    'kid': r['child_name'],
+                    'item_date': (r['deadline'] or '')[:10] or None,
+                    'dismissed_at': r['dismissed_at'],
+                })
+        # Newest dismiss first across both kinds; drop title-less rows.
+        out = [d for d in out if d['title']]
+        out.sort(key=lambda d: d.get('dismissed_at') or '', reverse=True)
+        return out
+
     def get_imminent_dismissed_events(self, user_id: str,
                                       start_date: str, end_date: str) -> list:
         """Imminence override: DISMISSED pending_events whose date falls in
@@ -9328,14 +9379,16 @@ class Database:
         handlers (event_type='assigned'), the +Calendar route at /add
         (event_type='calendar_added'), and the /track click telemetry
         bridge for See email (event_type='email_viewed') and dashboard
-        Edit (event_type='item_edited'). The aggregator reads this
-        table as a positive counter-signal alongside
-        attribution_corrections.
+        Edit (event_type='item_edited'), and the Dismissed-items restore
+        page (event_type='restored' — a strong positive counter-signal to a
+        prior dismiss). The aggregator reads this table as a positive
+        counter-signal alongside attribution_corrections.
 
         Returns the row id on success, None on failure. Logging
         engagement is best-effort — a failure here MUST NOT block
         the user-facing assignment / calendar-add flow."""
-        if event_type not in ('assigned', 'calendar_added', 'email_viewed', 'item_edited'):
+        if event_type not in ('assigned', 'calendar_added', 'email_viewed',
+                               'item_edited', 'restored'):
             print(f"[log_engagement_event] unknown event_type={event_type!r}")
             return None
         with self._connection() as conn:

@@ -3738,6 +3738,84 @@ def settings_learning_revoke(pattern_id):
     return redirect(url_for('settings_learning'))
 
 
+@app.route('/settings/dismissed')
+@onboarding_required
+def settings_dismissed():
+    """The "Dismissed items" restore surface. Lists the signed-in user's
+    dismissed events + action items from the last 60 days and lets them
+    put any of them back on the list. Fulfills the promise the dismiss
+    modal makes ("You can restore it from your dismissed items in
+    settings") — which had no page behind it before this.
+
+    Session-authed + onboarding-gated, same shell as /settings/learning.
+    The list is inherently user-scoped (query filters on user_id)."""
+    db = Database()
+    user_id = session['user_id']
+
+    items = []
+    try:
+        items = db.get_dismissed_items_detailed(user_id, days=60) or []
+    except Exception as e:
+        # Fail open: an empty list renders the empty state, never a 500.
+        print(f"[/settings/dismissed] load failed (non-fatal): {e}")
+        items = []
+
+    return render_template('settings_dismissed.html', items=items)
+
+
+@app.route('/settings/dismissed/restore/<kind>/<item_id>', methods=['POST'])
+@onboarding_required
+def settings_dismissed_restore(kind, item_id):
+    """Put a dismissed item back on the list. Session-authed +
+    ownership-checked. Reuses the exact same db.undismiss_* machinery the
+    signed-link Undo uses (dismissed_at -> NULL), so a restored row
+    re-enters the digest pipeline the same way — every digest query filters
+    on dismissed_at IS NULL.
+
+    A restore is a strong keep-visible counter-signal to the prior dismiss,
+    so we also log a 'restored' engagement event (best-effort) for LUP to
+    learn from. Matches the positive-signal pattern used at /add."""
+    db = Database()
+    user_id = session['user_id']
+
+    kind = (kind or '').strip().lower()
+    item_id = (item_id or '').strip()
+    if kind not in ('event', 'action') or not item_id:
+        flash("We couldn't find that item.", 'error')
+        return redirect(url_for('settings_dismissed'))
+
+    # Ownership check + resolve label. _resolve_item_for_assign already
+    # verifies the row belongs to this user; a bookmarked or guessed id
+    # for someone else's item resolves to None here.
+    item, label = _resolve_item_for_assign(db, user_id, kind, item_id)
+    if not item:
+        flash("We couldn't find that item.", 'error')
+        return redirect(url_for('settings_dismissed'))
+
+    if kind == 'event':
+        restored = db.undismiss_event(user_id, item_id)
+    else:
+        restored = db.undismiss_action_item(user_id, item_id)
+
+    if restored:
+        # Strong positive counter-signal for LUP. Best-effort — a logging
+        # failure must not undo or block the restore the user just made.
+        try:
+            db.log_engagement_event(
+                user_id=user_id, item_kind=kind, item_id=item_id,
+                event_type='restored', source='settings_dismissed',
+            )
+        except Exception as e:
+            print(f"[/settings/dismissed] restore signal log failed (non-fatal): {e}")
+        nice = (label or 'That item').strip()
+        flash(f"Restored. {nice} is back on your list.", 'success')
+    else:
+        # Already un-dismissed (double-click / stale page) — soft acknowledge.
+        flash("That item was already on your list.", 'info')
+
+    return redirect(url_for('settings_dismissed'))
+
+
 def _lup_format_evidence(pattern: dict, mode: str) -> str:
     """Build the plain-English evidence line for a learned_patterns
     row. Designer-locked copy: subject = "You", verb = "skipped".
