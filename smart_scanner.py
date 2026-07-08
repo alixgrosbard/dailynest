@@ -335,6 +335,25 @@ class SmartScanner:
         kid_emails = self._fetch_full_emails(all_ids)
         print(f"  Total: {len(kid_emails)} kid-related emails")
 
+        # Propagate the CAMP-TIER capture signal onto the full email dicts.
+        # _keyword_pre_filter stamps `_appears_camp=True` on the METADATA dict for
+        # emails force-included by a camp tier (camp_recall / registered /
+        # detected-camp), but _fetch_full_emails re-fetches fresh dicts keyed by
+        # ID, so that flag is lost by the time the parser sees the body. Restore
+        # it from the recorded capture verdicts so the parser's camp extraction
+        # fallback (CAMP_EXTRACTION_FALLBACK) can key on the tier — the Horace
+        # Mann gap, where the sender carries no 'camp' token but the scanner knew
+        # it was the family's camp. Fail-open: no verdicts -> no annotation.
+        try:
+            verdicts = getattr(self, '_capture_verdicts', None) or {}
+            camp_tiers = {'camp_recall', 'camp_detected'}
+            for em in kid_emails:
+                v = verdicts.get(em.get('id'))
+                if v and len(v) >= 2 and v[1] in camp_tiers:
+                    em['_appears_camp'] = True
+        except Exception as e:
+            print(f"[SmartScanner] camp-tier propagation skipped (non-fatal): {e}")
+
         # S1b: re-attempt emails whose PDF failed to extract on an earlier scan,
         # even if they've since aged out of the 24h window. A school newsletter's
         # substance is its PDF; without this a one-day fetch outage would lose it

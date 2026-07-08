@@ -1537,6 +1537,23 @@ def _camp_milestone_multimint_enabled():
     return env_flag('CAMP_MILESTONE_MULTIMINT', default_on=False)
 
 
+def _camp_extraction_fallback_enabled():
+    """CAMP EXTRACTION FALLBACK flag (default OFF). On = after the normal camp
+    date-recovery passes, a LAST-RESORT pass runs over camp-TIER-captured emails
+    (the scanner force-included them as camp: camp_recall / registered /
+    detected-camp) that produced ZERO events AND zero dated actions — the
+    'Horace Mann gap'. It reads ABSOLUTE dates from the body via date_reader
+    (which never invents or resolves a relative date) and mints them as
+    pending_events, so a captured camp email whose dates the general parser and
+    the cue-proximity backstop both missed still surfaces its dates.
+
+    Off = no-op; the parser is byte-identical to legacy. Read at call time so a
+    Render env-var flip takes effect on the next scan with no redeploy.
+    Rollback: unset the env var. Fail-open: any error leaves results untouched."""
+    from user_config import env_flag
+    return env_flag('CAMP_EXTRACTION_FALLBACK', default_on=False)
+
+
 def _camp_parse_range(text, anchor=None):
     """Camp-LOCAL range parser used ONLY inside the flagged first-day path
     (CAMP_RANGE_FIRSTDAY_ENABLED). Deliberately NOT folded into the shared
@@ -1934,6 +1951,137 @@ def recover_camp_dates(all_results, emails, known_children=None,
         except Exception:
             pass
     return added
+
+
+# Absolute-date kinds date_reader tags (iso / month-name / day-month / numeric).
+# The fallback trusts ONLY these — a 'relative' resolution (tomorrow, next
+# Monday, bare weekday) is inferred, not verbatim-in-body, so it is never minted.
+_CAMP_ABSOLUTE_DATE_KINDS = frozenset({'iso', 'month', 'daymonth', 'numeric'})
+CAMP_FALLBACK_MAX_EVENTS_PER_EMAIL = 3
+
+
+def _email_is_camp_tier(email, detected_camp_domains=None):
+    """Was THIS email force-included by a camp scan tier (camp_recall /
+    registered / detected-camp)? The scanner stamps `_appears_camp=True` on
+    exactly those emails (smart_scanner Tier 1.5 / 1.5a). Membership in the
+    family's detected/registered camp domains is an equivalent tier signal.
+
+    This is deliberately TIER-based, not content-based: the whole point of the
+    fallback is the Horace Mann case, where the sender (katie_diaz@horacemann.org)
+    carries no 'camp' token so _looks_like_camp is False, yet the scanner KNEW it
+    was the family's camp and captured it. We trust that upstream judgment."""
+    if email.get('_appears_camp'):
+        return True
+    _det = {(d or '').lower().lstrip('@') for d in (detected_camp_domains or [])}
+    if not _det:
+        return False
+    m = re.search(r'@([a-z0-9.\-]+)', (email.get('sender')
+                                       or email.get('from') or '').lower())
+    if not m:
+        return False
+    dom = m.group(1).rstrip('.>')
+    root = '.'.join(dom.split('.')[-2:])
+    return dom in _det or root in _det
+
+
+def recover_camp_dates_fallback(all_results, emails, known_children=None,
+                                detected_camp_domains=None):
+    """LAST-RESORT camp date recovery (flag CAMP_EXTRACTION_FALLBACK, default OFF).
+
+    Runs AFTER recover_camp_dates. Scope = camp-TIER-captured emails (the scanner
+    force-included them as this family's camp) that produced ZERO events AND zero
+    dated action items. This is the Horace Mann gap: the camp's mail is captured
+    every time, but the general parser and the cue-proximity backstop
+    (recover_camp_dates, which needs a date sitting near an event cue) both miss
+    the dates because they live in portal-style / attachment-style phrasing.
+
+    Because the TIER already established this is the family's camp, we relax the
+    event-cue requirement: any ABSOLUTE date in the body (date_reader kind in
+    iso/month/daymonth/numeric — never a relative token, which would be a guess)
+    that is NOT in commerce/deadline context is minted as a dated camp event.
+    Bounded to CAMP_FALLBACK_MAX_EVENTS_PER_EMAIL per email. Marked
+    _routing_source='camp_date_recovery' for audit. Dedups against events already
+    on this email's gid (recover_camp_dates ran first) and against the fallback's
+    own minted dates. Idempotent; never invents a date. Returns added events."""
+    import date_reader
+    events = all_results.setdefault('events', [])
+    actions = all_results.get('action_items', []) or []
+    added = []
+    for email in (emails or []):
+        gid = email.get('id')
+        if not gid:
+            continue
+        if not _email_is_camp_tier(email, detected_camp_domains):
+            continue
+        # Only fire when this email produced NOTHING dated. An event on this gid,
+        # or a dated action on this gid, means the normal path already covered it —
+        # the fallback must never duplicate a real extraction.
+        if any((e.get('gmail_id') or e.get('source_email_id')) == gid
+               for e in events):
+            continue
+        if any((a.get('gmail_id') or a.get('source_email_id')) == gid
+               and (a.get('deadline') or '')
+               for a in actions):
+            continue
+        sender = email.get('sender') or email.get('from') or ''
+        subject = email.get('subject') or ''
+        body = email.get('body') or email.get('snippet') or ''
+        text = f"{subject}\n{body}"
+        anchor = _party_anchor(email)
+        hits = date_reader.find_dates(text, anchor=anchor)
+        if not hits:
+            continue
+        kid, _m = _camp_match_kids(known_children or [], sender, subject, body,
+                                   detected_camp_domains=detected_camp_domains)
+        # Range first — a session "6/29 - 7/24" mints ONE event (first day +
+        # end_date), not two rows. Its two endpoints are then excluded below.
+        rng = _camp_parse_range(text, anchor=anchor)
+        minted_dates = set()
+        n_added = 0
+        if rng:
+            ev = _camp_fallback_event(subject, rng[0], kid, gid, sender)
+            ev['end_date'] = rng[1]
+            events.append(ev)
+            added.append(ev)
+            minted_dates.update({rng[0], rng[1]})
+            n_added += 1
+        for h in hits:
+            if n_added >= CAMP_FALLBACK_MAX_EVENTS_PER_EMAIL:
+                break
+            # ABSOLUTE dates only — a relative/inferred date is a guess, never minted.
+            if h.get('kind') not in _CAMP_ABSOLUTE_DATE_KINDS:
+                continue
+            if h['date'] in minted_dates:
+                continue
+            # Commerce/deadline context: a sale date or a forms-due date is not a
+            # camp EVENT. (Deadlines are recover_camp_dates' job, on the action.)
+            if (_camp_cue_near(text, h, _CAMP_COMMERCE_NEG_RE)
+                    or _camp_cue_near(text, h, _CAMP_DEADLINE_CUE_RE)):
+                continue
+            date_val = f"{h['date']} {h['time']}" if h.get('time') else h['date']
+            ev = _camp_fallback_event(subject, date_val, kid, gid, sender,
+                                      raw_date=h.get('raw'))
+            events.append(ev)
+            added.append(ev)
+            minted_dates.add(h['date'])
+            n_added += 1
+    return added
+
+
+def _camp_fallback_event(subject, date_val, kid, gid, sender, raw_date=None):
+    """Build a camp event dict for the extraction fallback, with the audit
+    provenance marker _routing_source='camp_date_recovery'. Rides the same NORMAL
+    insert path (dedup, provenance, hygiene) as recover_camp_dates events."""
+    return {
+        'title': _camp_event_title(subject, raw_date),
+        'date': date_val,
+        'child': kid or 'Family', 'child_name': kid or 'Family',
+        'source_email_id': gid, 'gmail_id': gid,
+        'source_subject': subject, 'source_sender': sender,
+        'activity_type': 'camp', 'memory_type': 'durable',
+        '_recovered_from': 'camp_date',
+        '_routing_source': 'camp_date_recovery',
+    }
 
 
 def _recover_camp_milestones(all_results, emails, known_children=None,
@@ -2809,6 +2957,26 @@ class ClaudeParser:
                 print(f"[parser] recovered {len(cd)} camp date event(s)")
         except Exception as e:
             print(f"[parser] camp date recovery failed: {e}")
+
+        # 0d2. Camp EXTRACTION FALLBACK (flag CAMP_EXTRACTION_FALLBACK, default
+        #      OFF). The Horace Mann gap: a camp whose mail is captured every
+        #      time (camp_recall/registered/detected tier) but produces ZERO
+        #      events because its dates live in portal/attachment phrasing the
+        #      general parser + the cue-proximity backstop (0d) both miss. For
+        #      such TIER-captured, nothing-dated emails, mint ABSOLUTE body dates
+        #      (date_reader — never relative/guessed) as dated camp events. Runs
+        #      after 0d so it only fires when 0d found nothing. Flag off = no-op.
+        if _camp_extraction_fallback_enabled():
+            try:
+                cf = recover_camp_dates_fallback(
+                    all_results, emails,
+                    known_children=getattr(self, 'known_children', None),
+                    detected_camp_domains=_detected_camp_domains)
+                if cf:
+                    print(f"[parser] camp extraction fallback recovered "
+                          f"{len(cf)} event(s)")
+            except Exception as e:
+                print(f"[parser] camp extraction fallback failed: {e}")
 
         # 0e. THEME-DAY date recovery (deterministic). The guide is the authority
         #     for a theme day's date. The general parser sometimes stamps a per-kid
