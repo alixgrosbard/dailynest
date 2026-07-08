@@ -1235,6 +1235,143 @@ def apply_explicit_name_attribution(parsed_data, known_children,
         return 0
 
 
+# Sentence splitter for the title-body-mismatch fix. Keeps the terminator with
+# the sentence so we can re-join without inventing punctuation.
+_MISMATCH_SENT_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
+
+
+def _possessive_or_for_names(text, first_names):
+    """The DISTINCT registered first names that appear in `text` in a
+    PROMINENT ownership form — possessive ("Luca's") or "for <name>" — as
+    opposed to an incidental mention. `first_names` is the (lower, display)
+    list from _registered_first_names. Returns display names, first-seen order.
+
+    This is deliberately STRICTER than _registered_names_in_text: a bare
+    word-boundary hit ("...and Luca came too") does NOT count. Only the
+    possessive / "for Luca" shapes signal that the sentence is ABOUT that kid,
+    which is what makes the Charles-item-says-'Complete Luca's form' case a real
+    attribution conflict rather than noise."""
+    low = (text or '').lower()
+    if not low:
+        return []
+    found = []
+    for low_first, disp in first_names:
+        esc = re.escape(low_first)
+        pat = r"\b" + esc + r"(?:'s|’s)\b|\bfor\s+" + esc + r"\b"
+        if re.search(pat, low):
+            if disp not in found:
+                found.append(disp)
+    return found
+
+
+def _strip_sentences_naming_kid(text, kid_display):
+    """Remove every sentence in `text` whose possessive/"for" form names
+    `kid_display`, re-join the rest. Returns (new_text, removed_bool). Used by
+    branch (b) of resolve_title_body_kid_mismatch to drop the conflicting
+    possessive sentence so the rendered item reads consistently for the kid it
+    stays tagged to. The full text still reaches the parent via 'See email'."""
+    if not text:
+        return text, False
+    first = (str(kid_display).split() or [''])[0].lower()
+    if not first:
+        return text, False
+    esc = re.escape(first)
+    pat = re.compile(r"\b" + esc + r"(?:'s|’s)\b|\bfor\s+" + esc + r"\b",
+                     re.IGNORECASE)
+    parts = [p for p in _MISMATCH_SENT_SPLIT_RE.split(text) if p and p.strip()]
+    if not parts:
+        return text, False
+    kept = []
+    removed = False
+    for p in parts:
+        s = p.strip()
+        if pat.search(s):
+            removed = True
+            continue
+        kept.append(s)
+    if not removed:
+        return text, False
+    return ' '.join(kept), True
+
+
+def resolve_title_body_kid_mismatch(parsed_data, known_children):
+    """FIX 1 (2026-07-08 spot check) — the Charles/Luca case: an item tagged to
+    registered kid X whose DESCRIPTION prominently names a DIFFERENT single
+    registered kid Y ("Complete Luca's ... form" on an item tagged Charles).
+
+    For each item currently attributed to a registered kid X:
+      * Find the DISTINCT registered kids named in the DESCRIPTION in possessive
+        or "for <name>" form (_possessive_or_for_names). Consider only the case
+        of EXACTLY ONE such kid Y, and only when Y != X (both on roster).
+      * (a) If the TITLE (title/task/change) ALSO names Y (not X) in that same
+            prominent form -> REATTRIBUTE the item to Y. Title wins: the
+            item's headline is about Y, so X was the wrong tag.
+      * (b) Otherwise (title names X, or names no kid) -> KEEP X, but STRIP the
+            conflicting possessive sentence from the rendered description so the
+            parent sees a consistent item. Full text stays via See email.
+
+    No-op when the names agree, when the description names 2+ kids (ambiguous —
+    a comma-multi item is intentionally left alone), or when Y isn't on the
+    roster. Every correction is logged. Pure/deterministic — reads NO env (the
+    caller owns the flag). Fail-open. Returns count of items changed."""
+    try:
+        first_names = _registered_first_names(known_children)
+        if not first_names:
+            return 0
+        registered_lowers = {lf for lf, _ in first_names}
+        changed = 0
+        for key in ('events', 'action_items', 'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                cur = (it.get('child') or it.get('child_name') or '').strip()
+                cur_l = cur.lower()
+                # Only judge items already tagged to a specific registered kid X.
+                if cur_l not in registered_lowers:
+                    continue
+                desc = str(it.get('description', '') or '')
+                if not desc:
+                    continue
+                body_kids = _possessive_or_for_names(desc, first_names)
+                if len(body_kids) != 1:
+                    continue  # 0 = no conflict; 2+ = ambiguous, leave alone
+                y = body_kids[0]
+                if y.lower() == cur_l:
+                    continue  # description names the SAME kid — no conflict
+                # Title-bearing text (headline of the item across types).
+                title_blob = ' '.join(
+                    str(it.get(f, '') or '') for f in ('title', 'task', 'change'))
+                title_kids = _possessive_or_for_names(title_blob, first_names)
+                title_names_y = any(k.lower() == y.lower() for k in title_kids)
+                title_names_x = any(k.lower() == cur_l for k in title_kids)
+                if title_names_y and not title_names_x:
+                    # (a) Title is about Y -> reattribute. Title wins.
+                    it['child'] = y
+                    it['child_name'] = y
+                    it['_routing_source'] = 'title_body_mismatch_reattributed'
+                    changed += 1
+                    print(f"[attribution] title/body mismatch: reattributed "
+                          f"{cur!r} -> {y!r} (title names {y}); "
+                          f"title={title_blob[:60]!r}")
+                    continue
+                # (b) Title names X or no kid -> keep X, strip the conflicting
+                # sentence naming Y from the rendered description.
+                new_desc, stripped = _strip_sentences_naming_kid(desc, y)
+                if stripped:
+                    it['description'] = new_desc
+                    it['_desc_mismatch_stripped'] = True
+                    changed += 1
+                    print(f"[attribution] title/body mismatch: kept {cur!r}, "
+                          f"stripped sentence naming {y!r} from description")
+        return changed
+    except Exception as _e:
+        print(f"[attribution] title/body mismatch pass skipped (non-fatal): {_e}")
+        return 0
+
+
 def apply_camp_routing(items, children):
     """Post-extraction pass: for each item whose source email matches exactly
     one kid's camp, route it to that kid (when currently unattributed/Family)

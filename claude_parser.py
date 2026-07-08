@@ -304,6 +304,16 @@ def _named_kid_attr_override_enabled() -> bool:
     return env_flag('NAMED_KID_ATTR_OVERRIDE', default_on=False)
 
 
+def _content_quality_fixes_enabled() -> bool:
+    """Batch flag for the 2026-07-08 spot-check content-quality fixes. In this
+    parser it gates FIX 1 (title-body kid-mismatch resolver). DEFAULT OFF, read
+    at call time so a Render env-var flip takes effect on the next parse with no
+    redeploy. ON only when CONTENT_QUALITY_FIXES is truthy
+    ('1'/'true'/'yes'/'on'). OFF = byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('CONTENT_QUALITY_FIXES', default_on=False)
+
+
 def _shared_camp_fanout_enabled() -> bool:
     """Default-OFF flag. On = a post-extraction pass attributes a camp-WIDE item
     ('Water Day', 'Camp Closed') from a camp that 2+ registered kids attend to
@@ -3146,6 +3156,23 @@ class ClaudeParser:
                         print(f"[parser] explicit-name attribution: {name_routed} item(s) routed by name in text")
             except Exception as _name_e:
                 print(f"[parser] explicit-name attribution skipped (non-fatal): {_name_e}")
+
+            # FIX 1 (default-OFF, CONTENT_QUALITY_FIXES) — title/body kid
+            # mismatch. An item tagged kid X whose description prominently names
+            # a DIFFERENT single registered kid Y ("Complete Luca's form" on a
+            # Charles item): if the TITLE also names Y, reattribute to Y (title
+            # wins); else keep X but strip the conflicting possessive sentence
+            # from the description so the row reads consistently (full text stays
+            # via See email). Runs AFTER attribution is settled. Fail-open.
+            try:
+                if _content_quality_fixes_enabled():
+                    from attribution_rules import resolve_title_body_kid_mismatch
+                    fixed = resolve_title_body_kid_mismatch(
+                        all_results, self.known_children or [])
+                    if fixed:
+                        print(f"[parser] title/body mismatch: {fixed} item(s) corrected")
+            except Exception as _mm_e:
+                print(f"[parser] title/body mismatch skipped (non-fatal): {_mm_e}")
 
             # S4b: surface important dated to-dos AS events. The v2 digest shows
             # events, not to-dos, so a dated, non-trivial action ("Return the
