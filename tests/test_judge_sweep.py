@@ -156,3 +156,48 @@ def test_dry_run_changes_nothing(db):
     # not stamped either -> still in the batch
     b = db.get_renderable_items_for_critic_sweep(uid, marker_col='judge_reviewed_at')
     assert any(r['event_id'] == eid for r in b['events'])
+
+
+# ------------------------------------------------------------ scope gate (2b)
+# JUDGE_SWEEP_SCOPE = founder (default, current behavior) | fleet, read at call
+# time so the durable backlog-drain ramps fleet-wide by env flip with NO code
+# change. DURABLE_JUDGMENT_ENABLED stays the one-flip global kill switch.
+
+FOUNDER = 'alixgrosbard@gmail.com'
+NON_FOUNDER = 'someone.else@example.com'
+
+
+def test_scope_default_is_founder(monkeypatch):
+    monkeypatch.delenv('JUDGE_SWEEP_SCOPE', raising=False)
+    assert js.sweep_scope() == 'founder'
+
+
+def test_scope_founder_unchanged(monkeypatch):
+    # Default scope: founder enabled, non-founder disabled (current behavior).
+    monkeypatch.delenv('JUDGE_SWEEP_SCOPE', raising=False)
+    monkeypatch.delenv('DURABLE_JUDGMENT_ENABLED', raising=False)
+    assert js.sweep_enabled(FOUNDER) is True
+    assert js.sweep_enabled(NON_FOUNDER) is False
+
+
+def test_scope_fleet_includes_non_founder(monkeypatch):
+    monkeypatch.setenv('JUDGE_SWEEP_SCOPE', 'fleet')
+    monkeypatch.delenv('DURABLE_JUDGMENT_ENABLED', raising=False)
+    assert js.sweep_enabled(FOUNDER) is True
+    assert js.sweep_enabled(NON_FOUNDER) is True
+    assert js.sweep_enabled('') is False        # empty email never enabled
+
+
+def test_kill_switch_wins_over_fleet_scope(monkeypatch):
+    # The global kill switch beats scope=fleet.
+    monkeypatch.setenv('JUDGE_SWEEP_SCOPE', 'fleet')
+    monkeypatch.setenv('DURABLE_JUDGMENT_ENABLED', 'off')
+    assert js.sweep_enabled(FOUNDER) is False
+    assert js.sweep_enabled(NON_FOUNDER) is False
+
+
+def test_unknown_scope_falls_back_to_founder(monkeypatch):
+    monkeypatch.setenv('JUDGE_SWEEP_SCOPE', 'banana')
+    monkeypatch.delenv('DURABLE_JUDGMENT_ENABLED', raising=False)
+    assert js.sweep_scope() == 'founder'
+    assert js.sweep_enabled(NON_FOUNDER) is False

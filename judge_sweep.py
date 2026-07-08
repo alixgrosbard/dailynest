@@ -51,14 +51,39 @@ def sweep_allowlist() -> frozenset:
     return frozenset(e.lower().strip() for e in emails)
 
 
+def sweep_scope() -> str:
+    """Rollout scope for the durable-judgment sweep, read at CALL time so a
+    Render env flip ramps the backlog-drain fleet-wide WITHOUT a code change.
+
+    JUDGE_SWEEP_SCOPE:
+      * 'fleet'            -> every user (subject to the DURABLE_JUDGMENT_ENABLED
+                             kill switch below).
+      * anything else /
+        unset (default)    -> 'founder' — the current behavior: only the
+                             sweep_allowlist() cohort (founder + the empty
+                             PREVIEW_ALLOWLIST).
+    Fail-open to 'founder' on any error (never widens on a parse error)."""
+    try:
+        v = (os.environ.get('JUDGE_SWEEP_SCOPE') or '').strip().lower()
+        return 'fleet' if v == 'fleet' else 'founder'
+    except Exception:  # noqa: BLE001 — fail-open to the narrow scope
+        return 'founder'
+
+
 def sweep_enabled(user_email) -> bool:
-    """Founder-first gate + global kill switch, read at CALL time (a Render
-    env-var flip takes effect on the next run). DURABLE_JUDGMENT_ENABLED set to
-    0/false/no/off forces OFF for everyone; otherwise allowlisted emails only.
-    Default OFF (an unset env var + a non-allowlisted email = OFF)."""
+    """Scope gate + global kill switch, both read at CALL time (a Render env-var
+    flip takes effect on the next run). DURABLE_JUDGMENT_ENABLED set to
+    0/false/no/off forces OFF for everyone (the kill switch always wins).
+    Otherwise membership depends on JUDGE_SWEEP_SCOPE: 'fleet' = every user;
+    default 'founder' = the sweep_allowlist() cohort only. Default OFF (an unset
+    scope + a non-allowlisted email = OFF)."""
     v = (os.environ.get('DURABLE_JUDGMENT_ENABLED') or '').strip().lower()
     if v in ('0', 'false', 'no', 'off'):
         return False
+    if sweep_scope() == 'fleet':
+        # Fleet ramp: every user with a non-empty email. The kill switch above
+        # is still the one-flip global OFF.
+        return bool((user_email or '').strip())
     return (user_email or '').lower().strip() in sweep_allowlist()
 
 
