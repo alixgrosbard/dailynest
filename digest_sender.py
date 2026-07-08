@@ -1454,6 +1454,31 @@ def _narrative_grounding_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _narrative_temporal_guard_enabled() -> bool:
+    """FIX 1 — temporal-accuracy guard for the AI narrative opening line.
+    DEFAULT OFF.
+
+    Sibling of the grounding guard (which checks proper NOUNS). This one checks
+    TIME phrases. A real Jul-7-2026 opener said Spencer's appointment is "this
+    week" but the item is dated Monday July 13 — NEXT week from the send date.
+    When ON and a temporal claim in the opener ('today', 'tomorrow', 'this
+    week', 'next week', 'on Monday', 'this morning', ...) is tied to a named
+    item that matches a rendered row, we verify the row's date satisfies the
+    phrase; if it can't, the AI opener is vetoed (empty the first sentence so
+    the deterministic fallback narrative — grounded by construction — takes
+    over, exactly like the grounding guard).
+
+    Conservative: a temporal claim with NO item match at all is left alone
+    (unverifiable-but-not-false — the noun guard already handles fabrications).
+
+    Read at call time so a Render env-var flip takes effect on the next send
+    with no redeploy. Truthy = ('1'/'true'/'yes'/'on'); anything else = OFF
+    (byte-identical to today). Fail-open at the call site (an error keeps the
+    summary, never raises)."""
+    v = (os.environ.get('NARRATIVE_TEMPORAL_GUARD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _hide_authority_enabled() -> bool:
     """DB hide-state is authoritative at render. DEFAULT OFF.
 
@@ -1612,6 +1637,131 @@ def _extract_multiword_proper_nouns(sentence: str, exclude=()) -> list:
     return out
 
 
+# FIX 1 — temporal-claim verification for the AI narrative opener.
+# Words that express WHEN. Weekday names are handled separately (they carry a
+# specific target date). 'this/next week' + 'today'/'tomorrow' + part-of-day.
+_TEMPORAL_PHRASE_RE = re.compile(
+    r'\b(this week|next week|today|tonight|tomorrow'
+    r'|this (?:morning|afternoon|evening))\b', re.I)
+_TEMPORAL_WEEKDAY_RE = re.compile(
+    r'\b(?:on\s+|this\s+|next\s+|coming\s+)?'
+    r'(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', re.I)
+_WEEKDAY_INDEX = {
+    'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3,
+    'friday': 4, 'saturday': 5, 'sunday': 6,
+}
+
+
+def _temporal_claim_ok(phrase: str, row_date, send_date) -> bool:
+    """Does a single temporal phrase agree with the row's date?
+
+    ``phrase`` is a lowercased match from the opener ('this week', 'tomorrow',
+    'on monday', ...). ``row_date`` and ``send_date`` are datetime.date. Returns
+    True when the row date satisfies the phrase, False when it contradicts it.
+    Pure. Never raises (caller passes valid dates)."""
+    p = (phrase or '').strip().lower()
+    delta = (row_date - send_date).days
+    if p == 'today' or p.startswith('this morning') or \
+            p.startswith('this afternoon') or p.startswith('this evening') or \
+            p == 'tonight':
+        return delta == 0
+    if p == 'tomorrow':
+        return delta == 1
+    if p == 'this week':
+        # The user-local Mon-Sun week that contains the send date.
+        week_start = send_date - timedelta(days=send_date.weekday())
+        week_end = week_start + timedelta(days=6)
+        return week_start <= row_date <= week_end
+    if p == 'next week':
+        week_start = send_date - timedelta(days=send_date.weekday())
+        next_start = week_start + timedelta(days=7)
+        next_end = next_start + timedelta(days=6)
+        return next_start <= row_date <= next_end
+    # Weekday name: the next occurrence of that weekday on/after the send date
+    # must equal the row date.
+    m = _TEMPORAL_WEEKDAY_RE.search(p)
+    if m:
+        target = _WEEKDAY_INDEX.get(m.group(1).lower())
+        if target is None:
+            return True  # unrecognized -> don't gate
+        ahead = (target - send_date.weekday()) % 7
+        # A weekday named for "today" reads as 0 days ahead; anything future is
+        # the next occurrence. Accept the send-day match too (delta 0).
+        nxt = send_date + timedelta(days=ahead)
+        return row_date == nxt
+    return True  # unrecognized phrase -> never gate
+
+
+def _narrative_temporal_veto(sentence: str, item_lists, send_date,
+                             kid_names=()) -> bool:
+    """FIX 1: True when the opener makes a temporal claim that CONTRADICTS the
+    rendered item it names. Conservative: a temporal phrase with no matching
+    item is left alone (returns False for that phrase).
+
+    ``sentence`` is the candidate opener. ``item_lists`` is an iterable of the
+    rendered item lists (schedule_changes, actions, this_week, coming_up).
+    ``send_date`` is the user-local date of the send. ``kid_names`` help match a
+    claim to an item when the sentence names a kid rather than a title token.
+
+    A claim is 'tied to a named item' when the SAME sentence contains a token
+    (an item-title word of length >= 4, or a kid name) that also appears in a
+    rendered row that carries a parseable date. If that row's date contradicts
+    the phrase, veto. Pure; never raises."""
+    try:
+        s = (sentence or '').strip()
+        if not s:
+            return False
+        low = s.lower()
+        # Collect every temporal phrase + weekday mention in the opener.
+        claims = [m.group(1).lower() for m in _TEMPORAL_PHRASE_RE.finditer(s)]
+        for m in _TEMPORAL_WEEKDAY_RE.finditer(s):
+            claims.append(m.group(0).lower())
+        if not claims:
+            return False
+        # Build (row_date, matchable_tokens) for every rendered item with a date.
+        rows = []
+        for lst in item_lists:
+            for it in (lst or []):
+                if not isinstance(it, dict):
+                    continue
+                raw = (it.get('date') or it.get('start_time')
+                       or it.get('deadline') or '')
+                try:
+                    rd = datetime.strptime((raw or '')[:10], '%Y-%m-%d').date()
+                except Exception:
+                    continue
+                title = (it.get('title') or it.get('task')
+                         or it.get('change') or '')
+                child = (it.get('child') or it.get('child_name') or '')
+                tokens = set()
+                for w in re.findall(r"[A-Za-z]{4,}", title):
+                    tokens.add(w.lower())
+                for w in re.findall(r"[A-Za-z]{2,}", child):
+                    tokens.add(w.lower())
+                rows.append((rd, tokens))
+        if not rows:
+            return False
+        # Which rows does the opener actually NAME? (shared title token or kid).
+        kid_low = {(k or '').strip().lower() for k in kid_names
+                   if (k or '').strip()}
+        for claim in claims:
+            matched_dates = []
+            for rd, tokens in rows:
+                if any(tok in low for tok in tokens if len(tok) >= 4) or \
+                        (tokens & kid_low and any(k in low for k in
+                                                  (tokens & kid_low))):
+                    matched_dates.append(rd)
+            if not matched_dates:
+                continue  # unverifiable-but-not-false -> leave it
+            # A claim is false only if NO matched row satisfies it.
+            if not any(_temporal_claim_ok(claim, rd, send_date)
+                       for rd in matched_dates):
+                return True
+        return False
+    except Exception:
+        return False
+
+
 CAP_PRIORITY_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 
@@ -1637,6 +1787,19 @@ def _cap_priority_enabled(email: str) -> bool:
     if v in ('1', 'true', 'yes', 'on'):
         return True
     return (email or '').strip().lower() in CAP_PRIORITY_ALLOWLIST
+
+
+def _content_quality_fixes_enabled() -> bool:
+    """Batch flag for the 2026-07-08 spot-check content-quality fixes (host-
+    planning noise strip + org-name prefix canonicalization). DEFAULT OFF, read
+    at call time so a Render env-var flip takes effect on the next render with no
+    redeploy. ON only when CONTENT_QUALITY_FIXES is a truthy string
+    ('1'/'true'/'yes'/'on'). OFF = byte-identical to prior render.
+
+    Note: the duplicate-sentence dedup (FIX 4) is pure-additive-safe (can only
+    remove an EXACT repeated sentence) and is NOT gated on this flag."""
+    v = (os.environ.get('CONTENT_QUALITY_FIXES') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
 
 
 def _program_prefix_enabled() -> bool:
@@ -7065,6 +7228,22 @@ class DigestSender:
         # verbatim extracted email copy and must pass the same dash rule
         # as titles (2026-06-10).
         why = _soften_dashes(why)
+        # FIX 4 (2026-07-08 spot check, PURE-ADDITIVE): collapse an EXACT
+        # repeated sentence within one description to a single occurrence (the
+        # audiology "Bring necessary documents..." shipped twice). Can only
+        # remove an exact normalized repeat, so it runs fleet-wide with no flag.
+        # FIX 2 (gated CONTENT_QUALITY_FIXES): drop host-side planning fragments
+        # ("25 guests attending") that give the recipient no action — recoverable
+        # via See email. Both fail-open inside the helpers.
+        if why:
+            try:
+                from description_hygiene import (
+                    dedup_repeated_sentences, strip_host_planning)
+                why = dedup_repeated_sentences(why)
+                if _content_quality_fixes_enabled():
+                    why = strip_host_planning(why)
+            except Exception:
+                pass
         # Defect 6 (b): when this row's SUB-LINES already carry this text
         # (near-identical), render it once — the sub-line wins, it has its
         # own signed affordances. The founder screenshot showed the RSVP
@@ -13886,6 +14065,33 @@ class DigestSender:
                                 break
                 except Exception as _gg_e:
                     print(f"[narrative] grounding guard skipped: {_gg_e}")
+            # Temporal guard (FIX 1, NARRATIVE_TEMPORAL_GUARD, default OFF): a
+            # real opener said an appointment is "this week" when the item is
+            # dated NEXT Monday. Sibling of the grounding guard — same veto
+            # pattern (empty the sentence so the deterministic fallback takes
+            # over). Conservative: an unmatched temporal claim is left alone.
+            # Fail-open: any error keeps the summary.
+            if first_sentence and _narrative_temporal_guard_enabled():
+                try:
+                    _kid_names_t = set()
+                    for _lst in (schedule_changes or [], actions or [],
+                                 this_week or [], coming_up or []):
+                        for _it in _lst:
+                            _c = (_it.get('child')
+                                  or _it.get('child_name') or '').strip()
+                            if _c:
+                                _kid_names_t.add(_c)
+                    _send_date = self._v2_now_local().date()
+                    if _narrative_temporal_veto(
+                            first_sentence,
+                            (schedule_changes or [], actions or [],
+                             this_week or [], coming_up or []),
+                            _send_date, kid_names=_kid_names_t):
+                        print("[narrative] temporal veto: opener time claim "
+                              "contradicts a rendered item's date")
+                        first_sentence = ''
+                except Exception as _tv_e:
+                    print(f"[narrative] temporal guard skipped: {_tv_e}")
             if (first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP
                     and not _false_quiet):
                 text = first_sentence
