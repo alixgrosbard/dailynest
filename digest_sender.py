@@ -1455,31 +1455,6 @@ def _narrative_grounding_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
-def _narrative_temporal_guard_enabled() -> bool:
-    """FIX 1 — temporal-accuracy guard for the AI narrative opening line.
-    DEFAULT OFF.
-
-    Sibling of the grounding guard (which checks proper NOUNS). This one checks
-    TIME phrases. A real Jul-7-2026 opener said Spencer's appointment is "this
-    week" but the item is dated Monday July 13 — NEXT week from the send date.
-    When ON and a temporal claim in the opener ('today', 'tomorrow', 'this
-    week', 'next week', 'on Monday', 'this morning', ...) is tied to a named
-    item that matches a rendered row, we verify the row's date satisfies the
-    phrase; if it can't, the AI opener is vetoed (empty the first sentence so
-    the deterministic fallback narrative — grounded by construction — takes
-    over, exactly like the grounding guard).
-
-    Conservative: a temporal claim with NO item match at all is left alone
-    (unverifiable-but-not-false — the noun guard already handles fabrications).
-
-    Read at call time so a Render env-var flip takes effect on the next send
-    with no redeploy. Truthy = ('1'/'true'/'yes'/'on'); anything else = OFF
-    (byte-identical to today). Fail-open at the call site (an error keeps the
-    summary, never raises)."""
-    v = (os.environ.get('NARRATIVE_TEMPORAL_GUARD') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
-
-
 def _hide_authority_enabled() -> bool:
     """DB hide-state is authoritative at render. DEFAULT OFF.
 
@@ -1636,131 +1611,6 @@ def _extract_multiword_proper_nouns(sentence: str, exclude=()) -> list:
             run = []
     _flush(run)
     return out
-
-
-# FIX 1 — temporal-claim verification for the AI narrative opener.
-# Words that express WHEN. Weekday names are handled separately (they carry a
-# specific target date). 'this/next week' + 'today'/'tomorrow' + part-of-day.
-_TEMPORAL_PHRASE_RE = re.compile(
-    r'\b(this week|next week|today|tonight|tomorrow'
-    r'|this (?:morning|afternoon|evening))\b', re.I)
-_TEMPORAL_WEEKDAY_RE = re.compile(
-    r'\b(?:on\s+|this\s+|next\s+|coming\s+)?'
-    r'(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', re.I)
-_WEEKDAY_INDEX = {
-    'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3,
-    'friday': 4, 'saturday': 5, 'sunday': 6,
-}
-
-
-def _temporal_claim_ok(phrase: str, row_date, send_date) -> bool:
-    """Does a single temporal phrase agree with the row's date?
-
-    ``phrase`` is a lowercased match from the opener ('this week', 'tomorrow',
-    'on monday', ...). ``row_date`` and ``send_date`` are datetime.date. Returns
-    True when the row date satisfies the phrase, False when it contradicts it.
-    Pure. Never raises (caller passes valid dates)."""
-    p = (phrase or '').strip().lower()
-    delta = (row_date - send_date).days
-    if p == 'today' or p.startswith('this morning') or \
-            p.startswith('this afternoon') or p.startswith('this evening') or \
-            p == 'tonight':
-        return delta == 0
-    if p == 'tomorrow':
-        return delta == 1
-    if p == 'this week':
-        # The user-local Mon-Sun week that contains the send date.
-        week_start = send_date - timedelta(days=send_date.weekday())
-        week_end = week_start + timedelta(days=6)
-        return week_start <= row_date <= week_end
-    if p == 'next week':
-        week_start = send_date - timedelta(days=send_date.weekday())
-        next_start = week_start + timedelta(days=7)
-        next_end = next_start + timedelta(days=6)
-        return next_start <= row_date <= next_end
-    # Weekday name: the next occurrence of that weekday on/after the send date
-    # must equal the row date.
-    m = _TEMPORAL_WEEKDAY_RE.search(p)
-    if m:
-        target = _WEEKDAY_INDEX.get(m.group(1).lower())
-        if target is None:
-            return True  # unrecognized -> don't gate
-        ahead = (target - send_date.weekday()) % 7
-        # A weekday named for "today" reads as 0 days ahead; anything future is
-        # the next occurrence. Accept the send-day match too (delta 0).
-        nxt = send_date + timedelta(days=ahead)
-        return row_date == nxt
-    return True  # unrecognized phrase -> never gate
-
-
-def _narrative_temporal_veto(sentence: str, item_lists, send_date,
-                             kid_names=()) -> bool:
-    """FIX 1: True when the opener makes a temporal claim that CONTRADICTS the
-    rendered item it names. Conservative: a temporal phrase with no matching
-    item is left alone (returns False for that phrase).
-
-    ``sentence`` is the candidate opener. ``item_lists`` is an iterable of the
-    rendered item lists (schedule_changes, actions, this_week, coming_up).
-    ``send_date`` is the user-local date of the send. ``kid_names`` help match a
-    claim to an item when the sentence names a kid rather than a title token.
-
-    A claim is 'tied to a named item' when the SAME sentence contains a token
-    (an item-title word of length >= 4, or a kid name) that also appears in a
-    rendered row that carries a parseable date. If that row's date contradicts
-    the phrase, veto. Pure; never raises."""
-    try:
-        s = (sentence or '').strip()
-        if not s:
-            return False
-        low = s.lower()
-        # Collect every temporal phrase + weekday mention in the opener.
-        claims = [m.group(1).lower() for m in _TEMPORAL_PHRASE_RE.finditer(s)]
-        for m in _TEMPORAL_WEEKDAY_RE.finditer(s):
-            claims.append(m.group(0).lower())
-        if not claims:
-            return False
-        # Build (row_date, matchable_tokens) for every rendered item with a date.
-        rows = []
-        for lst in item_lists:
-            for it in (lst or []):
-                if not isinstance(it, dict):
-                    continue
-                raw = (it.get('date') or it.get('start_time')
-                       or it.get('deadline') or '')
-                try:
-                    rd = datetime.strptime((raw or '')[:10], '%Y-%m-%d').date()
-                except Exception:
-                    continue
-                title = (it.get('title') or it.get('task')
-                         or it.get('change') or '')
-                child = (it.get('child') or it.get('child_name') or '')
-                tokens = set()
-                for w in re.findall(r"[A-Za-z]{4,}", title):
-                    tokens.add(w.lower())
-                for w in re.findall(r"[A-Za-z]{2,}", child):
-                    tokens.add(w.lower())
-                rows.append((rd, tokens))
-        if not rows:
-            return False
-        # Which rows does the opener actually NAME? (shared title token or kid).
-        kid_low = {(k or '').strip().lower() for k in kid_names
-                   if (k or '').strip()}
-        for claim in claims:
-            matched_dates = []
-            for rd, tokens in rows:
-                if any(tok in low for tok in tokens if len(tok) >= 4) or \
-                        (tokens & kid_low and any(k in low for k in
-                                                  (tokens & kid_low))):
-                    matched_dates.append(rd)
-            if not matched_dates:
-                continue  # unverifiable-but-not-false -> leave it
-            # A claim is false only if NO matched row satisfies it.
-            if not any(_temporal_claim_ok(claim, rd, send_date)
-                       for rd in matched_dates):
-                return True
-        return False
-    except Exception:
-        return False
 
 
 CAP_PRIORITY_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
@@ -2096,6 +1946,20 @@ class DigestSender:
                 base_html = base_html + _coherence_comment
         except Exception as _ce:
             print(f"[coherence] wiring skipped (non-fatal): {_ce}")
+
+        # DIGEST EDITOR — SURFACE application point (the second of the editor's
+        # two application points; the row verdicts already applied inside
+        # _generate_html_v2). The editor's ONE model call earlier returned surface
+        # verdicts (subject/opener ok|rewrite_fallback, preheader ok|replace)
+        # stashed on self; apply them now that the subject + HTML are composed.
+        # The replacement copy is deterministic (never model-authored). Runs
+        # BEFORE the assembly contract check so the contract still validates the
+        # FINAL, post-editor surfaces. Shadow mode never mutates here. Fail-open.
+        try:
+            base_subject, base_html = self._apply_editor_surface_verdicts(
+                base_subject, base_html)
+        except Exception as _esv_err:
+            print(f"[editor] surface wiring skipped (non-fatal): {_esv_err}")
 
         # Map recipient email → first name for per-recipient personalization.
         # The account holder is NOT in digest_recipients (they're in users),
@@ -4034,29 +3898,13 @@ class DigestSender:
             # text seeded the subject (best-effort by substring), in the order
             # they'd appear. Fall back to (subject, None) — the caller keeps
             # its existing preheader — if nothing usable remains.
-            #
-            # FIX 2b: the "Also:" companion must clear the SAME vetoes as the
-            # subject lead (marketing / $ / gear / low-confidence via
-            # _subject_lead_blocked) so a teaser never surfaces a blocked item,
-            # and it skips the adult-contact-birthday shape (handled inside
-            # compose_preheader_companion via registered_kids).
             try:
                 lead_low = subject.lower()
-                rest = []
-                for c in candidates:
-                    txt = (c.get('text') or '').strip()
-                    if not txt:
-                        continue
-                    if txt.lower()[:18] in lead_low:
-                        continue
-                    try:
-                        if self._subject_lead_blocked(txt, c):
-                            continue
-                    except Exception:
-                        pass
-                    rest.append(c)
-                preheader = _sv.compose_preheader_companion(
-                    rest, registered_kids=kids)
+                rest = [c for c in candidates
+                        if (c.get('text') or '').strip()
+                        and (c.get('text') or '').strip().lower()[:18]
+                        not in lead_low]
+                preheader = _sv.compose_preheader_companion(rest)
             except Exception:
                 preheader = None
             return (subject, preheader)
@@ -7180,7 +7028,7 @@ class DigestSender:
 
     @staticmethod
     def _v2_why_subtitle(item: dict, source_org: str = '',
-                         suppress_texts=None) -> str:
+                         suppress_texts=None, send_date_str: str = '') -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
         (item['_why']). Empty when absent — so it only renders for
         synthesis-enabled users, and is byte-identical to today otherwise.
@@ -7289,6 +7137,23 @@ class DigestSender:
             try:
                 from description_hygiene import dedup_repeated_sentences
                 why = dedup_repeated_sentences(why)
+            except Exception:
+                pass
+        # STALE_DATE_TEXT_STRIP (default OFF, read at call time, fail-open). A
+        # future event's description can reference a deadline that already
+        # passed ("RSVP by June 28" on a July 26 event) — the parent reads a
+        # dead deadline as if actionable. Drop ONLY the stale deadline-flavored
+        # sentence; the full text stays via "See email" (recoverable). Non-
+        # deadline past dates ("sent June 28") are untouched. If the strip
+        # empties the description, the row renders title-only. Flag OFF ->
+        # byte-identical.
+        if why and send_date_str:
+            try:
+                from stale_date_strip import (
+                    stale_date_strip_enabled as _sds_on,
+                    strip_stale_deadline_sentences as _sds_strip)
+                if _sds_on():
+                    why = _sds_strip(why, send_date_str)
             except Exception:
                 pass
         # Defect 6 (b): when this row's SUB-LINES already carry this text
@@ -9300,7 +9165,7 @@ class DigestSender:
             f'{_pill_html}{_esc(task)}</div>'
             f'{self._v2_sublines_html(action_dict)}'
             f'{self._v2_attached_actions_html(action_dict)}'
-            f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])])}'
+            f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}'
             f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
         )
 
@@ -9837,8 +9702,9 @@ class DigestSender:
                    # droppable detail tier — the source email is one tap
                    # away via See email.
                    or getattr(self, '_v2_compact_mode', False))
-            else self._v2_why_subtitle(event_dict,
-                                       suppress_texts=_subline_texts))
+            else self._v2_why_subtitle(
+                event_dict, suppress_texts=_subline_texts,
+                send_date_str=self._v2_now_local().strftime('%Y-%m-%d')))
         # RSVP-promoted party row: the demoted nag renders as a sub-line so
         # the chore is secondary but never lost.
         if _rsvp_promoted:
@@ -14112,33 +13978,6 @@ class DigestSender:
                                 break
                 except Exception as _gg_e:
                     print(f"[narrative] grounding guard skipped: {_gg_e}")
-            # Temporal guard (FIX 1, NARRATIVE_TEMPORAL_GUARD, default OFF): a
-            # real opener said an appointment is "this week" when the item is
-            # dated NEXT Monday. Sibling of the grounding guard — same veto
-            # pattern (empty the sentence so the deterministic fallback takes
-            # over). Conservative: an unmatched temporal claim is left alone.
-            # Fail-open: any error keeps the summary.
-            if first_sentence and _narrative_temporal_guard_enabled():
-                try:
-                    _kid_names_t = set()
-                    for _lst in (schedule_changes or [], actions or [],
-                                 this_week or [], coming_up or []):
-                        for _it in _lst:
-                            _c = (_it.get('child')
-                                  or _it.get('child_name') or '').strip()
-                            if _c:
-                                _kid_names_t.add(_c)
-                    _send_date = self._v2_now_local().date()
-                    if _narrative_temporal_veto(
-                            first_sentence,
-                            (schedule_changes or [], actions or [],
-                             this_week or [], coming_up or []),
-                            _send_date, kid_names=_kid_names_t):
-                        print("[narrative] temporal veto: opener time claim "
-                              "contradicts a rendered item's date")
-                        first_sentence = ''
-                except Exception as _tv_e:
-                    print(f"[narrative] temporal guard skipped: {_tv_e}")
             if (first_sentence and 20 <= len(first_sentence) <= SUMMARY_LEN_CAP
                     and not _false_quiet):
                 text = first_sentence
@@ -16232,15 +16071,6 @@ class DigestSender:
             return 'this_week'
         return 'later'
 
-    def _should_run_quality_check(self) -> bool:
-        """AI quality check gate: global env flag AND the user is on QC_ALLOWLIST.
-        OFF by default — flip QC_QUALITY_CHECK_ENABLED in Render to activate."""
-        try:
-            from qc_quality_review import qc_enabled, qc_user_allowed
-            return qc_enabled() and qc_user_allowed(self._cached_user_email)
-        except Exception:
-            return False
-
     def _qc_family_context(self) -> Dict:
         """Kids + grade + school + activities for the QC prompt's attribution."""
         kids = []
@@ -16257,25 +16087,124 @@ class DigestSender:
             print(f"[QC] family context failed: {e}")
         return {'kids': kids}
 
-    def _qc_source_emails(self, parsed_data: Dict) -> list:
-        """Distinct (sender, subject, body) of the source emails, for grounding."""
-        seen, out = set(), []
-        for it in (parsed_data.get('events') or []) + (parsed_data.get('action_items') or []):
-            snd = (it.get('source_sender') or '').strip()
-            subj = (it.get('source_subject') or '').strip()
-            if subj and (snd, subj) not in seen:
-                seen.add((snd, subj))
-                out.append({'from': snd, 'subject': subj,
-                            'body': (it.get('source_body') or it.get('description') or '')})
-            if len(out) >= 10:
-                break
-        return out
-
     def _qc_dismissed_titles(self) -> list:
         try:
             return self.db.get_dismissed_titles(self.user_id) or []
         except Exception:
             return []
+
+    def _editor_surface_snapshot(self, parsed_data, schedule_changes, actions,
+                                 this_week, coming_up) -> Dict:
+        """A lightweight text snapshot of the surfaces the editor reviews for
+        surface-vs-body truth. The real subject/opener/hero are composed later in
+        this same render; here we hand the model a faithful preview built from
+        the SAME buckets it edits, so a temporal/naming untruth is detectable.
+        Fail-open to {} (the editor then reviews rows only)."""
+        surfaces = {}
+        try:
+            subj = self._generate_subject_v2(parsed_data)
+            if subj:
+                surfaces['subject'] = subj
+        except Exception:
+            pass
+        try:
+            coral, closer = self._v2_compose_daily_headline(
+                schedule_changes, actions, this_week,
+                state=None, parsed_data=parsed_data, coming_up=coming_up)
+            hero = ((coral or '') + ('. ' + closer if closer else '')).strip()
+            if hero:
+                surfaces['hero'] = hero
+        except Exception:
+            pass
+        try:
+            summ = (parsed_data.get('summary') or '').strip()
+            if summ:
+                surfaces['opener'] = summ[:300]
+        except Exception:
+            pass
+        return surfaces
+
+    def _apply_editor_surface_verdicts(self, base_subject, base_html):
+        """SECOND application point (one model call, two application points):
+        apply the SURFACE verdicts the editor returned during the row pass, now
+        that the subject + HTML are composed. The model only chose a fixed enum;
+        the replacement copy is deterministic here (never model-authored):
+          subject:  rewrite_fallback -> _contract_fallback_subject()
+          opener:   rewrite_fallback -> deterministic greeting hero swap
+          preheader: replace          -> removed from the preview span
+        Shadow mode never reaches here (verdicts logged, not applied). Fail-open:
+        any error returns (base_subject, base_html) unchanged."""
+        try:
+            verdicts = getattr(self, '_editor_surface_verdicts', None) or {}
+            if not verdicts or getattr(self, '_editor_shadow', False):
+                return base_subject, base_html
+            subject, html = base_subject, base_html
+            if verdicts.get('subject') == 'rewrite_fallback':
+                subject = self._contract_fallback_subject()
+                print("[editor] subject swapped to fallback")
+            if verdicts.get('opener') == 'rewrite_fallback':
+                hero_html = getattr(self, '_contract_hero_html', '') or ''
+                if hero_html and hero_html in html:
+                    html = html.replace(
+                        hero_html, self._contract_fallback_hero_html())
+                    print("[editor] opener/hero swapped to fallback")
+            if verdicts.get('preheader') == 'replace':
+                pre = getattr(self, '_v2_voice_preheader', None) or ''
+                if pre:
+                    for cand in (_esc(pre), pre):
+                        if cand and cand in html:
+                            html = html.replace(cand, '')
+                            print("[editor] preheader replaced (removed)")
+                            break
+            return subject, html
+        except Exception as _sv:
+            print(f"[editor] surface verdict apply skipped (non-fatal): {_sv}")
+            return base_subject, base_html
+
+    def _editor_log_shadow(self, audit, surface_verdicts, apply_mode):
+        """Persist compact, joinable telemetry for every editor would-decision.
+        Reuses the digest_quality_events store the digest-health section reads
+        (kind='editor_shadow' in shadow, 'editor_apply' when live), so the
+        agreement join against the next-day spot-check is buildable later. Also
+        writes a per-run summary line. Fail-soft: never raises into the send."""
+        try:
+            kind = 'editor_apply' if apply_mode else 'editor_shadow'
+            n = 0
+            for line in (audit or []):
+                if not line or line.startswith('CIRCUIT BREAKER'):
+                    if line:
+                        try:
+                            self.db.log_quality_event(
+                                user_id=self.user_id,
+                                user_email=self._cached_user_email,
+                                kind=kind, detail='circuit_breaker',
+                                severity='high')
+                        except Exception:
+                            pass
+                    continue
+                detail = line.split(':', 1)[0].strip()[:60]
+                try:
+                    self.db.log_quality_event(
+                        user_id=self.user_id, user_email=self._cached_user_email,
+                        kind=kind, detail=detail)
+                    n += 1
+                except Exception:
+                    pass
+            for sname, verdict in (surface_verdicts or {}).items():
+                if verdict and verdict != 'ok':
+                    try:
+                        self.db.log_quality_event(
+                            user_id=self.user_id,
+                            user_email=self._cached_user_email,
+                            kind=kind, detail=f'surface_{sname}_{verdict}')
+                    except Exception:
+                        pass
+            _pfx = (self._cached_user_email or self.user_id or '')[:12]
+            print(f"[editor-{'shadow' if not apply_mode else 'apply'}] "
+                  f"{_pfx} {n} row would-decisions, "
+                  f"{len(surface_verdicts or {})} surface verdicts logged")
+        except Exception as _le:
+            print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # User-local time. datetime.now() returns server UTC on Render,
@@ -16374,34 +16303,65 @@ class DigestSender:
         # without re-running the bucketing pipeline.
         self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
 
-        # AI QUALITY CHECK (gated + env-flagged OFF). One holistic Opus pass
-        # reviews the assembled buckets and returns REVERSIBLE decisions (keep /
-        # drop_vague / merge / re_attribute / demote); apply_qc_decisions never
-        # deletes a real item (drop/demote -> recoverable hidden footer) and
-        # circuit-breaks a runaway response. No-op unless QC_QUALITY_CHECK_ENABLED
-        # is set AND the user is on QC_ALLOWLIST. Fail-open. See qc_quality_review.
+        # DIGEST EDITOR (gated + DEFAULT OFF). One Sonnet pass reviews the
+        # assembled buckets + the family ROSTER (identical to the judge) + a
+        # snapshot of the surfaces and returns STRUCTURED decisions: rows
+        # keep|hide|reattribute|merge_into|edit_description (the model never
+        # authors free text); surfaces subject/opener ok|rewrite_fallback,
+        # preheader ok|replace. Row verdicts apply HERE (post-assembly, pre-
+        # contract, on the section lists); the SURFACE verdicts are stashed on
+        # self and applied in a second micro-application after the surfaces are
+        # composed (one model call, two application points). Hides go through
+        # mark_*_hidden (reason 'editor:<class>', recoverable footer) with the
+        # named-kid + fulfill floors + circuit breaker. No-op unless
+        # DIGEST_EDITOR_MODE is set. Fail-open. See qc_quality_review.
         self._qc_hidden = []
-        if self._should_run_quality_check():
-            try:
-                from qc_quality_review import ai_quality_review, apply_qc_decisions
-                _qc_secs = {'actions': actions, 'this_week': this_week, 'coming_up': coming_up}
-                _qc_dec = ai_quality_review(
+        self._editor_surface_verdicts = {}
+        self._editor_shadow = False
+        try:
+            import qc_quality_review as _editor
+            _ed_mode = _editor.editor_mode(self._cached_user_email or '')
+            if _ed_mode != 'off':
+                self._editor_shadow = (_ed_mode == 'shadow')
+                _apply = _editor.editor_should_apply(self._cached_user_email or '')
+                _ed_secs = {'actions': actions, 'this_week': this_week,
+                            'coming_up': coming_up}
+                try:
+                    from judge_consumer import build_kids_context as _bkc
+                    _ed_kids = _bkc(self.db, self.user_id)
+                except Exception as _bke:
+                    print(f"[editor] roster context failed: {_bke}")
+                    _ed_kids = self._qc_family_context().get('kids', [])
+                _ed_rows, _ed_surfaces = _editor.ai_editor_review(
                     now=today,
                     timezone=getattr(self, '_user_tz', None) or 'America/New_York',
-                    family=self._qc_family_context(),
-                    sections=_qc_secs,
-                    source_emails=self._qc_source_emails(parsed_data),
+                    kids=_ed_kids,
+                    sections=_ed_secs,
+                    surfaces=self._editor_surface_snapshot(
+                        parsed_data, schedule_changes, actions, this_week, coming_up),
                     dismissed_titles=self._qc_dismissed_titles(),
                 )
-                _qc_new, self._qc_hidden, _qc_audit = apply_qc_decisions(_qc_secs, _qc_dec)
-                actions = _qc_new.get('actions', actions)
-                this_week = _qc_new.get('this_week', this_week)
-                coming_up = _qc_new.get('coming_up', coming_up)
-                self._v2_last_buckets = (schedule_changes, actions, this_week, coming_up)
-                for _a in (_qc_audit or []):
-                    print(f"[QC] {_a}")
-            except Exception as _qce:
-                print(f"[QC] pass skipped (no-op): {_qce}")
+                self._editor_surface_verdicts = _ed_surfaces or {}
+                _roster_names = [k.get('name') for k in (_ed_kids or [])
+                                 if k.get('name')]
+                _ed_children = self.db.get_user_children(self.user_id) or []
+                _kid_first = [(_c.get('name') or '').split()[0]
+                              for _c in _ed_children if _c.get('name')]
+                _ed_new, self._qc_hidden, _ed_audit = _editor.apply_qc_decisions(
+                    _ed_secs, _ed_rows, db=self.db, user_id=self.user_id,
+                    children=_ed_children, roster_first_names=_roster_names,
+                    kid_names=_kid_first, apply_mode=_apply)
+                if _apply:
+                    actions = _ed_new.get('actions', actions)
+                    this_week = _ed_new.get('this_week', this_week)
+                    coming_up = _ed_new.get('coming_up', coming_up)
+                    self._v2_last_buckets = (schedule_changes, actions,
+                                             this_week, coming_up)
+                self._editor_log_shadow(_ed_audit, _ed_surfaces, apply_mode=_apply)
+                for _a in (_ed_audit or []):
+                    print(f"[editor] {_a}")
+        except Exception as _ede:
+            print(f"[editor] pass skipped (no-op): {_ede}")
 
         # Compact SCHOOLWIDE block (founder test, gated). Pull a school
         # newsletter's GENERAL events (same-sender pile >=6, no explicit grade,
@@ -17063,6 +17023,48 @@ class DigestSender:
             v3_late_a = late_actions
             v3_after_e = [e for e in rest_this_week
                            if (e.get('date') or '')[:10] > tomorrow_v3]
+            # SECTION_DATE_COHERENCE (default OFF, read at call time, fail-open).
+            # Class-level backstop: a row must render in the section its
+            # effective date belongs to. A tomorrow-dated row that leaked into
+            # the today sub-bucket via a fold/injection path (the GYFL "Tomorrow
+            # Oliver" under TODAY, beckykatzdavis 2026-07-06) is RELOCATED to
+            # the correct section here — never dropped. Reconciles both the
+            # event and action sub-buckets against today / tomorrow / this-week
+            # / later; a past row in a forward bucket folds to today (surface,
+            # never remove). Flag OFF -> this pass is skipped -> byte-identical.
+            try:
+                from section_coherence import (
+                    section_coherence_enabled as _sce_on,
+                    reconcile_sections as _sce_reconcile)
+                if _sce_on():
+                    _ev_fixed = _sce_reconcile(
+                        {'today': v3_today_e, 'tomorrow': v3_tomorrow_e,
+                         'this_week': v3_after_e},
+                        {'today': 'date', 'tomorrow': 'date',
+                         'this_week': 'date'},
+                        today_str, tomorrow_v3, eow_str)
+                    _act_fixed = _sce_reconcile(
+                        {'today': v3_today_a, 'tomorrow': v3_tomorrow_a,
+                         'this_week': v3_after_a},
+                        {'today': 'deadline', 'tomorrow': 'deadline',
+                         'this_week': 'deadline'},
+                        today_str, tomorrow_v3, eow_str)
+                    _moved = (
+                        len(_ev_fixed['today']) != len(v3_today_e)
+                        or len(_ev_fixed['tomorrow']) != len(v3_tomorrow_e)
+                        or len(_act_fixed['today']) != len(v3_today_a)
+                        or len(_act_fixed['tomorrow']) != len(v3_tomorrow_a))
+                    v3_today_e, v3_tomorrow_e, v3_after_e = (
+                        _ev_fixed['today'], _ev_fixed['tomorrow'],
+                        _ev_fixed['this_week'])
+                    v3_today_a, v3_tomorrow_a, v3_after_a = (
+                        _act_fixed['today'], _act_fixed['tomorrow'],
+                        _act_fixed['this_week'])
+                    if _moved:
+                        print("[section-coherence] relocated mismatched row(s) "
+                              "to the section their date belongs to")
+            except Exception as _sce_e:
+                print(f"[section-coherence] skipped (non-fatal): {_sce_e}")
             # Later tonight = today's events whose start time is still
             # in the future. Past-time filter already ran upstream.
             v3_later_tonight = [e for e in v3_today_e]
@@ -17676,31 +17678,7 @@ class DigestSender:
         elif schedule_changes:
             preheader = preheader_clean((schedule_changes[0].get('change') or ''), 120)
         elif _ph_today_actions:
-            # FIX 2b: pick the first action that clears the subject-lead vetoes
-            # (marketing / $ / gear / low-confidence) AND is not an adult-
-            # contact-birthday teaser — the same bar the subject lead uses, so
-            # the preheader never surfaces an item the subject would refuse to.
-            # Fall back to index 0 if every candidate is blocked (never worse).
-            _ph_pick = None
-            try:
-                import subject_voice as _sv_ph
-                _reg_kids = self._v2_registered_kid_first_names()
-                for _cand in _ph_today_actions:
-                    _ct = (_cand.get('task') or '')
-                    if self._subject_lead_blocked(_ct, _cand):
-                        continue
-                    if _sv_ph.is_adult_birthday_teaser(
-                            _ct, (_cand.get('child')
-                                  or _cand.get('child_name') or ''),
-                            _reg_kids):
-                        continue
-                    _ph_pick = _cand
-                    break
-            except Exception as _ph_pe:
-                print(f"[v2 preheader pick] veto skipped (non-fatal): {_ph_pe}")
-            if _ph_pick is None:
-                _ph_pick = _ph_today_actions[0]
-            _ph_task = (_ph_pick.get('task') or '')
+            _ph_task = (_ph_today_actions[0].get('task') or '')
             # RSVP-promotion parity (2026-06-12): the row renderer leads
             # with the party itself via rsvp_promoted_party_title; the
             # preheader must lead with the SAME party phrase, not the raw
