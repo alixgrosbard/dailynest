@@ -254,7 +254,8 @@ def _cap_first_name(name) -> str:
 
 
 from database import Database
-from title_utils import truncate_at_word, truncate_preserving_fact
+from title_utils import (truncate_at_word, truncate_preserving_fact,
+                          preheader_clean)
 
 
 # === V2 layout ==============================================================
@@ -4032,13 +4033,29 @@ class DigestSender:
             # text seeded the subject (best-effort by substring), in the order
             # they'd appear. Fall back to (subject, None) — the caller keeps
             # its existing preheader — if nothing usable remains.
+            #
+            # FIX 2b: the "Also:" companion must clear the SAME vetoes as the
+            # subject lead (marketing / $ / gear / low-confidence via
+            # _subject_lead_blocked) so a teaser never surfaces a blocked item,
+            # and it skips the adult-contact-birthday shape (handled inside
+            # compose_preheader_companion via registered_kids).
             try:
                 lead_low = subject.lower()
-                rest = [c for c in candidates
-                        if (c.get('text') or '').strip()
-                        and (c.get('text') or '').strip().lower()[:18]
-                        not in lead_low]
-                preheader = _sv.compose_preheader_companion(rest)
+                rest = []
+                for c in candidates:
+                    txt = (c.get('text') or '').strip()
+                    if not txt:
+                        continue
+                    if txt.lower()[:18] in lead_low:
+                        continue
+                    try:
+                        if self._subject_lead_blocked(txt, c):
+                            continue
+                    except Exception:
+                        pass
+                    rest.append(c)
+                preheader = _sv.compose_preheader_companion(
+                    rest, registered_kids=kids)
             except Exception:
                 preheader = None
             return (subject, preheader)
@@ -7026,6 +7043,28 @@ class DigestSender:
         except Exception:
             return False
 
+    def _detected_camp_names(self) -> list:
+        """The user's active (non-dismissed) detected-camp canonical names, for
+        FIX 3 org-name canonicalization. Cached per DigestSender so a digest with
+        many camp rows hits the DB once. Fail-safe to [] (no DB / no user_id /
+        query error) — canonicalize_org treats [] as a no-op, so the prefix is
+        the raw extracted org exactly as before."""
+        cached = getattr(self, '_detected_camp_names_cache', None)
+        if cached is not None:
+            return cached
+        names = []
+        try:
+            if self.db and self.user_id and hasattr(self.db, 'get_detected_camps'):
+                for row in (self.db.get_detected_camps(self.user_id) or []):
+                    nm = (row.get('camp_name') or '').strip()
+                    if nm and nm not in names:
+                        names.append(nm)
+        except Exception as e:
+            print(f"[v2 program-prefix] detected-camp load skipped (non-fatal): {e}")
+            names = []
+        self._detected_camp_names_cache = names
+        return names
+
     def _v2_prefix_program(self, title: str, raw_title: str, item: dict,
                            kid: str = None,
                            off_passthrough: bool = False) -> str:
@@ -7071,6 +7110,18 @@ class DigestSender:
             org = self._v2_extract_org_name(item.get('source_sender') or '')
             if not org:
                 return title          # generic/bulk/bare sender self-excludes
+            # FIX 3 (CONTENT_QUALITY_FIXES, default OFF): if this org name is a
+            # fuzzy variant of exactly one of the user's detected-camp canonical
+            # names ('Ramapo Camp' -> 'Ramapo Country Day Camp'), normalize the
+            # prefix so every row from one program reads identically. Only when
+            # exactly one detected camp matches; two-camp ambiguity + non-camp
+            # orgs pass through untouched. Fail-open to the extracted org.
+            if _content_quality_fixes_enabled():
+                try:
+                    from org_canonical import canonicalize_org
+                    org = canonicalize_org(org, self._detected_camp_names())
+                except Exception:
+                    pass
             if self._v2_org_in_title(org, t):
                 return title          # no-double-prefix guard
             return f"{org}: {t}"
@@ -17614,14 +17665,46 @@ class DigestSender:
                   f"(non-fatal): {_hae}")
             _ph_today_actions = today_actions
 
+        # FIX 2a/2c (2026-07-08): the preheader is the inbox-preview snippet.
+        # It must never trail off with an ellipsis or a dangling connector, and
+        # the AI-summary list must not clip an item mid-phrase (a real digest
+        # shipped "Complete Jack's Over the Counter, Contact Ramapo..."). Use
+        # preheader_clean instead of truncate_at_word: it fits the budget at a
+        # word boundary with NO ellipsis, drops a dangling tail word, and
+        # retreats to the last WHOLE clause rather than surface a half-named
+        # item. A pick/complete-only change, so no flag — it can only improve.
         preheader = ''
         if is_sat_recap:
             cached_closing = getattr(self, '_saturday_closing_cache', '') or ''
-            preheader = truncate_at_word(cached_closing, 120) or "This week, kept."
+            preheader = preheader_clean(cached_closing, 120) or "This week, kept."
         elif schedule_changes:
-            preheader = truncate_at_word((schedule_changes[0].get('change') or ''), 120)
+            preheader = preheader_clean((schedule_changes[0].get('change') or ''), 120)
         elif _ph_today_actions:
-            _ph_task = (_ph_today_actions[0].get('task') or '')
+            # FIX 2b: pick the first action that clears the subject-lead vetoes
+            # (marketing / $ / gear / low-confidence) AND is not an adult-
+            # contact-birthday teaser — the same bar the subject lead uses, so
+            # the preheader never surfaces an item the subject would refuse to.
+            # Fall back to index 0 if every candidate is blocked (never worse).
+            _ph_pick = None
+            try:
+                import subject_voice as _sv_ph
+                _reg_kids = self._v2_registered_kid_first_names()
+                for _cand in _ph_today_actions:
+                    _ct = (_cand.get('task') or '')
+                    if self._subject_lead_blocked(_ct, _cand):
+                        continue
+                    if _sv_ph.is_adult_birthday_teaser(
+                            _ct, (_cand.get('child')
+                                  or _cand.get('child_name') or ''),
+                            _reg_kids):
+                        continue
+                    _ph_pick = _cand
+                    break
+            except Exception as _ph_pe:
+                print(f"[v2 preheader pick] veto skipped (non-fatal): {_ph_pe}")
+            if _ph_pick is None:
+                _ph_pick = _ph_today_actions[0]
+            _ph_task = (_ph_pick.get('task') or '')
             # RSVP-promotion parity (2026-06-12): the row renderer leads
             # with the party itself via rsvp_promoted_party_title; the
             # preheader must lead with the SAME party phrase, not the raw
@@ -17633,9 +17716,9 @@ class DigestSender:
                             or _ph_task)
             except Exception as _ph_e:
                 print(f"[v2 preheader rsvp-promote] skipped (non-fatal): {_ph_e}")
-            preheader = truncate_at_word(_ph_task, 120)
+            preheader = preheader_clean(_ph_task, 120)
         elif parsed_data.get('summary'):
-            preheader = truncate_at_word((parsed_data.get('summary') or ''), 120)
+            preheader = preheader_clean((parsed_data.get('summary') or ''), 120)
         else:
             preheader = self._v2_greeting()
 
@@ -17656,7 +17739,7 @@ class DigestSender:
                 self._v2_voice_preheader = _voice_pre
                 self._v2_voice_computed = True
                 if _voice_subj and _voice_pre:
-                    preheader = truncate_at_word(_voice_pre, 120) or preheader
+                    preheader = preheader_clean(_voice_pre, 120) or preheader
         except Exception as _voice_e:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
