@@ -531,6 +531,26 @@ def _safe(fn, default):
         return default
 
 
+def _household_member_count(db, household_id, users):
+    """Active-member count for a household (Fix 2 staleness resolution).
+
+    Prefers db.count_household_members when present; falls back to counting the
+    already-fetched active `users` list by household_id so it works with the
+    fake DBs in tests and never issues a second query on the hot path. A
+    household with 2+ members can cover a silent partner via its primary's send;
+    a solo (1-member) household cannot. Fail-open: any error -> count from the
+    in-memory list."""
+    if hasattr(db, "count_household_members"):
+        try:
+            n = db.count_household_members(household_id)
+            if n:
+                return int(n)
+        except Exception as e:
+            print(f"[digest_qa] household count read failed (fail-open): {e}")
+    return sum(1 for u in (users or [])
+               if u.get("household_id") == household_id)
+
+
 def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                   regression_summary=None, now_utc=None):
     """Run the daily Digest Spot-Check and send ONE founder email.
@@ -556,8 +576,12 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     # as their own signal instead. The rows are kept so the review loop below
     # doesn't re-read them.
     last_row_by_email = {}   # email(lower) -> latest digest row (recent only)
-    stale_users = []         # [{user, last_sent: 'May 29' | None}]
+    stale_candidates = []    # [(user_dict, last_sent_label|None)] — resolved below
     recent_emails = set()
+    # household_id -> a recent PRIMARY member's (email, sent_label). Lets a
+    # partner whose OWN user_id has no recent digest_history row count as
+    # covered when the household primary sent within the window (Fix 2).
+    primary_recent_by_hh = {}
     for u in users:
         email = (u.get("email") or "").strip()
         if not email:
@@ -569,11 +593,41 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         if row and is_recent_digest(sent_at, now):
             last_row_by_email[email.lower()] = row
             recent_emails.add(email.lower())
+            hh = u.get("household_id")
+            role = (u.get("role") or "").strip().lower()
+            if hh and role == "primary":
+                primary_recent_by_hh[hh] = (email, digest_date_label(sent_at))
         else:
-            stale_users.append({
-                "user": email,
-                "last_sent": digest_date_label(sent_at) if row else None,
-            })
+            stale_candidates.append(
+                (u, digest_date_label(sent_at) if row else None))
+
+    # --- Household-aware staleness resolution (Fix 2, 2026-07-07) ---
+    # A partner in a paired household doesn't have their OWN digest_history
+    # rows — the household's ONE digest is recorded under the primary's
+    # user_id, and the partner receives their copy as a digest_recipient. The
+    # old per-user check flagged such a partner as "2 weeks silent" (the
+    # karina.rousou false alarm) even though they're fully covered. Here a
+    # stale-looking user is reclassified as COVERED (omitted from the report)
+    # when their household PRIMARY sent within the window; only a genuine
+    # silence — the primary stopped too, or a solo user — stays flagged.
+    stale_users = []         # [{user, last_sent}] — genuine silences only
+    for u, last_label in stale_candidates:
+        email = (u.get("email") or "").strip()
+        hh = u.get("household_id")
+        role = (u.get("role") or "").strip().lower()
+        # Only a NON-primary member of a MULTI-member household can be covered
+        # by someone else's send. A solo user or the primary itself must stay
+        # flagged when silent.
+        covered_by = None
+        if hh and role != "primary":
+            member_count = _household_member_count(db, hh, users)
+            if member_count >= 2 and hh in primary_recent_by_hh:
+                covered_by = primary_recent_by_hh[hh][0]
+        if covered_by:
+            # Fully covered via the household primary — omit from the report so
+            # it never reads as a silence. (The partner's copy went out.)
+            continue
+        stale_users.append({"user": email, "last_sent": last_label})
 
     # --- Sampling pools (recent-digest users only) ---
     new = [u["email"] for u in users
