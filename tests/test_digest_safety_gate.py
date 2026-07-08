@@ -683,8 +683,14 @@ def test_still_held_reminder_from_sweep_includes_bytes_and_reasons(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
             "WHERE id = ?", (hold_id,))
     # The rerun was already spent on THIS build, so the sweep goes straight
-    # to the reminder.
+    # to the reminder. Age rerun_attempted_at past the race-guard in-flight
+    # window (2026-07-07) so the reminder is not deferred as an imminent retry —
+    # this test asserts reminder CONTENT, not the race-defer timing.
     db.mark_hold_rerun_attempted(hold_id, commit='dddddddddddd')
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET rerun_attempted_at = datetime('now', '-1 hour') "
+            "WHERE id = ?", (hold_id,))
 
     gate.process_stale_holds(db, rerun_fn=lambda u: None, threaded=False)
     assert len(alerts) == 1

@@ -2862,6 +2862,24 @@ class Database:
                 except Exception as e:
                     print(f"[DB Migration] Warning (rerun_attempted_commit): {e}")
 
+            # Resolved-follow-up tracker (2026-07-07, hold-alert race): stamps
+            # when the ONE 'Resolved itself' founder follow-up went out for a
+            # hold that released within ~30 min after its STILL-HELD reminder,
+            # so it sends at most once. Idempotent add.
+            try:
+                cursor.execute(
+                    "SELECT resolved_followup_sent_at FROM held_digests LIMIT 1")
+            except Exception:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE held_digests "
+                        "ADD COLUMN resolved_followup_sent_at TIMESTAMP")
+                    conn.commit()
+                    print("[DB Migration] Added resolved_followup_sent_at "
+                          "column to held_digests")
+                except Exception as e:
+                    print(f"[DB Migration] Warning (resolved_followup_sent_at): {e}")
+
             # ============ Persistent entity store (foundation slice) ============
             # SHADOW build for the 2026-06-21 design review. One row per
             # real-world event/task that ACCUMULATES facts across the many
@@ -12169,6 +12187,46 @@ class Database:
                 "UPDATE held_digests SET reminder_sent_at = CURRENT_TIMESTAMP "
                 "WHERE id = ? AND reminder_sent_at IS NULL", (hold_id,))
             return cur.rowcount > 0
+
+    def get_holds_needing_resolved_followup(self,
+                                            within_minutes: float = 30) -> List[Dict]:
+        """Holds that RELEASED (auto or manual) within `within_minutes` AFTER a
+        STILL-HELD reminder was sent, and have not yet had the one-shot
+        'Resolved itself' founder follow-up. These are the exact race the
+        follow-up exists to close: the reminder fired, then the fix landed
+        moments later. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT id, user_id, user_email, reminder_sent_at, released_at "
+                    "FROM held_digests "
+                    "WHERE status IN ('released', 'released_auto') "
+                    "  AND reminder_sent_at IS NOT NULL "
+                    "  AND released_at IS NOT NULL "
+                    "  AND resolved_followup_sent_at IS NULL "
+                    "  AND (julianday(released_at) - julianday(reminder_sent_at)) "
+                    "      * 24.0 * 60.0 BETWEEN 0 AND ?",
+                    (float(within_minutes),)
+                ).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[DB] get_holds_needing_resolved_followup failed: {e}")
+            return []
+
+    def mark_hold_resolved_followup_sent(self, hold_id) -> bool:
+        """Stamp the follow-up ONCE (WHERE it IS NULL) so concurrent sweeps can't
+        double-send. Returns True iff this call claimed the send."""
+        try:
+            with self._connection() as conn:
+                cur = conn.execute(
+                    "UPDATE held_digests SET resolved_followup_sent_at = "
+                    "CURRENT_TIMESTAMP WHERE id = ? AND "
+                    "resolved_followup_sent_at IS NULL", (hold_id,))
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_hold_resolved_followup_sent failed: {e}")
+            return False
 
     def get_stale_holds(self, min_age_hours: float = 2) -> List[Dict]:
         """Still-held rows at least min_age_hours old, with computed

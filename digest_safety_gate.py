@@ -71,6 +71,13 @@ CHECK_DEADLINE_SECONDS = 0.2
 # passed — tomorrow's run gets a clean slate).
 HOLD_RERUN_AFTER_HOURS = 2
 HOLD_EXPIRE_AFTER_HOURS = 48
+# A rerun attempted within this window may still be finishing (threaded), so the
+# STILL-HELD reminder is DEFERRED to the next pass — it must not lose a race with
+# its own fix (heather.n.soffer hold 91: reminder 14:02, auto-released 14:06).
+HOLD_RERUN_INFLIGHT_MIN = 10
+# A hold that releases within this window AFTER its reminder gets one short
+# 'Resolved itself' founder follow-up.
+HOLD_RESOLVED_FOLLOWUP_MIN = 30
 
 FOUNDER_EMAIL = 'alixgrosbard@gmail.com'
 
@@ -1011,6 +1018,60 @@ def _still_held_reminder_body(h) -> str:
     return '\n'.join(lines)
 
 
+def _ts_within_minutes(ts, minutes: float) -> bool:
+    """True iff the stored UTC timestamp `ts` (CURRENT_TIMESTAMP shape) is within
+    the last `minutes`. Fail-safe False (a parse error never DEFERS a reminder,
+    so we don't accidentally suppress it forever)."""
+    if not ts:
+        return False
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        s = str(ts).strip().replace('T', ' ')
+        parsed = None
+        for fmt in ('%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%d %H:%M:%S',
+                    '%Y-%m-%d %H:%M'):
+            try:
+                parsed = _dt.strptime(s[:26] if '.' in s else s, fmt)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            return False
+        return (_dt.utcnow() - parsed) <= _td(minutes=minutes)
+    except Exception:
+        return False
+
+
+def _resolved_followup_body(h) -> str:
+    """One-line 'resolved itself' follow-up (no em-dashes)."""
+    when = str(h.get('released_at') or '').strip() + ' UTC'
+    return (f"The held digest for {h.get('user_email')} re-rendered clean and "
+            f"was sent at {when}. No action needed.")
+
+
+def _process_resolved_followups(db):
+    """Send the ONE 'Resolved itself' founder follow-up for each hold that
+    released within HOLD_RESOLVED_FOLLOWUP_MIN after its reminder. The stamp is
+    claimed atomically so concurrent sweeps never double-send. Never raises."""
+    try:
+        due = db.get_holds_needing_resolved_followup(
+            within_minutes=HOLD_RESOLVED_FOLLOWUP_MIN)
+    except Exception as e:
+        print(f'[safety-gate] resolved-followup query failed (non-fatal): {e}')
+        return
+    for h in due or []:
+        try:
+            if db.mark_hold_resolved_followup_sent(h['id']):
+                _send_founder_alert(
+                    f"Resolved itself: {h.get('user_email')} (hold {h['id']})",
+                    _resolved_followup_body(h))
+                print(f"[safety-gate] hold_id={h['id']} resolved-followup sent "
+                      f"user={h.get('user_email')}")
+        except Exception as e:
+            print(f"[safety-gate] resolved-followup failed for "
+                  f"hold_id={h.get('id')} (non-fatal): {e}")
+
+
 def process_stale_holds(db, rerun_fn=None, threaded=True,
                         min_age_hours=HOLD_RERUN_AFTER_HOURS):
     """Auto-expiry: for each hold older than `min_age_hours` still in status
@@ -1059,8 +1120,26 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
                         _safe_rerun(fn, h['user_id'])
                     continue
                 # Re-run spent on this build; make sure exactly one reminder
-                # went out.
+                # went out — but NOT if it would lose a race with its own fix.
                 if not h.get('reminder_sent_at'):
+                    # RACE GUARD (heather.n.soffer hold 91, 2026-07-07): re-read
+                    # the hold fresh; a retry may have released it between the
+                    # sweep's batch query and now.
+                    fresh = db.get_held_digest(h['id']) or {}
+                    if (fresh.get('status') or 'held') != 'held':
+                        print(f"[safety-gate] hold_id={h['id']} no longer held "
+                              f"(status={fresh.get('status')}) — STILL-HELD "
+                              f"reminder skipped (race avoided)")
+                        continue
+                    # A rerun attempted within the in-flight window may still be
+                    # finishing (threaded) — defer the reminder to the NEXT pass,
+                    # which only reminds if it's STILL held by then.
+                    if _ts_within_minutes(fresh.get('rerun_attempted_at'),
+                                          HOLD_RERUN_INFLIGHT_MIN):
+                        print(f"[safety-gate] hold_id={h['id']} rerun recent/"
+                              f"in-flight (<{HOLD_RERUN_INFLIGHT_MIN}m) — "
+                              f"STILL-HELD reminder deferred to next pass")
+                        continue
                     db.mark_hold_reminder_sent(h['id'])
                     _send_founder_alert(
                         f"DailyNest digest STILL HELD: {h.get('user_email')} "
@@ -1079,6 +1158,11 @@ def process_stale_holds(db, rerun_fn=None, threaded=True,
         except Exception as e:
             print(f"[safety-gate] stale-hold handling failed for "
                   f"hold_id={h.get('id')} (non-fatal): {e}")
+
+    # RESOLVED FOLLOW-UP: independent of the held set above — a hold that just
+    # released after its reminder gets one short 'resolved itself' note so the
+    # founder isn't left thinking a STILL-HELD alert is still open.
+    _process_resolved_followups(db)
 
 
 def _safe_rerun(fn, user_id):
