@@ -725,6 +725,203 @@ def send_reauth_reconnect_email(to_email: str, user_name: str = ''):
 
 
 # ===========================================================================
+# September grade auto-advance announce email (admin batch, 2026-08)
+# ===========================================================================
+# The batch auto-advances every kid one grade for the new school year and sends
+# ONE branded email per family listing what changed, so the parent can fix any
+# wrong line by replying (lands at hi@) or in Settings. Silence = accepted.
+
+GRADE_ADVANCE_SETTINGS_URL = 'https://dailynest.io/settings/children'
+
+
+def build_grade_advance_email(first_name: str, kid_lines,
+                              settings_url: str = GRADE_ADVANCE_SETTINGS_URL):
+    """Render the grade-advance announce email for ONE family. Returns
+    (subject, html, text) so the admin endpoint can PREVIEW the exact rendered
+    copy in dry-run without sending.
+
+    `kid_lines` is the list of per-kid dicts from Database.plan_grade_advance_
+    for_child (advanced kids first, skipped/sentinel kids after). Each renders
+    one plain sentence:
+      - advanced + school:  'Jack is starting 2nd grade at ECFS.'
+      - advanced, no school:'Jack is starting 2nd grade. Add his school in
+                             Settings and we'll catch the right senders.'
+      - skipped (sentinel): 'Spencer — update his school info in Settings when
+                             he starts.'
+    Brand voice, no em-dashes, no exclamation stacks. Subject is a suggestion the
+    founder can edit before the batch."""
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else 'there'
+    subject = 'Quick check: grades for the new school year'
+
+    # Build the per-kid sentences (text) + HTML rows.
+    text_lines = []
+    html_rows = []
+    for k in (kid_lines or []):
+        name = (k.get('first_name') or k.get('name') or '').strip()
+        if not name:
+            continue
+        school = (k.get('school') or '').strip()
+        if k.get('skipped'):
+            # Sentinel / not-yet-in-school: nudge to update Settings when they
+            # start, no grade claim. 'their' is the neutral possessive (we don't
+            # store a pronoun, so never guess one). No em-dash (brand rule).
+            sentence = (f"{name}: update their school info in Settings when "
+                        f"they start.")
+        else:
+            new_label = (k.get('new_label') or '').strip().lower()
+            if school:
+                sentence = f"{name} is starting {new_label} at {school}."
+            else:
+                sentence = (f"{name} is starting {new_label}. Add their school "
+                            f"in Settings and we'll catch the right senders.")
+        text_lines.append(f"  - {sentence}")
+        html_rows.append(
+            "<li style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;"
+            "line-height:1.6;color:#1a1a1f;margin:0 0 8px 0;\">"
+            f"{_esc(sentence)}</li>"
+        )
+
+    kid_block_html = (
+        "<ul style=\"margin:0 0 22px 0;padding:0 0 0 20px;\">"
+        + ''.join(html_rows) + "</ul>"
+    ) if html_rows else ''
+
+    html = _build_grade_advance_html(safe_first, kid_block_html, settings_url)
+    text = _build_grade_advance_text(safe_first, text_lines, settings_url)
+    return subject, html, text
+
+
+def _esc(s: str) -> str:
+    """Minimal HTML escaping for the kid sentences (names/schools are
+    user-supplied)."""
+    return (str(s or '')
+            .replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
+
+
+def _build_grade_advance_html(first_name: str, kid_block_html: str,
+                              settings_url: str) -> str:
+    """Branded shell mirroring _build_reauth_rescue_html (cream bg, Fraunces
+    two-tone headline, blue pill CTA to Settings, unsubscribe footer). No
+    preview card / pricing line. No em-dashes."""
+    base_url = 'https://dailynest.io'
+    safe_first = first_name or 'there'
+    headline_lead = "A new school year."
+    headline_em = "A quick check before it starts."
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          New school year
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          {headline_lead} <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{headline_em}</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Hi {safe_first},
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          We moved everyone up a grade for the new school year. Quick check before school starts:
+        </p>
+
+        {kid_block_html}
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
+          If anything's off, just reply to this email or fix it in Settings.
+        </p>
+
+        <div style="margin:8px 0 30px 0;">
+          <a href="{settings_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            Open Settings &rarr;
+          </a>
+        </div>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{settings_url}" style="color:#8a8a94;text-decoration:none;">Manage preferences</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+
+def _build_grade_advance_text(first_name: str, text_lines,
+                              settings_url: str) -> str:
+    """Plain-text fallback for the grade-advance email. No em-dashes."""
+    safe_first = first_name or 'there'
+    body = "\n".join(text_lines) if text_lines else ''
+    return (
+        f"Hi {safe_first},\n\n"
+        "We moved everyone up a grade for the new school year. "
+        "Quick check before school starts:\n\n"
+        f"{body}\n\n"
+        "If anything's off, just reply to this email or fix it in Settings.\n\n"
+        f"Open Settings: {settings_url}\n\n"
+        "--\n"
+        "DailyNest\n"
+        f"https://dailynest.io  ·  Manage preferences: {settings_url}"
+        "  ·  Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+
+def send_grade_advance_email(to_email: str, first_name: str, kid_lines,
+                             settings_url: str = GRADE_ADVANCE_SETTINGS_URL):
+    """Send the grade-advance announce email to ONE family. Reply-To is
+    hi@dailynest.io (send_email default), so replies reach a human. Always
+    sends — the admin endpoint owns the gating (dry-run vs execute)."""
+    subject, html, text = build_grade_advance_email(
+        first_name, kid_lines, settings_url)
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html,
+        text_body=text,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[GradeAdvance] Announce email sent to {to_email}")
+
+
+# ===========================================================================
 # Win-back note from Alix (June 2026 — DISARMED, segment-preview first)
 # Founder-approved 2026-06-13 personal note to the most-disengaged customers
 # after a rough patch of broken digests. The send lane lives in

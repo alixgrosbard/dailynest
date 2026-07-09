@@ -278,6 +278,38 @@ def _grade_int_to_current_grade_text(n) -> Optional[str]:
     return None
 
 
+def _grade_int_to_current_grade_text_full(n) -> Optional[str]:
+    """Like _grade_int_to_current_grade_text but covers the pre-K range too, so
+    the September auto-advance can write the right guard token when a kid moves
+    -2 (daycare/preschool) -> -1 (pre-k) -> 0 (kindergarten). Mirrors the
+    negative arm of web_server._admin_grade_to_fields:
+      -2 -> 'nursery', -1 -> 'pre-k', 0 -> 'kindergarten', 1..12 -> 'Nth grade'.
+    Anything outside -2..12 returns None (no token written)."""
+    if n is None:
+        return None
+    if n == -2:
+        return 'nursery'
+    if n == -1:
+        return 'pre-k'
+    return _grade_int_to_current_grade_text(n)
+
+
+# Human labels for the auto-advance dry-run + announce email (one place, mirrors
+# web_server.GRADE_LABELS but usable from database.py without the import cycle).
+_GRADE_LABEL_BY_INT = {
+    -3: 'Not in school yet', -2: 'Daycare or preschool', -1: 'Pre-K',
+    0: 'Kindergarten', 1: '1st grade', 2: '2nd grade', 3: '3rd grade',
+    4: '4th grade', 5: '5th grade', 6: '6th grade', 7: '7th grade',
+    8: '8th grade', 9: '9th grade', 10: '10th grade', 11: '11th grade',
+    12: '12th grade',
+}
+
+
+def grade_label_for(n) -> str:
+    """Display label for a grade int (empty string when unknown)."""
+    return _GRADE_LABEL_BY_INT.get(n, '') if n is not None else ''
+
+
 def _named_kid_hide_floor_enabled() -> bool:
     """Default-OFF flag (NAMED_KID_HIDE_FLOOR). On = a recoverable hide under a
     FLOORED reason (grade_mismatch / judge_relevance / critic_cleanup* /
@@ -946,6 +978,19 @@ class Database:
             try:
                 cursor.execute("ALTER TABLE children ADD COLUMN grade_confirmed_at TIMESTAMP")
                 print("[DB Migration] Added grade_confirmed_at column to children")
+            except sqlite3.OperationalError:
+                pass
+
+            # grade_advanced_at (TIMESTAMP) — stamped when the September
+            # AUTO-ADVANCE batch (admin /admin/grade-advance-batch) bumps a kid
+            # +1 grade for the new school year. Distinct from grade_confirmed_at
+            # (which a parent stamps by fixing the grade in Settings): this one
+            # records the automatic bump, and its within-~10-months recency is
+            # the idempotence gate so a re-run of the batch never double-advances.
+            # NULL = never auto-advanced.
+            try:
+                cursor.execute("ALTER TABLE children ADD COLUMN grade_advanced_at TIMESTAMP")
+                print("[DB Migration] Added grade_advanced_at column to children")
             except sqlite3.OperationalError:
                 pass
 
@@ -3921,6 +3966,119 @@ class Database:
                 "UPDATE children SET grade_confirmed_at = CURRENT_TIMESTAMP "
                 "WHERE id = ?",
                 (child_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    # ---- September grade AUTO-ADVANCE (admin batch) ----
+
+    # How recently a grade_advanced_at stamp counts as "already advanced this
+    # season" — the idempotence gate so a re-run of the batch never bumps a kid
+    # twice. ~10 months: comfortably longer than a summer re-run window, shorter
+    # than a year, so next year's batch is free to advance again.
+    GRADE_ADVANCE_IDEMPOTENCE_DAYS = 305
+
+    def plan_grade_advance_for_child(self, child: Dict, now=None) -> Optional[Dict]:
+        """PURE planner (no DB write): decide whether this child should
+        auto-advance and to what. Returns a dict describing the change, or None
+        when the kid is skipped. Shared by the dry-run preview and the executor
+        so they can never disagree.
+
+        Rules (founder design 2026-08 September auto-advance):
+          - Advance a kid whose grade is in [-2 .. 11] by +1 (so daycare/preschool
+            -2 -> pre-k -1 -> kindergarten 0 -> 1st ...). Cap at 12 (already the
+            top: an 11 -> 12 advance is the last; 12 stays put).
+          - SKIP grade None (unknown — never guess) and grade <= -3 ('not in
+            school yet' — bumping it into daycare would be a false claim).
+          - SKIP a kid already auto-advanced within GRADE_ADVANCE_IDEMPOTENCE_DAYS
+            (idempotence: a re-run of the batch is a no-op for them).
+        Return shape:
+          {'child_id','name','first_name','old_grade','new_grade',
+           'old_label','new_label','new_grade_text','school','skipped':bool,
+           'skip_reason': str|None}
+        A skipped kid still returns a dict (skipped=True) so the email/dry-run can
+        mention pre-school kids to update in Settings; callers filter on
+        skipped."""
+        from datetime import datetime, timedelta
+        now = now or datetime.now()
+        name = (child.get('name') or '').strip()
+        first = name.split()[0] if name else ''
+        grade = child.get('grade')
+        school = (child.get('school') or '').strip()
+        base = {
+            'child_id': child.get('id'),
+            'name': name,
+            'first_name': first,
+            'old_grade': grade,
+            'old_label': grade_label_for(grade),
+            'school': school,
+        }
+
+        def _skip(reason):
+            d = dict(base)
+            d.update({'new_grade': grade, 'new_grade_text': None,
+                      'new_label': grade_label_for(grade),
+                      'skipped': True, 'skip_reason': reason})
+            return d
+
+        def _recent(stamp):
+            s = (stamp or '').strip()
+            if not s:
+                return False
+            dt = None
+            try:
+                dt = datetime.strptime(s[:19], '%Y-%m-%d %H:%M:%S')
+            except ValueError:
+                try:
+                    dt = datetime.strptime(s[:10], '%Y-%m-%d')
+                except ValueError:
+                    dt = None
+            return dt is not None and (now - dt) < timedelta(
+                days=self.GRADE_ADVANCE_IDEMPOTENCE_DAYS)
+
+        if not name:
+            return None  # nameless row — nothing to advance or announce
+        if grade is None:
+            return _skip('grade_unknown')
+        if grade <= -3:
+            return _skip('not_in_school_yet')
+        # Idempotence: already auto-advanced recently -> skip (re-run no-op).
+        if _recent(child.get('grade_advanced_at')):
+            return _skip('already_advanced_this_season')
+        # A parent who set the grade in Settings this season already put it at the
+        # correct current-year value — advancing +1 would over-shoot. Skip.
+        if _recent(child.get('grade_confirmed_at')):
+            return _skip('parent_confirmed_this_season')
+        if grade >= 12:
+            return _skip('at_top_grade')
+        if not (-2 <= grade <= 11):
+            return _skip('out_of_range')
+
+        new_grade = grade + 1
+        d = dict(base)
+        d.update({
+            'new_grade': new_grade,
+            'new_grade_text': _grade_int_to_current_grade_text_full(new_grade),
+            'new_label': grade_label_for(new_grade),
+            'skipped': False,
+            'skip_reason': None,
+        })
+        return d
+
+    def execute_grade_advance_for_child(self, plan: Dict) -> bool:
+        """Apply ONE planned advance (from plan_grade_advance_for_child) and
+        stamp grade_advanced_at. No-op (returns False) for a skipped/None plan.
+        Writes grade (INTEGER, display) + current_grade (TEXT, guard token) +
+        grade_advanced_at, mirroring advance_child_grade's dual-field write."""
+        if not plan or plan.get('skipped') or not plan.get('child_id'):
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE children SET grade = ?, current_grade = ?, "
+                "grade_advanced_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (plan['new_grade'], plan.get('new_grade_text'),
+                 plan['child_id']),
             )
             conn.commit()
             return cursor.rowcount > 0

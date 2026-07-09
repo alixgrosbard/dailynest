@@ -3539,6 +3539,17 @@ def update_child(child_id):
     else:
         update_kwargs['camp'] = camp or None
     db.update_child(child_id, **update_kwargs)
+    # A parent editing a kid's grade in Settings is an affirmative confirmation
+    # for the school year — stamp grade_confirmed_at so the fall grade-advance
+    # prompt won't re-nag, and the September auto-advance treats it as answered.
+    # Only stamps when the form actually carried a grade field (a name-only edit
+    # doesn't over-stamp).
+    if 'grade' in request.form:
+        try:
+            db.dismiss_grade_prompt(child_id)  # stamps grade_confirmed_at, grade untouched
+        except Exception as e:
+            print(f"[update_child] grade_confirmed_at stamp failed "
+                  f"child={child_id[:8]}: {type(e).__name__} {e!r}")
     flash(f"Updated {name}.", 'success')
     return redirect(url_for('settings_children'))
 
@@ -16593,6 +16604,158 @@ def admin_reattribute_existing():
             'child_name UPDATE is NOT auto-revertible — to undo, restore each '
             'camp_fanout_sample row\'s before_kid onto its event_id.'
         ),
+    }, 200
+
+
+@app.route('/admin/grade-advance-batch')
+def admin_grade_advance_batch():
+    """SEPTEMBER GRADE AUTO-ADVANCE + ANNOUNCE EMAIL (admin-triggered batch,
+    founder fires it ~Aug 18 for the new school year).
+
+    For every ACTIVE family (state-owner user; partners are skipped because
+    their kids live under the household primary), advances each kid one grade
+    (-2 daycare/preschool -> -1 pre-k -> 0 K -> 1st ...; cap 12; SKIPS grade
+    None and <= -3 'not in school yet'), stamps children.grade_advanced_at, and
+    sends ONE branded email per family listing what changed so the parent can
+    reply (lands at hi@) or fix it in Settings. Silence = accepted.
+
+    Idempotent: a kid already stamped within ~10 months never advances twice, so
+    a re-run is a no-op for them (and their family gets no email if nothing
+    changed and no skipped kids need a nudge).
+
+    Usage:
+      ?key=...&dry=1                      -> preview every proposed change +
+                                             the rendered email text per family;
+                                             MUTATES NOTHING, SENDS NOTHING.
+      ?key=...&execute=1                  -> apply the advances (stamp grades).
+      ?key=...&execute=1&send_email=1     -> apply AND send the announce emails.
+      ?key=...&dry=1&user=a@b.com         -> scope preview to one family.
+
+    Dry-run is the review gate. execute WITHOUT send_email advances grades but
+    holds the emails (lets the founder verify the DB effect before the send)."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    send_email_flag = (request.args.get('send_email') or '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {
+            'error': 'must pass ?dry=1 to preview or ?execute=1 to apply'
+        }, 400
+    user_scope = (request.args.get('user') or '').strip()
+
+    db = Database()
+    from email_service import build_grade_advance_email, send_grade_advance_email
+
+    # Active families = active state-owner users (skip partners; their kids live
+    # under the household primary, which is itself an active user).
+    users = db.get_active_users() or []
+
+    families = []            # per-family summary dicts
+    n_advanced = 0
+    n_skipped = 0
+    n_emails = 0
+    n_email_errors = 0
+    n_families_changed = 0
+
+    for u in users:
+        if (u.get('role') or '') == 'partner':
+            continue
+        email = (u.get('email') or '').strip()
+        if user_scope and email.lower() != user_scope.lower() and u.get('id') != user_scope:
+            continue
+        # Greet by the stored display_name (the users column); fall back to a
+        # bare 'name' key if a future shape carries one.
+        disp_name = (u.get('display_name') or u.get('name') or '').strip()
+        uid = u.get('id')
+        children = db.get_user_children(uid) or []
+        if not children:
+            continue
+
+        plans = []
+        for c in children:
+            try:
+                p = db.plan_grade_advance_for_child(c)
+            except Exception as e:
+                print(f"[grade-advance-batch] plan failed user={str(uid)[:8]} "
+                      f"child={str(c.get('id'))[:8]}: {type(e).__name__} {e!r}")
+                p = None
+            if p:
+                plans.append(p)
+
+        advancing = [p for p in plans if not p.get('skipped')]
+        skipped = [p for p in plans if p.get('skipped')]
+        # Only families with at least one real advance get an email + count as
+        # changed. (A family whose kids were all already-advanced or all
+        # sentinels doesn't need a "we moved everyone up" note.)
+        if not advancing:
+            continue
+
+        n_families_changed += 1
+        n_advanced += len(advancing)
+        n_skipped += len(skipped)
+
+        # Email kid-lines = advancing kids first, then sentinel kids that carry a
+        # real nudge (a sentinel with a name). Order preserves roster clarity.
+        kid_lines = advancing + [
+            s for s in skipped if s.get('skip_reason') == 'not_in_school_yet'
+        ]
+
+        # Render the email regardless (preview in dry-run, actual copy in exec).
+        subject, _html, text = build_grade_advance_email(disp_name, kid_lines)
+
+        fam = {
+            'user_id': uid,
+            'email': email,
+            'first_name': disp_name.split()[0] if disp_name else '',
+            'advancing': [
+                {'name': p['name'], 'from': p['old_label'], 'to': p['new_label'],
+                 'school': p['school'] or None}
+                for p in advancing
+            ],
+            'skipped': [
+                {'name': p['name'], 'grade': p['old_label'],
+                 'reason': p['skip_reason']}
+                for p in skipped
+            ],
+            'email_subject': subject,
+            'email_text': text,
+            'email_sent': False,
+        }
+
+        if execute:
+            for p in advancing:
+                try:
+                    db.execute_grade_advance_for_child(p)
+                except Exception as e:
+                    print(f"[grade-advance-batch] execute failed "
+                          f"child={str(p.get('child_id'))[:8]}: "
+                          f"{type(e).__name__} {e!r}")
+            if send_email_flag and email:
+                try:
+                    send_grade_advance_email(email, disp_name, kid_lines)
+                    fam['email_sent'] = True
+                    n_emails += 1
+                except Exception as e:
+                    n_email_errors += 1
+                    print(f"[grade-advance-batch] email failed to={email}: "
+                          f"{type(e).__name__} {e!r}")
+
+        families.append(fam)
+
+    return {
+        'mode': 'dry-run (no writes, no sends)' if dry and not execute else (
+            'execute + send' if send_email_flag else 'execute (grades only, emails held)'),
+        'scheduled_trigger_date': '~Aug 18 (founder fires manually)',
+        'families_changed': n_families_changed,
+        'kids_advanced': n_advanced,
+        'kids_skipped': n_skipped,
+        'emails_sent': n_emails,
+        'email_errors': n_email_errors,
+        'families': families,
     }, 200
 
 
