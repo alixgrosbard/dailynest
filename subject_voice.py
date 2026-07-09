@@ -358,6 +358,38 @@ def _extract_gear(core: str) -> Optional[str]:
     return _mid_case(_sanitize_slot(m.group(1)))
 
 
+# Trailing connectors/prepositions that must never END a preheader label. A
+# label is joined into "Also: A, B", so a label ending on one of these fuses
+# into the next label ("...documents for, Charlotte's party" — jpkafenbaum
+# 2026-07-08). Kept in sync with title_utils._DANGLING_TAIL_WORDS conceptually;
+# a small local copy avoids an import cycle and is used only as a fallback.
+_LABEL_DANGLING_TAIL_WORDS = frozenset({
+    'and', 'or', 'but', 'so', 'for', 'nor', 'yet', 'to', 'of', 'in', 'on',
+    'at', 'by', 'with', 'from', 'the', 'a', 'an', 'as', 'if', 'that', 'this',
+    'your', 'our', 'their', 'his', 'her', 'its', 'my', 'plus', 'via', 'per',
+    'about', 'into', 'onto', 'over', 'before', 'after', 'up', 'out', 'off',
+    'without', 'within', 'toward', 'towards', 'regarding', 're',
+})
+
+
+def _strip_dangling_tail(t: str) -> str:
+    """Retreat over any trailing connector/preposition so a truncated label
+    doesn't end mid-phrase ('Gather required documents for' -> 'Gather required
+    documents'). Prefers title_utils' canonical word set; falls back to the
+    local copy. Fail-open: returns the input on any error."""
+    try:
+        try:
+            from title_utils import _DANGLING_TAIL_WORDS as _tail
+        except Exception:
+            _tail = _LABEL_DANGLING_TAIL_WORDS
+        words = t.split()
+        while words and words[-1].strip(".,;:&'\"").lower() in _tail:
+            words.pop()
+        return ' '.join(words).strip(' .,:;-') or t
+    except Exception:
+        return t
+
+
 def _short_thing(text: str) -> str:
     """A short, clean label for the quiet / preheader 'next up' slot."""
     core, _ = _normalize_title(text or '')
@@ -366,9 +398,12 @@ def _short_thing(text: str) -> str:
     if not t:
         return ''
     if len(t) <= 34:
-        return t
+        # Even an untruncated label can end on a connector when the source title
+        # itself does; strip it so the join never fuses ("... for, Charlotte's").
+        return _strip_dangling_tail(t)
     cut = t[:34].rsplit(' ', 1)[0].strip(' .,:;-')
-    return cut or t[:34].strip()
+    cut = cut or t[:34].strip()
+    return _strip_dangling_tail(cut)
 
 
 # ---------------------------------------------------------------------------

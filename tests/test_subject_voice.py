@@ -393,6 +393,46 @@ def test_preheader_companion_empty_returns_none():
     assert sv.compose_preheader_companion([]) is None
 
 
+# CASE 2 (2026-07-08): jpkafenbaum's preview line fused two items with a
+# dangling connector — "Also: Gather required documents for, Charlotte's 3rd
+# Birthday Party". _short_thing truncated the first label mid-phrase ("...for")
+# BEFORE the join, so preheader_clean (which only inspects the TAIL of the
+# joined string) never saw the mid-string dangle. Fix: strip a trailing
+# connector from every label before joining.
+
+def test_short_thing_strips_trailing_connector_after_truncation():
+    label = sv._short_thing("Gather required documents for Charlotte's 3rd Birthday Party")
+    assert label == 'Gather required documents'
+    assert not label.rstrip().lower().endswith(' for')
+
+
+def test_short_thing_strips_trailing_connector_when_source_ends_on_one():
+    # Under the 34-char cap but the source title ends on connectors; the loop
+    # retreats over each ("for" then "up"), leaving the content word.
+    assert sv._short_thing('Sign up for') == 'Sign'
+
+
+def test_short_thing_keeps_connector_that_is_mid_phrase():
+    # A connector that is NOT the last word is content, not a dangle.
+    assert sv._short_thing('Sign up for camp') == 'Sign up for camp'
+
+
+def test_preheader_companion_no_dangling_fusion():
+    nxt = [
+        {'text': "Gather required documents for Charlotte's 3rd Birthday Party"},
+        {'text': "Charlotte's 3rd Birthday Party"},
+    ]
+    out = sv.compose_preheader_companion(nxt)
+    assert 'for,' not in out
+    assert out == "Also: Gather required documents, Charlotte's 3rd Birthday Party"
+
+
+def test_preheader_companion_normal_labels_unchanged():
+    # Regression guard: labels with no trailing connector are byte-identical.
+    nxt = [{'text': 'Swim lessons'}, {'text': 'Pizza day'}]
+    assert sv.compose_preheader_companion(nxt) == 'Also: Swim lessons, Pizza day'
+
+
 # --------------------------------------------------------------------------- #
 #  Gating
 # --------------------------------------------------------------------------- #
