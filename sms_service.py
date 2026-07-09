@@ -631,6 +631,45 @@ def submit_toll_free_verification(execute: bool = False,
         return {'ok': False, 'error': 'submit_exception'}
 
 
+def get_toll_free_verification_status() -> dict:
+    """Look up the carrier review status of our toll-free verification.
+
+    Finds it by listing account verifications and matching on our owned
+    number's SID (via _tollfree_number_sid) rather than storing the
+    verification's own sid anywhere — one less thing to keep in sync if the
+    number is ever replaced. Never raises."""
+    sid, token = _creds()
+    if not sid or not token:
+        return {'ok': False, 'error': 'no_creds'}
+    number_sid = _tollfree_number_sid()
+    if not number_sid:
+        return {'ok': False, 'error': 'no_tollfree_number'}
+    try:
+        resp = requests.get(
+            f"{TWILIO_MESSAGING_BASE}/Tollfree/Verifications",
+            auth=(sid, token), timeout=30)
+        if resp.status_code != 200:
+            return {'ok': False, 'error': f'list_failed_{resp.status_code}'}
+        verifications = resp.json().get('verifications', [])
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] verification status lookup raised: {type(e).__name__}")
+        return {'ok': False, 'error': 'list_exception'}
+
+    ours = [v for v in verifications
+            if v.get('tollfreePhoneNumberSid') == number_sid]
+    if not ours:
+        return {'ok': True, 'found': False,
+                'note': 'No verification found for our toll-free number.'}
+    v = ours[0]
+    return {
+        'ok': True, 'found': True,
+        'sid': v.get('sid'),
+        'status': v.get('status'),
+        'rejection_reason': v.get('rejectionReason'),
+        'date_updated': v.get('dateUpdated'),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Inbound webhook signature validation
 # ---------------------------------------------------------------------------

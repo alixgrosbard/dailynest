@@ -26459,11 +26459,13 @@ def admin_sms_status():
         return {'error': 'not found'}, 404
     import sms_service
     st = sms_service.account_status()
+    verification = sms_service.get_toll_free_verification_status()
     db = Database()
     return {
         'sms_enabled_flag': sms_service.sms_enabled(),
         'from_number_configured': bool(sms_service._from_number()),
         'account': st,
+        'toll_free_verification': verification,
         'recent_log': db.get_sms_log(limit=20),
         'note': ('sms_enabled_flag OFF means no message will send even via '
                  'the test endpoint failing open as a no-op.'),

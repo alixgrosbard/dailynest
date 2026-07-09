@@ -65,6 +65,7 @@ def test_status_ok_with_key(client, monkeypatch):
     assert resp.status_code == 200
     data = resp.get_json()
     assert data['sms_enabled_flag'] is False
+    assert 'toll_free_verification' in data
     # no secret echoed
     assert 'ACsecretsid' not in resp.get_data(as_text=True)
     assert 'authsecrettoken' not in resp.get_data(as_text=True)

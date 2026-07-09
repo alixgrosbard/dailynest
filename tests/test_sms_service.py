@@ -400,3 +400,61 @@ def test_submit_surfaces_twilio_error(monkeypatch):
                  'state': 'NY', 'zip': '10001'})
     assert result['ok'] is False
     assert '22207' in result['twilio_says']
+
+
+# --------------------------------------------------------------------------
+# Toll-free verification status check
+# --------------------------------------------------------------------------
+
+def test_verification_status_finds_match(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    monkeypatch.setattr(
+        sms_service.requests, 'get',
+        lambda *a, **k: _FakeResp(200, {'verifications': [
+            {'sid': 'HHother', 'tollfreePhoneNumberSid': 'PNother',
+             'status': 'APPROVED'},
+            {'sid': 'HH1fe26b65b55a80480d94192b712941ff',
+             'tollfreePhoneNumberSid': 'PNtoll',
+             'status': 'PENDING_REVIEW', 'rejectionReason': None,
+             'dateUpdated': '2026-07-09T12:00:00Z'},
+        ]}))
+    result = sms_service.get_toll_free_verification_status()
+    assert result['ok'] is True
+    assert result['found'] is True
+    assert result['sid'] == 'HH1fe26b65b55a80480d94192b712941ff'
+    assert result['status'] == 'PENDING_REVIEW'
+
+
+def test_verification_status_no_match(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    monkeypatch.setattr(
+        sms_service.requests, 'get',
+        lambda *a, **k: _FakeResp(200, {'verifications': []}))
+    result = sms_service.get_toll_free_verification_status()
+    assert result['ok'] is True
+    assert result['found'] is False
+
+
+def test_verification_status_no_tollfree_number(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: '')
+    result = sms_service.get_toll_free_verification_status()
+    assert result['ok'] is False
+    assert result['error'] == 'no_tollfree_number'
+
+
+def test_verification_status_no_creds(monkeypatch):
+    monkeypatch.delenv('TWILIO_ACCOUNT_SID', raising=False)
+    monkeypatch.delenv('TWILIO_AUTH_TOKEN', raising=False)
+    result = sms_service.get_toll_free_verification_status()
+    assert result['ok'] is False
+    assert result['error'] == 'no_creds'
+
+
+def test_verification_status_list_failure(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    monkeypatch.setattr(
+        sms_service.requests, 'get',
+        lambda *a, **k: _FakeResp(500, text='server error'))
+    result = sms_service.get_toll_free_verification_status()
+    assert result['ok'] is False
+    assert result['error'] == 'list_failed_500'

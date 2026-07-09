@@ -148,16 +148,18 @@ def test_post_bad_number_does_not_save(app, temp_db):
 def test_verification_json_shape():
     payload = sms_service.verification_payload('PN123')
     body = sms_service.build_verification_json(payload, 'PN123')
-    # camelCase keys
-    assert body['businessName'] == 'DailyNest'
-    assert body['tollfreePhoneNumberSid'] == 'PN123'
-    # arrays where the schema demands them
-    assert isinstance(body['useCaseCategories'], list)
-    assert body['useCaseCategories'] == ['ACCOUNT_NOTIFICATIONS']
-    assert isinstance(body['optInImageUrls'], list)
-    assert len(body['optInImageUrls']) == 1  # never empty (error 22207)
-    # no PascalCase leakage
-    assert 'BusinessName' not in body
+    # Form-encoded PascalCase (live 400s on 2026-07-09 proved the endpoint
+    # reads form fields, not a camelCase JSON body).
+    assert body['BusinessName'] == 'DailyNest'
+    assert body['TollfreePhoneNumberSid'] == 'PN123'
+    # arrays where the schema demands them -> requests form-encodes lists as
+    # repeated keys
+    assert isinstance(body['UseCaseCategories'], list)
+    assert body['UseCaseCategories'] == ['ACCOUNT_NOTIFICATIONS']
+    assert isinstance(body['OptInImageUrls'], list)
+    assert len(body['OptInImageUrls']) == 1  # never empty (error 22207)
+    # no camelCase leakage
+    assert 'businessName' not in body
 
 
 def test_optin_image_url_env_override(monkeypatch):
