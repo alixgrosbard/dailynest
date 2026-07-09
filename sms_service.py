@@ -533,7 +533,9 @@ def submit_toll_free_verification(execute: bool = False,
         'BusinessName': payload['BusinessName'],
         'BusinessWebsite': payload['BusinessWebsite'],
         'NotificationEmail': payload['NotificationEmail'],
-        'UseCaseCategories': 'MIXED',
+        # Must be from Twilio's enum (error 20001 taught us the menu);
+        # opted-in parenting reminders = notifications to account holders.
+        'UseCaseCategories': 'ACCOUNT_NOTIFICATIONS',
         'UseCaseSummary': payload['UseCaseSummary'],
         'ProductionMessageSample': payload['ProductionMessageSample'],
         'OptInType': payload['OptInType'],
