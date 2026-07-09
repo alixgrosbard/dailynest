@@ -12163,6 +12163,99 @@ class Database:
             out['error'] = str(e)[:300]
         return out
 
+    def camp_dated_items_health(self, camp_roots, days: int = 7) -> Dict:
+        """FIX 5 (2026-07-08). Measure the LAYER that was silently breaking camp
+        logistics: dated camp items created in the last `days`, split by whether
+        they reached a digest or were hidden as marketing_sender. 'N detected, 0
+        gaps' measured the detection layer (which was fine); this measures the
+        drop layer (which was hiding real packing lists).
+
+        A 'camp item' here = a pending_event/action_item whose sending domain
+        matches a camp-platform registrable ROOT (camp_roots). We scope to those
+        roots (not all detected_camps) because that's the population the marketing
+        heuristic collides with — a camp mailing via a marketing-looking
+        subdomain.
+
+        Returns:
+          reached: dated camp items NOT hidden (surfaced to the digest)
+          hidden_marketing: dated camp items hidden_reason='marketing_sender'
+          hidden_senders: [{sender, n}] for those hidden rows (so the founder
+                          sees WHICH mailer is being dropped)
+        Read-only, fail-open to zeros."""
+        roots = {(r or '').lower().strip() for r in (camp_roots or set()) if r}
+        out = {'days': days, 'reached': 0, 'hidden_marketing': 0,
+               'hidden_senders': [], 'dated_roots': []}
+        if not roots:
+            return out
+        producing_roots = set()
+
+        def _root_of(sender):
+            import re as _re
+            m = _re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+            if not m:
+                return ''
+            dom = m.group(1).rstrip('.>')
+            parts = dom.split('.')
+            return '.'.join(parts[-2:]) if len(parts) >= 2 else dom
+
+        since = (datetime.now() - timedelta(days=days))
+        sender_counts = {}
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                # Events carry source_sender inline. A "dated" event has a
+                # start_time; created in the window.
+                ev = conn.execute(
+                    "SELECT source_sender AS snd, hidden_reason, "
+                    "       (start_time IS NOT NULL AND start_time != '') AS dated "
+                    "FROM pending_events "
+                    "WHERE created_at >= ? AND source_sender IS NOT NULL",
+                    (since,)).fetchall()
+                for r in ev:
+                    if not r['dated']:
+                        continue
+                    rt = _root_of(r['snd'])
+                    if rt not in roots:
+                        continue
+                    producing_roots.add(rt)
+                    if r['hidden_reason'] == 'marketing_sender':
+                        out['hidden_marketing'] += 1
+                        sender_counts[r['snd']] = sender_counts.get(r['snd'], 0) + 1
+                    elif not r['hidden_reason']:
+                        out['reached'] += 1
+
+                # Actions: sender via processed_emails join; "dated" = deadline set.
+                ac = conn.execute(
+                    "SELECT p.sender AS snd, a.hidden_reason, "
+                    "       (a.deadline IS NOT NULL AND a.deadline != '') AS dated "
+                    "FROM action_items a "
+                    "JOIN processed_emails p "
+                    "  ON a.source_email_id = p.email_id "
+                    " AND a.user_id = p.user_id "
+                    "WHERE a.created_at >= ?",
+                    (since,)).fetchall()
+                for r in ac:
+                    if not r['dated']:
+                        continue
+                    rt = _root_of(r['snd'])
+                    if rt not in roots:
+                        continue
+                    producing_roots.add(rt)
+                    if r['hidden_reason'] == 'marketing_sender':
+                        out['hidden_marketing'] += 1
+                        sender_counts[r['snd']] = sender_counts.get(r['snd'], 0) + 1
+                    elif not r['hidden_reason']:
+                        out['reached'] += 1
+        except Exception as e:
+            print(f"[DB] camp_dated_items_health failed: {e}")
+            out['error'] = str(e)[:200]
+
+        out['dated_roots'] = sorted(producing_roots)
+        out['hidden_senders'] = sorted(
+            ({'sender': s, 'n': n} for s, n in sender_counts.items()),
+            key=lambda x: -x['n'])[:10]
+        return out
+
     def forget_processed_email_ids(self, user_id: str, gmail_ids) -> int:
         """RECOVER action for PROACTIVE RECALL: delete specific processed_emails
         dedup rows by gmail_id so the next scan re-ingests those exact emails.

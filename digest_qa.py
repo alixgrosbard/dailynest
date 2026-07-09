@@ -305,7 +305,12 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     dcs = detected_camps_summary or {}
     detected_count = int(dcs.get("detected", 0) or 0)
     detected_gaps = int(dcs.get("gaps", 0) or 0)
-    detected_alert = bool(detected_gaps)
+    # FIX 5 (2026-07-08): dated camp logistics hidden as marketing is a
+    # drop-layer alert on its own — those are packing lists / bus times the
+    # family needs. Surface the camp section (and un-suppress the 'all clear'
+    # short-circuit) whenever any were hidden in the window.
+    dated_hidden_marketing = int(dcs.get("dated_hidden_marketing", 0) or 0)
+    detected_alert = bool(detected_gaps) or dated_hidden_marketing > 0
 
     # --- Subject ---
     if (not has_findings and not reg_failing and not stale
@@ -393,7 +398,8 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         lines += _render_section(known, date_by_user)
         lines.append("")
 
-    if cov or kids_without_camp_count or detected_count or detected_gaps:
+    if (cov or kids_without_camp_count or detected_count or detected_gaps
+            or dated_hidden_marketing):
         lines.append("Camp / summer coverage:")
         if cov:
             lines += _render_section(cov)
@@ -403,6 +409,28 @@ def build_qa_report(date_str, reviewed, coverage_findings,
             lines.append(f"  Detected camps (from inboxes): {detected_count} "
                          f"detected, {detected_gaps} with a coverage gap "
                          "(detected camp whose mail is being dropped).")
+        # FIX 5 (2026-07-08): the drop-layer metric. 'detected, gaps' watched
+        # detection; this watches whether dated camp logistics actually reached
+        # the digest vs got hidden as marketing (the campsite-mail class) vs a
+        # detected camp that minted nothing dated. Renders independent of
+        # detected_count so a pure drop event still surfaces.
+        dcs2 = detected_camps_summary or {}
+        if any(k in dcs2 for k in (
+                "dated_reached", "dated_hidden_marketing", "extracted_nothing")):
+            reached = int(dcs2.get("dated_reached", 0) or 0)
+            hid = int(dcs2.get("dated_hidden_marketing", 0) or 0)
+            nothing = int(dcs2.get("extracted_nothing", 0) or 0)
+            lines.append(
+                f"  Dated camp items (last 7d): {reached} reached a digest, "
+                f"{hid} hidden as marketing, "
+                f"{nothing} detected camp(s) extracted nothing.")
+            if hid:
+                hs = dcs2.get("dated_hidden_senders") or []
+                snd_str = ", ".join(
+                    f"{h.get('sender')} ({h.get('n')})" for h in hs[:5])
+                if snd_str:
+                    lines.append(f"    hidden senders: {snd_str}")
+        if detected_count or detected_gaps:
             names = (detected_camps_summary or {}).get("names_by_user") or {}
             for usr, nm in list(names.items())[:_SECTION_CAP]:
                 lines.append(f"    - {_short_user(usr)}: "
@@ -747,6 +775,12 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             total_gaps = 0
             names_by_user = {}
             seen_hh = set()
+            detected_roots = set()  # registrable roots of every detected camp
+
+            def _root(dom):
+                parts = (dom or "").lower().strip().rstrip(".>").split(".")
+                return ".".join(parts[-2:]) if len(parts) >= 2 else (dom or "")
+
             for u in users:
                 hh = u.get("household_id") or u.get("id")
                 if hh in seen_hh:
@@ -758,6 +792,10 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                     total_detected += len(cams)
                     names_by_user[u.get("email") or uid] = [
                         (c.get("camp_name") or c.get("domain")) for c in cams]
+                    for c in cams:
+                        r = _root(c.get("domain"))
+                        if r:
+                            detected_roots.add(r)
                 gaps = _safe(lambda: _rr.detected_camp_gaps(db, uid), [])
                 total_gaps += len(gaps)
             detected_camps_summary = {
@@ -765,6 +803,32 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                 "gaps": total_gaps,
                 "names_by_user": names_by_user,
             }
+            # FIX 5 (2026-07-08): the metric that measures the BROKEN layer.
+            # 'detected, gaps' watched detection (fine); this watches the drop
+            # layer — dated camp items that reached a digest vs were hidden as
+            # marketing (the class campsite-mail was silently losing). 'extracted
+            # nothing' = detected camps with active mail but no dated item minted
+            # in the window (a signal the parser is producing nothing for a camp
+            # we know the family is in). Fail-open: absent on error.
+            try:
+                from attribution_rules import _CAMP_PLATFORM_ROOTS as _cpr
+                if hasattr(db, "camp_dated_items_health"):
+                    _dh = db.camp_dated_items_health(_cpr, days=7)
+                    detected_camps_summary["dated_reached"] = _dh.get("reached", 0)
+                    detected_camps_summary["dated_hidden_marketing"] = \
+                        _dh.get("hidden_marketing", 0)
+                    detected_camps_summary["dated_hidden_senders"] = \
+                        _dh.get("hidden_senders", [])
+                    # Z: detected camps (by registrable root, scoped to platform
+                    # roots we can measure) that produced NO dated item in the
+                    # window — a camp we KNOW the family is in but from which the
+                    # parser minted nothing dated.
+                    _producing = {r for r in (_dh.get("dated_roots") or [])}
+                    _measurable = detected_roots & set(_cpr)
+                    detected_camps_summary["extracted_nothing"] = len(
+                        _measurable - _producing)
+            except Exception as _dhe:
+                print(f"[digest_qa] dated-camp health failed (fail-open): {_dhe}")
         except Exception as e:
             print(f"[digest_qa] detected-camps summary failed (fail-open): {e}")
 
