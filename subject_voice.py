@@ -672,18 +672,50 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     return None
 
 
+def _labelled_item(it: Dict, with_kid_attribution: bool = False) -> str:
+    """Short label for one preheader companion item.
+
+    When ``with_kid_attribution`` is True and the item is attributed to a
+    single known kid (not Family/unknown/blank), prefix the label with
+    '{kid}: ' so the inbox teaser reflects which child an event belongs to
+    (e.g. 'Oliver: Colette's Party' instead of just 'Colette's Party').
+    Falls back to the plain short title for Family/multi-kid/unattributed
+    items, and if any error occurs. Never raises."""
+    try:
+        label = _short_thing(it.get('text'))
+        if not label:
+            return ''
+        if with_kid_attribution:
+            kids = _kids_from(it.get('child_name') or '')
+            if len(kids) == 1:
+                return f"{kids[0]}: {label}"
+        return label
+    except Exception:
+        try:
+            return _short_thing(it.get('text') or '')
+        except Exception:
+            return ''
+
+
 def compose_preheader_companion(next_items: List[Dict],
-                                max_len: int = 120) -> Optional[str]:
+                                max_len: int = 120,
+                                with_kid_attribution: bool = False) -> Optional[str]:
     """"Also: {next item}, {next item}" from the next 1-2 rendered survivors.
 
     ``next_items`` are the survivors AFTER the one the subject led with. Each
-    is a dict with a 'text' field. Returns None when nothing usable is left,
-    so the caller keeps its existing preheader. No em-dash / dollar / bang."""
+    is a dict with 'text' and optional 'child_name' fields. Returns None when
+    nothing usable is left, so the caller keeps its existing preheader.
+    No em-dash / dollar / bang.
+
+    When ``with_kid_attribution`` is True (PREHEADER_KID_ATTRIBUTION_ENABLED),
+    single-kid items are prefixed with '{kid}: ' so the inbox teaser names the
+    right child alongside the event: 'Also: Oliver: Colette's Party, Millie:
+    Rory's Party' instead of 'Also: Colette's Party, Rory's Party'."""
     if not next_items:
         return None
     labels: List[str] = []
     for it in next_items[:2]:
-        lbl = _short_thing(it.get('text'))
+        lbl = _labelled_item(it, with_kid_attribution=with_kid_attribution)
         if lbl and lbl not in labels:
             labels.append(lbl)
     if not labels:

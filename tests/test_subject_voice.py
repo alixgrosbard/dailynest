@@ -393,6 +393,67 @@ def test_preheader_companion_empty_returns_none():
     assert sv.compose_preheader_companion([]) is None
 
 
+# PREHEADER_KID_ATTRIBUTION (overnight-agent/2026-07-09)
+# --------------------------------------------------------------------------- #
+
+def test_preheader_companion_kid_attribution_single_kid():
+    """With flag ON, a single-kid item is prefixed with 'Kid: '."""
+    nxt = [
+        {'text': "Colette's 5th Birthday Pool Party", 'child_name': 'Oliver'},
+        {'text': "Rory's 3rd Birthday Party", 'child_name': 'Millie'},
+    ]
+    result = sv.compose_preheader_companion(nxt, with_kid_attribution=True)
+    assert result == "Also: Oliver: Colette's 5th Birthday Pool Party, Millie: Rory's 3rd Birthday Party"
+
+
+def test_preheader_companion_kid_attribution_off_by_default():
+    """Default (flag OFF) is byte-identical to old behavior — no kid prefix."""
+    nxt = [
+        {'text': "Colette's 5th Birthday Pool Party", 'child_name': 'Oliver'},
+        {'text': "Rory's 3rd Birthday Party", 'child_name': 'Millie'},
+    ]
+    result = sv.compose_preheader_companion(nxt)
+    assert result == "Also: Colette's 5th Birthday Pool Party, Rory's 3rd Birthday Party"
+
+
+def test_preheader_companion_kid_attribution_family_no_prefix():
+    """Family-attributed or unknown items get no prefix even with flag ON."""
+    nxt = [
+        {'text': 'Field Day', 'child_name': 'Family'},
+        {'text': 'Swim lessons', 'child_name': ''},
+    ]
+    result = sv.compose_preheader_companion(nxt, with_kid_attribution=True)
+    assert result == 'Also: Field Day, Swim lessons'
+
+
+def test_preheader_companion_kid_attribution_multi_kid_no_prefix():
+    """Multi-kid items get no prefix (would be too long to enumerate)."""
+    nxt = [
+        {'text': 'Picture Day', 'child_name': 'Jack, Lucie'},
+    ]
+    result = sv.compose_preheader_companion(nxt, with_kid_attribution=True)
+    assert result == 'Also: Picture Day'
+
+
+def test_preheader_companion_kid_attribution_no_child_name():
+    """Items without child_name fall back to plain title with flag ON."""
+    nxt = [{'text': 'Swim lessons'}, {'text': 'Pizza day'}]
+    result = sv.compose_preheader_companion(nxt, with_kid_attribution=True)
+    assert result == 'Also: Swim lessons, Pizza day'
+
+
+def test_preheader_companion_kid_attribution_length_falls_back_to_one():
+    """When two labelled items exceed max_len, first item is kept alone."""
+    nxt = [
+        {'text': 'A' * 50, 'child_name': 'Oliver'},
+        {'text': 'B' * 50, 'child_name': 'Millie'},
+    ]
+    result = sv.compose_preheader_companion(nxt, with_kid_attribution=True, max_len=80)
+    assert result is not None
+    assert result.startswith('Also: Oliver: ')
+    assert 'Millie' not in result
+
+
 # --------------------------------------------------------------------------- #
 #  Gating
 # --------------------------------------------------------------------------- #

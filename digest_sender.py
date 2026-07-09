@@ -1408,6 +1408,17 @@ def _subject_voice_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _preheader_kid_attribution_enabled() -> bool:
+    """When ON, the preheader companion prefixes attributed items with the
+    kid's name: 'Also: Oliver: Colette's Party, Millie: Rory's Party'.
+
+    Default OFF. Set PREHEADER_KID_ATTRIBUTION_ENABLED=1 in Render env vars
+    to activate. Read at call time so a flip takes effect on the next send
+    with no redeploy."""
+    from user_config import env_flag
+    return env_flag('PREHEADER_KID_ATTRIBUTION_ENABLED', default_on=False)
+
+
 HERO_HORIZON_COHORT = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
@@ -3904,7 +3915,10 @@ class DigestSender:
                         if (c.get('text') or '').strip()
                         and (c.get('text') or '').strip().lower()[:18]
                         not in lead_low]
-                preheader = _sv.compose_preheader_companion(rest)
+                preheader = _sv.compose_preheader_companion(
+                    rest,
+                    with_kid_attribution=_preheader_kid_attribution_enabled(),
+                )
             except Exception:
                 preheader = None
             return (subject, preheader)
