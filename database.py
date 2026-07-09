@@ -12064,6 +12064,105 @@ class Database:
         except Exception as e:
             print(f"[DB] dismiss_detected_camp failed: {e}")
 
+    def camp_unhide_sweep(self, camp_roots, today_iso: str,
+                          execute: bool = False) -> Dict:
+        """FIX 2 (2026-07-08). Find pending_events + action_items hidden as
+        marketing_sender whose sending domain matches one of the camp-platform
+        registrable ROOTS (camp_roots — pass attribution_rules._CAMP_PLATFORM_
+        ROOTS) AND whose date/deadline is TODAY-or-future, then (when execute)
+        un-hide them (hidden_at=NULL, hidden_reason=NULL, user_unhidden_at=now).
+
+        These are exactly the rows the FIX-1 exemption would never have hidden —
+        real camp logistics silently buried by the marketing subdomain heuristic.
+        Past-dated items stay buried (no value in resurfacing a bus time from
+        last week). Action items with a NULL deadline are treated as still-open
+        (kept) — a no-deadline camp to-do isn't past.
+
+        Events carry source_sender directly; action_items don't, so their sender
+        is resolved via a join to processed_emails on (source_email_id, user_id).
+
+        Returns {'events': [...], 'actions': [...], 'per_user': {...},
+        'executed': bool}. DRY by default: execute=False mutates NOTHING."""
+        roots = {(r or '').lower().strip() for r in (camp_roots or set()) if r}
+        today = (today_iso or '')[:10]
+        out = {'events': [], 'actions': [], 'per_user': {},
+               'executed': bool(execute)}
+        if not roots or not today:
+            return out
+
+        def _root_of(sender):
+            import re as _re
+            m = _re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+            if not m:
+                return ''
+            dom = m.group(1).rstrip('.>')
+            parts = dom.split('.')
+            return '.'.join(parts[-2:]) if len(parts) >= 2 else dom
+
+        def _bump(uid, title):
+            u = out['per_user'].setdefault(
+                uid, {'count': 0, 'titles': []})
+            u['count'] += 1
+            if len(u['titles']) < 25:
+                u['titles'].append(title)
+
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                # Events: source_sender inline. Future-or-today start_time.
+                ev_rows = conn.execute(
+                    "SELECT event_id, user_id, title, source_sender, start_time "
+                    "FROM pending_events "
+                    "WHERE hidden_reason = 'marketing_sender' "
+                    "AND source_sender IS NOT NULL "
+                    "AND substr(COALESCE(start_time,''),1,10) >= ?",
+                    (today,)).fetchall()
+                for r in ev_rows:
+                    if _root_of(r['source_sender']) in roots:
+                        out['events'].append(
+                            {'event_id': r['event_id'], 'user_id': r['user_id'],
+                             'title': r['title'], 'date': r['start_time']})
+                        _bump(r['user_id'], r['title'])
+
+                # Actions: sender via processed_emails join. Keep NULL deadline
+                # (open to-do) OR today-or-future deadline.
+                ac_rows = conn.execute(
+                    "SELECT a.item_id, a.user_id, a.task, a.deadline, "
+                    "       p.sender AS snd "
+                    "FROM action_items a "
+                    "JOIN processed_emails p "
+                    "  ON a.source_email_id = p.email_id "
+                    " AND a.user_id = p.user_id "
+                    "WHERE a.hidden_reason = 'marketing_sender' "
+                    "AND (a.deadline IS NULL OR a.deadline = '' "
+                    "     OR substr(a.deadline,1,10) >= ?)",
+                    (today,)).fetchall()
+                for r in ac_rows:
+                    if _root_of(r['snd']) in roots:
+                        out['actions'].append(
+                            {'item_id': r['item_id'], 'user_id': r['user_id'],
+                             'task': r['task'], 'deadline': r['deadline']})
+                        _bump(r['user_id'], r['task'])
+
+                if execute:
+                    for e in out['events']:
+                        conn.execute(
+                            "UPDATE pending_events SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "WHERE event_id = ? AND user_id = ?",
+                            (datetime.now(), e['event_id'], e['user_id']))
+                    for a in out['actions']:
+                        conn.execute(
+                            "UPDATE action_items SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "WHERE item_id = ? AND user_id = ?",
+                            (datetime.now(), a['item_id'], a['user_id']))
+                    conn.commit()
+        except Exception as e:
+            print(f"[DB] camp_unhide_sweep failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
     def forget_processed_email_ids(self, user_id: str, gmail_ids) -> int:
         """RECOVER action for PROACTIVE RECALL: delete specific processed_emails
         dedup rows by gmail_id so the next scan re-ingests those exact emails.

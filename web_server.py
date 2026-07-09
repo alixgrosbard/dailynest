@@ -19827,6 +19827,47 @@ def admin_gap_report():
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
+@app.route('/admin/camp-unhide-sweep')
+def admin_camp_unhide_sweep():
+    """FIX 2 (2026-07-08). Retro-rescue camp logistics that the marketing
+    subdomain heuristic silently hid before the camp-platform exemption covered
+    the sender (Mohawk Day Camp via mail.campsite-mail.com et al.). Finds
+    pending_events + action_items with hidden_reason='marketing_sender' whose
+    sender matches a camp-platform registrable root AND whose date/deadline is
+    TODAY-or-future, and un-hides them (recoverable-by-design — these are exactly
+    the rows the exemption would never have hidden). Past-dated items stay buried.
+
+    DRY-RUN by default (lists per-user counts + titles, mutates nothing). &execute=1
+    performs the un-hide and is founder-allowlisted.
+
+      /admin/camp-unhide-sweep?key=...            -> dry-run
+      /admin/camp-unhide-sweep?key=...&execute=1  -> un-hide (founder-gated)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    try:
+        from attribution_rules import _CAMP_PLATFORM_ROOTS
+    except Exception as e:
+        return {'error': f'could not load camp roots: {e}'}, 500
+    from datetime import date as _date
+    today_iso = _date.today().isoformat()
+    db = Database()
+    res = db.camp_unhide_sweep(_CAMP_PLATFORM_ROOTS, today_iso, execute=execute)
+    return jsonify({
+        'dry_run': not execute,
+        'today': today_iso,
+        'roots_checked': sorted(_CAMP_PLATFORM_ROOTS),
+        'events_matched': len(res.get('events', [])),
+        'actions_matched': len(res.get('actions', [])),
+        'per_user': res.get('per_user', {}),
+        'executed': res.get('executed', False),
+        'error': res.get('error'),
+    })
+
+
 @app.route('/admin/camp-detection')
 def admin_camp_detection():
     """INBOX-BASED CAMP DETECTION — show the camp(s) we'd infer for a user from
