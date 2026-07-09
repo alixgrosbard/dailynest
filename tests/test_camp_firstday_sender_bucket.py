@@ -520,8 +520,11 @@ def test_fix_a_card_renders_two_kid_pills_not_family(temp_db):
     temp_db.add_child(uid, "Jack")
     temp_db.add_child(uid, "Lucie")
     html = _render_today(temp_db, uid, FOUNDER)
+    # The kid-pill span carries other CSS props (e.g. margin-right) between
+    # border-radius and the closing '>', so match the pill class loosely rather
+    # than pinning the exact property order.
     pills = re.findall(
-        r'border-radius:100px;vertical-align:1px;">([^<]+)</span>', html)
+        r'border-radius:100px;[^"]*">([^<]+)</span>', html)
     assert "Jack" in pills and "Lucie" in pills
     assert "Family" not in pills
 
@@ -568,8 +571,11 @@ def test_fix_a_prod_field_shape_renders_two_pills(temp_db):
     rows = _row_titles(html)
     card = [r for r in rows if "First day of camp" in r]
     assert card, f"no first-day card rendered; rows={rows}"
+    # The kid-pill span carries other CSS props (e.g. margin-right) between
+    # border-radius and the closing '>', so match the pill class loosely rather
+    # than pinning the exact property order.
     pills = re.findall(
-        r'border-radius:100px;vertical-align:1px;">([^<]+)</span>', html)
+        r'border-radius:100px;[^"]*">([^<]+)</span>', html)
     assert "Jack" in pills and "Lucie" in pills, pills
     assert "Family" not in pills, pills
 
