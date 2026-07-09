@@ -9078,6 +9078,211 @@ def admin_reattribute_named_kid():
     return jsonify(resp), 200
 
 
+@app.route('/admin/grade-attr-sweep')
+def admin_grade_attr_sweep():
+    """RETROACTIVE grade-level attribution correction (the 3K/Pre-K fix).
+
+    The GRADE_LEVEL_ATTRIBUTION_VETO parser pass only fixes FUTURE parses; rows
+    already stored with a program-LEVEL item mis-tagged to the wrong-grade
+    sibling stay wrong (jpkafenbaum: "3K registration" events/actions tagged
+    Spencer/Mason when they belong to Julian, the only 3K-age kid). This walks a
+    user's (and their household partner's) STORED, non-dismissed pending_events +
+    action_items and applies the EXACT same rule as
+    attribution_rules.apply_grade_level_attribution_veto: reattribute a
+    program-level item to the ONE registered kid of that level, when the tagged
+    kid's grade contradicts the level AND the tagged kid's name is absent from
+    the source email.
+
+    Because we don't have the raw Gmail body for stored rows, the invented-
+    personalization check runs against the stored source_subject alone (body
+    ''), which is the conservative fallback the function already documents — a
+    name present ONLY in the body (not the subject) would let a move through, so
+    the dry run is the mandatory review gate before execute.
+
+    Usage:
+      /admin/grade-attr-sweep?key=...&user=<email>            -> dry run (default)
+      /admin/grade-attr-sweep?key=...&user=<email>&dry=1      -> dry run
+      /admin/grade-attr-sweep?key=...&user=<email>&execute=1  -> apply + log
+
+    execute=1 applies a per-row parameterized UPDATE and logs one
+    attribution_corrections row per move with field_changed='child_name',
+    from_value/to_value, and sender_lock_applied=0. Not auto-revertible — the
+    dry run + per-row before_kid snapshot is the record to revert by hand.
+    Fail-open per row. Fail-closed on a missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    # Resolve the household member set: household partners SHARE kid-state, so a
+    # 3K item can be stored under either member. Sweep all of them against the
+    # SHARED roster. Solo households collapse to the one user.
+    import sqlite3 as _sq
+    member_ids = [uid]
+    hh_id = user.get('household_id')
+    if hh_id:
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                c = conn.cursor()
+                c.execute("SELECT id FROM users WHERE household_id = ?", (hh_id,))
+                member_ids = [r['id'] for r in c.fetchall()] or [uid]
+        except Exception:
+            member_ids = [uid]
+
+    # The shared roster: every child across the household (partners share kids,
+    # but a solo user's own kids are all that exist). De-dupe on child id.
+    children = []
+    _seen_cids = set()
+    for mid in member_ids:
+        for c in (db.get_user_children(mid) or []):
+            cid = c.get('id')
+            if cid in _seen_cids:
+                continue
+            _seen_cids.add(cid)
+            children.append(c)
+
+    from attribution_rules import apply_grade_level_attribution_veto
+
+    # Pull the stored rows for every household member into a parsed_data-shaped
+    # dict, tagging each with an origin (member uid + kind + id) so we can write
+    # the move back to the exact row.
+    rows_by_ref = {}   # ref -> (member_uid, kind, sid)
+    parsed = {'events': [], 'action_items': []}
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            for mid in member_ids:
+                cur.execute(
+                    """SELECT event_id AS sid, title, child_name, source_email_id,
+                              source_subject
+                         FROM pending_events
+                        WHERE user_id = ? AND dismissed_at IS NULL""",
+                    (mid,))
+                for r in cur.fetchall():
+                    ref = f"{mid}:event:{r['sid']}"
+                    rows_by_ref[ref] = (mid, 'event', r['sid'])
+                    parsed['events'].append({
+                        '_ref': ref,
+                        'title': r['title'],
+                        'child_name': r['child_name'],
+                        'source_email_id': r['source_email_id'],
+                        'source_subject': r['source_subject'],
+                    })
+                cur.execute(
+                    """SELECT item_id AS sid, task, child_name, source_email_id,
+                              source_subject
+                         FROM action_items
+                        WHERE user_id = ? AND dismissed_at IS NULL""",
+                    (mid,))
+                for r in cur.fetchall():
+                    ref = f"{mid}:action:{r['sid']}"
+                    rows_by_ref[ref] = (mid, 'action', r['sid'])
+                    parsed['action_items'].append({
+                        '_ref': ref,
+                        'task': r['task'],
+                        'child_name': r['child_name'],
+                        'source_email_id': r['source_email_id'],
+                        'source_subject': r['source_subject'],
+                    })
+    except Exception as e:        # noqa: BLE001
+        return {'error': f'query failed: {e}'}, 500
+
+    # Snapshot the before-values so we can diff which rows the pure veto moved.
+    before = {}
+    for k in ('events', 'action_items'):
+        for it in parsed[k]:
+            before[it['_ref']] = (it.get('child_name') or '').strip()
+
+    moved_count, contradictions = apply_grade_level_attribution_veto(
+        parsed, children, source_lookup=None)
+
+    # Collect the rows the veto actually changed.
+    moves = []
+    for k in ('events', 'action_items'):
+        for it in parsed[k]:
+            ref = it['_ref']
+            after_kid = (it.get('child_name') or '').strip()
+            if after_kid != before.get(ref) and it.get('_routing_source') == 'grade_level_veto':
+                mid, kind, sid = rows_by_ref[ref]
+                moves.append({
+                    'member_user_id': mid,
+                    'kind': kind,
+                    'id': sid,
+                    'title': it.get('title') or it.get('task'),
+                    'before_kid': before.get(ref),
+                    'after_kid': after_kid,
+                    'source_email_id': it.get('source_email_id'),
+                })
+
+    applied = 0
+    if execute:
+        for mv in moves:
+            mid, kind, sid = mv['member_user_id'], mv['kind'], mv['id']
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    if kind == 'event':
+                        c.execute(
+                            "UPDATE pending_events SET child_name = ? "
+                            "WHERE user_id = ? AND event_id = ?",
+                            (mv['after_kid'], mid, sid))
+                    else:
+                        c.execute(
+                            "UPDATE action_items SET child_name = ? "
+                            "WHERE user_id = ? AND item_id = ?",
+                            (mv['after_kid'], mid, sid))
+                    ok = c.rowcount > 0
+                    if ok:
+                        _dom = ''
+                        _se = mv.get('source_email_id') or ''
+                        c.execute(
+                            """INSERT INTO attribution_corrections
+                               (user_id, item_id, item_kind, source_email_id,
+                                sender_domain, field_changed, from_value,
+                                to_value, sender_lock_applied)
+                               VALUES (?, ?, ?, ?, ?, 'child_name', ?, ?, 0)""",
+                            (mid, sid, kind, _se, _dom,
+                             mv['before_kid'], mv['after_kid']))
+                    conn.commit()
+                mv['applied'] = bool(ok)
+                if ok:
+                    applied += 1
+            except Exception as e:        # noqa: BLE001 — fail-open per row
+                mv['error'] = str(e)
+                mv['applied'] = False
+
+    resp = {
+        'user': email,
+        'household_id': hh_id,
+        'household_member_count': len(member_ids),
+        'execute': execute,
+        'dry_run': not execute,
+        'not_auto_revertible': True,
+        'correction_source': 'grade_level_veto',
+        'proposed_moves': len(moves),
+        'moves': moves,
+        'contradictions_kept': contradictions,
+    }
+    if execute:
+        resp['applied'] = applied
+    return jsonify(resp), 200
+
+
 _JUDGE_DRYRUN_JOBS = {}
 
 

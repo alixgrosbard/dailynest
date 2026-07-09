@@ -1817,6 +1817,192 @@ def apply_camp_wide_kids(parsed_data, known_children, source_lookup=None):
         return 0
 
 
+# ================= GRADE-LEVEL attribution veto (2026-07-08) ==================
+# Anchor case (jpkafenbaum, founder-reported): the roster is Julian (grade -2,
+# 3K age), Mason (grade 0, K), Spencer (grade -3, not enrolled). Two NYC "3K
+# registration" emails ("Summer registration for 3K seat at East 57th Street",
+# "East 57th 3K Acceptance") each addressed only "your child" — NEITHER named a
+# kid. The parser invented a name: it tagged the 3K events/actions to Spencer
+# (and Mason) at random. The 3K items belong to JULIAN, the ONLY 3K-age kid.
+#
+# grade_utils gives us a grade-mismatch FILTER but nothing grade-aware in
+# ATTRIBUTION. This is the attribution-side counterpart: a conservative,
+# source-verified re-attribution. It fires ONLY when ALL of:
+#   1. the item's content names a program LEVEL (3K / 4K / UPK / Pre-K /
+#      Kindergarten / "Nth grade"), AND
+#   2. the currently-attributed kid's registered grade CONTRADICTS that level,
+#      AND
+#   3. EXACTLY ONE registered kid's grade MATCHES that level, AND
+#   4. the attributed kid's name does NOT appear in the SOURCE email
+#      (the same invented-personalization check apply_camp_wide_kids uses —
+#      if the parser sewed the name in but the source never said it, the tag is
+#      a guess we may correct).
+# When (4) fails — the attributed kid IS named in the source — faithful
+# extraction wins: we DO NOT move it, and log the contradiction for the QA
+# report. Two kids matching the level, or no kid matching, also leaves it alone.
+#
+# This is a MOVE (re-attribution), unlike the camp EXPANSION, but it's bounded
+# hard by "exactly one matching kid + attributed kid absent from source", so it
+# can only ever route a level-named item to the single unambiguous kid of that
+# level. Pure/deterministic — reads NO env (caller owns the flag). Fail-open.
+
+def _grade_level_source_text(it, source_lookup):
+    """(subject, body) for this item's source email. Prefers the caller's
+    gmail_id lookup (the real body); falls back to the item's stored source
+    subject when no body is available. Mirrors apply_camp_wide_kids._source_text
+    so both source-name checks read the same signal."""
+    gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+    rec = None
+    if source_lookup and gid:
+        rec = source_lookup(gid) if callable(source_lookup) else source_lookup.get(gid)
+    if rec:
+        return (str(rec.get('subject') or ''), str(rec.get('body') or ''))
+    subj = (it.get('source_subject_full') or it.get('source_subject') or '')
+    return (str(subj), '')
+
+
+def apply_grade_level_attribution_veto(parsed_data, known_children,
+                                       source_lookup=None):
+    """GRADE-LEVEL ATTRIBUTION VETO (default-OFF; caller owns the
+    GRADE_LEVEL_ATTRIBUTION_VETO flag).
+
+    Reattributes an item whose content names a program LEVEL to the ONE
+    registered kid of that level, when the currently-tagged kid's grade
+    contradicts the level AND the tagged kid's name is absent from the source
+    email (invented personalization). See the module comment above for the full
+    rule + anchor case.
+
+    `source_lookup`: dict/callable gmail_id -> {'subject','body'} (same shape as
+    apply_camp_wide_kids). When absent, the item's stored source_subject is used
+    and the body check runs against subject alone.
+
+    Returns (changed, contradictions):
+      changed        -> count of items reattributed.
+      contradictions -> list of {title, tagged_kid, level_rank, matched_kid,
+                        reason} for items we DID NOT move (kid named in source,
+                        or ambiguous) — the QA report surface. Never raises.
+
+    Pure/deterministic. Fail-open: any exception leaves parsed_data untouched."""
+    contradictions = []
+    try:
+        from grade_utils import (
+            program_level_rank, kid_grade_rank, NOT_ENROLLED)
+
+        # roster: [(first_low, display_first, grade_rank)] — only kids whose
+        # grade we can rank participate in the "matches the level" test.
+        roster = []
+        first_names = _registered_first_names(known_children)  # [(low, display)]
+        rank_by_first = {}
+        for c in (known_children or []):
+            full = str((c.get('name') if isinstance(c, dict) else c) or '').strip()
+            if not full:
+                continue
+            first = full.split()[0]
+            low = first.lower()
+            raw = None
+            if isinstance(c, dict):
+                raw = c.get('current_grade')
+                if raw in (None, ''):
+                    raw = c.get('grade')
+            rank = kid_grade_rank(raw)
+            if low not in rank_by_first:
+                rank_by_first[low] = rank
+                roster.append((low, first, rank))
+        if len(roster) < 2:
+            return 0, contradictions  # single-kid family: nothing to disambiguate
+
+        changed = 0
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                field = ('child' if ('child' in it and 'child_name' not in it)
+                         else 'child_name')
+                cur = (it.get(field) or '').strip()
+                cur_kids = [k.strip() for k in cur.split(',') if k.strip()]
+                if len(cur_kids) != 1:
+                    continue  # blank / Family / multi-kid -> out of scope
+                tagged = cur_kids[0]
+                tagged_first_low = tagged.lower().split()[0] if tagged else ''
+                if tagged_first_low not in rank_by_first:
+                    continue  # tag isn't a registered kid -> hands off
+
+                # (1) The item's own text must name a program LEVEL.
+                text_fields = ' '.join(
+                    str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
+                level_rank = program_level_rank(text_fields)
+                if level_rank is None:
+                    continue  # no level named -> nothing to veto
+
+                # (2) The tagged kid's grade must CONTRADICT the level. When we
+                # can't rank the tagged kid's grade (None), we can't prove a
+                # contradiction -> leave it alone (conservative). NOT_ENROLLED
+                # ('Not in school yet') is a KNOWN non-level, so it DOES
+                # contradict any real program level (the anchor: Spencer, -3,
+                # tagged on a 3K item).
+                tagged_rank = rank_by_first.get(tagged_first_low)
+                if tagged_rank is None:
+                    continue
+                if tagged_rank != NOT_ENROLLED and tagged_rank == level_rank:
+                    continue
+
+                # (3) EXACTLY ONE registered kid must MATCH the level. Only
+                # INTEGER ranks can match a level; NOT_ENROLLED / None never do.
+                matches = [disp for low, disp, r in roster
+                           if isinstance(r, int) and r == level_rank]
+                if len(matches) != 1:
+                    # 0 -> no kid of this level (don't invent); 2+ -> ambiguous.
+                    contradictions.append({
+                        'title': (it.get('title') or it.get('task')
+                                  or it.get('change') or ''),
+                        'tagged_kid': tagged,
+                        'level_rank': level_rank,
+                        'matched_kid': None,
+                        'reason': ('no_kid_matches_level' if not matches
+                                   else 'multiple_kids_match_level'),
+                    })
+                    continue
+                matched_kid = matches[0]
+                if matched_kid.lower() == tagged_first_low:
+                    continue  # already the right kid (shouldn't hit given (2))
+
+                # (4) INVENTED-PERSONALIZATION CHECK: the tagged kid's name must
+                # NOT appear in the SOURCE email. If it does, faithful
+                # extraction wins -> DO NOT move; log for QA.
+                subject, body = _grade_level_source_text(it, source_lookup)
+                tagged_reg = next(
+                    ((l, d) for l, d in first_names if l == tagged_first_low),
+                    None)
+                if tagged_reg:
+                    named = _registered_names_in_text(
+                        f"{subject} {body}", [tagged_reg])
+                    if named:
+                        contradictions.append({
+                            'title': (it.get('title') or it.get('task')
+                                      or it.get('change') or ''),
+                            'tagged_kid': tagged,
+                            'level_rank': level_rank,
+                            'matched_kid': matched_kid,
+                            'reason': 'tagged_kid_named_in_source',
+                        })
+                        continue
+
+                # All gates pass -> reattribute to the single matching kid.
+                it[field] = matched_kid
+                it['_routing_source'] = 'grade_level_veto'
+                changed += 1
+
+        return changed, contradictions
+    except Exception as _e:
+        # Fail-open: attribution must never raise into the pipeline.
+        print(f"[attribution] grade-level veto skipped (non-fatal): {_e}")
+        return 0, contradictions
+
+
 # ===================== school -> kid attribution =======================
 # Anchor (founder spot-check 2026-06-07): an item about "Fieldston Middle" was
 # tagged to ALL kids when it belongs to Eddie (the middle-schooler). Mirrors the

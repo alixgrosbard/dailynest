@@ -457,6 +457,106 @@ def _grade_token_rank(token: Optional[str]) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+# ---- Program-LEVEL detection (NYC early-childhood + K-12), for the
+# attribution grade-level veto (2026-07-08). This is SEPARATE from
+# title_explicit_grade above: that one is tuned for the grade-mismatch FILTER
+# and deliberately does NOT recognize NYC "3K"/"4K"/"UPK" program names (they'd
+# be a false-positive minefield in filter titles). The veto needs those program
+# names because the anchor case is a "3K registration" item mis-tagged to a
+# non-3K-age sibling. We keep the two concerns in separate functions so the
+# filter's behavior is byte-identical.
+#
+# Rank convention MATCHES DailyNest's children.grade integers exactly, so a token
+# can be compared straight against a kid's stored grade int:
+#   3K  -> -2   (DailyNest "Daycare or preschool")
+#   Pre-K / 4K / UPK -> -1
+#   K / Kindergarten -> 0
+#   Nth grade -> N
+# "3K" is the NYC three-year-old program; DailyNest has no dedicated -3 label
+# other than "Not in school yet", so 3K families register their child at -2.
+
+# 3K: "3K", "3-K", "3 K", "three-year-old program" is out of scope (too loose).
+_RE_3K = re.compile(r'\b3[\s\-]?k\b(?!\w)', re.IGNORECASE)
+# 4K / UPK (universal pre-K) — the four-year-old program. Pre-K also lands here.
+_RE_4K = re.compile(r'\b4[\s\-]?k\b(?!\w)|\bupk\b', re.IGNORECASE)
+
+
+def program_level_rank(text: Optional[str]) -> Optional[int]:
+    """Return the DailyNest grade-int rank of the program LEVEL a piece of text
+    names, or None when it names no unambiguous level.
+
+    Most specific first so "3K" never collapses into a bare "K" match:
+      3K / 3-K                       -> -2
+      4K / UPK                       -> -1
+      pre-k / pre-kindergarten       -> -1
+      kindergarten (or bare 'K' via title_explicit_grade path) -> 0
+      nursery                        -> -2
+      'Nth grade' / 'fifth grade'    -> N
+
+    Deterministic, reads no env. Used only by the attribution grade-level veto."""
+    if not text or not isinstance(text, str):
+        return None
+    if _RE_3K.search(text):
+        return -2
+    if _RE_4K.search(text):
+        return -1
+    # Fall back to the filter's grade detector for pre-k / kindergarten /
+    # nursery / 'Nth grade'. It already canonicalizes those; convert to a rank.
+    tok = title_explicit_grade(text)
+    if tok is not None:
+        return _grade_token_rank(tok)
+    return None
+
+
+# Sentinel returned by kid_grade_rank for a kid who is explicitly NOT ENROLLED
+# ("Not in school yet", DailyNest grade -3). Distinct from None: None means "we
+# couldn't rank this grade, stay conservative" (don't claim a contradiction),
+# whereas NOT_ENROLLED is a KNOWN state that CONTRADICTS any real program level.
+# The anchor case needs this: Spencer (-3) tagged on a 3K item is a genuine
+# contradiction — he isn't in school — so the veto must be free to move it off
+# him, while a kid whose grade we simply can't parse is left alone.
+NOT_ENROLLED = 'not_enrolled'
+
+
+def kid_grade_rank(raw):
+    """Rank of a registered kid's stored grade, matching program_level_rank's
+    integer scale (so the two are directly comparable in the veto).
+
+    Accepts the raw children.grade value in either form:
+      - the legacy INTEGER column (-3..12);
+      - a free-form label string ('Pre-K', 'kindergarten', '5th grade',
+        'nursery', 'Daycare or preschool', 'Not in school yet').
+    The DailyNest -2 slot is "Daycare or preschool", where NYC 3K families
+    register, so it ranks -2 (== a "3K" program level).
+
+    Returns:
+      an int rank (-2..12) for a rankable grade level,
+      NOT_ENROLLED for grade -3 / "not in school yet" (a KNOWN non-level),
+      None when the value is empty or unparseable (unknown — stay conservative).
+    """
+    if raw is None:
+        return None
+    # Bare int (or int-in-string): the legacy grade column path.
+    try:
+        n = int(str(raw).strip())
+        if n == -3:
+            return NOT_ENROLLED
+        if -2 <= n <= 12:
+            return n
+        return None  # out-of-range -> unknown
+    except (TypeError, ValueError):
+        pass
+    s = str(raw).strip().lower()
+    if not s:
+        return None
+    if 'not in school' in s or 'not-in-school' in s:
+        return NOT_ENROLLED
+    if 'daycare' in s or 'preschool' in s or 'nursery' in s:
+        return -2
+    tok = _normalize_grade_token(s)
+    return _grade_token_rank(tok) if tok else None
+
+
 def _rising_grade_exception(title: str, description: Optional[str],
                             eff_grades: Iterable[str],
                             grades_named: Iterable[str],

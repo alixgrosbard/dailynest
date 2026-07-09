@@ -340,6 +340,22 @@ def _camp_wide_kids_enabled() -> bool:
     return env_flag('CAMP_WIDE_KIDS', default_on=False)
 
 
+def _grade_level_attribution_veto_enabled() -> bool:
+    """Default-OFF flag (GRADE_LEVEL_ATTRIBUTION_VETO). On = a post-extraction
+    pass reattributes an item whose content names a program LEVEL (3K / 4K / UPK
+    / Pre-K / Kindergarten / 'Nth grade') to the ONE registered kid of that level
+    when the currently-tagged kid's grade CONTRADICTS the level AND the tagged
+    kid's name is absent from the SOURCE email (invented personalization).
+    Anchor: jpkafenbaum's "3K registration" items tagged to non-3K-age siblings
+    (Spencer/Mason) when they belong to Julian, the only 3K-age kid. Wrong-kid is
+    the cardinal sin so this ships dark and only ever routes to the SINGLE
+    unambiguous kid of the named level. Read at call time so a Render env flip
+    takes effect on the next parse with no redeploy. OFF = byte-identical to
+    today."""
+    from user_config import env_flag
+    return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
+
+
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
 # net. The block is emitted ONLY when date_provenance.provenance_enabled(user)
 # is True (see the emit site), so every milestone date this rule captures passes
@@ -3367,6 +3383,38 @@ class ClaudeParser:
                         print(f"[parser] explicit-name attribution: {name_routed} item(s) routed by name in text")
             except Exception as _name_e:
                 print(f"[parser] explicit-name attribution skipped (non-fatal): {_name_e}")
+
+            # Grade-level attribution veto (default-OFF, GRADE_LEVEL_ATTRIBUTION_VETO).
+            # Runs AFTER explicit-name attribution, so a kid genuinely named in the
+            # item text is already correctly tagged and won't be moved. Catches the
+            # remaining case the name passes CANNOT: a program-LEVEL item (3K/4K/
+            # UPK/Pre-K/K/'Nth grade') that names NO kid, mis-tagged to a sibling
+            # whose grade contradicts the level, when exactly ONE registered kid
+            # matches the level AND the tagged kid is absent from the source email.
+            # Anchor: jp's "3K registration" items tagged Spencer/Mason -> Julian.
+            # Fail-open inside the function.
+            try:
+                if _grade_level_attribution_veto_enabled():
+                    from attribution_rules import apply_grade_level_attribution_veto
+                    _gl_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if _gid:
+                            _gl_lookup[_gid] = {
+                                'subject': _e.get('subject') or '',
+                                'body': (_e.get('body') or _e.get('snippet') or ''),
+                            }
+                    gl_moved, gl_contra = apply_grade_level_attribution_veto(
+                        all_results, self.known_children or [],
+                        source_lookup=_gl_lookup)
+                    if gl_moved:
+                        print(f"[parser] grade-level veto: {gl_moved} program-level item(s) reattributed to the matching kid")
+                    for _c in (gl_contra or []):
+                        print(f"[parser] grade-level veto CONTRADICTION (kept): "
+                              f"reason={_c.get('reason')} tagged={_c.get('tagged_kid')!r} "
+                              f"title={_c.get('title')!r}")
+            except Exception as _gl_e:
+                print(f"[parser] grade-level veto skipped (non-fatal): {_gl_e}")
 
             # FIX 1 (default-OFF, CONTENT_QUALITY_FIXES) — title/body kid
             # mismatch. An item tagged kid X whose description prominently names
