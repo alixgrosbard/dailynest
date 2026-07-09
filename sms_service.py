@@ -529,7 +529,7 @@ def build_verification_json(payload: dict, number_sid: str) -> dict:
         # Entity fields present only when supplied at submit time.
         **{k: payload[k] for k in (
             'BusinessType', 'BusinessRegistrationNumber',
-            'BusinessRegistrationIdentifier', 'BusinessRegistrationCountry')
+            'BusinessRegistrationAuthority', 'BusinessRegistrationCountry')
            if payload.get(k)},
     }
 
@@ -584,7 +584,7 @@ def submit_toll_free_verification(execute: bool = False,
         for k, field in (('type', 'BusinessType'),
                          ('legal_name', 'BusinessName'),
                          ('reg_number', 'BusinessRegistrationNumber'),
-                         ('reg_authority', 'BusinessRegistrationIdentifier'),
+                         ('reg_authority', 'BusinessRegistrationAuthority'),
                          ('reg_country', 'BusinessRegistrationCountry')):
             if (business.get(k) or '').strip():
                 payload[field] = business[k].strip()
