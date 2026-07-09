@@ -7008,7 +7008,14 @@ class DigestSender:
         is NEVER an orphan. CHANGE 1 must run BEFORE this. Shadow-logs each
         decision."""
         item = item or {}
-        raw = (item.get('child') or '').strip()
+        # Read child OR child_name — action rows loaded from action_items carry
+        # the kid in child_name, and only some upstream passes copy it into
+        # child. Reading only `child` treated a KNOWN, registered kid as Unknown
+        # (heather.n.soffer 2026-07-08: 'Charles' dropped, the org 'New York
+        # Empire Baseball' promoted into the title + shown as the attribution).
+        # This is the same `child or child_name` fallback used throughout the
+        # renderer. Byte-identical when `child` is set.
+        raw = (item.get('child') or item.get('child_name') or '').strip()
         if not _blank_attribution_enabled():
             return raw or 'Family'
         low = raw.lower()
@@ -9029,7 +9036,13 @@ class DigestSender:
           Primary (blue 700, 11px): Edit, Dismiss, Who's got it? assignee chip.
           Secondary (mute 600, 10px): See email.
         """
-        kid = action_dict.get('child') or 'Family'
+        # child OR child_name: action_items rows carry the kid in child_name and
+        # not every upstream pass mirrors it into `child`. Reading only `child`
+        # let a registered kid fall through to 'Family', which then (a) dropped
+        # the pill and (b) let the org-prefix promotion fire (kid=='Family' is
+        # not kid-specific), stamping the org into the title. Same fallback the
+        # rest of the renderer uses; byte-identical when `child` is populated.
+        kid = action_dict.get('child') or action_dict.get('child_name') or 'Family'
         raw_task = (action_dict.get('task') or '').strip()
         # Strip the kid-name prefix and the trailing-date redundancy
         # at render time. The kid pill already attributes ownership;
@@ -9404,7 +9417,9 @@ class DigestSender:
             return ''
 
     def _v2_render_event_row(self, event_dict: Dict) -> str:
-        kid = event_dict.get('child') or 'Family'
+        # child OR child_name (parity with the action row + pill resolver): a
+        # known kid stored only in child_name must not read as 'Family'.
+        kid = event_dict.get('child') or event_dict.get('child_name') or 'Family'
         # Strip a redundant kid-name prefix from the title at render
         # time so e.g. "Lucie -- Pre-K Welcome" becomes "Pre-K Welcome"
         # (the kid pill already attributes ownership). Render-layer only
