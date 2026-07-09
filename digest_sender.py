@@ -9618,10 +9618,11 @@ class DigestSender:
         # packing list stay VISIBLE (the why-subtitle only shows one sentence, so
         # the folded lines in the description alone would be invisible).
         folded_lines_html = ''
+        _fl_clean: list = []
+        _fl_suffix = ''
         _folded_lines = event_dict.get('_folded_lines') or []
         if _folded_lines:
             _seen_fl: set = set()
-            _fl_clean: list = []
             try:
                 from title_utils import strip_calendar_boilerplate as _scb_fl
             except Exception:
@@ -9639,14 +9640,10 @@ class DigestSender:
             if getattr(self, '_v2_compact_mode', False) and len(_fl_clean) > 1:
                 _fl_suffix = self._v2_compact_more_suffix(len(_fl_clean) - 1)
                 _fl_clean = _fl_clean[:1]
-            if _fl_clean:
-                _joined_fl = '<br>'.join(_esc(_ln) for _ln in _fl_clean)
-                folded_lines_html = (
-                    f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
-                    f'line-height:1.5;color:#6b6b73;font-weight:600;margin-top:4px;">'
-                    f'{_joined_fl}</div>'
-                    f'{_fl_suffix}'
-                )
+            # The folded-lines HTML is assembled AFTER the why-subtitle is
+            # computed (below), so a sentence already shown in the why-subtitle
+            # can be stripped from these lines — a CROSS-FIELD repeat kill. See
+            # the assembly block after why_subtitle_html.
 
         # B-7/B-8: nested linked actions. _v2_attach_linked_actions_to_events
         # populates _attached_actions when the parser emitted an action
@@ -9705,6 +9702,38 @@ class DigestSender:
             else self._v2_why_subtitle(
                 event_dict, suppress_texts=_subline_texts,
                 send_date_str=self._v2_now_local().strftime('%Y-%m-%d')))
+        # CROSS-FIELD dedup (2026-07-08 spot check, PURE-ADDITIVE): a folded
+        # description line can restate a sentence already shown in the why-
+        # subtitle. anne.s.bruder's audiology row rendered "Bring necessary
+        # documents..." in the why AND again inside the folded location block,
+        # differing only by "updates"/"updated info" — a NEAR repeat, so the
+        # within-field exact dedup couldn't see it and the two fields were never
+        # compared. Strip from each folded line any sentence >=0.9 token-overlap
+        # with a sentence already in the why-subtitle. Only removes text shown
+        # elsewhere on THIS row, so nothing is lost. Fail-open.
+        if _fl_clean and why_subtitle_html:
+            try:
+                from description_hygiene import suppress_sentences_present_in
+                _why_plain = re.sub(r'<[^>]+>', ' ', why_subtitle_html)
+                _why_plain = _unescape_entities(
+                    re.sub(r'\s+', ' ', _why_plain)).strip()
+                if _why_plain:
+                    _deduped = []
+                    for _ln in _fl_clean:
+                        _new = suppress_sentences_present_in(_ln, [_why_plain])
+                        if (_new or '').strip():
+                            _deduped.append(_new)
+                    _fl_clean = _deduped
+            except Exception:
+                pass  # fail-open: keep the folded lines as-is
+        if _fl_clean:
+            _joined_fl = '<br>'.join(_esc(_ln) for _ln in _fl_clean)
+            folded_lines_html = (
+                f'<div style="font-family:Nunito,sans-serif;font-size:12px;'
+                f'line-height:1.5;color:#6b6b73;font-weight:600;margin-top:4px;">'
+                f'{_joined_fl}</div>'
+                f'{_fl_suffix}'
+            )
         # RSVP-promoted party row: the demoted nag renders as a sub-line so
         # the chore is secondary but never lost.
         if _rsvp_promoted:
