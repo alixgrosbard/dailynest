@@ -478,6 +478,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 thread_id=item.get('thread_id') or '',
                 event_group_id=item.get('event_group_id'),
                 parent_actionable=item.get('parent_actionable'),
+                attribution_evidence=item.get('_attribution_evidence'),
             )
             if db.is_action_done(action_id):
                 continue
@@ -513,6 +514,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 priority=bool(item.get('priority')),
                 thread_id=item.get('thread_id') or '',
                 event_group_id=item.get('event_group_id'),
+                attribution_evidence=item.get('_attribution_evidence'),
             )
             if not db.is_action_done(action_id):
                 item['_action_id'] = action_id
@@ -2158,6 +2160,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     thread_id=event.get('thread_id') or '',
                     event_group_id=event.get('event_group_id'),
                     date_authority=_date_auth_of(event),
+                    attribution_evidence=event.get('_attribution_evidence'),
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -2218,6 +2221,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     thread_id=h_event.get('thread_id') or '',
                     event_group_id=h_event.get('event_group_id'),
                     date_authority=_date_auth_of(h_event),
+                    attribution_evidence=h_event.get('_attribution_evidence'),
                 )
                 if persisted_id:
                     reason = h_event.get('_filter_reason') or 'unknown'
@@ -2247,6 +2251,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     thread_id=h_act.get('thread_id') or '',
                     event_group_id=h_act.get('event_group_id'),
                     parent_actionable=h_act.get('parent_actionable'),
+                    attribution_evidence=h_act.get('_attribution_evidence'),
                 )
                 if action_id:
                     reason = h_act.get('_filter_reason') or 'unknown'
@@ -2275,6 +2280,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     priority=bool(h_bring.get('priority')),
                     thread_id=h_bring.get('thread_id') or '',
                     event_group_id=h_bring.get('event_group_id'),
+                    attribution_evidence=h_bring.get('_attribution_evidence'),
                 )
                 if action_id:
                     reason = h_bring.get('_filter_reason') or 'unknown'

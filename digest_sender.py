@@ -1715,6 +1715,29 @@ def _unknown_pillless_enforced(force: bool = False) -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _pill_evidence_bar_enabled() -> bool:
+    """PILL_EVIDENCE_BAR — a pill is a claim requiring evidence (founder policy
+    2026-07-08). When ON, an item whose attribution_evidence is 'inferred' (a
+    guess: sender/keyword/grade prior, or a name the email never states) is
+    demoted to the SAME pill-less + org-forced-title path the Unknown branch
+    uses. Items with grounded evidence (named_in_source / single_kid_household /
+    enrolled_program / user_binding) keep their pill. Rows with NULL evidence
+    (legacy, parsed before this shipped) are grandfathered — rendered unchanged —
+    so the bar only reshapes NEWLY-parsed items and quality converges as mail
+    flows.
+
+    DEFAULT OFF, and GATED BEHIND CHANGE 2b (UNKNOWN_PILLLESS_ENFORCED): the
+    demotion reuses that branch's org-force machinery, so it's a no-op unless
+    the finish-the-rule path is also live. Read at call time — a Render env flip
+    needs no redeploy. ON only when the prerequisite is on AND the env var is
+    truthy. When OFF, the resolver still SHADOW-COUNTS would-be demotions so the
+    flip's blast radius is measurable from a day of data before flipping."""
+    if not _unknown_pillless_enforced():
+        return False
+    v = (os.environ.get('PILL_EVIDENCE_BAR') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
 # mechanical garbage that the parser passes through verbatim.
@@ -7068,10 +7091,60 @@ class DigestSender:
         # This is the same `child or child_name` fallback used throughout the
         # renderer. Byte-identical when `child` is set.
         raw = (item.get('child') or item.get('child_name') or '').strip()
+        # SHADOW TELEMETRY (log-only, no flag): count what the evidence bar WOULD
+        # demote — an item that currently renders a kid pill whose stamped
+        # evidence is 'inferred'. Fires regardless of any flag (even in full
+        # production dark) so we can report "flipping demotes N% of pills" from a
+        # day of data before the flip. The DB-mirrored 'would-demote:inferred'
+        # decision is a GROUP BY away in digest_quality_events. Fail-silent.
+        try:
+            _sh_raw = raw.lower()
+            _sh_ev = (item.get('_attribution_evidence')
+                      or item.get('attribution_evidence') or '')
+            if (_sh_ev == 'inferred' and _sh_raw
+                    and _sh_raw not in ('family', 'unknown', 'both')
+                    and not _pill_evidence_bar_enabled()
+                    and not getattr(self, '_force_pill_evidence_bar', False)):
+                print(f"[evidence-bar] would-demote inferred pill "
+                      f"child={raw!r} sender={(item.get('source_sender') or '')!r}")
+                if self.db and self.user_id and hasattr(self.db, 'log_quality_event'):
+                    self.db.log_quality_event(
+                        user_id=self.user_id, kind='pill_decision',
+                        detail='would-demote:inferred')
+        except Exception:
+            pass
         if not _blank_attribution_enabled():
             return (raw or 'Family', title)
         low = raw.lower()
         if low and low not in ('family', 'unknown', 'both'):
+            # A named kid pill. PILL_EVIDENCE_BAR: a pill is a claim requiring
+            # evidence. When the item's stamped evidence is 'inferred' (a guess),
+            # demote it to the SAME pill-less + org-forced-title path the Unknown
+            # branch uses — the org carries the 'who', we don't guess a kid.
+            # Grounded evidence (named_in_source / single_kid_household /
+            # enrolled_program / user_binding) and NULL/legacy evidence keep the
+            # pill. Read _attribution_evidence (fresh parsed item) OR
+            # attribution_evidence (DB-loaded coming_up row) — one key covers both.
+            evidence = (item.get('_attribution_evidence')
+                        or item.get('attribution_evidence') or '')
+            if evidence == 'inferred':
+                # Env flag OR a dedicated bar-preview force (distinct from the 2b
+                # _force_unknown_pillless preview, so previewing plain 2b never
+                # accidentally demotes inferred kid pills). The force attribute
+                # is inert until an admin preview sets it.
+                bar_force = getattr(self, '_force_pill_evidence_bar', False)
+                if _pill_evidence_bar_enabled() or (
+                        bar_force and _unknown_pillless_enforced(force=True)):
+                    demoted = self._v2_demote_inferred_pillless(item, title)
+                    if demoted is not None:
+                        return demoted
+                    # Could not extract an org to carry the who — keep the pill
+                    # rather than orphan the row (fail toward showing).
+                    self._v2_log_pill_decision(item, raw, 'kid:inferred-kept-no-org')
+                    return (raw, title)
+                # Flag OFF: the pre-gate shadow counter above already logged the
+                # would-demote; render today's pill unchanged.
+                return (raw, title)
             self._v2_log_pill_decision(item, raw, 'kid')
             return (raw, title)
         if low in ('family', 'both'):
@@ -7086,29 +7159,12 @@ class DigestSender:
         # + go pill-less, or fall back to a Family pill.
         force = getattr(self, '_force_unknown_pillless', False)
         if org and _unknown_pillless_enforced(force=force):
-            # Force the org into the title via the SAME CHANGE-1 machinery
-            # (_v2_prefix_program → canonicalization + double-prefix guard), so
-            # a forced prefix reads identically to an organically-prefixed row.
-            # off_passthrough=True: we never want the legacy camp/promo helpers
-            # here, only the uniform "Org: title" prefix. Fail-open to the
-            # Family fallback if the prefix machinery raises.
-            try:
-                forced = self._v2_prefix_program(
-                    title, title, item,
-                    kid=None, off_passthrough=True)
-                if forced and forced != title:
-                    self._v2_log_pill_decision(
-                        item, None, 'pill-less:org-forced-into-title')
-                    return (None, forced)
-                # Guard already had the org in the title (or prefix declined):
-                # still pill-less — the org carries the 'who'.
-                self._v2_log_pill_decision(
-                    item, None, 'pill-less:org-forced-into-title')
-                return (None, title)
-            except Exception as e:
-                print(f"[blank-attr] org-force skipped (non-fatal): {e}")
-                self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
-                return ('Family', title)
+            demoted = self._v2_demote_inferred_pillless(
+                item, title, reason='pill-less:org-forced-into-title')
+            if demoted is not None:
+                return demoted
+            self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
+            return ('Family', title)
         if not org and _unknown_pillless_enforced(force=force):
             # RESIDUAL: no org extractable from the sender (bare personal
             # forward). A row with neither a kid NOR an org is a true orphan —
@@ -7118,6 +7174,39 @@ class DigestSender:
             return ('Family', title)
         self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
         return ('Family', title)
+
+    def _v2_demote_inferred_pillless(self, item: dict, title: str,
+                                     reason: str = 'pill-less:inferred-demoted'):
+        """Force the org into the title via the SAME CHANGE-1 machinery
+        (_v2_prefix_program → canonicalization + double-prefix guard) and return
+        (None, forced_title) so the row renders pill-less with the org carrying
+        the 'who'. Shared by the Unknown-no-program branch (CHANGE 2b, which
+        passes reason='pill-less:org-forced-into-title' so its existing telemetry
+        is preserved) and the PILL_EVIDENCE_BAR inferred-kid demotion (default
+        reason 'pill-less:inferred-demoted'), so a forced prefix reads
+        identically whichever path demoted it.
+
+        Returns None when no org is extractable OR the prefix machinery raises —
+        the caller decides the fallback (Family for the Unknown branch; keep the
+        pill for the inferred-kid branch, so a grounded-enough row is never
+        orphaned). off_passthrough=True: only the uniform 'Org: title' prefix,
+        never the legacy camp/promo helpers."""
+        org = self._v2_extract_org_name(item.get('source_sender') or '')
+        if not org:
+            return None
+        try:
+            forced = self._v2_prefix_program(
+                title, title, item, kid=None, off_passthrough=True)
+            if forced and forced != title:
+                self._v2_log_pill_decision(item, None, reason)
+                return (None, forced)
+            # Guard already had the org in the title (or prefix declined): still
+            # pill-less — the org already carries the 'who'.
+            self._v2_log_pill_decision(item, None, reason)
+            return (None, title)
+        except Exception as e:
+            print(f"[evidence-bar] org-force skipped (non-fatal): {e}")
+            return None
 
     @staticmethod
     def _v2_why_subtitle(item: dict, source_org: str = '',

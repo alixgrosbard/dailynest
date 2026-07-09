@@ -2177,6 +2177,161 @@ def count_invented_name_attributions(parsed_data, known_children,
         return 0
 
 
+# ============= PILL_EVIDENCE_BAR — attribution evidence stamping ==============
+# Founder policy (2026-07-08): "A pill is a claim requiring evidence. A mom
+# knows which kids go to Riverdale school. We don't need to guess if not totally
+# sure." So after all attribution passes settle, classify WHY each item is
+# attributed to its kid(s), from strongest to weakest evidence. The render bar
+# (digest_sender._v2_resolve_pill, PILL_EVIDENCE_BAR) demotes 'inferred' items to
+# pill-less; every other class keeps its pill.
+#
+# This runs as a SEPARATE read-only pass — it never moves an attribution, only
+# labels the one that already settled. It reuses the SAME matchers the
+# attribution passes used (_registered_names_in_text on the source for
+# named_in_source; _match_camp / _match_school for enrolled_program), so the
+# label can never disagree with a route those matchers would have made. Multi-kid
+# comma values minted by the camp-wide fanout are recognized via _match_camp's
+# multi-kid return, so 'Jack,Lucie' shared-camp pills stamp 'enrolled_program'
+# and survive the bar.
+#
+# Pure/deterministic — reads NO env. user_bindings + source_lookup are passed in
+# by the caller (parser owns the DB + gmail-body fetch). Fail-open: any exception
+# leaves the item unstamped (NULL evidence -> the bar grandfathers it).
+
+EVIDENCE_NAMED_IN_SOURCE = 'named_in_source'
+EVIDENCE_SINGLE_KID = 'single_kid_household'
+EVIDENCE_ENROLLED_PROGRAM = 'enrolled_program'
+EVIDENCE_USER_BINDING = 'user_binding'
+EVIDENCE_INFERRED = 'inferred'
+
+
+def _evidence_source_text(it, source_lookup):
+    """(subject, body) for an item: prefer the gmail-body lookup, fall back to
+    the item's stored source subject. Mirrors count_invented_name_attributions'
+    _src_text so the name check reads the SAME text."""
+    gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+    rec = None
+    if source_lookup and gid:
+        rec = source_lookup(gid) if callable(source_lookup) else source_lookup.get(gid)
+    if rec:
+        return (str(rec.get('subject') or ''), str(rec.get('body') or ''))
+    subj = (it.get('source_subject_full') or it.get('source_subject') or '')
+    return (str(subj), '')
+
+
+def classify_attribution_evidence(it, first_names, children, source_lookup,
+                                  user_bindings, single_kid):
+    """The evidence class for ONE settled item. Returns one of the EVIDENCE_*
+    constants, or None when the item names no kid at all (Family/Unknown/blank —
+    the bar already handles those via the Unknown path, so there's nothing to
+    stamp). Pure; reads NO env."""
+    cur = (it.get('child') or it.get('child_name') or '').strip()
+    cur_kids = [k.strip() for k in cur.split(',') if k.strip()]
+    low = cur.lower()
+    if not cur_kids or low in ('family', 'unknown', 'both', 'none'):
+        return None  # no kid pill to justify
+
+    # 1. NAMED IN SOURCE — the strongest signal. If EVERY tagged kid's first
+    #    name literally appears in the source subject/body, the attribution is
+    #    grounded in the email itself. (For a multi-kid value, require all named
+    #    so a half-grounded pair doesn't over-claim.)
+    subject, body = _evidence_source_text(it, source_lookup)
+    src_blob = f"{subject} {body}"
+    tagged_first = []
+    for k in cur_kids:
+        f = k.split()[0].lower() if k else ''
+        match = next(((l, d) for l, d in first_names if l == f), None)
+        if match:
+            tagged_first.append(match)
+    if tagged_first and len(tagged_first) == len(cur_kids):
+        named = _registered_names_in_text(src_blob, tagged_first)
+        if len(named) == len(tagged_first):
+            return EVIDENCE_NAMED_IN_SOURCE
+
+    # 2. SINGLE-KID HOUSEHOLD — with one registered kid the pill is trivially
+    #    correct (there is no other kid it could belong to).
+    if single_kid:
+        return EVIDENCE_SINGLE_KID
+
+    # 3. ENROLLED PROGRAM — the source distinctively names a camp/school on the
+    #    tagged kid's profile. Reuses the camp + school matchers, so the label
+    #    agrees with the routes those matchers make (incl. the multi-kid
+    #    shared-camp fanout: _match_camp returns the comma-joined attending set).
+    sender = it.get('source_sender') or ''
+    camp_kids = match_camp_kids(children, sender=sender, subject=subject, body=body)
+    school_val = match_school_kid(children, sender=sender, subject=subject, body=body)
+    school_kids = [k.strip() for k in (school_val or '').split(',') if k.strip()]
+    program_kids = {k.lower() for k in camp_kids} | {k.lower() for k in school_kids}
+    if program_kids and all(
+            (k.split()[0].lower() in program_kids or k.lower() in program_kids)
+            for k in cur_kids):
+        return EVIDENCE_ENROLLED_PROGRAM
+
+    # 4. USER BINDING — the parent has explicitly corrected this sender's domain
+    #    to (one of) the tagged kid(s). Authoritative even without an in-email
+    #    name. Auto-inferred bindings are excluded upstream (correction-only map).
+    if user_bindings:
+        dom = _domain_of(sender)
+        bound = set()
+        if dom:
+            for bkey, kids in user_bindings.items():
+                bk = (bkey or '').strip().lower()
+                if bk and (dom == bk or dom.endswith('.' + bk) or bk.endswith('.' + dom)):
+                    bound |= {str(x).strip().lower() for x in kids}
+        if bound and all(
+                (k.split()[0].lower() in bound or k.lower() in bound)
+                for k in cur_kids):
+            return EVIDENCE_USER_BINDING
+
+    # 5. INFERRED — a guess (sender/keyword/grade prior, or a name the email
+    #    never states). The render bar demotes this to pill-less.
+    return EVIDENCE_INFERRED
+
+
+def stamp_attribution_evidence(parsed_data, known_children, source_lookup=None,
+                               user_bindings=None):
+    """Stamp '_attribution_evidence' on every attributed item (events,
+    action_items, items_to_bring, schedule_changes, coming_up) AFTER attribution
+    settles. Fills the pending_events/action_items.attribution_evidence column on
+    persist and is read by the render bar.
+
+    Cheap: reuses the settled matchers; no Claude, no extra Gmail calls (the
+    caller passes the gmail-body lookup it already built). Fail-open: any
+    exception leaves items unstamped (NULL -> grandfathered by the bar). Returns
+    a {class: count} tally for telemetry. Reads NO env — the flag lives at the
+    render site, so stamping happens regardless (inert data when the flag is
+    OFF)."""
+    tally = {}
+    try:
+        first_names = _registered_first_names(known_children)
+        if not first_names:
+            return tally
+        single_kid = len(first_names) == 1
+        children = known_children or []
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up',
+                    '_hidden_events', '_hidden_actions', '_hidden_brings'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                try:
+                    ev = classify_attribution_evidence(
+                        it, first_names, children, source_lookup,
+                        user_bindings, single_kid)
+                except Exception:
+                    ev = None
+                if ev:
+                    it['_attribution_evidence'] = ev
+                    tally[ev] = tally.get(ev, 0) + 1
+        return tally
+    except Exception as _e:
+        print(f"[evidence-bar] stamping skipped (non-fatal): {_e}")
+        return tally
+
+
 # ===================== school -> kid attribution =======================
 # Anchor (founder spot-check 2026-06-07): an item about "Fieldston Middle" was
 # tagged to ALL kids when it belongs to Eddie (the middle-schooler). Mirrors the
