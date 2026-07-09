@@ -82,3 +82,48 @@ class TestReviewDigest:
         assert client.last_kwargs["model"] == "claude-sonnet-4-6"
         sent = str(client.last_kwargs)
         assert "UNIQUE_DIGEST_BODY_123" in sent
+
+
+class TestDateAnchor:
+    """CASE 4 (2026-07-08): the reviewer had no idea what today was, so it
+    flagged 'balance due by August 1, 2026' (24 days out) as 'nearly a year
+    away'. The run date is now injected into the prompt."""
+
+    def _prompt(self, client):
+        return client.last_kwargs["messages"][0]["content"]
+
+    def test_today_string_injected_prominently(self):
+        client = _FakeClient('{"findings": []}')
+        review_digest(client, "digest", today="2026-07-08")
+        prompt = self._prompt(client)
+        assert "Today is Wednesday, 2026-07-08." in prompt
+        # Anchor leads the prompt so it's the first thing the model reads.
+        assert prompt.startswith("Today is Wednesday, 2026-07-08.")
+
+    def test_no_today_is_byte_identical_to_rubric(self):
+        from digest_spotcheck import RUBRIC
+        client = _FakeClient('{"findings": []}')
+        review_digest(client, "BODY", today=None)
+        prompt = self._prompt(client)
+        # No anchor prepended when no date is given.
+        assert prompt.startswith(RUBRIC)
+        assert "Today is" not in prompt.split("--- DIGEST")[0]
+
+    def test_accepts_date_and_datetime_objects(self):
+        from datetime import date, datetime
+        for val, expect in ((date(2026, 8, 1), "2026-08-01"),
+                            (datetime(2026, 8, 1, 9), "2026-08-01")):
+            client = _FakeClient('{"findings": []}')
+            review_digest(client, "d", today=val)
+            assert f"Today is Saturday, {expect}." in self._prompt(client)
+
+    def test_garbage_date_falls_back_to_no_anchor(self):
+        client = _FakeClient('{"findings": []}')
+        review_digest(client, "d", today="not-a-date")
+        assert "Today is" not in self._prompt(client).split("--- DIGEST")[0]
+
+    def test_anchor_does_not_break_fail_open(self):
+        findings, usage = review_digest(
+            _FakeClient(raise_exc=RuntimeError("down")), "d", today="2026-07-08")
+        assert findings == []
+        assert usage["input_tokens"] == 0

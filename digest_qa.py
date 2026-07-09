@@ -668,7 +668,16 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             [c.get("name") for c in children], user=email)
 
         if client is not None:
-            rf, usage = review_digest(client, _html_to_text(html), user=email)
+            # Anchor the reviewer's date arithmetic to when this digest was
+            # actually SENT (a digest can be a day old when reviewed), falling
+            # back to the QA run date. Without an anchor the model guessed the
+            # current date and mis-flagged near dates as distant (2026-07-08:
+            # 'balance due by August 1, 2026' — 24 days out — read as 'nearly a
+            # year away').
+            _review_today = (
+                (row.get("sent_at") or "")[:10] or today_iso)
+            rf, usage = review_digest(
+                client, _html_to_text(html), user=email, today=_review_today)
             findings += rf
             usage_total["input_tokens"] += usage.get("input_tokens", 0)
             usage_total["output_tokens"] += usage.get("output_tokens", 0)

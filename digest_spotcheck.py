@@ -42,6 +42,19 @@ Return ONLY JSON, no prose:
 {"findings": [{"severity": "low|medium|high", "message": "one plain sentence"}]}
 If the digest looks clean, return {"findings": []}."""
 
+# Prepended to the rubric when a run date is known, so the reviewer anchors every
+# temporal judgment ("far-future", "in the past", "nearly a year away") to the
+# real today. Without it the model guessed the current date and mis-flagged near
+# dates as distant (2026-07-08: 'balance due by August 1, 2026' — 24 days out —
+# flagged as 'nearly a year away'). {date} is ISO YYYY-MM-DD; {weekday} is the
+# spelled-out day so the model can also sanity-check weekday claims.
+_DATE_ANCHOR = (
+    "Today is {weekday}, {date}. Judge every date in the digest RELATIVE to "
+    "today: a date within the next few weeks is soon/near, not far-future; only "
+    "flag a date as 'in the past' if it is genuinely before today. Do the "
+    "arithmetic from today's date, never from a guess.\n\n"
+)
+
 
 def _extract_json(text):
     """Pull the JSON object out of a model reply, tolerating ```json fences
@@ -60,23 +73,50 @@ def _extract_json(text):
         return json.loads(m.group(0))
 
 
-def review_digest(client, digest_text, user="", model=REVIEW_MODEL):
+def _date_anchor_prefix(today):
+    """Render the today-anchor preamble from an ISO date string (or a
+    date/datetime). Returns '' when no usable date is given, so the prompt is
+    byte-identical to before for callers that pass nothing. Never raises."""
+    if not today:
+        return ""
+    try:
+        from datetime import datetime, date as _date
+        if isinstance(today, str):
+            dt = datetime.strptime(today[:10], "%Y-%m-%d")
+        elif isinstance(today, datetime):
+            dt = today
+        elif isinstance(today, _date):
+            dt = datetime(today.year, today.month, today.day)
+        else:
+            return ""
+        return _DATE_ANCHOR.format(
+            weekday=dt.strftime("%A"), date=dt.strftime("%Y-%m-%d"))
+    except Exception:
+        return ""
+
+
+def review_digest(client, digest_text, user="", model=REVIEW_MODEL, today=None):
     """Review one digest with the model. Returns (findings, usage).
 
     findings: list[Finding] (layer='review', each tagged known/novel).
     usage:    {'input_tokens': int, 'output_tokens': int}.
 
+    ``today`` (ISO 'YYYY-MM-DD' or a date/datetime) anchors the reviewer's
+    temporal judgments. When omitted the prompt is unchanged (the model has no
+    date anchor — the pre-2026-07-08 behavior).
+
     FAILS OPEN: on any error (network, timeout, bad JSON) returns ([], zero
     usage). The review must never be able to break or block a send.
     """
     zero = {"input_tokens": 0, "output_tokens": 0}
+    anchor = _date_anchor_prefix(today)
     try:
         resp = client.messages.create(
             model=model,
             max_tokens=1024,
             messages=[{
                 "role": "user",
-                "content": f"{RUBRIC}\n\n--- DIGEST (rendered text) ---\n{digest_text}",
+                "content": f"{anchor}{RUBRIC}\n\n--- DIGEST (rendered text) ---\n{digest_text}",
             }],
         )
     except Exception as e:
