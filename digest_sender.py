@@ -1691,6 +1691,30 @@ def _blank_attribution_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _unknown_pillless_enforced(force: bool = False) -> bool:
+    """CHANGE 2b — FINISH THE RULE. When an Unknown/blank item's org is NOT
+    already in the title, FORCE the org into the title and render pill-less
+    instead of falling back to a 'Family' pill. A pill is a claim: a defensible
+    kid name, or nothing. 'Family' survives ONLY for parser-asserted
+    family/both, and as the narrow residual when NO org is extractable at all.
+
+    DEFAULT OFF, and GATED BEHIND CHANGE 2 (which is itself behind CHANGE 1):
+    this only changes the Unknown/no-program branch of _v2_resolve_pill, which
+    only runs when BLANK_ATTRIBUTION is on. Read at call time.
+
+    `force=True` (admin preview only — &force_unknown_pillless=1 on the
+    key-gated send-digest route) turns it ON for one render without a prod
+    env-var flip; it still requires BLANK_ATTRIBUTION to be on to have any
+    effect. ON only when both prerequisite flags are on AND (force OR the env
+    var is truthy)."""
+    if not _blank_attribution_enabled():
+        return False
+    if force:
+        return True
+    v = (os.environ.get('UNKNOWN_PILLLESS_ENFORCED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
 # mechanical garbage that the parser passes through verbatim.
@@ -6982,7 +7006,12 @@ class DigestSender:
         """Shadow telemetry for CHANGE 2 — one line per resolver decision so the
         kid / Family / pill-less split can be audited on real inboxes before the
         suppression is trusted. Fail-silent; no PII beyond what is already
-        printed by adjacent render-time logs (sender/title)."""
+        printed by adjacent render-time logs (sender/title).
+
+        Also mirrored into digest_quality_events (best-effort) so the flip's
+        effect is measurable in the DB, not just stdout — the new CHANGE-2b
+        outcomes ('pill-less:org-forced-into-title', 'family:no-org-residual')
+        are what the founder watches during the shadow week."""
         try:
             it = item or {}
             print(f"[blank-attr] decision={decision!r} reason={reason} "
@@ -6990,23 +7019,46 @@ class DigestSender:
                   f"sender={(it.get('source_sender') or '')!r}")
         except Exception:
             pass
+        # DB telemetry — fail-silent, never raise into the render. `detail`
+        # carries the reason so the flip's kid / Family / pill-less / org-forced
+        # split is a GROUP BY detail away in digest_quality_events.
+        try:
+            if self.db and self.user_id and hasattr(self.db, 'log_quality_event'):
+                self.db.log_quality_event(
+                    user_id=self.user_id, kind='pill_decision', detail=reason)
+        except Exception:
+            pass
 
     def _v2_resolve_pill(self, item: dict, title: str = None):
-        """CHANGE 2 — resolve the attribution pill for a row. Returns one of:
-            a kid name (confident attribution),
-            'Family'   (genuine whole-family content, or the safe fallback), or
-            None       (render NO pill).
+        """CHANGE 2 — resolve the attribution pill for a row. Returns a
+        (pill, title) tuple:
+            pill  = a kid name (confident attribution),
+                    'Family'   (genuine whole-family content / safe fallback), or
+                    None       (render NO pill).
+            title = the (possibly org-forced) title the caller should render.
+
+        The tuple return exists for CHANGE 2b (UNKNOWN_PILLLESS_ENFORCED): the
+        Unknown-no-program branch FORCES the org into the title and returns
+        pill-less, so the resolver has to hand the rewritten title back to the
+        row renderer. When 2b is OFF the returned title is the caller's title
+        unchanged, so the tuple is a transparent no-op.
 
         Replaces the scattered `item.get('child') or 'Family'` fallbacks and the
         forced Unknown->Family coercion. When BLANK_ATTRIBUTION_ENABLED is OFF
-        (the default — and whenever CHANGE 1 is off) it returns `child or
-        'Family'`, byte-identical to the prior render.
+        (the default — and whenever CHANGE 1 is off) it returns
+        (child or 'Family', title), byte-identical to the prior render.
 
-        When ON, an Unknown/blank attribution renders PILL-LESS only when the
-        program/org name is already in the (post-CHANGE-1) title, so the org
-        carries the 'who'; otherwise it falls back to the Family pill so a row
-        is NEVER an orphan. CHANGE 1 must run BEFORE this. Shadow-logs each
-        decision."""
+        When BLANK_ATTRIBUTION is ON, an Unknown/blank attribution renders
+        PILL-LESS when the program/org name is already in the (post-CHANGE-1)
+        title. When it is NOT, behavior depends on CHANGE 2b:
+          * 2b OFF (default): fall back to a 'Family' pill (never an orphan) —
+            byte-identical to the prior CHANGE-2 render.
+          * 2b ON: FORCE the org into the title (reusing the CHANGE-1
+            program-prefix machinery) and render pill-less. 'Family' is returned
+            ONLY for parser-asserted family/both, plus the narrow residual where
+            NO org is extractable at all (personal-gmail forwards etc.), which is
+            shadow-logged 'family:no-org-residual' so that bucket is measurable.
+        CHANGE 1 must run BEFORE this. Shadow-logs each decision."""
         item = item or {}
         # Read child OR child_name — action rows loaded from action_items carry
         # the kid in child_name, and only some upstream passes copy it into
@@ -7017,21 +7069,55 @@ class DigestSender:
         # renderer. Byte-identical when `child` is set.
         raw = (item.get('child') or item.get('child_name') or '').strip()
         if not _blank_attribution_enabled():
-            return raw or 'Family'
+            return (raw or 'Family', title)
         low = raw.lower()
         if low and low not in ('family', 'unknown', 'both'):
             self._v2_log_pill_decision(item, raw, 'kid')
-            return raw
+            return (raw, title)
         if low in ('family', 'both'):
             self._v2_log_pill_decision(item, 'Family', 'family:genuine')
-            return 'Family'
+            return ('Family', title)
         # Unknown / blank attribution.
         org = self._v2_extract_org_name(item.get('source_sender') or '')
         if org and self._v2_org_in_title(org, title):
             self._v2_log_pill_decision(item, None, 'pill-less:program-in-title')
-            return None
+            return (None, title)
+        # No program in the title. CHANGE 2b decides whether we force the org in
+        # + go pill-less, or fall back to a Family pill.
+        force = getattr(self, '_force_unknown_pillless', False)
+        if org and _unknown_pillless_enforced(force=force):
+            # Force the org into the title via the SAME CHANGE-1 machinery
+            # (_v2_prefix_program → canonicalization + double-prefix guard), so
+            # a forced prefix reads identically to an organically-prefixed row.
+            # off_passthrough=True: we never want the legacy camp/promo helpers
+            # here, only the uniform "Org: title" prefix. Fail-open to the
+            # Family fallback if the prefix machinery raises.
+            try:
+                forced = self._v2_prefix_program(
+                    title, title, item,
+                    kid=None, off_passthrough=True)
+                if forced and forced != title:
+                    self._v2_log_pill_decision(
+                        item, None, 'pill-less:org-forced-into-title')
+                    return (None, forced)
+                # Guard already had the org in the title (or prefix declined):
+                # still pill-less — the org carries the 'who'.
+                self._v2_log_pill_decision(
+                    item, None, 'pill-less:org-forced-into-title')
+                return (None, title)
+            except Exception as e:
+                print(f"[blank-attr] org-force skipped (non-fatal): {e}")
+                self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
+                return ('Family', title)
+        if not org and _unknown_pillless_enforced(force=force):
+            # RESIDUAL: no org extractable from the sender (bare personal
+            # forward). A row with neither a kid NOR an org is a true orphan —
+            # keep the Family fallback for this narrow bucket, but tag it so we
+            # can measure whether it needs its own answer later.
+            self._v2_log_pill_decision(item, 'Family', 'family:no-org-residual')
+            return ('Family', title)
         self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
-        return 'Family'
+        return ('Family', title)
 
     @staticmethod
     def _v2_why_subtitle(item: dict, source_org: str = '',
@@ -9166,7 +9252,9 @@ class DigestSender:
         # reliable mobile rendering across all clients.
         # CHANGE 2 (BLANK_ATTRIBUTION_ENABLED): resolve the pill AFTER CHANGE 1.
         # None -> no pill. Flag OFF -> `child or 'Family'`, byte-identical.
-        _pill = self._v2_resolve_pill(action_dict, task)
+        # CHANGE 2b (UNKNOWN_PILLLESS_ENFORCED) may rewrite `task` with a forced
+        # org prefix; the returned title is `task` unchanged when 2b is OFF.
+        _pill, task = self._v2_resolve_pill(action_dict, task)
         _pill_html = self._v2_kid_pill(_pill) if _pill else ''
         return (
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
@@ -9933,7 +10021,9 @@ class DigestSender:
         # CHANGE 2 (BLANK_ATTRIBUTION_ENABLED): resolve the pill AFTER CHANGE 1
         # has finalized the title. None -> render no pill. Flag OFF -> returns
         # `child or 'Family'`, byte-identical to the prior `_v2_kid_pill(kid)`.
-        _pill = self._v2_resolve_pill(event_dict, title)
+        # CHANGE 2b (UNKNOWN_PILLLESS_ENFORCED) may rewrite `title` with a forced
+        # org prefix; the returned title is `title` unchanged when 2b is OFF.
+        _pill, title = self._v2_resolve_pill(event_dict, title)
         _pill_html = self._v2_kid_pill(_pill) if _pill else ''
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'

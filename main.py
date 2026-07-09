@@ -1649,7 +1649,8 @@ def _maybe_send_reauth_email(db, user_id):
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None, render_variant: str = 'prod',
-                         subject_override: str = None):
+                         subject_override: str = None,
+                         force_unknown_pillless: bool = False):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -1670,6 +1671,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     caller), behavior is identical to the legacy path: scan this
     user's own inbox via SmartScanner. The leading underscore signals
     "internal — solo callers should leave this alone."
+
+    force_unknown_pillless (admin preview only): force CHANGE 2b
+    (UNKNOWN_PILLLESS_ENFORCED) ON for this single render, so the founder
+    can preview the finished blank-attribution rule without flipping the
+    prod env var. Still a no-op unless BLANK_ATTRIBUTION is on. Default
+    False = deployed behavior.
     """
     from auth import get_user_credentials
     from token_manager import TokenManager
@@ -3500,6 +3507,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             'new': 'NEW version · ',
             'old': 'Previous version · ',
         }.get(render_variant, '')
+        # CHANGE 2b preview (UNKNOWN_PILLLESS_ENFORCED): admin preview can force
+        # the finished blank-attribution rule ON for this single render without a
+        # prod env-var flip (&force_unknown_pillless=1 on /admin/send-digest). The
+        # resolver reads self._force_unknown_pillless; still a no-op unless
+        # BLANK_ATTRIBUTION is also on. Default False = current behavior.
+        sender._force_unknown_pillless = bool(force_unknown_pillless)
         if subject_override:
             sender._subject_override = subject_override
         if force_saturday_recap:

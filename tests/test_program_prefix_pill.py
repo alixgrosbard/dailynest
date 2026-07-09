@@ -139,41 +139,54 @@ class TestPrefixProgramRender:
 # CHANGE 2 — _v2_resolve_pill resolver
 # --------------------------------------------------------------------------
 class TestResolvePill:
+    # _v2_resolve_pill now returns (pill, title). These legacy assertions check
+    # the pill only ([0]); the returned title is exercised in TestUnknownPillless.
     def test_confident_kid(self, sender, both_on):
         assert sender._v2_resolve_pill(
             {"child": "Jack", "source_sender": CAMP_SENDER},
-            "Camp Wildwood: order duffel bag") == "Jack"
+            "Camp Wildwood: order duffel bag")[0] == "Jack"
 
     def test_genuine_family(self, sender, both_on):
         assert sender._v2_resolve_pill(
             {"child": "Family", "source_sender": CAMP_SENDER},
-            "Camp Wildwood: picnic") == "Family"
+            "Camp Wildwood: picnic")[0] == "Family"
 
     def test_unknown_with_program_in_title_is_pill_less(self, sender, both_on):
         assert sender._v2_resolve_pill(
             {"child": "Unknown", "source_sender": CAMP_SENDER},
-            "Camp Wildwood: order duffel bag") is None
+            "Camp Wildwood: order duffel bag")[0] is None
 
     def test_unknown_without_program_falls_back_to_family(self, sender, both_on):
-        # No derivable org from a bulk sender -> never an orphan.
+        # No derivable org from a bulk sender -> never an orphan (2b OFF).
         assert sender._v2_resolve_pill(
             {"child": "Unknown", "source_sender": BULK_SENDER},
-            "order duffel bag") == "Family"
+            "order duffel bag")[0] == "Family"
 
     def test_unknown_org_not_in_title_falls_back_to_family(self, sender, both_on):
-        # Org derivable but absent from the title -> Family, not pill-less.
+        # Org derivable but absent from the title -> Family, not pill-less
+        # (2b OFF — this is the byte-identical CHANGE-2 fallback).
         assert sender._v2_resolve_pill(
             {"child": "Unknown", "source_sender": CAMP_SENDER},
-            "order duffel bag") == "Family"
+            "order duffel bag")[0] == "Family"
 
     def test_flag_off_returns_child_or_family(self, sender):
         # Byte-identical to the prior `child or 'Family'`.
         assert sender._v2_resolve_pill(
-            {"child": "Jack"}, "anything") == "Jack"
+            {"child": "Jack"}, "anything")[0] == "Jack"
         assert sender._v2_resolve_pill(
             {"child": "Unknown", "source_sender": CAMP_SENDER},
-            "Camp Wildwood: x") == "Unknown"
-        assert sender._v2_resolve_pill({}, "x") == "Family"
+            "Camp Wildwood: x")[0] == "Unknown"
+        assert sender._v2_resolve_pill({}, "x")[0] == "Family"
+
+    def test_flag_off_returns_title_unchanged(self, sender):
+        # The tuple's title is the caller's title, untouched, when flags are
+        # off. The OFF path returns `child or 'Family'` verbatim — 'Unknown'
+        # stays 'Unknown' (it only becomes pill-less/Family under CHANGE 2).
+        assert sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "order duffel bag") == ("Unknown", "order duffel bag")
+        assert sender._v2_resolve_pill(
+            {}, "order duffel bag") == ("Family", "order duffel bag")
 
     def test_blank_attribution_off_when_program_prefix_off(self, sender,
                                                            monkeypatch):
@@ -181,7 +194,7 @@ class TestResolvePill:
         monkeypatch.setenv("BLANK_ATTRIBUTION_ENABLED", "1")
         assert sender._v2_resolve_pill(
             {"child": "Unknown", "source_sender": CAMP_SENDER},
-            "Camp Wildwood: x") == "Unknown"
+            "Camp Wildwood: x")[0] == "Unknown"
 
     # CASE 3 (2026-07-08): action_items rows carry the kid in child_name, not
     # child. Reading only `child` treated a registered kid as Unknown, dropping
@@ -190,18 +203,18 @@ class TestResolvePill:
     def test_child_name_fallback_when_child_absent(self, sender, both_on):
         assert sender._v2_resolve_pill(
             {"child_name": "Charles", "source_sender": CAMP_SENDER},
-            "Complete pre-camp forms") == "Charles"
+            "Complete pre-camp forms")[0] == "Charles"
 
     def test_child_name_fallback_flag_off(self, sender):
         # Flag OFF path also honors child_name (byte-identical `child or
         # child_name or Family`).
         assert sender._v2_resolve_pill(
-            {"child_name": "Charles"}, "anything") == "Charles"
+            {"child_name": "Charles"}, "anything")[0] == "Charles"
 
     def test_child_wins_over_child_name(self, sender, both_on):
         # When both are present, `child` (the render-normalized field) wins.
         assert sender._v2_resolve_pill(
-            {"child": "Luca", "child_name": "Charles"}, "x") == "Luca"
+            {"child": "Luca", "child_name": "Charles"}, "x")[0] == "Luca"
 
 
 class TestResolvePillRender:
@@ -256,6 +269,147 @@ class TestResolvePillRender:
             "source_sender": self.EMPIRE_SENDER,
         })
         assert ">Eddie<" in html
+
+
+@pytest.fixture
+def all_on(monkeypatch):
+    # CHANGE 2b requires all three flags: PROGRAM_PREFIX (1) + BLANK (2) +
+    # UNKNOWN_PILLLESS_ENFORCED (2b).
+    monkeypatch.setenv("PROGRAM_PREFIX_ENABLED", "1")
+    monkeypatch.setenv("BLANK_ATTRIBUTION_ENABLED", "1")
+    monkeypatch.setenv("UNKNOWN_PILLLESS_ENFORCED", "1")
+
+
+@pytest.fixture(autouse=True)
+def _clear_pillless_flag(monkeypatch):
+    monkeypatch.delenv("UNKNOWN_PILLLESS_ENFORCED", raising=False)
+
+
+# --------------------------------------------------------------------------
+# CHANGE 2b — UNKNOWN_PILLLESS_ENFORCED: finish the blank-attribution rule.
+# 'Family' stops being the dumping ground. A pill is a claim: a defensible kid
+# name, or nothing. Unknown + no-program-in-title now FORCES the org into the
+# title + goes pill-less, instead of falling back to a Family pill.
+# --------------------------------------------------------------------------
+class TestUnknownPillless:
+    def test_unknown_org_in_title_stays_pill_less(self, sender, all_on):
+        # Unchanged from CHANGE 2: org already in the title -> pill-less, title
+        # untouched.
+        pill, title = sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "Camp Wildwood: order duffel bag")
+        assert pill is None
+        assert title == "Camp Wildwood: order duffel bag"
+
+    def test_unknown_org_not_in_title_forces_prefix_and_pill_less(
+            self, sender, all_on):
+        # THE FIX: org derivable, absent from the title. Force the org in + go
+        # pill-less (was: Family fallback).
+        pill, title = sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "order duffel bag")
+        assert pill is None
+        assert title == "Camp Wildwood: order duffel bag"
+
+    def test_double_prefix_guard_title_untouched(self, sender, all_on):
+        # The org distinctive token ('Wildwood') is already present -> the
+        # prefix machinery declines to double-prefix; still pill-less, title
+        # unchanged.
+        pill, title = sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "Wildwood picnic Saturday")
+        assert pill is None
+        assert title == "Wildwood picnic Saturday"
+
+    def test_parser_asserted_family_still_gets_family_pill(self, sender, all_on):
+        for kid in ("Family", "both"):
+            pill, title = sender._v2_resolve_pill(
+                {"child": kid, "source_sender": CAMP_SENDER},
+                "Camp Wildwood: all-camp picnic")
+            assert pill == "Family"
+            assert title == "Camp Wildwood: all-camp picnic"
+
+    def test_no_org_extractable_keeps_family_residual(self, sender, all_on):
+        # Bulk/bare sender yields no org -> a row with no kid AND no org is a
+        # true orphan; keep the Family fallback for this narrow residual bucket.
+        pill, title = sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": BULK_SENDER},
+            "order duffel bag")
+        assert pill == "Family"
+        assert title == "order duffel bag"
+
+    def test_flag_2b_off_is_family_fallback(self, sender, both_on):
+        # 2b OFF (only CHANGE 1 + 2): Unknown + org-not-in-title falls back to
+        # Family, byte-identical to the prior CHANGE-2 render — NOT pill-less.
+        pill, title = sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "order duffel bag")
+        assert pill == "Family"
+        assert title == "order duffel bag"
+
+    def test_blank_off_everything_byte_identical(self, sender, monkeypatch):
+        # BLANK off (2b env set, but CHANGE 2 off) -> legacy `child or Family`,
+        # title untouched. 2b is dead behind CHANGE 2 which is dead behind
+        # CHANGE 1.
+        monkeypatch.setenv("UNKNOWN_PILLLESS_ENFORCED", "1")
+        # neither PROGRAM_PREFIX nor BLANK set -> legacy `child or Family`,
+        # 'Unknown' verbatim, title untouched.
+        assert sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "order duffel bag") == ("Unknown", "order duffel bag")
+
+    def test_force_param_forces_2b_without_env(self, sender, both_on):
+        # &force_unknown_pillless=1 sets sender._force_unknown_pillless, which
+        # forces 2b ON for one render WITHOUT the env var. (both_on = CHANGE 1 +
+        # CHANGE 2 on, UNKNOWN_PILLLESS_ENFORCED env unset.)
+        sender._force_unknown_pillless = True
+        pill, title = sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "order duffel bag")
+        assert pill is None
+        assert title == "Camp Wildwood: order duffel bag"
+
+    def test_force_param_still_dead_when_blank_off(self, sender):
+        # The force param cannot resurrect 2b when its prerequisite (BLANK/
+        # CHANGE 1) is off — fail-safe. No flags set -> legacy OFF path, which
+        # returns `child or Family` verbatim ('Unknown'), title untouched.
+        sender._force_unknown_pillless = True
+        assert sender._v2_resolve_pill(
+            {"child": "Unknown", "source_sender": CAMP_SENDER},
+            "order duffel bag") == ("Unknown", "order duffel bag")
+
+    def test_event_row_forces_org_and_drops_pill(self, sender, all_on):
+        # Render integration: the forced title lands in the row HTML and no pill
+        # span is rendered.
+        html = sender._v2_render_event_row({
+            "title": "order duffel bag",
+            "child": "Unknown",
+            "date": "2026-07-06",
+            "source_sender": CAMP_SENDER,
+        })
+        assert "Camp Wildwood: order duffel bag" in html
+        assert "border-radius:100px" not in html  # no pill span
+
+    def test_action_row_forces_org_and_drops_pill(self, sender, all_on):
+        html = sender._v2_render_action_row({
+            "task": "order duffel bag",
+            "child": "Unknown",
+            "deadline": "2026-07-06",
+            "source_sender": CAMP_SENDER,
+        })
+        assert "Camp Wildwood: order duffel bag" in html
+        assert "border-radius:100px" not in html
+
+    def test_no_org_residual_still_shows_family_pill_in_render(
+            self, sender, all_on):
+        html = sender._v2_render_event_row({
+            "title": "order duffel bag",
+            "child": "Unknown",
+            "date": "2026-07-06",
+            "source_sender": BULK_SENDER,
+        })
+        assert "border-radius:100px" in html
+        assert ">Family<" in html
 
 
 def test_generic_orgtype_words_in_title_do_not_suppress_prefix(monkeypatch):

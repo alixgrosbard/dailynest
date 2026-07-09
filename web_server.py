@@ -22622,11 +22622,17 @@ def admin_send_digest(email):
     # One-off exact subject override (e.g. a correction re-send).
     subject_override = (request.args.get('subject') or '').strip() or None
 
+    # ?force_unknown_pillless=1 forces CHANGE 2b (the finished blank-attribution
+    # rule) ON for THIS render only — founder preview without a prod env flip.
+    # No-op unless BLANK_ATTRIBUTION is also on. Read once, passed straight down
+    # to run_digest_for_user (which sets it on the DigestSender).
+    force_pillless = str(request.args.get('force_unknown_pillless') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -22638,7 +22644,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
