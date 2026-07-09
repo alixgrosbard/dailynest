@@ -104,6 +104,68 @@ class DetectedCamp:
     email_count: int = 0
 
 
+# --------------------------------------------------------------------------
+# DENYLIST (FIX 4, 2026-07-08). detected_camps was ~32% junk in prod: Amazon
+# returns, Google Play, Deuxmoi/Mo News (Substack), personal gmails, jewelry,
+# doctors, financial firms. These slip through because they carry an enrollment-
+# ish or camp-signal token in a subject ('registration', 'forms', 'session',
+# 'schedule') from a sender we can't otherwise identify. A camp is never a
+# personal inbox or a consumer-commerce store, so drop those senders BEFORE they
+# can register — deterministic, no AI. Reuses _MARKETING_DOMAINS (the marketing
+# store list) + a personal-email set (mirror of digest_sender._PERSONAL_EMAIL_
+# DOMAINS, kept local to avoid importing the 20k-line digest_sender here) + a
+# tiny explicit consumer-commerce list for the big stores that predate the
+# marketing list (amazon/google/apple/paypal). Camp-platform roots are exempt so
+# a real camp on iclasspro/campminder is never touched.
+_PERSONAL_EMAIL_DOMAINS = frozenset({
+    'gmail.com', 'googlemail.com', 'me.com', 'icloud.com', 'yahoo.com',
+    'outlook.com', 'hotmail.com', 'aol.com', 'live.com', 'msn.com', 'comcast.net',
+    'verizon.net', 'att.net', 'sbcglobal.net', 'ymail.com', 'proton.me',
+    'protonmail.com',
+})
+
+# Consumer-commerce / big-platform senders that are unambiguously never a camp,
+# but aren't in the marketing-domain list (which is kid-product-brand focused).
+_CONSUMER_COMMERCE_DOMAINS = frozenset({
+    'amazon.com', 'amazon.co.uk', 'google.com', 'apple.com', 'paypal.com',
+    'ebay.com', 'walmart.com', 'target.com', 'etsy.com', 'chase.com',
+    'venmo.com', 'intercom-mail.com', 'substack.com',
+})
+
+
+def _registration_root_of(domain: str) -> str:
+    parts = (domain or '').split('.')
+    return '.'.join(parts[-2:]) if len(parts) >= 2 else (domain or '')
+
+
+def is_camp_detection_denylisted(domain: str) -> bool:
+    """True when a sender domain must NEVER register as a detected camp — a
+    personal inbox, a consumer-commerce store, or a known marketing domain. A
+    camp-platform root is exempt (a real camp mailing via iclasspro/campminder is
+    kept). Deterministic, reads no env, fail-open (any error -> not denylisted)."""
+    try:
+        dom = (domain or '').lower().strip().rstrip('.>')
+        if not dom:
+            return False
+        root = _registration_root_of(dom)
+        # A real camp platform is never junk, even if a label looks personal.
+        if _is_camp_platform(dom):
+            return False
+        if dom in _PERSONAL_EMAIL_DOMAINS or root in _PERSONAL_EMAIL_DOMAINS:
+            return True
+        if dom in _CONSUMER_COMMERCE_DOMAINS or root in _CONSUMER_COMMERCE_DOMAINS:
+            return True
+        try:
+            from attribution_rules import _MARKETING_DOMAINS
+            if dom in _MARKETING_DOMAINS or root in _MARKETING_DOMAINS:
+                return True
+        except Exception:
+            pass
+        return False
+    except Exception:
+        return False
+
+
 def _domain_of(sender: str) -> str:
     """Lower-cased domain from a (possibly display-formatted) sender header."""
     s = (sender or '').lower()
@@ -248,6 +310,10 @@ def detect_camps_for_user(
 
     out: List[DetectedCamp] = []
     for domain, d in by_domain.items():
+        # FIX 4: a personal inbox / consumer-commerce store / marketing domain is
+        # never a camp — drop it before scoring so it can't register.
+        if is_camp_detection_denylisted(domain):
+            continue
         is_platform = _is_camp_platform(domain)
         has_camp_domain = _domain_contains_camp(domain)
         # Spring Lake fix: a display name like 'Spring Lake Day Camp' on a

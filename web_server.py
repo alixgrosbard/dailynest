@@ -19868,6 +19868,41 @@ def admin_camp_unhide_sweep():
     })
 
 
+@app.route('/admin/detected-camps-cleanup')
+def admin_detected_camps_cleanup():
+    """FIX 4 (2026-07-08). detected_camps was ~32% junk (Amazon returns, Google
+    Play, Deuxmoi, personal gmails, jewelry, doctors). Soft-dismiss existing rows
+    whose domain is denylisted by camp_detection.is_camp_detection_denylisted
+    (personal inbox / consumer-commerce / marketing). Never hard-deletes — sets
+    dismissed_at so the audit trail survives; the scanner force-include tier stops
+    consulting them. New junk is blocked at detection time by the same filter.
+
+    DRY-RUN by default (lists matched rows, mutates nothing). &execute=1 dismisses
+    and is founder-allowlisted.
+
+      /admin/detected-camps-cleanup?key=...            -> dry-run
+      /admin/detected-camps-cleanup?key=...&execute=1  -> dismiss (founder-gated)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    try:
+        from camp_detection import is_camp_detection_denylisted
+    except Exception as e:
+        return {'error': f'could not load denylist: {e}'}, 500
+    db = Database()
+    res = db.detected_camps_cleanup(is_camp_detection_denylisted, execute=execute)
+    return jsonify({
+        'dry_run': not execute,
+        'count': res.get('count', 0),
+        'matched': res.get('matched', [])[:200],
+        'executed': res.get('executed', False),
+        'error': res.get('error'),
+    })
+
+
 @app.route('/admin/camp-detection')
 def admin_camp_detection():
     """INBOX-BASED CAMP DETECTION — show the camp(s) we'd infer for a user from

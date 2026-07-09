@@ -12256,6 +12256,48 @@ class Database:
             key=lambda x: -x['n'])[:10]
         return out
 
+    def detected_camps_cleanup(self, denylist_fn, execute: bool = False) -> Dict:
+        """FIX 4 (2026-07-08). Soft-dismiss detected_camps rows whose domain is
+        denylisted (personal inbox / consumer-commerce / marketing — see
+        camp_detection.is_camp_detection_denylisted, passed in as denylist_fn).
+        Never hard-deletes: sets dismissed_at so the audit trail survives and the
+        scanner force-include tier stops consulting them.
+
+        Returns {'matched': [{user_id, domain, camp_name}], 'count': N,
+        'executed': bool}. DRY by default: execute=False mutates NOTHING."""
+        out = {'matched': [], 'count': 0, 'executed': bool(execute)}
+        if not callable(denylist_fn):
+            return out
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "WHERE dismissed_at IS NULL").fetchall()
+                for r in rows:
+                    try:
+                        hit = denylist_fn(r['domain'])
+                    except Exception:
+                        hit = False
+                    if hit:
+                        out['matched'].append(
+                            {'user_id': r['user_id'], 'domain': r['domain'],
+                             'camp_name': r['camp_name']})
+                out['count'] = len(out['matched'])
+                if execute and out['matched']:
+                    now = datetime.now()
+                    for m in out['matched']:
+                        conn.execute(
+                            "UPDATE detected_camps SET dismissed_at = ? "
+                            "WHERE user_id = ? AND domain = ? "
+                            "AND dismissed_at IS NULL",
+                            (now, m['user_id'], m['domain']))
+                    conn.commit()
+        except Exception as e:
+            print(f"[DB] detected_camps_cleanup failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
     def forget_processed_email_ids(self, user_id: str, gmail_ids) -> int:
         """RECOVER action for PROACTIVE RECALL: delete specific processed_emails
         dedup rows by gmail_id so the next scan re-ingests those exact emails.
