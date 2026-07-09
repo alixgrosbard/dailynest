@@ -248,6 +248,9 @@ def account_status() -> dict:
                     'phone_number': n.get('phone_number'),
                     'friendly_name': n.get('friendly_name'),
                     'sms_enabled': (n.get('capabilities') or {}).get('sms'),
+                    # PN sid is required by /admin/sms/release; a number's sid
+                    # is not a secret (it's useless without the auth token).
+                    'sid': n.get('sid'),
                 })
             out['ok'] = out['error'] is None
         elif nums.status_code in (401, 403):
