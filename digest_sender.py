@@ -263,6 +263,15 @@ from title_utils import (truncate_at_word, truncate_preserving_fact,
 # Reminders + Fraunces brand chrome) is live for every user (see
 # _use_v2_layout, hardcoded True below).
 
+# The digest render horizon: events dated more than this many days past
+# "today" NEVER render (dropped in _v2_bucket_items so a season email can't
+# trail concerts into next quarter and the email stays under Gmail's clip).
+# Named here as the single source of truth so the pre-send safety gate can
+# derive the SAME cutoff (digest_safety_gate imports it) — a same-source pile
+# dated beyond this horizon renders zero rows by design, which the gate must
+# not mistake for an un-instrumented wall (hold 92, beckykatzdavis 2026-07-09).
+DIGEST_RENDER_HORIZON_DAYS = 30
+
 # Kid pills — subtle editorial palette. Each registered kid gets a
 # stable color from the cycle (assigned by registration order in
 # children table). Family / unknown attribution gets the warm-neutral
@@ -2098,6 +2107,20 @@ class DigestSender:
         # Kill switch: DIGEST_SAFETY_GATE_ENABLED=0 (read at call time).
         try:
             import digest_safety_gate as _dsg
+            # The render horizon date (today + DIGEST_RENDER_HORIZON_DAYS in the
+            # recipient's local TZ) — derived the SAME way _v2_bucket_items
+            # computes _horizon_30 so the gate and the renderer agree on which
+            # dates were never candidates to render. A pile dated beyond this
+            # renders zero rows by design; the gate skips it instead of falling
+            # back to the raw data count (hold 92). Fail-soft to None.
+            try:
+                from datetime import timedelta as _gh_td
+                _gate_horizon_date = (
+                    self._v2_now_local()
+                    + _gh_td(days=DIGEST_RENDER_HORIZON_DAYS)
+                ).strftime('%Y-%m-%d')
+            except Exception:
+                _gate_horizon_date = None
             _gate_verdict = _dsg.evaluate_and_act(
                 db=self.db,
                 user_id=self.user_id,
@@ -2109,6 +2132,7 @@ class DigestSender:
                 parsed_data=parsed_data,
                 recipients=list(to_emails),
                 base_url=self.base_url,
+                render_horizon_date=_gate_horizon_date,
                 # Body-true operational row count (post-fold, post-trim) so the
                 # gate's subject_count_mismatch ALERT can reconcile the
                 # subject's "+N more" against the body it was derived from.
@@ -11178,14 +11202,17 @@ class DigestSender:
         # vs coming_up.
         this_week_events = []
         coming_up_events = []
-        # 30-day digest horizon. Nothing further out than ~a month renders, so a
-        # Lincoln-Center-style "season" email can't trail concerts into July/Aug,
-        # and the email stays under Gmail's ~102KB clip threshold. Items beyond
-        # still live in the store + the /history timeline.
+        # The digest render horizon (DIGEST_RENDER_HORIZON_DAYS, 30 days).
+        # Nothing further out than ~a month renders, so a Lincoln-Center-style
+        # "season" email can't trail concerts into July/Aug, and the email stays
+        # under Gmail's ~102KB clip threshold. Items beyond still live in the
+        # store + the /history timeline. The pre-send gate derives the SAME
+        # cutoff from the shared constant.
         from datetime import datetime as _dt30, timedelta as _td30
         try:
             _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
-                           + _td30(days=30)).strftime('%Y-%m-%d')
+                           + _td30(days=DIGEST_RENDER_HORIZON_DAYS)
+                           ).strftime('%Y-%m-%d')
         except Exception:
             _horizon_30 = '9999-12-31'
         for ev in events_for_render:

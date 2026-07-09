@@ -507,7 +507,7 @@ def source_day(item, kind) -> str:
     return str(val or '')[:10]
 
 
-def check_unfolded_source(html, parsed_data=None):
+def check_unfolded_source(html, parsed_data=None, render_horizon_date=None):
     """MAJOR: >=6 rows from the SAME source email on the SAME day that didn't
     fold — the scheduling-thread / camp-guide over-extraction signature.
     A group whose fold marker appears in the rendered HTML DID fold/group
@@ -515,7 +515,27 @@ def check_unfolded_source(html, parsed_data=None):
     parent + sub-lines, OR as a source banner with N full member rows
     under it — the banner carries the same marker; the honoree/camp folds
     and the General School pile grouping stamp it too) and is exempt.
-    Keying is shared with the fold via source_identity/source_day."""
+    Keying is shared with the fold via source_identity/source_day.
+
+    The rendered==0 fallback has FOUR exemptions before a zero-rendered pile
+    counts as an un-instrumented explosion (each is a legitimate reason the
+    rows left no rendered trace for THIS (src, date), so the raw data count
+    would be a false wall):
+      (a) the same source's rows carry a data-dn-src tag under some OTHER date
+          — consolidation-into-span keyed them elsewhere (heather's hold 91);
+      (b) the pile rendered FOLDED under some date (fold marker present);
+      (c) the pipeline HID the rows (an hidden_at record explains the empty
+          render);
+      (d) the group's DATE is BEYOND render_horizon_date — the digest's
+          Coming-Up cutoff (DIGEST_RENDER_HORIZON_DAYS out). Rows dated past
+          the horizon are NEVER candidates to render, so zero rendered is
+          EXPECTED, not a wall (hold 92, beckykatzdavis 2026-07-09: a new
+          welcome-packet minted 7 rows dated ~5 weeks out; the whole pile is
+          beyond horizon so NOTHING of that source rendered under any date,
+          and exemptions (a)/(b)/(c) found no trace). A genuine explosion
+          beyond horizon becomes holdable when its date enters the horizon AND
+          it actually renders a wall — the visible-wall path (rendered >=
+          threshold) still guards that day."""
     pd = parsed_data or {}
     groups = {}
     for key, kind in (('events', 'event'), ('action_items', 'action')):
@@ -560,11 +580,22 @@ def check_unfolded_source(html, parsed_data=None):
             _sh = hashlib.sha1(str(src or '').encode('utf-8')).hexdigest()[:12]
             if f'dn-src:{_sh}:' in html or f'dn-fold:{_sh}:' in html:
                 continue                  # legit render/fold under other dates
+        # Exemption (d) — BEYOND RENDER HORIZON (hold 92, beckykatzdavis
+        # 2026-07-09). Rows whose date is past the digest's Coming-Up cutoff
+        # (render_horizon_date = today + DIGEST_RENDER_HORIZON_DAYS) are dropped
+        # by the renderer before they can render, so zero rendered rows is
+        # EXPECTED for this group, not a wall — the raw data count would be a
+        # false hold. `date` is the group's day (source_day). Guard: only when a
+        # horizon was supplied; a well-formed date strictly greater than the
+        # cutoff is exempt. A date == cutoff (boundary day) still renders, so it
+        # is NOT exempt here and stays subject to the fallback below.
+        if render_horizon_date and date and date > render_horizon_date:
+            continue
         # No rendered trace at all (or no html). A pile the pipeline HID leaves a
         # hide record on its rows (hidden_at) — that explains the empty render and
-        # is not a wall either. Only a source with NO rendered/fold trace AND no
-        # hide record is the genuine un-instrumented explosion the fallback
-        # exists for.
+        # is not a wall either. Only a source with NO rendered/fold trace, no hide
+        # record, AND a date within the render horizon is the genuine
+        # un-instrumented explosion the fallback exists for.
         if any(isinstance(r, dict) and r.get('hidden_at') for r in rows):
             continue
         worst = max(worst, n)
@@ -663,10 +694,14 @@ _ALL_CHECKS = (
 )
 
 
-def run_checks(html, parsed_data):
+def run_checks(html, parsed_data, render_horizon_date=None):
     """Run every deterministic check against the final rendered HTML + the
     structured row data. Each check fails open individually; the whole run
-    is timeboxed to ~200ms (remaining checks skipped past the deadline)."""
+    is timeboxed to ~200ms (remaining checks skipped past the deadline).
+
+    render_horizon_date (today + DIGEST_RENDER_HORIZON_DAYS, from the caller)
+    is forwarded only to check_unfolded_source, which needs it for exemption
+    (d) — a beyond-horizon pile renders zero rows by design."""
     findings = []
     t0 = time.monotonic()
     for check in _ALL_CHECKS:
@@ -675,7 +710,12 @@ def run_checks(html, parsed_data):
                   'remaining checks skipped (fail-open)')
             break
         try:
-            findings.extend(check(html, parsed_data) or [])
+            if check is check_unfolded_source:
+                findings.extend(check(
+                    html, parsed_data,
+                    render_horizon_date=render_horizon_date) or [])
+            else:
+                findings.extend(check(html, parsed_data) or [])
         except Exception as e:
             print(f'[safety-gate] check {check.__name__} failed open: {e}')
     return findings
@@ -788,7 +828,8 @@ def record_pause_skip(db, user_id, user_email):
 def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      subject=None, parsed_data=None, recipients=None,
                      base_url='https://dailynest.io',
-                     rendered_op_row_count=None, rendered_count_available=False):
+                     rendered_op_row_count=None, rendered_count_available=False,
+                     render_horizon_date=None):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -814,7 +855,15 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         except Exception:
             pass
 
-        findings = run_checks(html, parsed_data)
+        # Call run_checks with the horizon kwarg; tolerate a stubbed/older
+        # 2-arg run_checks (tests monkeypatch it with `lambda html, pd`) by
+        # falling back to the positional form — the horizon only feeds
+        # check_unfolded_source's exemption (d), never a hold decision.
+        try:
+            findings = run_checks(html, parsed_data,
+                                  render_horizon_date=render_horizon_date)
+        except TypeError:
+            findings = run_checks(html, parsed_data)
         # Subject-aware ALERT check (the subject + body-true count live here,
         # not in run_checks' html/parsed-only signature). Fail-open.
         try:
