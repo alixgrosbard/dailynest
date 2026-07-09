@@ -16641,6 +16641,11 @@ def admin_grade_advance_batch():
     dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     send_email_flag = (request.args.get('send_email') or '').strip() in ('1', 'true', 'yes')
+    # Dry WINS when both are passed — this endpoint can email every family,
+    # so an ambiguous request must never execute (principal nit, 2026-07-09).
+    if dry:
+        execute = False
+        send_email_flag = False
     if not dry and not execute:
         return {
             'error': 'must pass ?dry=1 to preview or ?execute=1 to apply'
