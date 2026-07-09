@@ -13748,6 +13748,20 @@ class DigestSender:
         try:
             raw = ((item.get('date') if is_event
                     else item.get('deadline')) or '').strip()
+            # In-progress multi-day span (start < today <= end_date): it's in
+            # SESSION today, so it's live regardless of the past start date.
+            # Without this the evening 'Later tonight' / 'Today' split reads the
+            # span's PAST start date (all-day, no time), the date-only-stale
+            # branch below returns False past the 17:00 cutoff, and the span is
+            # evicted to _lt_earlier and DROPPED — the exact reason heather's
+            # in-progress camp week vanished from her 2026-07-08 evening send.
+            # The morning path never hits this filter, so mornings were fine.
+            if is_event:
+                _today_ml = self._v2_now_local().strftime('%Y-%m-%d')
+                _start_ml = raw[:10]
+                _end_ml = (item.get('end_date') or '')[:10]
+                if _start_ml and _start_ml < _today_ml and _end_ml >= _today_ml:
+                    return True
             if len(raw) < 10:
                 return True
             time_part = raw[10:].strip().lstrip('Tt').strip()
@@ -17376,7 +17390,18 @@ class DigestSender:
             # No section-flag suppress (eyebrow says "Later tonight",
             # per-row says "Today evening" — different words, no
             # redundancy). Events are sorted by start time.
-            if v3_state == DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT and v3_later_tonight:
+            # Renders whenever there are still-live "tonight" rows in an evening
+            # (tomorrow_focused) send — not only in the WITH_LATER_TONIGHT state.
+            # An in-progress multi-day span (or any live today row) also lands in
+            # v3_later_tonight when tomorrow is EMPTY (state TOMORROW_EMPTY) or
+            # merely populated; before this, those rows rendered NOWHERE — the
+            # second half of the heather 2026-07-08 vanished-camp-span bug (an
+            # in-progress camp week + no tomorrow items = TOMORROW_EMPTY, so the
+            # span had no home). Additive: only rows that were previously stranded
+            # now render; the morning/today path is a TODAY_* state and never
+            # enters this branch.
+            if (getattr(self, '_v2_state_band', None) == 'tomorrow_focused'
+                    and v3_later_tonight):
                 v3_lt_rows = self._v2_render_sorted_rows([], v3_later_tonight)
                 if v3_lt_rows:
                     sections.append(self._v2_eyebrow('Later tonight'))
