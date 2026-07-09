@@ -134,6 +134,12 @@ def test_dry_finds_the_two_3k_moves(client, admin_key):
     assert by_id['a-3k-mason']['before_kid'] == 'Mason'
     assert by_id['a-3k-mason']['after_kid'] == 'Julian'
     assert body['proposed_moves'] == 2
+    # Each move carries source-name-absence evidence.
+    ev = by_id['e-3k-spencer']['evidence']
+    assert ev['from_kid_named_in_source'] is False
+    assert 'ABSENT' in ev['note']
+    assert ev['source_subject_checked'] == \
+        "Summer registration for 3K seat at East 57th Street"
 
 
 def test_dry_changes_nothing(client, admin_key, seeded_db):

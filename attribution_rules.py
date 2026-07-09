@@ -2003,6 +2003,77 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
         return 0, contradictions
 
 
+def count_invented_name_attributions(parsed_data, known_children,
+                                     source_lookup=None, user_label=''):
+    """SHADOW telemetry (log-only, NO render effect, NO flag). Measures the
+    FLEET-WIDE size of the invented-personalization class the grade-level veto +
+    camp-wide fix only patch narrowly: how often the parser tags an item to a
+    registered kid whose first name appears NOWHERE in the item's source email.
+
+    For each item currently attributed to exactly ONE registered kid, if that
+    kid's first name is ABSENT from the source subject+body, log:
+      [invented-name] user=<label> kid=<Kid> title40=<first 40 chars>
+    and count it. This is the universal version of the name-absence check the
+    camp-wide fix uses (reuses _registered_names_in_text on the SOURCE text).
+
+    It DOES NOT mutate parsed_data and reads NO env. It is intentionally NOISY on
+    purpose during the measurement window — a false 'invented' here (a legit
+    provider/school/keyword route where the email genuinely never names the kid)
+    is still useful signal for sizing how much of the class is safe vs. unsafe to
+    auto-correct. Returns the count. Fail-open: any exception logs nothing and
+    returns 0."""
+    try:
+        first_names = _registered_first_names(known_children)
+        if not first_names:
+            return 0
+        reg_lowers = {lf for lf, _ in first_names}
+
+        def _src_text(it):
+            gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+            rec = None
+            if source_lookup and gid:
+                rec = source_lookup(gid) if callable(source_lookup) else source_lookup.get(gid)
+            if rec:
+                return (str(rec.get('subject') or ''), str(rec.get('body') or ''))
+            subj = (it.get('source_subject_full') or it.get('source_subject') or '')
+            return (str(subj), '')
+
+        count = 0
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                cur = (it.get('child') or it.get('child_name') or '').strip()
+                cur_kids = [k.strip() for k in cur.split(',') if k.strip()]
+                if len(cur_kids) != 1:
+                    continue  # blank / Family / multi-kid out of scope
+                tagged_first_low = cur_kids[0].lower().split()[0] if cur_kids[0] else ''
+                if tagged_first_low not in reg_lowers:
+                    continue  # not a registered kid
+                tagged_reg = next(
+                    ((l, d) for l, d in first_names if l == tagged_first_low), None)
+                if not tagged_reg:
+                    continue
+                subject, body = _src_text(it)
+                named = _registered_names_in_text(
+                    f"{subject} {body}", [tagged_reg])
+                if named:
+                    continue  # kid IS named in source -> not invented
+                count += 1
+                title40 = (it.get('title') or it.get('task')
+                           or it.get('change') or '')[:40]
+                print(f"[invented-name] user={user_label} "
+                      f"kid={tagged_reg[1]} title40={title40!r}")
+        return count
+    except Exception as _e:
+        print(f"[invented-name] shadow counter skipped (non-fatal): {_e}")
+        return 0
+
+
 # ===================== school -> kid attribution =======================
 # Anchor (founder spot-check 2026-06-07): an item about "Fieldston Middle" was
 # tagged to ALL kids when it belongs to Eddie (the middle-schooler). Mirrors the

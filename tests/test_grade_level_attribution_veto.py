@@ -268,3 +268,51 @@ def test_flag_off_is_byte_identical(monkeypatch):
         ar.apply_grade_level_attribution_veto(
             data, _jp_roster(), source_lookup={"g1": _SRC_3K_SEAT})
     assert data == before
+
+
+# ---- shadow invented-name counter (log-only, no flag, no mutation) ----
+
+def test_shadow_counts_name_absent_from_source():
+    data = {"events": [{
+        "title": "Gather Spencer's 3K documents",
+        "child_name": "Spencer",
+        "gmail_id": "g1",
+    }]}
+    before = copy.deepcopy(data)
+    n = ar.count_invented_name_attributions(
+        data, _jp_roster(), source_lookup={"g1": _SRC_3K_SEAT},
+        user_label="jp@x.com")
+    assert n == 1
+    assert data == before  # NEVER mutates
+
+
+def test_shadow_does_not_count_name_present_in_source():
+    src = {"subject": "Spencer's 3K seat",
+           "body": "Bring Spencer to registration."}
+    data = {"events": [{"title": "3K docs", "child_name": "Spencer",
+                        "gmail_id": "g1"}]}
+    n = ar.count_invented_name_attributions(
+        data, _jp_roster(), source_lookup={"g1": src})
+    assert n == 0
+
+
+def test_shadow_ignores_generic_and_multi_kid_tags():
+    data = {"events": [
+        {"title": "3K docs", "child_name": "Family", "gmail_id": "g1"},
+        {"title": "3K docs", "child_name": "Mason,Spencer", "gmail_id": "g1"},
+        {"title": "3K docs", "child_name": "", "gmail_id": "g1"},
+    ]}
+    n = ar.count_invented_name_attributions(
+        data, _jp_roster(), source_lookup={"g1": _SRC_3K_SEAT})
+    assert n == 0
+
+
+def test_shadow_uses_source_subject_fallback():
+    data = {"action_items": [{
+        "task": "Schedule Mason's 3K appointment",
+        "child_name": "Mason",
+        "source_subject": "East 57th 3K Acceptance",
+    }]}
+    n = ar.count_invented_name_attributions(
+        data, _jp_roster(), source_lookup=None)
+    assert n == 1

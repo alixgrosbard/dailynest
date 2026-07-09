@@ -3416,6 +3416,33 @@ class ClaudeParser:
             except Exception as _gl_e:
                 print(f"[parser] grade-level veto skipped (non-fatal): {_gl_e}")
 
+            # SHADOW telemetry (log-only, NO flag, NO render effect): count items
+            # whose attributed kid's first name appears NOWHERE in the source
+            # email. Measures the fleet-wide size of the invented-personalization
+            # class (the anchor: jp's fabricated "Spencer"/"Mason" on un-named 3K
+            # emails) BEFORE we decide how far to widen the correction beyond
+            # camps + grade-levels. Reuses the same name-absence helper. Runs on
+            # the FINAL attribution so a corrected row isn't counted. Fail-open.
+            try:
+                from attribution_rules import count_invented_name_attributions
+                _inv_lookup = {}
+                for _e in (emails or []):
+                    _gid = str(_e.get('id') or '')
+                    if _gid:
+                        _inv_lookup[_gid] = {
+                            'subject': _e.get('subject') or '',
+                            'body': (_e.get('body') or _e.get('snippet') or ''),
+                        }
+                _inv = count_invented_name_attributions(
+                    all_results, self.known_children or [],
+                    source_lookup=_inv_lookup,
+                    user_label=(self.user_email or self.user_id or ''))
+                if _inv:
+                    print(f"[invented-name] {_inv} item(s) tag a kid whose name is "
+                          f"absent from the source (shadow, no action taken)")
+            except Exception as _inv_e:
+                print(f"[invented-name] shadow counter skipped (non-fatal): {_inv_e}")
+
             # FIX 1 (default-OFF, CONTENT_QUALITY_FIXES) — title/body kid
             # mismatch. An item tagged kid X whose description prominently names
             # a DIFFERENT single registered kid Y ("Complete Luca's form" on a
@@ -4452,6 +4479,17 @@ STRICT RULES:
 
 CHILD ASSIGNMENT (this matters — the parent went out of their way to enter each kid's school and details, so use them):
 {child_rule}
+- NO-FABRICATION RULE (read this FIRST, it overrides the routing hints below): NEVER write a child's
+  first name into a `title`, `task`, or `child` field unless that EXACT name literally appears in the
+  source email's subject or body. When an email says only "your child", "your student", "our
+  families", "the child", or names no child at all, you MUST NOT pick one of the family's kids to fill
+  it in — even if the family has only one kid, even if the sender's school/grade matches a kid. In that
+  case set child to "Family" (whole-household logistics) or "Unknown" (clearly about a kid but the
+  email doesn't say which), and write the title with NO name prefix ("Complete the 3K registration
+  packet", NOT "Complete Spencer's 3K registration packet"). Inventing a name onto an un-named email
+  is the single worst error you can make here — a parent seeing the wrong kid's name loses trust
+  immediately. The school/activity/grade routing hints below only DISAMBIGUATE among kids the email is
+  genuinely about; they never license you to attach a name the source never wrote.
 - FAMILY vs UNKNOWN: use "Family" ONLY for genuinely whole-family / whole-household content (something that applies to every kid in the family, or to the household as a unit). When the content is clearly about a kid but you CANNOT tell WHICH kid, set child to "Unknown". Do NOT default to "Family". "Family" is a positive signal (this is for everyone), not a catch-all for ambiguity.
 - CHILD-ENUMERATION RULE: when the email lists MULTIPLE registered kids with PER-KID details (e.g. "Lucie: Flex 6 (Jun 29-Aug 21) ... Jack: Flex 7 (Jul 1-Aug 9)"), emit ONE event PER KID with that kid's own dates/details (child=<that kid>), NOT a single Family event — the per-kid breakdown means separate calendar commitments. Apply ONLY when (1) the sender is an institution (school/camp/activity provider, not a peer parent), (2) you can clearly identify 2+ registered kids by name, and (3) each has distinct dates/details. Do NOT apply when a kid is merely mentioned in passing.
 - SHARED-SCHOOL OVERRIDE: when 2+ of this family's registered kids attend the SAME school AND the

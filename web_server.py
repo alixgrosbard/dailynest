@@ -9211,6 +9211,14 @@ def admin_grade_attr_sweep():
     moved_count, contradictions = apply_grade_level_attribution_veto(
         parsed, children, source_lookup=None)
 
+    # The name-absence evidence: for each move, confirm the FROM kid's first
+    # name is genuinely absent from the source text the veto checked (the stored
+    # source_subject — body isn't available for stored rows). This is the same
+    # helper the veto uses internally; surfacing it lets the move be eyeballed.
+    from attribution_rules import (
+        _registered_first_names, _registered_names_in_text)
+    _first_names = _registered_first_names(children)
+
     # Collect the rows the veto actually changed.
     moves = []
     for k in ('events', 'action_items'):
@@ -9219,6 +9227,14 @@ def admin_grade_attr_sweep():
             after_kid = (it.get('child_name') or '').strip()
             if after_kid != before.get(ref) and it.get('_routing_source') == 'grade_level_veto':
                 mid, kind, sid = rows_by_ref[ref]
+                _from = before.get(ref) or ''
+                _from_first = _from.lower().split()[0] if _from else ''
+                _src_subject = (it.get('source_subject') or '')
+                _from_reg = next(
+                    ((l, d) for l, d in _first_names if l == _from_first), None)
+                _names_in_src = (
+                    _registered_names_in_text(_src_subject, [_from_reg])
+                    if _from_reg else [])
                 moves.append({
                     'member_user_id': mid,
                     'kind': kind,
@@ -9227,6 +9243,16 @@ def admin_grade_attr_sweep():
                     'before_kid': before.get(ref),
                     'after_kid': after_kid,
                     'source_email_id': it.get('source_email_id'),
+                    'evidence': {
+                        'source_subject_checked': _src_subject,
+                        'source_body_available': False,
+                        'from_kid_named_in_source': bool(_names_in_src),
+                        'note': ('from-kid name is ABSENT from the source '
+                                 'subject (invented personalization) — safe to '
+                                 'move' if not _names_in_src else
+                                 'from-kid IS named in source subject — REVIEW '
+                                 'before applying'),
+                    },
                 })
 
     applied = 0
