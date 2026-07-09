@@ -456,7 +456,13 @@ def verification_payload(from_number: str = None) -> dict:
         'OptInType': 'WEB_FORM',
         'OptInImageUrls': [],
         'MessageVolume': '10',   # low
-        'BusinessStreetAddress': '',
+        # Address comes from the submit call (query params) or SMS_BUSINESS_*
+        # env vars — never hardcoded here (founder home address stays out of git).
+        'BusinessStreetAddress': os.environ.get('SMS_BUSINESS_STREET', ''),
+        'BusinessCity': os.environ.get('SMS_BUSINESS_CITY', ''),
+        'BusinessStateProvinceRegion': os.environ.get('SMS_BUSINESS_STATE', ''),
+        'BusinessPostalCode': os.environ.get('SMS_BUSINESS_ZIP', ''),
+        'BusinessCountry': 'US',
         'NotificationEmail': os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com'),
         'TollfreePhoneNumberSid': from_number or _from_number() or '(set TWILIO_PHONE_NUMBER first)',
         'sample_messages': VERIFICATION_SAMPLE_MESSAGES,
@@ -488,15 +494,29 @@ def _tollfree_number_sid() -> str:
     return ''
 
 
-def submit_toll_free_verification(execute: bool = False) -> dict:
+def submit_toll_free_verification(execute: bool = False,
+                                  address: dict = None) -> dict:
     """Submit the Toll-Free Verification. Dry-run (execute=False) returns the
-    payload for founder review WITHOUT submitting. Never raises."""
+    payload for founder review WITHOUT submitting. `address` (street/city/
+    state/zip) overrides the SMS_BUSINESS_* env fallbacks so the founder's
+    address can be passed transiently at submit time instead of living
+    anywhere. Never raises."""
     sid, token = _creds()
     if not sid or not token:
         return {'ok': False, 'error': 'no_creds'}
 
     number_sid = _tollfree_number_sid()
     payload = verification_payload(number_sid)
+    for k, field in (('street', 'BusinessStreetAddress'),
+                     ('city', 'BusinessCity'),
+                     ('state', 'BusinessStateProvinceRegion'),
+                     ('zip', 'BusinessPostalCode')):
+        if address and (address.get(k) or '').strip():
+            payload[field] = address[k].strip()
+    if execute and not payload.get('BusinessStreetAddress'):
+        return {'ok': False, 'error': 'address_required',
+                'note': 'Carriers require a business street address — pass '
+                        'street/city/state/zip params or set SMS_BUSINESS_*.'}
 
     if not execute:
         return {'ok': True, 'dry_run': True, 'payload': payload,

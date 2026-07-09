@@ -26485,7 +26485,10 @@ def admin_sms_verify_submit():
         return {'error': 'not found'}, 404
     import sms_service
     execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
-    return sms_service.submit_toll_free_verification(execute=execute)
+    address = {k: (request.args.get(k) or '') for k in
+               ('street', 'city', 'state', 'zip')}
+    return sms_service.submit_toll_free_verification(execute=execute,
+                                                     address=address)
 
 
 @app.route('/admin/sms/test')
