@@ -355,3 +355,46 @@ def test_release_execute_deletes(monkeypatch):
     result = sms_service.release_number('PNlegacy', execute=True)
     assert result['ok'] is True
     assert result['released'] == '+12053907434'
+
+
+# --------------------------------------------------------------------------
+# Toll-free verification submit — must POST a JSON body, not form-encoded
+# --------------------------------------------------------------------------
+
+def test_submit_posts_json_body(monkeypatch):
+    # Give it a resolvable toll-free sid + an address so it reaches the POST.
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    captured = {}
+
+    def _post(url, auth=None, json=None, data=None, timeout=None):
+        captured['url'] = url
+        captured['json'] = json
+        captured['data'] = data
+        return _FakeResp(201, {'sid': 'HHverif', 'status': 'PENDING_REVIEW'})
+
+    monkeypatch.setattr(sms_service.requests, 'post', _post)
+    result = sms_service.submit_toll_free_verification(
+        execute=True,
+        address={'street': '1 Main St', 'city': 'NYC',
+                 'state': 'NY', 'zip': '10001'})
+    assert result['ok'] is True
+    assert result['verification_sid'] == 'HHverif'
+    # JSON body, not form-encoded.
+    assert captured['data'] is None
+    assert captured['json'] is not None
+    assert captured['json']['businessName'] == 'DailyNest'
+    assert captured['json']['useCaseCategories'] == ['ACCOUNT_NOTIFICATIONS']
+    assert len(captured['json']['optInImageUrls']) == 1
+
+
+def test_submit_surfaces_twilio_error(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    monkeypatch.setattr(
+        sms_service.requests, 'post',
+        lambda *a, **k: _FakeResp(400, text='{"code":22207,"message":"x"}'))
+    result = sms_service.submit_toll_free_verification(
+        execute=True,
+        address={'street': '1 Main St', 'city': 'NYC',
+                 'state': 'NY', 'zip': '10001'})
+    assert result['ok'] is False
+    assert '22207' in result['twilio_says']

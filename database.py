@@ -3255,7 +3255,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -13244,3 +13244,39 @@ class Database:
         except Exception as e:                        # noqa: BLE001
             print(f"[sms] log read failed (non-fatal): {e}")
             return []
+
+    def set_user_sms_optin(self, user_id: str, phone: str) -> bool:
+        """Record explicit SMS consent from the settings opt-in form: store the
+        E.164 phone + stamp sms_opted_in_at (the consent record carriers require
+        for toll-free verification). Also clears any prior STOP opt-out for this
+        phone so a re-subscribe via the form takes effect. Returns True on write.
+        """
+        phone = (phone or '').strip()
+        if not user_id or not phone:
+            return False
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE users SET phone = ?, "
+                    "sms_opted_in_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (phone, user_id))
+                # A fresh explicit opt-in supersedes an earlier STOP.
+                conn.execute("DELETE FROM sms_optouts WHERE phone = ?", (phone,))
+            return True
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] set opt-in failed (non-fatal): {e}")
+            return False
+
+    def clear_user_sms_optin(self, user_id: str) -> bool:
+        """Clear SMS consent (user unchecks / removes their number)."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE users SET sms_opted_in_at = NULL WHERE id = ?",
+                    (user_id,))
+            return True
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] clear opt-in failed (non-fatal): {e}")
+            return False

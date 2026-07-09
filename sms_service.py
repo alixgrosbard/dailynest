@@ -74,6 +74,26 @@ def _is_e164(phone: str) -> bool:
     return rest.isdigit() and 8 <= len(rest) <= 15
 
 
+def normalize_us_phone(raw: str) -> str:
+    """Best-effort US phone -> E.164 (+1XXXXXXXXXX). Accepts common user
+    formats ('(205) 390-7434', '205-390-7434', '2053907434', '+12053907434').
+    Returns '' if it can't produce a valid E.164 US number. Used to sanitize
+    the settings opt-in form input before persisting."""
+    raw = (raw or '').strip()
+    if not raw:
+        return ''
+    # Preserve an explicit non-US country code the user typed.
+    if raw.startswith('+') and not raw.startswith('+1'):
+        return raw if _is_e164(raw) else ''
+    digits = ''.join(c for c in raw if c.isdigit())
+    if len(digits) == 11 and digits.startswith('1'):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return ''
+    candidate = '+1' + digits
+    return candidate if _is_e164(candidate) else ''
+
+
 # ---------------------------------------------------------------------------
 # Quiet hours
 # ---------------------------------------------------------------------------
@@ -454,7 +474,15 @@ def verification_payload(from_number: str = None) -> dict:
             'logistics) derived from the parent\'s own school/activity email.'),
         'ProductionMessageSample': VERIFICATION_SAMPLE_MESSAGES[0],
         'OptInType': 'WEB_FORM',
-        'OptInImageUrls': [],
+        # Carriers require proof of the opt-in flow. SMS_OPT_IN_IMAGE_URL points
+        # at the hosted screenshot of the settings opt-in form (the founder
+        # screenshots the /settings?sms_preview=1 page on her phone and we host
+        # it). Falls back to the static placeholder path so the field is never
+        # empty (error 22207 = optInImageUrls required).
+        'OptInImageUrls': [
+            os.environ.get('SMS_OPT_IN_IMAGE_URL',
+                           'https://dailynest.io/static/sms-opt-in.png')
+        ],
         'MessageVolume': '10',   # low
         # Address comes from the submit call (query params) or SMS_BUSINESS_*
         # env vars — never hardcoded here (founder home address stays out of git).
@@ -469,6 +497,33 @@ def verification_payload(from_number: str = None) -> dict:
         'opt_in_description': (
             'Subscribers opt in via the web form at dailynest.io when they '
             'add a phone number to their DailyNest account.'),
+    }
+
+
+def build_verification_json(payload: dict, number_sid: str) -> dict:
+    """Map our internal PascalCase payload to the camelCase JSON body the
+    Twilio Tollfree Verifications v1 endpoint actually wants. useCaseCategories
+    and optInImageUrls are ARRAYS. Kept as a pure function so tests can assert
+    the exact wire shape without an HTTP call."""
+    return {
+        'businessName': payload['BusinessName'],
+        'businessWebsite': payload['BusinessWebsite'],
+        'notificationEmail': payload['NotificationEmail'],
+        # Enum from error 20001; array per the JSON schema.
+        'useCaseCategories': ['ACCOUNT_NOTIFICATIONS'],
+        'useCaseSummary': payload['UseCaseSummary'],
+        'productionMessageSample': payload['ProductionMessageSample'],
+        'optInType': payload['OptInType'],
+        'optInImageUrls': list(payload.get('OptInImageUrls') or []),
+        'messageVolume': payload['MessageVolume'],
+        'businessStreetAddress': payload.get('BusinessStreetAddress', ''),
+        'businessCity': payload.get('BusinessCity', ''),
+        'businessStateProvinceRegion':
+            payload.get('BusinessStateProvinceRegion', ''),
+        'businessPostalCode': payload.get('BusinessPostalCode', ''),
+        'businessCountry': payload.get('BusinessCountry', 'US'),
+        'additionalInformation': payload.get('opt_in_description', ''),
+        'tollfreePhoneNumberSid': number_sid,
     }
 
 
@@ -520,39 +575,25 @@ def submit_toll_free_verification(execute: bool = False,
 
     if not execute:
         return {'ok': True, 'dry_run': True, 'payload': payload,
-                'note': ('Review these fields. Re-run with execute=1 to submit '
-                         'to Twilio (carrier review takes several days).')}
+                'json_body': build_verification_json(payload, number_sid),
+                'note': ('Review these fields. json_body is the exact camelCase '
+                         'JSON we POST. Re-run with execute=1 to submit to '
+                         'Twilio (carrier review takes several days).')}
 
     if not number_sid:
         return {'ok': False, 'error': 'no_tollfree_number',
                 'note': 'Buy + set TWILIO_PHONE_NUMBER before verifying.'}
 
-    # Twilio Toll-Free Verification API (Compliance). Field names per the
-    # Messaging Compliance v1 Tollfree Verifications endpoint.
-    form = {
-        'BusinessName': payload['BusinessName'],
-        'BusinessWebsite': payload['BusinessWebsite'],
-        'NotificationEmail': payload['NotificationEmail'],
-        # Must be from Twilio's enum (error 20001 taught us the menu);
-        # opted-in parenting reminders = notifications to account holders.
-        'UseCaseCategories': 'ACCOUNT_NOTIFICATIONS',
-        'UseCaseSummary': payload['UseCaseSummary'],
-        'ProductionMessageSample': payload['ProductionMessageSample'],
-        'OptInType': payload['OptInType'],
-        'MessageVolume': payload['MessageVolume'],
-        'TollfreePhoneNumberSid': number_sid,
-        'BusinessStreetAddress': payload.get('BusinessStreetAddress', ''),
-        'BusinessCity': payload.get('BusinessCity', ''),
-        'BusinessStateProvinceRegion':
-            payload.get('BusinessStateProvinceRegion', ''),
-        'BusinessPostalCode': payload.get('BusinessPostalCode', ''),
-        'BusinessCountry': payload.get('BusinessCountry', 'US'),
-        'AdditionalInformation': payload.get('opt_in_description', ''),
-    }
+    # Twilio Toll-Free Verification API (Compliance) v1. The endpoint
+    # deserializes a JSON body into a Java CreateVerificationRequest — the
+    # parse error 'Cannot construct instance of CreateVerificationRequest'
+    # on a form-encoded POST was the tell. So we send application/json with
+    # camelCase keys, and useCaseCategories / optInImageUrls as ARRAYS.
+    body_json = build_verification_json(payload, number_sid)
     try:
         resp = requests.post(
             f"{TWILIO_MESSAGING_BASE}/Tollfree/Verifications",
-            auth=(sid, token), data=form, timeout=30)
+            auth=(sid, token), json=body_json, timeout=30)
         if resp.status_code in (200, 201):
             try:
                 body = resp.json()

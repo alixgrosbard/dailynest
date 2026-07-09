@@ -3280,6 +3280,15 @@ def settings():
         except Exception:
             pass
 
+    # SMS opt-in section ships dark: rendered only when SMS_ENABLED is on OR
+    # the founder/carrier-reviewer passes ?sms_preview=1 (so the compliant
+    # opt-in page can be shown/screenshotted before the flag flips fleet-wide).
+    import sms_service
+    show_sms_section = (
+        sms_service.sms_enabled()
+        or request.args.get('sms_preview') in ('1', 'true', 'yes', 'on')
+    )
+
     return render_template('settings.html',
                           user=user,
                           children=children,
@@ -3294,7 +3303,8 @@ def settings():
                           user_role=user_role,
                           now_iso=now_iso,
                           household_cadence=household_cadence,
-                          prorated_upgrade_amount=prorated_upgrade_amount)
+                          prorated_upgrade_amount=prorated_upgrade_amount,
+                          show_sms_section=show_sms_section)
 
 
 @app.route('/settings/digest', methods=['POST'])
@@ -3348,6 +3358,39 @@ def settings_digest():
 
     flash('Digest preferences saved!', 'success')
     return redirect(url_for('settings'))
+
+
+@app.route('/settings/sms', methods=['POST'])
+@onboarding_required
+def settings_sms():
+    """Save the user's SMS opt-in from the settings form.
+
+    The form carries an explicit consent checkbox with carrier-compliant
+    language; we only record consent when it's checked AND a valid US phone is
+    provided. Unchecking (or submitting with the box off) clears consent. This
+    is the web-form opt-in that backs the toll-free verification's OptInType."""
+    db = Database()
+    user_id = session['user_id']
+
+    import sms_service
+    consent = request.form.get('sms_consent') in ('1', 'true', 'yes', 'on')
+    raw_phone = request.form.get('phone', '')
+    phone = sms_service.normalize_us_phone(raw_phone)
+
+    if not consent:
+        # User declined / removed consent. Keep the number off; drop the stamp.
+        db.clear_user_sms_optin(user_id)
+        flash('Text reminders are off.', 'success')
+        return redirect(url_for('settings', sms_preview=1))
+
+    if not phone:
+        flash('Please enter a valid US mobile number (e.g. (555) 123-4567).',
+              'error')
+        return redirect(url_for('settings', sms_preview=1))
+
+    db.set_user_sms_optin(user_id, phone)
+    flash("You're set — we'll text you time-sensitive reminders.", 'success')
+    return redirect(url_for('settings', sms_preview=1))
 
 
 @app.route('/settings/children', methods=['GET', 'POST'])

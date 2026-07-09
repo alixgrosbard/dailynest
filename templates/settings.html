@@ -197,6 +197,44 @@ function toggleWeeklyDay() {
 }
 </script>
 
+{% if show_sms_section %}
+<!-- Text reminders (SMS opt-in). Ships dark: rendered only when SMS_ENABLED
+     or ?sms_preview=1. This is the carrier-compliant web-form opt-in. -->
+<div class="card" id="sms-optin">
+    <div class="card-header-row">
+        <h2 style="font-size: 17px;">Text reminders</h2>
+    </div>
+    <p class="text-muted" style="font-size: 14px; line-height: 1.6; margin: 4px 0 16px;">
+        Add your mobile number and we'll text you the ones that can't wait, like tomorrow's theme day or a permission slip due in the morning. Your daily email digest doesn't change.
+    </p>
+    <form action="{{ url_for('settings_sms') }}" method="POST">
+        <div class="form-group">
+            <label for="phone">Mobile number</label>
+            <input type="tel" id="phone" name="phone" inputmode="tel"
+                   placeholder="(555) 123-4567"
+                   value="{{ user.phone or '' }}"
+                   autocomplete="tel">
+        </div>
+        <div class="form-group" style="margin-top: 4px;">
+            <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-weight: 400;">
+                <input type="checkbox" name="sms_consent" value="1"
+                       {% if user.sms_opted_in_at %}checked{% endif %}
+                       style="margin-top: 4px;">
+                <span style="font-size: 13px; line-height: 1.6; color: var(--text);">
+                    Text me time-sensitive reminders (like tomorrow's theme day). Msg &amp; data rates may apply. Msg frequency varies. Reply STOP to unsubscribe, HELP for help.
+                </span>
+            </label>
+        </div>
+        <button type="submit" class="btn btn-primary">Save text settings</button>
+    </form>
+    {% if user.sms_opted_in_at %}
+    <p class="text-muted" style="font-size: 12px; margin-top: 12px;">
+        You're opted in. Uncheck the box and save to stop texts.
+    </p>
+    {% endif %}
+</div>
+{% endif %}
+
 <!-- Children -->
 <div class="section-label">Your Family</div>
 <div class="card">
