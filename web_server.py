@@ -26398,6 +26398,146 @@ def admin_camp_milestone_provenance():
     }
 
 
+# ==========================================================================
+# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
+# ==========================================================================
+# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
+# The only path that ever sends a message is /admin/sms/test with execute=1.
+# Inbound webhook is Twilio-signature-validated (fail-closed).
+
+@app.route('/admin/sms/status')
+def admin_sms_status():
+    """Validate Twilio creds against the API and report balance + owned
+    numbers + toll-free verification/registration state. Echoes NO secrets.
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_service
+    st = sms_service.account_status()
+    db = Database()
+    return {
+        'sms_enabled_flag': sms_service.sms_enabled(),
+        'from_number_configured': bool(sms_service._from_number()),
+        'account': st,
+        'recent_log': db.get_sms_log(limit=20),
+        'note': ('sms_enabled_flag OFF means no message will send even via '
+                 'the test endpoint failing open as a no-op.'),
+    }
+
+
+@app.route('/admin/sms/setup')
+def admin_sms_setup():
+    """Buy the toll-free number (ONE). Dry by default — pass execute=1 to
+    actually purchase (~$2/mo, founder-authorized). Refuses if a number is
+    already owned. Reports the number so the founder can set
+    TWILIO_PHONE_NUMBER in Render. Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_service
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    result = sms_service.buy_toll_free_number(execute=execute)
+    if result.get('purchased'):
+        result['next_step'] = (
+            f"Set TWILIO_PHONE_NUMBER={result['purchased']} in the Render web "
+            f"service env vars, then run /admin/sms/verify-submit?key=...")
+    return result
+
+
+@app.route('/admin/sms/verify-submit')
+def admin_sms_verify_submit():
+    """Submit the Toll-Free Verification (carrier review takes several days).
+    Dry by default — pass execute=1 to actually submit. Dry-run returns the
+    exact payload for founder review. Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_service
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    return sms_service.submit_toll_free_verification(execute=execute)
+
+
+@app.route('/admin/sms/test')
+def admin_sms_test():
+    """Send ONE hardcoded-copy test SMS to `to` — the founder-phone pilot
+    proof. Dry by default; pass execute=1 to actually send. Honors SMS_ENABLED
+    (no-op if off). Bypasses quiet hours (force=True) since it's a manual
+    admin action. Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_service
+    to = (request.args.get('to') or '').strip()
+    if not to:
+        return {'ok': False, 'error': 'missing_to',
+                'usage': '/admin/sms/test?key=...&to=+1XXXXXXXXXX&execute=1'}
+    body = ('DailyNest test: this is your right-moment text channel. '
+            'Reply STOP to opt out.')
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    if not execute:
+        return {'ok': True, 'dry_run': True, 'would_send_to': to,
+                'body': body, 'sms_enabled_flag': sms_service.sms_enabled(),
+                'note': 'Pass execute=1 to actually send.'}
+    db = Database()
+    result = sms_service.send_sms(to, body, db=db, force=True)
+    return {'ok': bool(result.get('sent')), 'result': result}
+
+
+@app.route('/sms/inbound', methods=['POST'])
+def sms_inbound():
+    """Twilio inbound webhook. Signature-validated (fail-closed): rejects
+    unsigned or mismatched requests with 403. Handles STOP/UNSUBSCRIBE
+    (persist opt-out + TwiML confirm), HELP (static reply). Everything else
+    is logged for later; NO intent handling here."""
+    import sms_service
+    signature = request.headers.get('X-Twilio-Signature', '')
+    # Twilio signs the exact URL it POSTed to. Behind Render's proxy the
+    # external scheme is https; url_root can report http, so normalize.
+    url = request.url
+    if url.startswith('http://'):
+        url = 'https://' + url[len('http://'):]
+    params = request.form.to_dict()
+    if not sms_service.validate_twilio_signature(url, params, signature):
+        return Response('forbidden', status=403)
+
+    from_phone = (params.get('From') or '').strip()
+    body = (params.get('Body') or '').strip()
+    keyword = body.upper()
+    db = Database()
+
+    def _twiml(msg):
+        xml = (f"<?xml version='1.0' encoding='UTF-8'?>"
+               f"<Response><Message>{msg}</Message></Response>")
+        return Response(xml, mimetype='text/xml')
+
+    # Log every inbound (last4 + preview only).
+    try:
+        db.log_sms(direction='inbound', phone=from_phone, body=body,
+                   status=f'keyword:{keyword[:12]}')
+    except Exception:
+        pass
+
+    if keyword in ('STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT'):
+        db.add_sms_optout(from_phone)
+        return _twiml('You are unsubscribed from DailyNest texts. '
+                      'No more messages will be sent. Reply START to rejoin.')
+    if keyword in ('START', 'YES', 'UNSTOP'):
+        db.remove_sms_optout(from_phone)
+        return _twiml('You are re-subscribed to DailyNest texts. '
+                      'Reply STOP to opt out.')
+    if keyword == 'HELP':
+        return _twiml('DailyNest: right-moment reminders for parents. '
+                      'Msg&data rates may apply. Reply STOP to opt out. '
+                      'Support: hi@dailynest.io')
+    # Anything else: logged above, no reply (no intent handling yet).
+    return Response('', status=204)
+
+
 def run_server(host='0.0.0.0', port=5000, debug=False):
     """Run the Flask server."""
     print(f"Starting DailyNest web server on http://{host}:{port}")

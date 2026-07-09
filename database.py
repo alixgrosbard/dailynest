@@ -3090,6 +3090,57 @@ class Database:
                 "ON entity_links(entity_id)"
             )
 
+            # ============ SMS (right-moment text channel) ============
+            # All SMS behavior ships dark behind SMS_ENABLED (default OFF).
+            # These tables exist so the setup/opt-out/logging machinery is
+            # ready when the founder-phone pilot flips on. No rows are written
+            # until an admin endpoint or the inbound webhook is actually hit.
+
+            # Per-phone opt-out ledger. STOP/UNSUBSCRIBE inbound writes here;
+            # send_sms consults it before every send (fail-closed on opt-out).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_optouts (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    phone      TEXT NOT NULL,
+                    user_id    TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(phone)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_optouts_phone "
+                "ON sms_optouts(phone)"
+            )
+
+            # Message log. PRIVACY: we store only the last 4 digits of the
+            # phone and a 40-char body preview, never the full number or body.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_log (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    direction    TEXT NOT NULL,   -- 'outbound' | 'inbound'
+                    phone_last4  TEXT,
+                    body_preview TEXT,
+                    status       TEXT,
+                    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_log_created "
+                "ON sms_log(created_at)"
+            )
+
+            # Future pilot columns on users. Nullable; unused until the
+            # per-user pilot ships. phone is E.164; sms_opted_in_at records
+            # explicit web-form consent for toll-free verification records.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN phone TEXT")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN sms_opted_in_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -13115,4 +13166,81 @@ class Database:
             return [dict(r) for r in rows]
         except Exception as e:                       # noqa: BLE001
             print(f"[qa-findings] read skipped (non-fatal): {e}")
+            return []
+
+    # ============ SMS ============
+
+    @staticmethod
+    def _phone_last4(phone: str) -> str:
+        digits = ''.join(c for c in (phone or '') if c.isdigit())
+        return digits[-4:] if digits else ''
+
+    def is_phone_opted_out(self, phone: str) -> bool:
+        """True if this phone has an active STOP opt-out. Fail-CLOSED: any
+        error returns True so we never text a number we can't verify."""
+        if not phone:
+            return True
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM sms_optouts WHERE phone = ? LIMIT 1",
+                    (phone.strip(),)).fetchone()
+            return row is not None
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] opt-out check failed, treating as opted-out: {e}")
+            return True
+
+    def add_sms_optout(self, phone: str, user_id: str = None) -> bool:
+        """Persist a STOP opt-out. Idempotent (UNIQUE(phone))."""
+        if not phone:
+            return False
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO sms_optouts (phone, user_id) "
+                    "VALUES (?, ?)", (phone.strip(), user_id))
+            return True
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] add opt-out failed (non-fatal): {e}")
+            return False
+
+    def remove_sms_optout(self, phone: str) -> bool:
+        """Clear an opt-out (START/UNSTOP). Idempotent."""
+        if not phone:
+            return False
+        try:
+            with self._connection() as conn:
+                conn.execute("DELETE FROM sms_optouts WHERE phone = ?",
+                             (phone.strip(),))
+            return True
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] remove opt-out failed (non-fatal): {e}")
+            return False
+
+    def log_sms(self, direction: str, phone: str = '', body: str = '',
+                status: str = '') -> None:
+        """Append an SMS log row. Stores ONLY phone last-4 + a 40-char body
+        preview — never the full number or full body. Fail-open."""
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT INTO sms_log (direction, phone_last4, body_preview, status) "
+                    "VALUES (?, ?, ?, ?)",
+                    (direction, self._phone_last4(phone),
+                     (body or '')[:40], status))
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] log write failed (non-fatal): {e}")
+
+    def get_sms_log(self, limit: int = 100) -> List[Dict]:
+        """Recent SMS log rows, newest first. Read-only, for /admin/sms/status."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT id, direction, phone_last4, body_preview, status, "
+                    "created_at FROM sms_log ORDER BY id DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] log read failed (non-fatal): {e}")
             return []

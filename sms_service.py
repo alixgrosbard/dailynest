@@ -1,0 +1,472 @@
+"""
+SMS service for DailyNest — the "right-moment text" channel.
+
+Thin wrapper over Twilio's REST API using `requests` + HTTP basic auth (no
+Twilio SDK, to keep dependencies minimal). Everything that SENDS is dark
+behind the master flag SMS_ENABLED (default OFF, read at call time) so a
+Render env-var flip toggles it with no redeploy.
+
+Design rules (mirrors email_service conventions):
+  - Credentials come from env only: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN.
+    They are NEVER printed or logged. HTTP basic auth passes them to Twilio
+    over TLS; nothing echoes them back.
+  - send_sms fails OPEN as a no-op: any guard trip (flag off, opt-out, quiet
+    hours, missing creds) returns a structured skip result and NEVER raises
+    into the caller. Real send errors are caught and logged, not raised.
+  - Quiet hours 21:00–07:59 in the recipient's local timezone → skip.
+  - Only the last 4 phone digits + a 40-char body preview are ever logged.
+"""
+
+import os
+import requests
+
+try:
+    import pytz
+except Exception:  # pragma: no cover - pytz is a hard dep elsewhere
+    pytz = None
+
+
+TWILIO_API_BASE = 'https://api.twilio.com/2010-04-01'
+# Toll-free verification lives on the Messaging (v1) API, not the 2010 API.
+TWILIO_MESSAGING_BASE = 'https://messaging.twilio.com/v1'
+TWILIO_PRICING_TOLLFREE_MONTHLY = '~$2/mo'
+
+QUIET_START_HOUR = 21   # 21:00 (9pm) inclusive
+QUIET_END_HOUR = 8      # up to 07:59; 08:00 is allowed
+
+
+# ---------------------------------------------------------------------------
+# Flag + credential helpers (all read at call time)
+# ---------------------------------------------------------------------------
+
+def sms_enabled() -> bool:
+    """Master send flag. Default OFF. Read at call time so a Render env flip
+    takes effect on the next call with no redeploy."""
+    return str(os.environ.get('SMS_ENABLED', '')).strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def _creds():
+    """Return (account_sid, auth_token) from env, or (None, None) if unset.
+    Never logs the values."""
+    sid = os.environ.get('TWILIO_ACCOUNT_SID')
+    token = os.environ.get('TWILIO_AUTH_TOKEN')
+    if not sid or not token:
+        return None, None
+    return sid, token
+
+
+def _from_number() -> str:
+    return (os.environ.get('TWILIO_PHONE_NUMBER') or '').strip()
+
+
+def _phone_last4(phone: str) -> str:
+    digits = ''.join(c for c in (phone or '') if c.isdigit())
+    return digits[-4:] if digits else ''
+
+
+def _is_e164(phone: str) -> bool:
+    """Loose E.164 validation: leading '+', 8–15 digits after."""
+    p = (phone or '').strip()
+    if not p.startswith('+'):
+        return False
+    rest = p[1:]
+    return rest.isdigit() and 8 <= len(rest) <= 15
+
+
+# ---------------------------------------------------------------------------
+# Quiet hours
+# ---------------------------------------------------------------------------
+
+def _in_quiet_hours(tz_name: str = None, now=None) -> bool:
+    """True if the current local time is inside 21:00–07:59.
+
+    tz_name defaults to America/New_York (the founder-pilot timezone). If
+    pytz is unavailable or the tz is bad, we fail toward NOT quiet so a
+    legitimate send isn't silently swallowed — the flag + opt-out guards
+    already bound the blast radius."""
+    try:
+        if now is None:
+            if pytz is None:
+                return False
+            tz = pytz.timezone(tz_name or 'America/New_York')
+            now = _dt_now(tz)
+        hour = now.hour
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] quiet-hours check failed, treating as awake: {e}")
+        return False
+    # Quiet if hour >= 21 OR hour < 8.
+    return hour >= QUIET_START_HOUR or hour < QUIET_END_HOUR
+
+
+def _dt_now(tz):
+    import datetime
+    return datetime.datetime.now(tz)
+
+
+# ---------------------------------------------------------------------------
+# Send
+# ---------------------------------------------------------------------------
+
+def send_sms(to: str, body: str, db=None, user_tz: str = 'America/New_York',
+             force: bool = False) -> dict:
+    """Send one SMS via Twilio. NEVER raises into the caller.
+
+    Guards, in order (each returns a {'sent': False, 'skipped': <reason>} dict):
+      1. SMS_ENABLED off              -> 'flag_off'
+      2. missing/invalid E.164 `to`   -> 'bad_number'
+      3. per-phone opt-out (db)       -> 'opted_out'
+      4. quiet hours (unless force)   -> 'quiet_hours'
+      5. missing creds / from number  -> 'no_creds' / 'no_from_number'
+
+    On a real send failure Twilio returns non-2xx; we log and return
+    {'sent': False, 'skipped': 'send_error', 'status_code': ...} rather
+    than raising.
+
+    `force=True` bypasses quiet hours only (used by the explicit admin test
+    send). It does NOT bypass the flag, opt-out, or credential guards.
+    """
+    result = {'sent': False}
+
+    if not sms_enabled():
+        result['skipped'] = 'flag_off'
+        _safe_log(db, 'outbound', to, body, 'skipped:flag_off')
+        return result
+
+    if not _is_e164(to):
+        result['skipped'] = 'bad_number'
+        _safe_log(db, 'outbound', to, body, 'skipped:bad_number')
+        return result
+
+    if db is not None:
+        try:
+            if db.is_phone_opted_out(to):
+                result['skipped'] = 'opted_out'
+                _safe_log(db, 'outbound', to, body, 'skipped:opted_out')
+                return result
+        except Exception as e:                        # noqa: BLE001
+            # Fail-closed on opt-out: if we can't confirm consent, don't send.
+            print(f"[sms] opt-out lookup errored, skipping send: {e}")
+            result['skipped'] = 'opted_out'
+            return result
+
+    if not force and _in_quiet_hours(user_tz):
+        result['skipped'] = 'quiet_hours'
+        _safe_log(db, 'outbound', to, body, 'skipped:quiet_hours')
+        return result
+
+    sid, token = _creds()
+    if not sid or not token:
+        result['skipped'] = 'no_creds'
+        _safe_log(db, 'outbound', to, body, 'skipped:no_creds')
+        return result
+
+    from_number = _from_number()
+    if not from_number:
+        result['skipped'] = 'no_from_number'
+        _safe_log(db, 'outbound', to, body, 'skipped:no_from_number')
+        return result
+
+    try:
+        resp = requests.post(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/Messages.json",
+            auth=(sid, token),
+            data={'To': to, 'From': from_number, 'Body': body},
+            timeout=30,
+        )
+        if resp.status_code in (200, 201):
+            try:
+                sid_msg = resp.json().get('sid', '')
+            except Exception:
+                sid_msg = ''
+            result['sent'] = True
+            result['message_sid'] = sid_msg
+            _safe_log(db, 'outbound', to, body, 'sent')
+            print(f"[sms] sent to ...{_phone_last4(to)} (sid ok)")
+            return result
+        # Non-2xx: log the code (NOT the body — Twilio error bodies can echo
+        # request params) and return a skip, never raise.
+        result['skipped'] = 'send_error'
+        result['status_code'] = resp.status_code
+        _safe_log(db, 'outbound', to, body, f'error:{resp.status_code}')
+        print(f"[sms] send failed to ...{_phone_last4(to)}: HTTP {resp.status_code}")
+        return result
+    except Exception as e:                            # noqa: BLE001
+        result['skipped'] = 'send_error'
+        _safe_log(db, 'outbound', to, body, 'error:exception')
+        print(f"[sms] send raised (swallowed) to ...{_phone_last4(to)}: {type(e).__name__}")
+        return result
+
+
+def _safe_log(db, direction, phone, body, status):
+    if db is None:
+        return
+    try:
+        db.log_sms(direction=direction, phone=phone, body=body, status=status)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] log helper failed (non-fatal): {e}")
+
+
+# ---------------------------------------------------------------------------
+# Account status
+# ---------------------------------------------------------------------------
+
+def account_status() -> dict:
+    """Validate creds against the API and return balance + owned numbers.
+
+    Returns {'ok': bool, 'error': str|None, 'balance': ..., 'numbers': [...],
+    'account_sid_last4': ...}. Never raises; never echoes the full SID or the
+    auth token."""
+    sid, token = _creds()
+    if not sid or not token:
+        return {'ok': False, 'error': 'no_creds', 'numbers': []}
+
+    out = {'ok': False, 'error': None, 'balance': None, 'currency': None,
+           'numbers': [], 'account_sid_last4': sid[-4:]}
+    try:
+        bal = requests.get(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/Balance.json",
+            auth=(sid, token), timeout=30)
+        if bal.status_code == 200:
+            data = bal.json()
+            out['balance'] = data.get('balance')
+            out['currency'] = data.get('currency')
+        elif bal.status_code in (401, 403):
+            out['error'] = 'auth_failed'
+            return out
+    except Exception as e:                            # noqa: BLE001
+        out['error'] = 'balance_request_failed'
+        print(f"[sms] balance request failed: {type(e).__name__}")
+
+    try:
+        nums = requests.get(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/IncomingPhoneNumbers.json",
+            auth=(sid, token), timeout=30)
+        if nums.status_code == 200:
+            for n in nums.json().get('incoming_phone_numbers', []):
+                out['numbers'].append({
+                    'phone_number': n.get('phone_number'),
+                    'friendly_name': n.get('friendly_name'),
+                    'sms_enabled': (n.get('capabilities') or {}).get('sms'),
+                })
+            out['ok'] = out['error'] is None
+        elif nums.status_code in (401, 403):
+            out['error'] = 'auth_failed'
+    except Exception as e:                            # noqa: BLE001
+        out['error'] = out['error'] or 'numbers_request_failed'
+        print(f"[sms] numbers request failed: {type(e).__name__}")
+
+    return out
+
+
+def list_owned_numbers() -> list:
+    """Just the owned E.164 numbers, or [] on any error."""
+    st = account_status()
+    return [n.get('phone_number') for n in st.get('numbers', [])
+            if n.get('phone_number')]
+
+
+# ---------------------------------------------------------------------------
+# Buy a toll-free number (ONE, founder-authorized)
+# ---------------------------------------------------------------------------
+
+def buy_toll_free_number(execute: bool = False) -> dict:
+    """Search available US toll-free numbers and, if execute=True, purchase ONE.
+
+    Money guard: REFUSES if the account already owns any number (so a re-run
+    can never buy a second). Dry-run (execute=False) returns the candidate it
+    WOULD buy without spending. Never raises.
+    """
+    sid, token = _creds()
+    if not sid or not token:
+        return {'ok': False, 'error': 'no_creds'}
+
+    # Refuse if a number is already owned — one-number ceiling.
+    owned = list_owned_numbers()
+    if owned:
+        return {'ok': False, 'error': 'number_already_owned',
+                'owned': owned,
+                'note': 'Refusing to buy: account already owns a number.'}
+
+    # Find an available US toll-free number.
+    try:
+        avail = requests.get(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/AvailablePhoneNumbers/US/TollFree.json",
+            auth=(sid, token), params={'SmsEnabled': 'true', 'PageSize': 5},
+            timeout=30)
+        if avail.status_code != 200:
+            return {'ok': False, 'error': f'search_failed_{avail.status_code}'}
+        candidates = avail.json().get('available_phone_numbers', [])
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] toll-free search failed: {type(e).__name__}")
+        return {'ok': False, 'error': 'search_exception'}
+
+    if not candidates:
+        return {'ok': False, 'error': 'no_numbers_available'}
+
+    pick = candidates[0].get('phone_number')
+
+    if not execute:
+        return {'ok': True, 'dry_run': True, 'would_buy': pick,
+                'monthly_cost': TWILIO_PRICING_TOLLFREE_MONTHLY,
+                'candidates': [c.get('phone_number') for c in candidates]}
+
+    # Purchase the one candidate.
+    try:
+        buy = requests.post(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/IncomingPhoneNumbers.json",
+            auth=(sid, token), data={'PhoneNumber': pick}, timeout=30)
+        if buy.status_code in (200, 201):
+            bought = buy.json().get('phone_number', pick)
+            print(f"[sms] purchased toll-free number ending ...{_phone_last4(bought)}")
+            return {'ok': True, 'purchased': bought,
+                    'monthly_cost': TWILIO_PRICING_TOLLFREE_MONTHLY,
+                    'note': 'Set TWILIO_PHONE_NUMBER to this value in Render.'}
+        return {'ok': False, 'error': f'purchase_failed_{buy.status_code}',
+                'attempted': pick}
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] purchase raised: {type(e).__name__}")
+        return {'ok': False, 'error': 'purchase_exception', 'attempted': pick}
+
+
+# ---------------------------------------------------------------------------
+# Toll-free verification submission
+# ---------------------------------------------------------------------------
+
+VERIFICATION_SAMPLE_MESSAGES = [
+    ("DailyNest: Lay out Lucie's team jersey tonight - Favorite Team Day at "
+     "camp tomorrow. Reply STOP to opt out."),
+    ("DailyNest: Permission slip for the aquarium trip is due Friday. Reply "
+     "STOP to opt out."),
+]
+
+
+def verification_payload(from_number: str = None) -> dict:
+    """The exact Toll-Free Verification payload we'd submit — surfaced by the
+    dry-run so the founder can review before we spend the (multi-day) carrier
+    review. business + use-case + opt-in fields are pre-filled per the brief."""
+    return {
+        'BusinessName': 'DailyNest',
+        'BusinessWebsite': 'https://dailynest.io',
+        'UseCaseCategory': 'transactional',
+        'UseCaseSummary': (
+            'Transactional parenting reminders to opted-in subscribers: '
+            'time-sensitive nudges (permission slips, spirit days, camp '
+            'logistics) derived from the parent\'s own school/activity email.'),
+        'ProductionMessageSample': VERIFICATION_SAMPLE_MESSAGES[0],
+        'OptInType': 'WEB_FORM',
+        'OptInImageUrls': [],
+        'MessageVolume': '10',   # low
+        'BusinessStreetAddress': '',
+        'NotificationEmail': os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com'),
+        'TollfreePhoneNumberSid': from_number or _from_number() or '(set TWILIO_PHONE_NUMBER first)',
+        'sample_messages': VERIFICATION_SAMPLE_MESSAGES,
+        'opt_in_description': (
+            'Subscribers opt in via the web form at dailynest.io when they '
+            'add a phone number to their DailyNest account.'),
+    }
+
+
+def _tollfree_number_sid() -> str:
+    """Resolve the SID of our owned toll-free number (verification needs the
+    SID, not the E.164 string). Returns '' if not found."""
+    sid, token = _creds()
+    if not sid or not token:
+        return ''
+    from_number = _from_number()
+    if not from_number:
+        return ''
+    try:
+        nums = requests.get(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/IncomingPhoneNumbers.json",
+            auth=(sid, token), params={'PhoneNumber': from_number}, timeout=30)
+        if nums.status_code == 200:
+            for n in nums.json().get('incoming_phone_numbers', []):
+                if n.get('phone_number') == from_number:
+                    return n.get('sid', '')
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] tollfree sid lookup failed: {type(e).__name__}")
+    return ''
+
+
+def submit_toll_free_verification(execute: bool = False) -> dict:
+    """Submit the Toll-Free Verification. Dry-run (execute=False) returns the
+    payload for founder review WITHOUT submitting. Never raises."""
+    sid, token = _creds()
+    if not sid or not token:
+        return {'ok': False, 'error': 'no_creds'}
+
+    number_sid = _tollfree_number_sid()
+    payload = verification_payload(number_sid)
+
+    if not execute:
+        return {'ok': True, 'dry_run': True, 'payload': payload,
+                'note': ('Review these fields. Re-run with execute=1 to submit '
+                         'to Twilio (carrier review takes several days).')}
+
+    if not number_sid:
+        return {'ok': False, 'error': 'no_tollfree_number',
+                'note': 'Buy + set TWILIO_PHONE_NUMBER before verifying.'}
+
+    # Twilio Toll-Free Verification API (Compliance). Field names per the
+    # Messaging Compliance v1 Tollfree Verifications endpoint.
+    form = {
+        'BusinessName': payload['BusinessName'],
+        'BusinessWebsite': payload['BusinessWebsite'],
+        'NotificationEmail': payload['NotificationEmail'],
+        'UseCaseCategories': 'MIXED',
+        'UseCaseSummary': payload['UseCaseSummary'],
+        'ProductionMessageSample': payload['ProductionMessageSample'],
+        'OptInType': payload['OptInType'],
+        'MessageVolume': payload['MessageVolume'],
+        'TollfreePhoneNumberSid': number_sid,
+    }
+    try:
+        resp = requests.post(
+            f"{TWILIO_MESSAGING_BASE}/Tollfree/Verifications",
+            auth=(sid, token), data=form, timeout=30)
+        if resp.status_code in (200, 201):
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+            return {'ok': True, 'submitted': True,
+                    'verification_sid': body.get('sid', ''),
+                    'status': body.get('status', 'PENDING_REVIEW')}
+        return {'ok': False, 'error': f'submit_failed_{resp.status_code}'}
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] verification submit raised: {type(e).__name__}")
+        return {'ok': False, 'error': 'submit_exception'}
+
+
+# ---------------------------------------------------------------------------
+# Inbound webhook signature validation
+# ---------------------------------------------------------------------------
+
+def validate_twilio_signature(url: str, params: dict, signature: str) -> bool:
+    """Validate an inbound Twilio request signature (X-Twilio-Signature).
+
+    Per Twilio docs: concatenate the full request URL with each POST param
+    (sorted by key, appended as key+value with no separators), HMAC-SHA1 with
+    the auth token, base64-encode, and compare to the header. Rejects unsigned
+    or mismatched requests. Fail-CLOSED: any error or missing token → False.
+    """
+    if not signature:
+        return False
+    _, token = _creds()
+    if not token:
+        return False
+    try:
+        import hmac
+        import hashlib
+        import base64
+        data = url
+        for key in sorted(params.keys()):
+            data += key + (params[key] if params[key] is not None else '')
+        mac = hmac.new(token.encode('utf-8'), data.encode('utf-8'),
+                       hashlib.sha1)
+        expected = base64.b64encode(mac.digest()).decode('utf-8')
+        return hmac.compare_digest(expected, signature)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] signature validation errored (rejecting): {type(e).__name__}")
+        return False

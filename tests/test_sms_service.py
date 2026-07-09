@@ -1,0 +1,268 @@
+"""
+Tests for the SMS foundation (sms_service.py + admin/inbound endpoints).
+
+NEVER calls Twilio: all HTTP is mocked via monkeypatching requests inside
+sms_service. Covers the founder-approved dark-launch contract:
+  - SMS_ENABLED off => send_sms is a no-op
+  - quiet hours skip
+  - opt-out honored (fail-closed)
+  - STOP webhook persists an opt-out + replies
+  - Twilio signature validation rejects bad/unsigned requests
+  - admin endpoints are ADMIN_KEY-gated (fail-closed)
+  - buy refuses when a number already exists
+  - no secret (SID/token) ever lands in a log line
+"""
+
+import base64
+import hashlib
+import hmac
+import os
+import datetime
+
+import pytest
+
+import sms_service
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+
+class _FakeResp:
+    def __init__(self, status_code=200, json_body=None, text=''):
+        self.status_code = status_code
+        self._json = json_body or {}
+        self.text = text
+
+    def json(self):
+        return self._json
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    """Default: creds present, flag OFF, from-number set. Individual tests
+    override as needed."""
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'ACxxxxxxxxSECRETSID')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'SECRETTOKENvalue123')
+    monkeypatch.setenv('TWILIO_PHONE_NUMBER', '+18005551234')
+    monkeypatch.delenv('SMS_ENABLED', raising=False)
+
+
+# --------------------------------------------------------------------------
+# Flag off => no-op
+# --------------------------------------------------------------------------
+
+def test_flag_off_is_noop(temp_db, monkeypatch):
+    called = {'post': False}
+
+    def _post(*a, **k):
+        called['post'] = True
+        return _FakeResp(201, {'sid': 'SM1'})
+
+    monkeypatch.setattr(sms_service.requests, 'post', _post)
+    # flag not set => off
+    result = sms_service.send_sms('+15551230000', 'hi', db=temp_db, force=True)
+    assert result['sent'] is False
+    assert result['skipped'] == 'flag_off'
+    assert called['post'] is False  # never hit Twilio
+
+
+def test_flag_on_sends(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+
+    def _post(url, auth=None, data=None, timeout=None):
+        assert data['To'] == '+15551230000'
+        assert data['From'] == '+18005551234'
+        return _FakeResp(201, {'sid': 'SMabc'})
+
+    monkeypatch.setattr(sms_service.requests, 'post', _post)
+    result = sms_service.send_sms('+15551230000', 'hi', db=temp_db, force=True)
+    assert result['sent'] is True
+    assert result['message_sid'] == 'SMabc'
+
+
+# --------------------------------------------------------------------------
+# Quiet hours
+# --------------------------------------------------------------------------
+
+def test_quiet_hours_skip(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    # Force _in_quiet_hours to report quiet.
+    monkeypatch.setattr(sms_service, '_in_quiet_hours', lambda *a, **k: True)
+
+    def _post(*a, **k):
+        raise AssertionError('should not send during quiet hours')
+
+    monkeypatch.setattr(sms_service.requests, 'post', _post)
+    result = sms_service.send_sms('+15551230000', 'hi', db=temp_db)
+    assert result['skipped'] == 'quiet_hours'
+
+
+def test_quiet_hours_boundaries():
+    # 21:00 quiet, 07:59 quiet, 08:00 awake, 20:59 awake, 03:00 quiet.
+    def at(h, m=0):
+        return datetime.datetime(2026, 7, 5, h, m)
+    assert sms_service._in_quiet_hours(now=at(21, 0)) is True
+    assert sms_service._in_quiet_hours(now=at(7, 59)) is True
+    assert sms_service._in_quiet_hours(now=at(3, 0)) is True
+    assert sms_service._in_quiet_hours(now=at(8, 0)) is False
+    assert sms_service._in_quiet_hours(now=at(20, 59)) is False
+    assert sms_service._in_quiet_hours(now=at(12, 0)) is False
+
+
+def test_force_bypasses_quiet_hours(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    monkeypatch.setattr(sms_service, '_in_quiet_hours', lambda *a, **k: True)
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: _FakeResp(201, {'sid': 'SMf'}))
+    result = sms_service.send_sms('+15551230000', 'hi', db=temp_db, force=True)
+    assert result['sent'] is True
+
+
+# --------------------------------------------------------------------------
+# Opt-out honored
+# --------------------------------------------------------------------------
+
+def test_opt_out_blocks_send(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    temp_db.add_sms_optout('+15551230000')
+
+    def _post(*a, **k):
+        raise AssertionError('should not send to an opted-out number')
+
+    monkeypatch.setattr(sms_service.requests, 'post', _post)
+    result = sms_service.send_sms('+15551230000', 'hi', db=temp_db, force=True)
+    assert result['skipped'] == 'opted_out'
+
+
+def test_opt_out_roundtrip(temp_db):
+    assert temp_db.is_phone_opted_out('+15551230000') is False
+    temp_db.add_sms_optout('+15551230000')
+    assert temp_db.is_phone_opted_out('+15551230000') is True
+    temp_db.remove_sms_optout('+15551230000')
+    assert temp_db.is_phone_opted_out('+15551230000') is False
+
+
+def test_bad_number_rejected(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    result = sms_service.send_sms('5551230000', 'hi', db=temp_db, force=True)
+    assert result['skipped'] == 'bad_number'
+
+
+# --------------------------------------------------------------------------
+# Signature validation
+# --------------------------------------------------------------------------
+
+def _twilio_sign(token, url, params):
+    data = url
+    for k in sorted(params.keys()):
+        data += k + params[k]
+    mac = hmac.new(token.encode(), data.encode(), hashlib.sha1)
+    return base64.b64encode(mac.digest()).decode()
+
+
+def test_signature_valid():
+    token = 'SECRETTOKENvalue123'
+    url = 'https://dailynest.io/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'STOP'}
+    sig = _twilio_sign(token, url, params)
+    assert sms_service.validate_twilio_signature(url, params, sig) is True
+
+
+def test_signature_rejects_bad():
+    url = 'https://dailynest.io/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'STOP'}
+    assert sms_service.validate_twilio_signature(url, params, 'wrong') is False
+
+
+def test_signature_rejects_unsigned():
+    url = 'https://dailynest.io/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'STOP'}
+    assert sms_service.validate_twilio_signature(url, params, '') is False
+
+
+# --------------------------------------------------------------------------
+# account_status / buy refuses when a number exists
+# --------------------------------------------------------------------------
+
+def test_buy_refuses_when_number_owned(monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        if 'IncomingPhoneNumbers' in url:
+            return _FakeResp(200, {'incoming_phone_numbers': [
+                {'phone_number': '+18005551234',
+                 'capabilities': {'sms': True}}]})
+        if 'Balance' in url:
+            return _FakeResp(200, {'balance': '10.00', 'currency': 'USD'})
+        return _FakeResp(200, {})
+
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    result = sms_service.buy_toll_free_number(execute=True)
+    assert result['ok'] is False
+    assert result['error'] == 'number_already_owned'
+
+
+def test_buy_dry_run_when_no_number(monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        if 'IncomingPhoneNumbers' in url:
+            return _FakeResp(200, {'incoming_phone_numbers': []})
+        if 'Balance' in url:
+            return _FakeResp(200, {'balance': '10.00', 'currency': 'USD'})
+        if 'AvailablePhoneNumbers' in url:
+            return _FakeResp(200, {'available_phone_numbers': [
+                {'phone_number': '+18007770000'}]})
+        return _FakeResp(200, {})
+
+    posted = {'hit': False}
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: posted.__setitem__('hit', True))
+    result = sms_service.buy_toll_free_number(execute=False)
+    assert result['ok'] is True
+    assert result['dry_run'] is True
+    assert result['would_buy'] == '+18007770000'
+    assert posted['hit'] is False  # dry run never purchases
+
+
+def test_account_status_no_secret_leak(monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        if 'IncomingPhoneNumbers' in url:
+            return _FakeResp(200, {'incoming_phone_numbers': []})
+        if 'Balance' in url:
+            return _FakeResp(200, {'balance': '5.50', 'currency': 'USD'})
+        return _FakeResp(200, {})
+
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    st = sms_service.account_status()
+    blob = repr(st)
+    assert 'SECRETSID' not in blob
+    assert 'SECRETTOKEN' not in blob
+    # only last-4 of SID exposed
+    assert st['account_sid_last4'] == 'TSID'[-4:] or len(st['account_sid_last4']) == 4
+
+
+# --------------------------------------------------------------------------
+# No secret in logs
+# --------------------------------------------------------------------------
+
+def test_no_secret_in_log_output(temp_db, monkeypatch, capsys):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: _FakeResp(201, {'sid': 'SMx'}))
+    sms_service.send_sms('+15551230000', 'body text', db=temp_db, force=True)
+    out = capsys.readouterr().out
+    assert 'SECRETSID' not in out
+    assert 'SECRETTOKEN' not in out
+    # full recipient number must not appear; only last-4
+    assert '+15551230000' not in out
+
+
+def test_log_stores_only_last4_and_preview(temp_db):
+    temp_db.log_sms(direction='outbound', phone='+15551239999',
+                    body='x' * 100, status='sent')
+    rows = temp_db.get_sms_log(limit=5)
+    assert rows
+    r = rows[0]
+    assert r['phone_last4'] == '9999'
+    assert len(r['body_preview']) <= 40
+    # no full number stored
+    assert '+15551239999' not in str(r)

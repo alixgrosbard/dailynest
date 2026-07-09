@@ -1,0 +1,178 @@
+"""
+Route-level tests for the SMS admin endpoints + inbound webhook.
+
+Uses the shared `client` fixture (temp DB). Twilio HTTP is mocked; no real
+calls. Focus: ADMIN_KEY fail-closed gating, dry-run defaults, STOP webhook
+persistence + reply, signature rejection.
+"""
+
+import base64
+import hashlib
+import hmac
+
+import pytest
+
+import sms_service
+
+
+def _sign(token, url, params):
+    data = url
+    for k in sorted(params.keys()):
+        data += k + params[k]
+    mac = hmac.new(token.encode(), data.encode(), hashlib.sha1)
+    return base64.b64encode(mac.digest()).decode()
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'testadminkey')
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'ACsecretsid')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'authsecrettoken')
+    monkeypatch.setenv('TWILIO_PHONE_NUMBER', '+18005551234')
+    monkeypatch.delenv('SMS_ENABLED', raising=False)
+
+
+# ---- admin gating (fail-closed) ------------------------------------------
+
+@pytest.mark.parametrize('path', [
+    '/admin/sms/status',
+    '/admin/sms/setup',
+    '/admin/sms/verify-submit',
+    '/admin/sms/test?to=%2B15551230000',
+])
+def test_admin_endpoints_reject_missing_key(client, path):
+    resp = client.get(path)
+    assert resp.status_code == 404
+
+
+def test_admin_endpoints_reject_wrong_key(client):
+    resp = client.get('/admin/sms/status?key=nope')
+    assert resp.status_code == 404
+
+
+def test_status_ok_with_key(client, monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        class R:
+            status_code = 200
+            def json(self):
+                if 'Balance' in url:
+                    return {'balance': '9.00', 'currency': 'USD'}
+                return {'incoming_phone_numbers': []}
+        return R()
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    resp = client.get('/admin/sms/status?key=testadminkey')
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['sms_enabled_flag'] is False
+    # no secret echoed
+    assert 'ACsecretsid' not in resp.get_data(as_text=True)
+    assert 'authsecrettoken' not in resp.get_data(as_text=True)
+
+
+def test_setup_dry_run_default(client, monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        class R:
+            status_code = 200
+            def json(self):
+                if 'IncomingPhoneNumbers' in url:
+                    return {'incoming_phone_numbers': []}
+                if 'Balance' in url:
+                    return {'balance': '9.00', 'currency': 'USD'}
+                if 'AvailablePhoneNumbers' in url:
+                    return {'available_phone_numbers': [
+                        {'phone_number': '+18007770000'}]}
+                return {}
+        return R()
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError('dry run must not POST')))
+    resp = client.get('/admin/sms/setup?key=testadminkey')
+    data = resp.get_json()
+    assert data['dry_run'] is True
+    assert data['would_buy'] == '+18007770000'
+
+
+def test_test_endpoint_dry_run_default(client):
+    resp = client.get('/admin/sms/test?key=testadminkey&to=%2B15551230000')
+    data = resp.get_json()
+    assert data['dry_run'] is True
+    assert 'Reply STOP to opt out' in data['body']
+
+
+def test_test_endpoint_flag_off_noops(client, monkeypatch):
+    # execute=1 but SMS_ENABLED off => send_sms no-ops.
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError('flag off must not send')))
+    resp = client.get(
+        '/admin/sms/test?key=testadminkey&to=%2B15551230000&execute=1')
+    data = resp.get_json()
+    assert data['ok'] is False
+    assert data['result']['skipped'] == 'flag_off'
+
+
+def test_verify_submit_dry_run_default(client):
+    resp = client.get('/admin/sms/verify-submit?key=testadminkey')
+    data = resp.get_json()
+    assert data['dry_run'] is True
+    assert data['payload']['BusinessName'] == 'DailyNest'
+    assert data['payload']['BusinessWebsite'] == 'https://dailynest.io'
+    assert len(data['payload']['sample_messages']) == 2
+
+
+# ---- inbound webhook -----------------------------------------------------
+
+def test_inbound_rejects_unsigned(client):
+    resp = client.post('/sms/inbound',
+                       data={'From': '+15551230000', 'Body': 'STOP'})
+    assert resp.status_code == 403
+
+
+def test_inbound_stop_persists_and_replies(client, monkeypatch):
+    url = 'https://localhost/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'STOP'}
+    sig = _sign('authsecrettoken', url, params)
+    resp = client.post('/sms/inbound', data=params,
+                       headers={'X-Twilio-Signature': sig},
+                       base_url='https://localhost')
+    assert resp.status_code == 200
+    assert b'unsubscribed' in resp.data.lower()
+
+    from database import Database
+    db = Database()
+    assert db.is_phone_opted_out('+15551230000') is True
+
+
+def test_inbound_help_replies(client):
+    url = 'https://localhost/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'HELP'}
+    sig = _sign('authsecrettoken', url, params)
+    resp = client.post('/sms/inbound', data=params,
+                       headers={'X-Twilio-Signature': sig},
+                       base_url='https://localhost')
+    assert resp.status_code == 200
+    assert b'STOP' in resp.data
+
+
+def test_inbound_start_clears_optout(client):
+    from database import Database
+    Database().add_sms_optout('+15551230000')
+    url = 'https://localhost/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'START'}
+    sig = _sign('authsecrettoken', url, params)
+    resp = client.post('/sms/inbound', data=params,
+                       headers={'X-Twilio-Signature': sig},
+                       base_url='https://localhost')
+    assert resp.status_code == 200
+    assert Database().is_phone_opted_out('+15551230000') is False
+
+
+def test_inbound_unknown_logged_no_reply(client):
+    url = 'https://localhost/sms/inbound'
+    params = {'From': '+15551230000', 'Body': 'random chatter'}
+    sig = _sign('authsecrettoken', url, params)
+    resp = client.post('/sms/inbound', data=params,
+                       headers={'X-Twilio-Signature': sig},
+                       base_url='https://localhost')
+    assert resp.status_code == 204
