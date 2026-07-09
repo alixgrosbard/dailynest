@@ -1893,6 +1893,34 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
 
+            # PILL_EVIDENCE_BAR (2026-07-08): attribution_evidence records WHY a
+            # row is attributed to its kid, stamped at parse time after all
+            # attribution passes settle. One of:
+            #   'named_in_source'    — the tagged kid's first name literally
+            #                          appears in the source subject/body.
+            #   'single_kid_household' — the family has exactly one registered
+            #                          kid, so the pill is trivially correct.
+            #   'enrolled_program'   — the source sender/subject distinctively
+            #                          names a camp/school on THAT kid's profile
+            #                          (incl. the camp-wide multi-kid fanout).
+            #   'user_binding'       — a user-CORRECTED sender_kid_binding routes
+            #                          this sender to this kid.
+            #   'inferred'           — everything else (a guess). The render bar
+            #                          demotes these to pill-less when its flag
+            #                          is on: a pill is a claim requiring evidence.
+            # NULL = legacy/unknown (rows parsed before this shipped) — the bar
+            # grandfathers them (renders unchanged) so quality converges as mail
+            # flows, never a retroactive change to already-sent attributions.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT attribution_evidence FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN attribution_evidence TEXT")
+                        print(f"[DB Migration] Added attribution_evidence column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.attribution_evidence warning: {e}")
+
             # Critic historical-cleanup sweep (2026-06-13): a lightweight
             # per-row marker so the sweep reviews each renderable item ONCE
             # and the backlog drains across days. NULL = never reviewed by the
@@ -4418,6 +4446,42 @@ class Database:
         results.sort(key=lambda r: r['last_corrected_at'], reverse=True)
         return results[:limit]
 
+    def get_user_corrected_bindings(self, user_id: str) -> Dict[str, set]:
+        """Map of {domain_lower: {kid_name, ...}} for USER-CORRECTED bindings
+        only (source='correction'). Powers the PILL_EVIDENCE_BAR 'user_binding'
+        evidence class: a sender the parent has explicitly re-attributed to a
+        kid is authoritative, so a row from that sender to that kid keeps its
+        pill even when the email itself never names the kid.
+
+        Auto-inferred bindings (source='auto') are DELIBERATELY EXCLUDED — they
+        are themselves guesses, so they can't count as evidence against the bar.
+        Fail-open: any error returns {} (every affected item falls back to
+        'inferred', the safe/conservative class). Read-only."""
+        out: Dict[str, set] = {}
+        if not user_id:
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                # source defaults to 'correction' (schema DEFAULT), so a NULL
+                # source is treated as a correction too — matches the aggregator's
+                # "never overwrite a correction" contract.
+                cursor.execute(
+                    """SELECT domain, kid_name FROM sender_kid_bindings
+                       WHERE user_id = ?
+                         AND (source = 'correction' OR source IS NULL)""",
+                    (user_id,),
+                )
+                for domain, kid_name in cursor.fetchall():
+                    d = (domain or '').strip().lower()
+                    k = (kid_name or '').strip()
+                    if d and k:
+                        out.setdefault(d, set()).add(k)
+        except Exception as e:
+            print(f"[Bindings] get_user_corrected_bindings failed: {e}")
+            return {}
+        return out
+
     def delete_learned_sender(self, user_id: str, domain: str) -> int:
         """Remove a single binding (admin tool). Returns rows deleted."""
         domain = (domain or '').strip().lower()
@@ -5048,7 +5112,8 @@ class Database:
                           priority: bool = False,
                           thread_id: str = '',
                           event_group_id: int = None,
-                          date_authority: int = None) -> str:
+                          date_authority: int = None,
+                          attribution_evidence: str = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -5355,14 +5420,16 @@ class Database:
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
-                    thread_id, event_group_id, date_authority)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    thread_id, event_group_id, date_authority,
+                    attribution_evidence)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
-                 thread_id, event_group_id, date_authority)
+                 thread_id, event_group_id, date_authority,
+                 attribution_evidence)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -5905,7 +5972,8 @@ class Database:
                         activity_type: str = None,
                         priority: bool = False,
                         thread_id: str = '', event_group_id: int = None,
-                        parent_actionable: int = None) -> str:
+                        parent_actionable: int = None,
+                        attribution_evidence: str = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -6097,13 +6165,15 @@ class Database:
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
                     source_email_id, source_subject, item_type, activity_type,
-                    priority, thread_id, event_group_id, parent_actionable)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    priority, thread_id, event_group_id, parent_actionable,
+                    attribution_evidence)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
                  (1 if str(parent_actionable).strip() == '1'
-                  else (0 if str(parent_actionable).strip() == '0' else None)))
+                  else (0 if str(parent_actionable).strip() == '0' else None)),
+                 attribution_evidence)
             )
             conn.commit()
             return item_id

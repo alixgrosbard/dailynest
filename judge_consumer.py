@@ -116,7 +116,11 @@ _RX_FORM_WORD = re.compile(r"\bforms?\b", re.I)
 # "department"/"lessening" don't trip. "call #\d" catches "Phone Call #1".
 _RX_LOGISTICS = re.compile(
     r"\bdeparture\b|\bdepart\b|\breturn transportation\b|\bgoes home\b|"
-    r"\bphone call\b|\bcall home\b|\bcall #?\d|\blessons?\b", re.I)
+    r"\bphone call\b|\bcall home\b|\bcall #?\d|\blessons?\b|"
+    # Attendance milestones a parent plans around (visiting/parents/family
+    # day). The camp-recap fold kept these via a local supplement; the floor
+    # is the right home so EVERY hide path protects them (2026-07-09).
+    r"\bvisiting day\b|\bparents'? day\b|\bfamily day\b", re.I)
 
 # CONTEXT co-signal (kid/camp/school). Word-boundaried so "campaign"/"campus"
 # don't trip \bcamp\b and "classic" doesn't trip \bclass\b.
