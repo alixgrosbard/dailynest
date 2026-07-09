@@ -379,12 +379,14 @@ def test_submit_posts_json_body(monkeypatch):
                  'state': 'NY', 'zip': '10001'})
     assert result['ok'] is True
     assert result['verification_sid'] == 'HHverif'
-    # JSON body, not form-encoded.
-    assert captured['data'] is None
-    assert captured['json'] is not None
-    assert captured['json']['businessName'] == 'DailyNest'
-    assert captured['json']['useCaseCategories'] == ['ACCOUNT_NOTIFICATIONS']
-    assert len(captured['json']['optInImageUrls']) == 1
+    # Form-encoded PascalCase (live errors 2026-07-09 proved the endpoint
+    # reads form fields; a JSON body came back 'Missing required parameter
+    # BusinessName in the post body'). Arrays are lists -> repeated keys.
+    assert captured['json'] is None
+    assert captured['data'] is not None
+    assert captured['data']['BusinessName'] == 'DailyNest'
+    assert captured['data']['UseCaseCategories'] == ['ACCOUNT_NOTIFICATIONS']
+    assert len(captured['data']['OptInImageUrls']) == 1
 
 
 def test_submit_surfaces_twilio_error(monkeypatch):

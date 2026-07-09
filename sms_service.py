@@ -501,29 +501,31 @@ def verification_payload(from_number: str = None) -> dict:
 
 
 def build_verification_json(payload: dict, number_sid: str) -> dict:
-    """Map our internal PascalCase payload to the camelCase JSON body the
-    Twilio Tollfree Verifications v1 endpoint actually wants. useCaseCategories
-    and optInImageUrls are ARRAYS. Kept as a pure function so tests can assert
-    the exact wire shape without an HTTP call."""
+    """The wire shape for Twilio Tollfree Verifications v1. Empirically (live
+    errors 2026-07-09): the endpoint reads FORM-ENCODED PascalCase — a
+    camelCase JSON body came back 'Missing required parameter BusinessName in
+    the post body'. Arrays (UseCaseCategories, OptInImageUrls) are Python
+    lists so `requests` form-encodes them as repeated keys. Pure function so
+    tests can assert the exact wire shape without an HTTP call."""
     return {
-        'businessName': payload['BusinessName'],
-        'businessWebsite': payload['BusinessWebsite'],
-        'notificationEmail': payload['NotificationEmail'],
-        # Enum from error 20001; array per the JSON schema.
-        'useCaseCategories': ['ACCOUNT_NOTIFICATIONS'],
-        'useCaseSummary': payload['UseCaseSummary'],
-        'productionMessageSample': payload['ProductionMessageSample'],
-        'optInType': payload['OptInType'],
-        'optInImageUrls': list(payload.get('OptInImageUrls') or []),
-        'messageVolume': payload['MessageVolume'],
-        'businessStreetAddress': payload.get('BusinessStreetAddress', ''),
-        'businessCity': payload.get('BusinessCity', ''),
-        'businessStateProvinceRegion':
+        'BusinessName': payload['BusinessName'],
+        'BusinessWebsite': payload['BusinessWebsite'],
+        'NotificationEmail': payload['NotificationEmail'],
+        # Enum from error 20001; repeated-key array.
+        'UseCaseCategories': ['ACCOUNT_NOTIFICATIONS'],
+        'UseCaseSummary': payload['UseCaseSummary'],
+        'ProductionMessageSample': payload['ProductionMessageSample'],
+        'OptInType': payload['OptInType'],
+        'OptInImageUrls': list(payload.get('OptInImageUrls') or []),
+        'MessageVolume': payload['MessageVolume'],
+        'BusinessStreetAddress': payload.get('BusinessStreetAddress', ''),
+        'BusinessCity': payload.get('BusinessCity', ''),
+        'BusinessStateProvinceRegion':
             payload.get('BusinessStateProvinceRegion', ''),
-        'businessPostalCode': payload.get('BusinessPostalCode', ''),
-        'businessCountry': payload.get('BusinessCountry', 'US'),
-        'additionalInformation': payload.get('opt_in_description', ''),
-        'tollfreePhoneNumberSid': number_sid,
+        'BusinessPostalCode': payload.get('BusinessPostalCode', ''),
+        'BusinessCountry': payload.get('BusinessCountry', 'US'),
+        'AdditionalInformation': payload.get('opt_in_description', ''),
+        'TollfreePhoneNumberSid': number_sid,
     }
 
 
@@ -593,7 +595,7 @@ def submit_toll_free_verification(execute: bool = False,
     try:
         resp = requests.post(
             f"{TWILIO_MESSAGING_BASE}/Tollfree/Verifications",
-            auth=(sid, token), json=body_json, timeout=30)
+            auth=(sid, token), data=body_json, timeout=30)
         if resp.status_code in (200, 201):
             try:
                 body = resp.json()
