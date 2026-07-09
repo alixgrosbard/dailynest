@@ -26530,8 +26530,12 @@ def admin_sms_verify_submit():
     execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
     address = {k: (request.args.get(k) or '') for k in
                ('street', 'city', 'state', 'zip')}
+    business = {k: (request.args.get(k) or '') for k in
+                ('type', 'legal_name', 'reg_number', 'reg_authority',
+                 'reg_country')}
     return sms_service.submit_toll_free_verification(execute=execute,
-                                                     address=address)
+                                                     address=address,
+                                                     business=business)
 
 
 @app.route('/admin/sms/test')

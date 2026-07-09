@@ -526,6 +526,11 @@ def build_verification_json(payload: dict, number_sid: str) -> dict:
         'BusinessCountry': payload.get('BusinessCountry', 'US'),
         'AdditionalInformation': payload.get('opt_in_description', ''),
         'TollfreePhoneNumberSid': number_sid,
+        # Entity fields present only when supplied at submit time.
+        **{k: payload[k] for k in (
+            'BusinessType', 'BusinessRegistrationNumber',
+            'BusinessRegistrationIdentifier', 'BusinessRegistrationCountry')
+           if payload.get(k)},
     }
 
 
@@ -552,7 +557,8 @@ def _tollfree_number_sid() -> str:
 
 
 def submit_toll_free_verification(execute: bool = False,
-                                  address: dict = None) -> dict:
+                                  address: dict = None,
+                                  business: dict = None) -> dict:
     """Submit the Toll-Free Verification. Dry-run (execute=False) returns the
     payload for founder review WITHOUT submitting. `address` (street/city/
     state/zip) overrides the SMS_BUSINESS_* env fallbacks so the founder's
@@ -570,6 +576,18 @@ def submit_toll_free_verification(execute: bool = False,
                      ('zip', 'BusinessPostalCode')):
         if address and (address.get(k) or '').strip():
             payload[field] = address[k].strip()
+    # Business entity fields (Twilio error: 'Business Type is required; if
+    # not SOLE_PROPRIETOR then Business Registration Number/Authority/Country
+    # are also required'). Passed transiently at submit time — the EIN and
+    # legal name never live in git or env.
+    if business:
+        for k, field in (('type', 'BusinessType'),
+                         ('legal_name', 'BusinessName'),
+                         ('reg_number', 'BusinessRegistrationNumber'),
+                         ('reg_authority', 'BusinessRegistrationIdentifier'),
+                         ('reg_country', 'BusinessRegistrationCountry')):
+            if (business.get(k) or '').strip():
+                payload[field] = business[k].strip()
     if execute and not payload.get('BusinessStreetAddress'):
         return {'ok': False, 'error': 'address_required',
                 'note': 'Carriers require a business street address — pass '
