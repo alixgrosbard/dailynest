@@ -539,6 +539,13 @@ def submit_toll_free_verification(execute: bool = False,
         'OptInType': payload['OptInType'],
         'MessageVolume': payload['MessageVolume'],
         'TollfreePhoneNumberSid': number_sid,
+        'BusinessStreetAddress': payload.get('BusinessStreetAddress', ''),
+        'BusinessCity': payload.get('BusinessCity', ''),
+        'BusinessStateProvinceRegion':
+            payload.get('BusinessStateProvinceRegion', ''),
+        'BusinessPostalCode': payload.get('BusinessPostalCode', ''),
+        'BusinessCountry': payload.get('BusinessCountry', 'US'),
+        'AdditionalInformation': payload.get('opt_in_description', ''),
     }
     try:
         resp = requests.post(
@@ -552,7 +559,10 @@ def submit_toll_free_verification(execute: bool = False,
             return {'ok': True, 'submitted': True,
                     'verification_sid': body.get('sid', ''),
                     'status': body.get('status', 'PENDING_REVIEW')}
-        return {'ok': False, 'error': f'submit_failed_{resp.status_code}'}
+        # Surface Twilio's actual complaint (no secrets in their error body)
+        # so a rejected submit is diagnosable instead of a bare status code.
+        return {'ok': False, 'error': f'submit_failed_{resp.status_code}',
+                'twilio_says': (resp.text or '')[:400]}
     except Exception as e:                            # noqa: BLE001
         print(f"[sms] verification submit raised: {type(e).__name__}")
         return {'ok': False, 'error': 'submit_exception'}
