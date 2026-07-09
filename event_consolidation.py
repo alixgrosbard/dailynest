@@ -669,3 +669,194 @@ def _fold_description(base_desc, folded_rows):
     lines = ([base_desc] if base_desc.strip() else []) + extra
     return '\n'.join(lines)
 
+
+# ---- CAMP WEEKLY-RECAP CONSOLIDATION (FIX B, 2026-07-08) --------------------
+# A camp weekly recap ("Week 2 Recap and Week 3 Special Events") shreds into a
+# wall of standalone dated events — Land & Sea Day, Picture Day, Pony Rides, a
+# Dorney Park trip, etc. — that trip a false hold and render as camper events
+# with +Calendar buttons even when the parent takes no action. This pass runs at
+# PARSE time (before storage), so the STORED rows are already sane: the per-date
+# rows a parent must ACT on stay standalone; the rest collapse into ONE
+# 'This week at <Camp>' container carrying the remaining names as bounded
+# description lines (no per-line affordances). Deliberately camp-recap-specific,
+# NOT a general resolver.
+#
+# It reuses judge_consumer._has_fulfill_signal to decide which rows carry a real
+# parent action (spirit/theme day needing gear, a form, a closure, a
+# visiting/travel/phone-call day). Everything else is recap noise the parent
+# reads, not acts on.
+
+_CAMP_RECAP_MIN_EVENTS = 4      # >= this many DATED camp events from ONE email
+_CAMP_RECAP_MAX_LINES = 6       # description lines carried on the container
+
+
+def _recap_camp_name(rows):
+    """A short display camp name for the container title. Prefer a camp-shaped
+    prefix that recurs across the group's titles (e.g. 'Spring Lake Day Camp'
+    from 'Spring Lake Day Camp — Week 3 Special Events'); fall back to the
+    sender domain's leading label. Never invents — returns '' if nothing clean."""
+    # 1) A '<Name> — ...' / '<Name>: ...' prefix shared by a row's title.
+    for r in rows:
+        title = (r.get('title') or '').strip()
+        m = re.match(r'^\s*(.{3,60}?)\s*(?:—|--|:)\s+', title)
+        if m:
+            cand = m.group(1).strip()
+            if re.search(r'\bcamp\b', cand, re.I):
+                return cand
+    # 2) Sender domain leading label, title-cased ('sldc.com' -> 'Sldc' is weak,
+    #    so only use a clearly camp-ish domain label).
+    for r in rows:
+        dom = _sender_domain(_get_sender(r))
+        if dom:
+            label = dom.split('.')[0]
+            if len(label) >= 4 and re.search(r'camp', label, re.I):
+                return label.replace('camp', ' Camp').strip().title()
+    return ''
+
+
+# Attendance/milestone shapes the judge's fulfill floor doesn't currently list
+# (visiting/parents day, travel/first/last day) but which ARE attendance-relevant
+# dated logistics a parent plans around — so a camp recap keeps them as their own
+# row rather than folding them into the container. Kept narrow + title-anchored.
+_CAMP_ATTENDANCE_KEEP_RE = re.compile(
+    r"\bvisiting day\b|\bvisitor'?s day\b|\bparents?\s+day\b|\bfamily day\b|"
+    r"\btravel day\b|\bfirst day\b|\blast day\b|\bpickup day\b|\bpick[- ]?up day\b|"
+    r"\bearly (?:pickup|dismissal|release)\b|\bno camp\b|\bcamp closed\b",
+    re.IGNORECASE)
+
+
+def _row_has_parent_action(row):
+    """True iff the row carries a real parent-action / attendance signal that
+    should keep it a STANDALONE row (not folded into the recap container).
+
+    Two keep-sides: (1) the judge's fulfill floor (a form, closure, spirit/theme
+    day, packing/bus, performance, phone-call/travel logistics); (2) an
+    attendance-milestone supplement the floor doesn't yet list (visiting day,
+    first/last/travel day). Fail-open FALSE (fold it) so a recap wall still
+    collapses when the check is unavailable — the container preserves the name,
+    so nothing is lost."""
+    title = row.get('title') or ''
+    desc = row.get('description') or ''
+    if _CAMP_ATTENDANCE_KEEP_RE.search(title):
+        return True
+    try:
+        from judge_consumer import _has_fulfill_signal
+        sender = _get_sender(row)
+        return bool(_has_fulfill_signal(title, desc, sender, None))
+    except Exception:
+        return False
+
+
+def fold_camp_recap_events(parsed_data):
+    """Fold a camp weekly-recap's non-actionable dated events into ONE container.
+
+    For each SOURCE email that produced >= ``_CAMP_RECAP_MIN_EVENTS`` DATED,
+    camp-tier events: keep every row that carries a real parent action as a
+    standalone row; collapse the REST into one 'This week at <Camp>' container
+    event (dated to the earliest folded date, child 'Family', activity_type
+    'camp', ``_camp_recap_container`` marker, remaining names carried as up to
+    ``_CAMP_RECAP_MAX_LINES`` description lines with NO per-line affordances).
+
+    Mutates ``parsed_data['events']`` in place. Returns the number of rows
+    removed (folded into a container). Fail-open: any error leaves the list
+    unchanged. Non-camp senders + emails under the threshold are untouched.
+    """
+    try:
+        events = parsed_data.get('events')
+        if not isinstance(events, list) or len(events) < _CAMP_RECAP_MIN_EVENTS:
+            return 0
+
+        # Group DATED camp events by their source email. A row with no date is
+        # not part of the "wall of dated special events" this pass targets and is
+        # left alone (it never counts toward the threshold and never folds).
+        by_src = {}
+        for idx, ev in enumerate(events):
+            if not isinstance(ev, dict):
+                continue
+            if not (_get_date(ev) or '')[:10]:
+                continue
+            if not _is_camp(ev):
+                continue
+            src = (ev.get('source_email_id') or ev.get('gmail_id') or '').strip()
+            if not src:
+                continue
+            by_src.setdefault(src, []).append(idx)
+
+        # Decide, per source, which indices fold into a container.
+        fold_idx = set()          # index -> removed (folded into container)
+        containers = {}           # anchor_index -> container dict
+        removed = 0
+        for src, idxs in by_src.items():
+            if len(idxs) < _CAMP_RECAP_MIN_EVENTS:
+                continue
+            group = [events[i] for i in idxs]
+            action_idxs = [i for i in idxs if _row_has_parent_action(events[i])]
+            noaction_idxs = [i for i in idxs if i not in set(action_idxs)]
+            # Nothing to fold if fewer than 2 non-action rows — a single stray
+            # recap row is not a wall worth a container.
+            if len(noaction_idxs) < 2:
+                continue
+            noaction_rows = [events[i] for i in noaction_idxs]
+            # Container anchor = the first non-action row (stable slot).
+            anchor = noaction_idxs[0]
+            camp_name = _recap_camp_name(group)
+            title = f"This week at {camp_name}".strip() if camp_name \
+                else "This week at camp"
+            # Earliest folded date drives the container's date (all_day).
+            dates = sorted(d for d in
+                           ((_get_date(r) or '')[:10] for r in noaction_rows) if d)
+            container_date = dates[0] if dates else ''
+            # Bounded name lines (dedup-aware), NO per-line affordances.
+            seen = set()
+            lines = []
+            for r in noaction_rows:
+                nm = (r.get('title') or '').strip()
+                key = _norm_facet(nm)
+                if not nm or key in seen:
+                    continue
+                seen.add(key)
+                lines.append(nm)
+                if len(lines) >= _CAMP_RECAP_MAX_LINES:
+                    break
+            anchor_ev = events[anchor]
+            container = {
+                'title': title,
+                'date': container_date,
+                'start_time': container_date,
+                'all_day': True,
+                'child': 'Family',
+                'child_name': 'Family',
+                'activity_type': 'camp',
+                'source_email_id': src,
+                'gmail_id': anchor_ev.get('gmail_id') or src,
+                'source_sender': _get_sender(anchor_ev),
+                'source_subject': anchor_ev.get('source_subject') or '',
+                'source_subject_full': anchor_ev.get('source_subject_full') or '',
+                'memory_type': anchor_ev.get('memory_type') or 'transactional',
+                'description': '\n'.join(lines),
+                '_camp_recap_container': True,
+                '_folded_lines': list(lines),
+            }
+            containers[anchor] = container
+            for i in noaction_idxs:
+                fold_idx.add(i)
+            # The anchor slot is reused for the container, so only the OTHER
+            # folded rows are "removed".
+            removed += len(noaction_idxs) - 1
+
+        if not removed and not containers:
+            return 0
+
+        rebuilt = []
+        for i, ev in enumerate(events):
+            if i in containers:
+                rebuilt.append(containers[i])
+            elif i in fold_idx:
+                continue
+            else:
+                rebuilt.append(ev)
+        parsed_data['events'] = rebuilt
+        return removed
+    except Exception:
+        return 0
+

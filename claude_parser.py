@@ -377,6 +377,24 @@ def _camp_action_required_extraction_enabled() -> bool:
     return env_flag('CAMP_ACTION_REQUIRED_EXTRACTION', default_on=False)
 
 
+def _camp_recap_fold_enabled() -> bool:
+    """Default-OFF flag (CAMP_RECAP_FOLD). On = when ONE camp-tier email yields
+    >= 4 dated events (post FIX-A filtering), a camp-recap-specific pass folds
+    the special-event rows a parent takes NO action on into ONE
+    'This week at <Camp>' container event (remaining names carried as bounded
+    description lines, no per-line affordances), keeping only the per-date rows
+    that carry a real parent action. Deliberately narrow — camp-recap only, NOT
+    a general entity resolver (the playbook §5 marks that unsolved).
+
+    The point is that the STORED rows are sane: the safety-gate unfolded_source
+    check and the JUDGE see ONE container row instead of a 12-row wall, so a
+    recap email stops tripping a false hold. Read at call time so a Render env
+    flip takes effect on the next parse with no redeploy. OFF = byte-identical
+    to today."""
+    from user_config import env_flag
+    return env_flag('CAMP_RECAP_FOLD', default_on=False)
+
+
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
 # net. The block is emitted ONLY when date_provenance.provenance_enabled(user)
 # is True (see the emit site), so every milestone date this rule captures passes
@@ -3765,6 +3783,23 @@ class ClaudeParser:
                     print(f"[parser] camp-staff-content guard hid {_n} event(s)")
         except Exception as e:
             print(f"[parser] camp-staff-content guard (6g) failed: {e}")
+
+        # 6h. FIX B — CAMP WEEKLY-RECAP CONSOLIDATION (CAMP_RECAP_FOLD, default
+        #     OFF). When ONE camp-tier email yields >= 4 dated events (post
+        #     FIX-A), fold the special-event rows a parent takes NO action on
+        #     into ONE 'This week at <Camp>' container so the STORED rows are
+        #     sane — the safety-gate unfolded_source check + the JUDGE see one
+        #     container row instead of a 12-row wall. Camp-recap-specific, not a
+        #     general resolver. Runs AFTER 6g so hidden staff rows don't count
+        #     toward the >= 4 threshold. Flag OFF = byte-identical.
+        try:
+            if _camp_recap_fold_enabled():
+                from event_consolidation import fold_camp_recap_events
+                _folded = fold_camp_recap_events(all_results)
+                if _folded:
+                    print(f"[parser] camp-recap fold collapsed {_folded} row(s)")
+        except Exception as e:
+            print(f"[parser] camp-recap fold (6h) failed: {e}")
 
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
