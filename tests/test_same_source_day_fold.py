@@ -23,7 +23,8 @@ Contract under test:
   * same-day strictly; threshold 4; both bins;
   * presentation only — every member's text survives, nothing dropped;
   * >= 2 distinct party honorees force the grouped (never-collapsed) shape;
-  * kid pill on a collapsed parent: single non-Family kid, else Family;
+  * kid pill on a collapsed parent: the UNION of member kids (roster order),
+    Family only when every member is generic;
   * LOGISTICS_FOLD_DISABLED kill switch; fail-open;
   * the render carries the data-dn-fold marker (on the collapsed parent's
     sub-line block OR on the source banner) — the safety gate's
@@ -537,7 +538,10 @@ def test_two_distinct_honorees_never_collapse_rows_stay_visible():
     assert not any(e.get("_sublines") for e in out)
 
 
-def test_kid_pill_single_kid_else_family_on_collapse():
+def test_kid_pill_union_on_collapse():
+    """A collapsed parent's pill is the UNION of member kids, never a Family
+    fallback while any specific kid is present (2026-07-09 fix). One kid stays
+    that kid; two kids fan into both pills, not Family."""
     s = _sender()
     out_a, _e = s._v2_fold_same_source_day(
         _mk_logi_actions(4, child="Lucie"), [])
@@ -548,7 +552,8 @@ def test_kid_pill_single_kid_else_family_on_collapse():
         a["_action_id"] = f"k{i}"
         a["task"] = _LOGI_TASKS[i]          # 4 distinct logistics lines
     out_a, _e = s._v2_fold_same_source_day(actions, [])
-    assert out_a[0]["child"] == "Family"
+    # No roster on the bare sender -> first-seen order (Lucie before Jack).
+    assert out_a[0]["child"] == "Lucie,Jack"
 
 
 def test_kill_switch_disables_the_fold(monkeypatch):

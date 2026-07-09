@@ -7365,6 +7365,45 @@ class DigestSender:
             )
         return out
 
+    def _v2_fold_kid_union(self, rows) -> str:
+        """The kid pill for a merged/folded card = the UNION of every member
+        row's kids, in roster order, never a Family fallback unless ALL members
+        are generic.
+
+        Reads BOTH `child` AND `child_name` on each member (store/DB-loaded rows
+        carry the kid in `child_name` and only some paths copy it to `child`, so
+        a member can arrive `child='Family'` + `child_name='Jack,Lucie'`). Splits
+        comma lists, drops generics ({Family, Both, Unknown, '', None}) whenever
+        ANY specific kid is present, de-dupes in roster (else first-seen) order,
+        joins with commas so the pill renderer fans them into side-by-side pills.
+
+        Replaces the old per-fold "one specific kid, else Family" rule that
+        collapsed a two-kid card to Family (alixgrosbard 2026-07-09 'Favorite
+        Team Day': member A child=Jack,Lucie ∪ member B child=Lucie rendered a
+        FAMILY pill because len(distinct)>1 fell to Family instead of unioning).
+        Returns the joined union string, or '' when every member is generic (the
+        caller then leaves the existing attribution untouched)."""
+        _generic = ('family', 'unknown', 'both', '')
+        ordered: list = []
+        for x in (rows or []):
+            for _fld in (x.get('child'), x.get('child_name')):
+                for part in str(_fld or '').split(','):
+                    name = part.strip()
+                    if (name and name.lower() not in _generic
+                            and name not in ordered):
+                        ordered.append(name)
+        if not ordered:
+            return ''
+        try:
+            _roster = [r.lower() for r in self._roster_prefix_cache()]
+            ordered.sort(
+                key=lambda n: _roster.index(n.lower())
+                if n.lower() in _roster
+                else len(_roster) + ordered.index(n))
+        except Exception:
+            pass
+        return ','.join(ordered)
+
     def _v2_fold_logistics(self, actions):
         """Fold same-email/same-party logistics to-dos into ONE row + sub-lines.
         Targets the "Benny's birthday party split into 4 rows" duplication. SAFE:
@@ -7401,17 +7440,14 @@ class DigestSender:
                 rep['task'] = headline
                 if deadlines:
                     rep['deadline'] = deadlines[0]
-                # Kid pill = the union: mixed Family + one specific kid means
-                # the logistics are about that kid's plans — prefer the
-                # specific kid. Two DIFFERENT specific kids -> Family.
-                specific_kids = {(m.get('child') or '').strip() for m in members
-                                 if (m.get('child') or '').strip()
-                                 and (m.get('child') or '').strip().lower()
-                                 not in ('family', 'unknown', 'both')}
-                if len(specific_kids) == 1:
-                    rep['child'] = next(iter(specific_kids))
-                elif len(specific_kids) > 1:
-                    rep['child'] = 'Family'
+                # Kid pill = the UNION of every member's kids (roster order),
+                # never a Family fallback while any specific kid is present.
+                # Two different specific kids used to collapse to Family, hiding
+                # a real co-attendee; the union keeps both pills.
+                _u = self._v2_fold_kid_union(members)
+                if _u:
+                    rep['child'] = _u
+                    rep['child_name'] = _u
                 rep['_sublines'] = [
                     {'text': _lg.clean_subline(m.get('task') or '', headline),
                      'action': m}
@@ -7670,15 +7706,14 @@ class DigestSender:
                             'action': m['row'], 'kind': m['kind']})
                 new_parent['_sublines'] = sublines
 
-                # Kid pill: the one specific kid in the bucket, else Family.
-                kids = {(x.get('child') or '').strip()
-                        for x in ([p_row] + [m['row'] for m in members])}
-                kids = {k for k in kids
-                        if k and k.lower() not in ('family', 'unknown', 'both')}
-                if len(kids) == 1:
-                    new_parent['child'] = next(iter(kids))
-                elif len(kids) > 1:
-                    new_parent['child'] = 'Family'
+                # Kid pill = the UNION of every member's kids (roster order),
+                # never a Family fallback while any specific kid is present. Two
+                # distinct kids on the folded rows used to collapse to Family and
+                # drop a real co-attendee's pill.
+                _u = self._v2_fold_kid_union([p_row] + [m['row'] for m in members])
+                if _u:
+                    new_parent['child'] = _u
+                    new_parent['child_name'] = _u
 
                 # Fold markers for the gate's unfolded_source check: every
                 # (member source email, day) this parent absorbed.
@@ -8454,43 +8489,17 @@ class DigestSender:
                     # generic filter drop 'Family'. Write the union to BOTH fields
                     # so every downstream reader (resolver + any child_name path)
                     # agrees.
-                    if gate_on:
-                        _generic = ('family', 'unknown', 'both', '')
-                        ordered: list = []
-                        for x in ([p_row] + [m['row'] for m in members]):
-                            for _fld in (x.get('child'), x.get('child_name')):
-                                for part in str(_fld or '').split(','):
-                                    name = part.strip()
-                                    if (name and name.lower() not in _generic
-                                            and name not in ordered):
-                                        ordered.append(name)
-                        if ordered:
-                            # Roster order (Jack before Lucie) when a roster is
-                            # available; otherwise the stable first-seen order.
-                            # Fail-open to first-seen if the lookup is missing
-                            # (e.g. a bare renderer with no db/user_id).
-                            try:
-                                _roster = [r.lower() for r
-                                           in self._roster_prefix_cache()]
-                                ordered.sort(
-                                    key=lambda n: _roster.index(n.lower())
-                                    if n.lower() in _roster
-                                    else len(_roster) + ordered.index(n))
-                            except Exception:
-                                pass
-                            _union = ','.join(ordered)
-                            new_parent['child'] = _union
-                            new_parent['child_name'] = _union
-                        # else: leave child / child_name (Family) untouched.
-                    else:
-                        kids = {(x.get('child') or '').strip()
-                                for x in ([p_row] + [m['row'] for m in members])}
-                        kids = {k for k in kids
-                                if k and k.lower() not in ('family', 'unknown', 'both')}
-                        if len(kids) == 1:
-                            new_parent['child'] = next(iter(kids))
-                        elif len(kids) > 1:
-                            new_parent['child'] = 'Family'
+                    # Kid pill = the UNION of every member's kids (roster
+                    # order), never a Family fallback while any specific kid is
+                    # present. Same rule regardless of the camp flag — a folded
+                    # card that mixes two kids must show both pills, not collapse
+                    # to Family. '' union -> every member generic -> leave the
+                    # existing attribution untouched.
+                    _u = self._v2_fold_kid_union(
+                        [p_row] + [m['row'] for m in members])
+                    if _u:
+                        new_parent['child'] = _u
+                        new_parent['child_name'] = _u
 
                     # Fold markers for the gate's unfolded_source check.
                     _mk = {fold_source_marker(r['src'], r['date'])
@@ -8813,12 +8822,14 @@ class DigestSender:
                 parent['_sublines'] = sub
                 parent['_fold_markers'] = [marker]
 
-                # Kid pill: the single specific kid in the bucket, else Family.
-                kids = {(m['row'].get('child') or '').strip() for m in foldable}
-                kids = {k for k in kids
-                        if k and k.lower() not in ('family', 'unknown', 'both')}
-                parent['child'] = (next(iter(kids)) if len(kids) == 1
-                                   else 'Family')
+                # Kid pill = the UNION of every member's kids (roster order),
+                # never a Family fallback while any specific kid is present. A
+                # bucket mixing two kids used to collapse to Family, hiding a
+                # real co-attendee.
+                _u = self._v2_fold_kid_union([m['row'] for m in foldable])
+                if _u:
+                    parent['child'] = _u
+                    parent['child_name'] = _u
 
                 # Stack-safety (fold + camp reserve): carry camp identity onto
                 # the synthetic parent. The parent's title is now the cleaned

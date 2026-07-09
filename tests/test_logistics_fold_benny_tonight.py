@@ -144,9 +144,12 @@ def test_folded_row_renders_every_text_and_no_member_is_dropped():
     assert "drop off is optional" in html or "drop-off" in html
 
 
-def test_two_distinct_kids_keep_family_pill():
+def test_two_distinct_kids_union_pill():
+    """Two distinct kids on the folded rows -> the UNION pill (both kids), never
+    a Family fallback that drops a real co-attendee (2026-07-09 fix). First-seen
+    order on a bare sender with no roster: Lucie (a1) before Jack (a3)."""
     acts = _actions()
     acts[0]["child"] = "Lucie"           # Lucie + Family + Jack -> union pill
     out = _sender()._v2_fold_logistics(acts)
     assert len(out) == 1
-    assert out[0]["child"] == "Family"
+    assert out[0]["child"] == "Lucie,Jack"
