@@ -266,6 +266,26 @@ def list_owned_numbers() -> list:
             if n.get('phone_number')]
 
 
+# US toll-free area codes (NANP toll-free SAC list).
+TOLL_FREE_AREA_CODES = {'800', '833', '844', '855', '866', '877', '888'}
+
+
+def is_toll_free(phone: str) -> bool:
+    """True if a US E.164 number (+1AAANXXXXXX) has a toll-free area code."""
+    digits = ''.join(c for c in (phone or '') if c.isdigit())
+    # Strip US country code if present (11 digits starting with 1).
+    if len(digits) == 11 and digits.startswith('1'):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return False
+    return digits[:3] in TOLL_FREE_AREA_CODES
+
+
+def list_owned_toll_free_numbers() -> list:
+    """Owned E.164 numbers that are toll-free, or [] on any error."""
+    return [n for n in list_owned_numbers() if is_toll_free(n)]
+
+
 # ---------------------------------------------------------------------------
 # Buy a toll-free number (ONE, founder-authorized)
 # ---------------------------------------------------------------------------
@@ -273,20 +293,23 @@ def list_owned_numbers() -> list:
 def buy_toll_free_number(execute: bool = False) -> dict:
     """Search available US toll-free numbers and, if execute=True, purchase ONE.
 
-    Money guard: REFUSES if the account already owns any number (so a re-run
-    can never buy a second). Dry-run (execute=False) returns the candidate it
-    WOULD buy without spending. Never raises.
+    Money guard: REFUSES only if the account already owns a TOLL-FREE number
+    (the founder authorized exactly one toll-free). A leftover local number
+    does NOT block the buy, so the toll-free purchase can proceed even if the
+    local-number release is still sequencing. Dry-run (execute=False) returns
+    the candidate it WOULD buy without spending. Never raises.
     """
     sid, token = _creds()
     if not sid or not token:
         return {'ok': False, 'error': 'no_creds'}
 
-    # Refuse if a number is already owned — one-number ceiling.
-    owned = list_owned_numbers()
-    if owned:
-        return {'ok': False, 'error': 'number_already_owned',
-                'owned': owned,
-                'note': 'Refusing to buy: account already owns a number.'}
+    # Refuse only if a TOLL-FREE is already owned — one-toll-free ceiling.
+    # A local number owned in parallel is allowed (release is a separate step).
+    owned_tf = list_owned_toll_free_numbers()
+    if owned_tf:
+        return {'ok': False, 'error': 'toll_free_already_owned',
+                'owned_toll_free': owned_tf,
+                'note': 'Refusing to buy: account already owns a toll-free number.'}
 
     # Find an available US toll-free number.
     try:
@@ -327,6 +350,79 @@ def buy_toll_free_number(execute: bool = False) -> dict:
     except Exception as e:                            # noqa: BLE001
         print(f"[sms] purchase raised: {type(e).__name__}")
         return {'ok': False, 'error': 'purchase_exception', 'attempted': pick}
+
+
+def release_number(number_sid: str, execute: bool = False) -> dict:
+    """Release (DELETE) an owned Incoming Phone Number by its SID.
+
+    Used to drop the founder's legacy local number so we go toll-free-only.
+
+    Guards:
+      - number_sid is REQUIRED (no release-all).
+      - REFUSES to release the number matching the configured
+        TWILIO_PHONE_NUMBER env (can't release the live number).
+      - Dry-run (execute=False) resolves + returns the phone_number +
+        friendly_name it WOULD release, without deleting.
+
+    Never raises. On execute, logs to sms_log via the caller (the endpoint
+    owns the db handle); this function returns the released number so the
+    endpoint can record it.
+    """
+    number_sid = (number_sid or '').strip()
+    if not number_sid:
+        return {'ok': False, 'error': 'sid_required',
+                'note': 'Pass the specific PNxxxx sid; release-all is not allowed.'}
+
+    sid, token = _creds()
+    if not sid or not token:
+        return {'ok': False, 'error': 'no_creds'}
+
+    # Resolve the number behind this sid (for the live-number guard + a
+    # human-readable dry-run).
+    target_number = None
+    friendly = None
+    try:
+        resp = requests.get(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/IncomingPhoneNumbers/{number_sid}.json",
+            auth=(sid, token), timeout=30)
+        if resp.status_code == 200:
+            body = resp.json()
+            target_number = body.get('phone_number')
+            friendly = body.get('friendly_name')
+        elif resp.status_code == 404:
+            return {'ok': False, 'error': 'sid_not_found', 'sid': number_sid}
+        else:
+            return {'ok': False, 'error': f'lookup_failed_{resp.status_code}',
+                    'sid': number_sid}
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] release lookup raised: {type(e).__name__}")
+        return {'ok': False, 'error': 'lookup_exception', 'sid': number_sid}
+
+    # Live-number guard: never release the configured send-from number.
+    configured = _from_number()
+    if configured and target_number and target_number == configured:
+        return {'ok': False, 'error': 'is_live_number',
+                'sid': number_sid, 'phone_number': target_number,
+                'note': 'Refusing to release the configured TWILIO_PHONE_NUMBER.'}
+
+    if not execute:
+        return {'ok': True, 'dry_run': True, 'sid': number_sid,
+                'would_release': target_number, 'friendly_name': friendly,
+                'note': 'Pass execute=1 to actually release this number.'}
+
+    try:
+        dele = requests.delete(
+            f"{TWILIO_API_BASE}/Accounts/{sid}/IncomingPhoneNumbers/{number_sid}.json",
+            auth=(sid, token), timeout=30)
+        if dele.status_code in (200, 204):
+            print(f"[sms] released number ending ...{_phone_last4(target_number or '')}")
+            return {'ok': True, 'released': target_number, 'sid': number_sid,
+                    'friendly_name': friendly}
+        return {'ok': False, 'error': f'release_failed_{dele.status_code}',
+                'sid': number_sid, 'phone_number': target_number}
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] release raised: {type(e).__name__}")
+        return {'ok': False, 'error': 'release_exception', 'sid': number_sid}
 
 
 # ---------------------------------------------------------------------------

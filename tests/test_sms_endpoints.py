@@ -39,6 +39,7 @@ def _env(monkeypatch):
     '/admin/sms/setup',
     '/admin/sms/verify-submit',
     '/admin/sms/test?to=%2B15551230000',
+    '/admin/sms/release?sid=PNabc',
 ])
 def test_admin_endpoints_reject_missing_key(client, path):
     resp = client.get(path)
@@ -119,6 +120,44 @@ def test_verify_submit_dry_run_default(client):
     assert data['payload']['BusinessName'] == 'DailyNest'
     assert data['payload']['BusinessWebsite'] == 'https://dailynest.io'
     assert len(data['payload']['sample_messages']) == 2
+
+
+def test_release_sid_required(client):
+    resp = client.get('/admin/sms/release?key=testadminkey')
+    data = resp.get_json()
+    assert data['ok'] is False
+    assert data['error'] == 'sid_required'
+
+
+def test_release_dry_run_default(client, monkeypatch):
+    class R:
+        status_code = 200
+        def json(self):
+            return {'phone_number': '+12053907434',
+                    'friendly_name': 'Legacy local'}
+    monkeypatch.setattr(sms_service.requests, 'get', lambda *a, **k: R())
+    monkeypatch.setattr(sms_service.requests, 'delete',
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError('dry run must not DELETE')))
+    resp = client.get('/admin/sms/release?key=testadminkey&sid=PNlegacy')
+    data = resp.get_json()
+    assert data['dry_run'] is True
+    assert data['would_release'] == '+12053907434'
+
+
+def test_release_refuses_live_number(client, monkeypatch):
+    # TWILIO_PHONE_NUMBER is +18005551234 via the _env fixture.
+    class R:
+        status_code = 200
+        def json(self):
+            return {'phone_number': '+18005551234',
+                    'friendly_name': 'Live'}
+    monkeypatch.setattr(sms_service.requests, 'get', lambda *a, **k: R())
+    resp = client.get(
+        '/admin/sms/release?key=testadminkey&sid=PNlive&execute=1')
+    data = resp.get_json()
+    assert data['ok'] is False
+    assert data['error'] == 'is_live_number'
 
 
 # ---- inbound webhook -----------------------------------------------------

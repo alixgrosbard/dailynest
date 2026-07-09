@@ -185,11 +185,12 @@ def test_signature_rejects_unsigned():
 # account_status / buy refuses when a number exists
 # --------------------------------------------------------------------------
 
-def test_buy_refuses_when_number_owned(monkeypatch):
+def test_buy_refuses_when_toll_free_owned(monkeypatch):
+    # A toll-free (833) is already owned -> refuse.
     def _get(url, auth=None, params=None, timeout=None):
         if 'IncomingPhoneNumbers' in url:
             return _FakeResp(200, {'incoming_phone_numbers': [
-                {'phone_number': '+18005551234',
+                {'phone_number': '+18335551234',
                  'capabilities': {'sms': True}}]})
         if 'Balance' in url:
             return _FakeResp(200, {'balance': '10.00', 'currency': 'USD'})
@@ -198,7 +199,37 @@ def test_buy_refuses_when_number_owned(monkeypatch):
     monkeypatch.setattr(sms_service.requests, 'get', _get)
     result = sms_service.buy_toll_free_number(execute=True)
     assert result['ok'] is False
-    assert result['error'] == 'number_already_owned'
+    assert result['error'] == 'toll_free_already_owned'
+
+
+def test_buy_allows_when_only_local_owned(monkeypatch):
+    # Founder's leftover local number (+1 205 ...) must NOT block the buy.
+    def _get(url, auth=None, params=None, timeout=None):
+        if 'AvailablePhoneNumbers' in url:
+            return _FakeResp(200, {'available_phone_numbers': [
+                {'phone_number': '+18007770000'}]})
+        if 'IncomingPhoneNumbers' in url:
+            return _FakeResp(200, {'incoming_phone_numbers': [
+                {'phone_number': '+12053907434',
+                 'capabilities': {'sms': True}}]})
+        if 'Balance' in url:
+            return _FakeResp(200, {'balance': '10.00', 'currency': 'USD'})
+        return _FakeResp(200, {})
+
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    # dry-run so no purchase; the point is it gets PAST the guard.
+    result = sms_service.buy_toll_free_number(execute=False)
+    assert result['ok'] is True
+    assert result['dry_run'] is True
+    assert result['would_buy'] == '+18007770000'
+
+
+def test_is_toll_free_classifier():
+    assert sms_service.is_toll_free('+18005551234') is True
+    assert sms_service.is_toll_free('+18335551234') is True
+    assert sms_service.is_toll_free('+18885551234') is True
+    assert sms_service.is_toll_free('+12053907434') is False  # local (Alabama)
+    assert sms_service.is_toll_free('') is False
 
 
 def test_buy_dry_run_when_no_number(monkeypatch):
@@ -266,3 +297,61 @@ def test_log_stores_only_last4_and_preview(temp_db):
     assert len(r['body_preview']) <= 40
     # no full number stored
     assert '+15551239999' not in str(r)
+
+
+# --------------------------------------------------------------------------
+# release_number
+# --------------------------------------------------------------------------
+
+def test_release_requires_sid():
+    result = sms_service.release_number('', execute=True)
+    assert result['ok'] is False
+    assert result['error'] == 'sid_required'
+
+
+def test_release_dry_run_default(monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        return _FakeResp(200, {'phone_number': '+12053907434',
+                               'friendly_name': 'Legacy local'})
+
+    deleted = {'hit': False}
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    monkeypatch.setattr(sms_service.requests, 'delete',
+                        lambda *a, **k: deleted.__setitem__('hit', True))
+    result = sms_service.release_number('PNlegacy', execute=False)
+    assert result['ok'] is True
+    assert result['dry_run'] is True
+    assert result['would_release'] == '+12053907434'
+    assert result['friendly_name'] == 'Legacy local'
+    assert deleted['hit'] is False  # dry run never deletes
+
+
+def test_release_refuses_live_number(monkeypatch):
+    # TWILIO_PHONE_NUMBER (the live send-from) is +18005551234 via _clean_env.
+    def _get(url, auth=None, params=None, timeout=None):
+        return _FakeResp(200, {'phone_number': '+18005551234',
+                               'friendly_name': 'Live toll-free'})
+
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    monkeypatch.setattr(sms_service.requests, 'delete',
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError('must not delete the live number')))
+    result = sms_service.release_number('PNlive', execute=True)
+    assert result['ok'] is False
+    assert result['error'] == 'is_live_number'
+
+
+def test_release_execute_deletes(monkeypatch):
+    def _get(url, auth=None, params=None, timeout=None):
+        return _FakeResp(200, {'phone_number': '+12053907434',
+                               'friendly_name': 'Legacy local'})
+
+    def _delete(url, auth=None, timeout=None):
+        assert 'PNlegacy' in url
+        return _FakeResp(204)
+
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    monkeypatch.setattr(sms_service.requests, 'delete', _delete)
+    result = sms_service.release_number('PNlegacy', execute=True)
+    assert result['ok'] is True
+    assert result['released'] == '+12053907434'

@@ -26430,9 +26430,10 @@ def admin_sms_status():
 @app.route('/admin/sms/setup')
 def admin_sms_setup():
     """Buy the toll-free number (ONE). Dry by default — pass execute=1 to
-    actually purchase (~$2/mo, founder-authorized). Refuses if a number is
-    already owned. Reports the number so the founder can set
-    TWILIO_PHONE_NUMBER in Render. Fail-closed on ADMIN_KEY."""
+    actually purchase (~$2/mo, founder-authorized). Refuses only if a TOLL-FREE
+    is already owned (a leftover local number does not block it). Reports the
+    number so the founder can set TWILIO_PHONE_NUMBER in Render. Fail-closed on
+    ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
@@ -26444,6 +26445,32 @@ def admin_sms_setup():
         result['next_step'] = (
             f"Set TWILIO_PHONE_NUMBER={result['purchased']} in the Render web "
             f"service env vars, then run /admin/sms/verify-submit?key=...")
+    return result
+
+
+@app.route('/admin/sms/release')
+def admin_sms_release():
+    """Release (DELETE) an owned Incoming Phone Number by its SID — used to
+    drop the founder's legacy local number so we go toll-free-only. Dry by
+    default (shows the number + friendly name it would release); execute=1
+    actually releases. Requires an explicit sid (no release-all). Refuses to
+    release the configured live TWILIO_PHONE_NUMBER. Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_service
+    number_sid = (request.args.get('sid') or '').strip()
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    result = sms_service.release_number(number_sid, execute=execute)
+    if result.get('released'):
+        try:
+            Database().log_sms(direction='outbound',
+                               phone=result.get('released') or '',
+                               body='number released',
+                               status='released')
+        except Exception:
+            pass
     return result
 
 
