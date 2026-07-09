@@ -3769,6 +3769,33 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] out-of-season guard (6e) failed: {e}")
 
+        # 6g0. Camp-TIER stamp for the FIX-A/B camp passes (belt & suspenders on
+        #      the _is_camp content test). The scanner force-includes a family's
+        #      camp mail even on an unlisted domain whose title isn't camp-shaped
+        #      (Horace Mann: katie_diaz@horacemann.org carries no 'camp' token) —
+        #      _email_is_camp_tier trusts that upstream verdict. Stamp
+        #      `_camp_tier_source=True` onto every event minted from such an email
+        #      so the guard (6g) + fold (6h) recognize it as camp even when
+        #      _is_camp's content heuristics would miss. Runs ONLY when a camp
+        #      flag is on, so it stays a true no-op otherwise. Fail-open.
+        try:
+            if (_camp_action_required_extraction_enabled()
+                    or _camp_recap_fold_enabled()):
+                _tier_gids = {
+                    (em.get('id') or '')
+                    for em in (emails or [])
+                    if em.get('id')
+                    and _email_is_camp_tier(em, _detected_camp_domains)
+                }
+                if _tier_gids:
+                    for _ev in (all_results.get('events') or []):
+                        _g = (_ev.get('source_email_id')
+                              or _ev.get('gmail_id') or '')
+                        if _g and _g in _tier_gids:
+                            _ev['_camp_tier_source'] = True
+        except Exception as e:
+            print(f"[parser] camp-tier stamp (6g0) failed: {e}")
+
         # 6g. FIX A — CAMP STAFF/RECOGNITION CONTENT NEVER MINTS A VISIBLE EVENT
         #     (CAMP_ACTION_REQUIRED_EXTRACTION, default OFF). Deterministic
         #     backstop to rule 2l: a camp recap's staff-award / staff-party

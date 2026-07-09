@@ -177,6 +177,51 @@ def test_hold91_shape_no_hold_after_fold():
     assert not any(f.check_id == 'unfolded_source' for f in post)
 
 
+def test_camp_tier_stamp_qualifies_unlisted_domain():
+    # A camp on an unlisted domain whose titles aren't camp-shaped (Horace Mann)
+    # still folds when the parser stamped _camp_tier_source (scanner verdict).
+    def ev(title, date):
+        return {
+            'title': title, 'date': date, 'child_name': 'Unknown',
+            'source_email_id': 'msg-hm', 'source_sender': 'katie_diaz@horacemann.org',
+            'source_subject': 'This week', '_camp_tier_source': True,
+        }
+    evs = [ev('Land & Sea Day', '2026-07-06'), ev('Picture Day', '2026-07-07'),
+           ev('Pony Rides', '2026-07-08'), ev('Ice Cream Social', '2026-07-09')]
+    pd = {'events': evs}
+    removed = ec.fold_camp_recap_events(pd)
+    assert removed == 3
+    assert any(e.get('_camp_recap_container') for e in pd['events'])
+
+
+def test_container_date_is_earliest_member_and_never_absorbs_actions():
+    # INVARIANT 1: the container's date is the earliest folded member date.
+    # INVARIANT 2: a row carrying a parent-action signal is NEVER absorbed —
+    # it stays standalone even in a recap that otherwise folds.
+    evs = [
+        _ev('Land & Sea Day', '2026-07-09'),       # non-action, later
+        _ev('Picture Day', '2026-07-08'),          # non-action, middle
+        _ev('Pony Rides', '2026-07-07'),           # non-action, earliest
+        _ev('Ice Cream Social', '2026-07-10'),     # non-action, latest
+        _ev('Dress camper in team jersey for Spirit Day', '2026-07-06'),  # ACTION
+        _ev('Medical form due', '2026-07-11'),     # ACTION
+    ]
+    pd = {'events': [dict(e) for e in evs]}
+    ec.fold_camp_recap_events(pd)
+    containers = [e for e in pd['events'] if e.get('_camp_recap_container')]
+    assert len(containers) == 1
+    # INVARIANT 1: earliest of the FOLDED (non-action) members = 2026-07-07.
+    assert containers[0]['date'] == '2026-07-07'
+    # INVARIANT 2: both action rows survive standalone, unfolded.
+    kept = [e['title'] for e in pd['events'] if not e.get('_camp_recap_container')]
+    assert 'Dress camper in team jersey for Spirit Day' in kept
+    assert 'Medical form due' in kept
+    # And the action rows are NOT among the container's folded name lines.
+    desc = containers[0]['description']
+    assert 'Spirit Day' not in desc
+    assert 'Medical form due' not in desc
+
+
 def test_flag_off_is_byte_identical_at_call_site(monkeypatch):
     # The parser call site is flag-gated; when CAMP_RECAP_FOLD is off it never
     # invokes the fold, so parsed_data is unchanged. Mirror that contract here.

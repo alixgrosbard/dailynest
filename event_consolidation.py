@@ -219,7 +219,14 @@ def _get_date(row):
 
 
 def _is_camp(row):
-    """Camp via sender-domain OR camp-shaped title -- mirrors the shipped readers."""
+    """Camp via sender-domain OR camp-shaped title -- mirrors the shipped readers.
+
+    Also honors the parser's `_camp_tier_source` stamp: the scanner force-includes
+    a family's camp mail even on an unlisted domain whose title isn't camp-shaped
+    (Horace Mann), and the parser stamps events minted from such an email so this
+    content-based test doesn't miss them. Belt & suspenders, OR'd in."""
+    if row.get('_camp_tier_source'):
+        return True
     sender = _get_sender(row)
     title = row.get('title') or ''
     if (row.get('activity_type') or '').lower() == 'camp':
