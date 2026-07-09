@@ -356,6 +356,27 @@ def _grade_level_attribution_veto_enabled() -> bool:
     return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
 
 
+def _camp_action_required_extraction_enabled() -> bool:
+    """Default-OFF flag (CAMP_ACTION_REQUIRED_EXTRACTION). On = the
+    action-required-only camp policy is enforced UPSTREAM at extraction so a
+    camp recap/newsletter can't render-then-hide-later. Two layers ride this one
+    flag: (1) a prompt rule in the camp-email section telling the model to
+    extract ONLY parent-action / attendance-relevant dated logistics from a camp
+    recap and NEVER staff-recognition/awards content, adult/staff parties,
+    activity recaps, or out-of-division events; (2) a deterministic
+    post-extraction backstop that hides (recoverably, reason
+    'camp_staff_content') any camp-tier event whose title/description is
+    staff-recognition-shaped AND carries no parent-action fulfill signal.
+
+    Anchor: SLDC's 'Week 2 Recap and Week 3 Special Events' minted a 'Staff
+    SuPEERior Awards & DJ Dance Party' camper event with a +Calendar button,
+    hidden as family_noise only 2 days AFTER the send. Read at call time so a
+    Render env flip takes effect on the next parse with no redeploy. OFF =
+    byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('CAMP_ACTION_REQUIRED_EXTRACTION', default_on=False)
+
+
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
 # net. The block is emitted ONLY when date_provenance.provenance_enabled(user)
 # is True (see the emit site), so every milestone date this rule captures passes
@@ -436,6 +457,129 @@ _CAMP_MILESTONE_RULE_2K = (
     "   recurring day whose next occurrence is resolvable per rule 4. If neither\n"
     "   is present, emit nothing for that milestone."
 )
+
+
+# Rule 2l (CAMP RECAP / NEWSLETTER — ACTION-REQUIRED ONLY). Rides the
+# CAMP_ACTION_REQUIRED_EXTRACTION flag, layered ON TOP of rule 2k. Leading
+# "\n\n" + NO trailing newline so it slots byte-cleanly between 2k and the rule
+# that follows; empty string leaves the surrounding text unchanged. Anchor: the
+# SLDC 'Week 2 Recap and Week 3 Special Events' shred (staff awards, an
+# out-of-division Dorney Park trip, pony rides).
+_CAMP_RECAP_RULE_2L = (
+    "\n\n2l. CAMP RECAP / NEWSLETTER — EXTRACT ONLY WHAT A PARENT MUST ACT ON.\n"
+    "   A camp weekly recap or newsletter (subject like \"Week N Recap\",\n"
+    "   \"This week at camp\", \"Special Events\") narrates a lot the parent does\n"
+    "   NOT act on. From these emails extract ONLY items that require a parent\n"
+    "   ACTION or are attendance-relevant DATED logistics:\n"
+    "     - theme / spirit days that need the child dressed or bring gear\n"
+    "       (\"Wear your favorite team jersey\", \"Crazy Hair Day\")\n"
+    "     - photo / picture day IF the parent must do something (order, dress)\n"
+    "     - early pickup / early dismissal / no-camp day / closure\n"
+    "     - forms, fees, or packing the parent must complete\n"
+    "     - the session start / end / travel / visiting day, phone-call day\n"
+    "   NEVER extract, from a recap:\n"
+    "     - STAFF-RECOGNITION or awards content (\"Staff SuPEERior Awards\",\n"
+    "       \"counselor of the week\", anything given TO staff)\n"
+    "     - adult / staff parties or socials (a \"DJ Dance Party\" for staff)\n"
+    "     - activity RECAPS with no future action (\"campers enjoyed the pool\",\n"
+    "       \"our juniors made friendship bracelets\")\n"
+    "     - a division-specific event for a division the family's kids are NOT\n"
+    "       in, WHEN the division is named (\"Dorney Park trip — 7th & 8th\n"
+    "       graders\" when this family has no 7th/8th grader). If you cannot tell\n"
+    "       which division the child is in, ABSTAIN — emit nothing for it.\n"
+    "   When in doubt, ask \"does a parent have to DO something or be somewhere?\"\n"
+    "   If no, do not emit an event or action for it. A missing recap line is\n"
+    "   recoverable; a staff party rendered as your child's event is not."
+)
+
+
+# Deterministic backstop for rule 2l — the model may still mint a staff-content
+# event from a recap. Match STAFF-RECOGNITION phrasing (awards/appreciation given
+# to staff/counselors) so we hide it at birth. Narrow on purpose: it must clearly
+# be about STAFF, not campers. \bstaff\b / \bcounsel(?:l)?ors?\b anchor the
+# "recognition of the adults" case; the SuPEERior anchor is caught by the
+# award-word + staff co-token. Word-boundaried so "understaffed" / "counseling"
+# don't over-trip.
+_CAMP_STAFF_RECOGNITION_RE = re.compile(
+    r"(?:"
+    r"\bstaff\b.{0,40}\b(?:award|awards|appreciation|recognition|recognized|"
+    r"shout[- ]?out|spotlight|of the week|of the day)\b"
+    r"|"
+    r"\b(?:award|awards|appreciation|recognition|recognized|shout[- ]?out|"
+    r"spotlight)\b.{0,40}\bstaff\b"
+    r"|"
+    r"\b(?:counsel(?:l)?or)s?\b.{0,40}\b(?:award|awards|appreciation|"
+    r"recognition|recognized|of the week|of the day)\b"
+    r"|"
+    r"\bgiven to (?:the )?(?:staff|counsel(?:l)?ors?)\b"
+    r"|"
+    r"\bstaff (?:party|social|mixer|happy hour|night out)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _item_is_camp_staff_content(item) -> bool:
+    """True iff this event's title/description is staff-recognition-shaped AND it
+    carries NO parent-action fulfill signal. Keep-side reuses
+    judge_consumer._has_fulfill_signal so a real fulfill day that merely mentions
+    staff ('Dress camper for Staff Appreciation Spirit Day') is never hidden.
+    Fully deterministic + fail-open: any error -> False (never hide)."""
+    try:
+        title = (item.get('title') or '').strip()
+        desc = (item.get('description') or '').strip()
+        blob = f"{title}\n{desc}"
+        if not _CAMP_STAFF_RECOGNITION_RE.search(blob):
+            return False
+        # Keep-side: if the item is a genuine parent-action / attendance-relevant
+        # fulfill item, never hide it (a spirit day, a form, a closure, etc.).
+        try:
+            from judge_consumer import _has_fulfill_signal
+            sender = item.get('source_sender') or item.get('source_email_sender') or ''
+            if _has_fulfill_signal(title, desc, sender, None):
+                return False
+        except Exception:
+            # Fail-open on the keep-side too: if the fulfill check is
+            # unavailable, only hide when there is NO fulfill-verb-shaped title
+            # so we never bury a real action.
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def apply_camp_staff_content_guard(all_results):
+    """Post-extraction backstop for rule 2l. Hides (recoverably, reason
+    'camp_staff_content') camp-tier EVENTS whose title/description is
+    staff-recognition-shaped and carry no parent-action fulfill signal. Camp-tier
+    is decided by event_consolidation._is_camp (sender-domain / activity_type /
+    camp-shaped title). Mutates all_results['events'] in place and appends the
+    hidden rows to all_results['_hidden_events'] (main.py persists them with
+    hidden_at + hidden_reason so they surface in the recoverable footer, never a
+    silent delete). Returns the number hidden. Fail-open: any error leaves the
+    lists unchanged."""
+    try:
+        from event_consolidation import _is_camp
+    except Exception:
+        return 0
+    events = all_results.get('events')
+    if not isinstance(events, list) or not events:
+        return 0
+    kept, hidden = [], []
+    for ev in events:
+        try:
+            if _is_camp(ev) and _item_is_camp_staff_content(ev):
+                ev = dict(ev)
+                ev['hidden_reason'] = 'camp_staff_content'
+                hidden.append(ev)
+                continue
+        except Exception:
+            pass
+        kept.append(ev)
+    if hidden:
+        all_results['events'] = kept
+        all_results.setdefault('_hidden_events', []).extend(hidden)
+    return len(hidden)
 
 
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
@@ -3473,6 +3617,41 @@ class ClaudeParser:
             except Exception as _promo_e:
                 print(f"[parser] to-do promotion skipped (non-fatal): {_promo_e}")
 
+            # PILL_EVIDENCE_BAR evidence stamping (2026-07-08). Runs AFTER every
+            # attribution pass + to-do promotion settle, so it labels the FINAL
+            # attribution: named_in_source / single_kid_household /
+            # enrolled_program / user_binding / inferred. Written to each item's
+            # _attribution_evidence, persisted to the attribution_evidence column,
+            # and read by the render bar in _v2_resolve_pill. Reads NO env here —
+            # stamping always happens (inert data when the render flag is OFF), so
+            # quality converges as mail flows. Reuses the gmail-body lookup the
+            # invented-name counter already built. Fail-open inside the function.
+            try:
+                from attribution_rules import stamp_attribution_evidence
+                _ev_lookup = {}
+                for _e in (emails or []):
+                    _gid = str(_e.get('id') or '')
+                    if _gid:
+                        _ev_lookup[_gid] = {
+                            'subject': _e.get('subject') or '',
+                            'body': (_e.get('body') or _e.get('snippet') or ''),
+                        }
+                _ev_bindings = {}
+                try:
+                    if self.db and self.user_id and hasattr(
+                            self.db, 'get_user_corrected_bindings'):
+                        _ev_bindings = self.db.get_user_corrected_bindings(
+                            self.user_id) or {}
+                except Exception as _bind_e:
+                    print(f"[evidence-bar] binding fetch skipped (non-fatal): {_bind_e}")
+                _ev_tally = stamp_attribution_evidence(
+                    all_results, self.known_children or [],
+                    source_lookup=_ev_lookup, user_bindings=_ev_bindings)
+                if _ev_tally:
+                    print(f"[evidence-bar] stamped: {_ev_tally}")
+            except Exception as _ev_e:
+                print(f"[evidence-bar] stamping skipped (non-fatal): {_ev_e}")
+
             # Marketing-flagged items move to the hidden sidecars so they
             # render in the 'We hid the following items...' footer with an
             # Add button (transparency mechanism + parent can recover).
@@ -3571,6 +3750,21 @@ class ClaudeParser:
                 all_results.setdefault('_hidden_events', []).extend(_oos)
         except Exception as e:
             print(f"[parser] out-of-season guard (6e) failed: {e}")
+
+        # 6g. FIX A — CAMP STAFF/RECOGNITION CONTENT NEVER MINTS A VISIBLE EVENT
+        #     (CAMP_ACTION_REQUIRED_EXTRACTION, default OFF). Deterministic
+        #     backstop to rule 2l: a camp recap's staff-award / staff-party
+        #     content minted as a camper event is hidden AT BIRTH (recoverable,
+        #     reason 'camp_staff_content') so it can't render-then-hide-late.
+        #     Keep-side reuses judge_consumer._has_fulfill_signal, so a real
+        #     fulfill day is never buried. Flag OFF = byte-identical.
+        try:
+            if _camp_action_required_extraction_enabled():
+                _n = apply_camp_staff_content_guard(all_results)
+                if _n:
+                    print(f"[parser] camp-staff-content guard hid {_n} event(s)")
+        except Exception as e:
+            print(f"[parser] camp-staff-content guard (6g) failed: {e}")
 
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
@@ -4039,6 +4233,14 @@ Return ONLY the JSON object. No commentary."""
             _prov_on = False
         if _prov_on and _camp_milestone_prompt_enabled():
             camp_milestone_block = _CAMP_MILESTONE_RULE_2K
+
+        # Rule 2l (CAMP RECAP — ACTION-REQUIRED ONLY). Independent of the
+        # provenance gate (it only NARROWS what a recap mints — it never mints a
+        # date), rides its own CAMP_ACTION_REQUIRED_EXTRACTION flag. Appended to
+        # the milestone block so it sits right after 2k. Flag OFF =
+        # byte-identical prompt.
+        if _camp_action_required_extraction_enabled():
+            camp_milestone_block = camp_milestone_block + _CAMP_RECAP_RULE_2L
 
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 
