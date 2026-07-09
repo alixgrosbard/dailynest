@@ -219,7 +219,7 @@ function toggleWeeklyDay() {
             <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-weight: 400;">
                 <input type="checkbox" name="sms_consent" value="1"
                        {% if user.sms_opted_in_at %}checked{% endif %}
-                       style="margin-top: 4px;">
+                       style="width: auto; margin-top: 4px; padding: 0; accent-color: var(--blue);">
                 <span style="font-size: 13px; line-height: 1.6; color: var(--text);">
                     Text me time-sensitive reminders (like tomorrow's theme day). Msg &amp; data rates may apply. Msg frequency varies. Reply STOP to unsubscribe, HELP for help.
                 </span>
