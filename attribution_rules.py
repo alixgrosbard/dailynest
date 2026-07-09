@@ -277,6 +277,18 @@ _CAMP_PLATFORM_ROOTS = frozenset({
     'campdoc.com', 'iclasspro.com', 'campwise.com', 'daysmartrecreation.com',
     'activenetwork.com', 'jackrabbitclass.com', 'jackrabbittech.com',
     'hisawyer.com', 'sawyer.com',
+    # campsite-mail.com — the transactional ESP for Camp Software's CampSite
+    # platform (Mohawk Day Camp et al. mail via mail.campsite-mail.com). The
+    # 'mail.' prefix tripped is_marketing_sender's subdomain heuristic, silently
+    # hiding 88 real-logistics items (packing lists, materials-fee notices, bus
+    # details, 'labeled rain jacket due 7/6') across 8 users. Prod audit
+    # 2026-07-08 (/admin/sql): the ONLY genuine booking-platform gap — camp.com
+    # (toy retailer), idtechonline.com (camp's own promo domain, not a booking
+    # platform), ce-go.com (therapist CE), kidcreatestudio.com (art-studio promo)
+    # were all confirmed correctly-hidden marketing, NOT added. myschoolapp.com
+    # (school logistics) isn't hidden at all (bare domain, no marketing subdomain
+    # prefix), so no gap there either.
+    'campsite-mail.com',
 })
 
 
