@@ -982,7 +982,16 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
 
         # Marketing sender → mark for hide. Skipped when apply_marketing is
         # False (schedule_changes): they are re-attributed but never hidden.
-        if apply_marketing:
+        # EXEMPTION (FIX 3, 2026-07-08): an event minted by the camp-TIER
+        # extraction fallback (_routing_source='camp_date_recovery') carries the
+        # camp mailer's own sender — which may match is_marketing_sender for any
+        # camp platform we haven't listed in _CAMP_PLATFORM_ROOTS yet. Re-hiding
+        # it here would let the marketing validator undo exactly the class the
+        # fallback exists to rescue. The camp tier already proved this sender is
+        # THIS family's camp, so trust it and keep the recovered event. Belt-and-
+        # suspenders for campsite-mail (FIX 1 already exempts its root); the real
+        # value is protecting the fallback on any camp mailer not yet listed.
+        if apply_marketing and it.get('_routing_source') != 'camp_date_recovery':
             sender = sender_lookup(it) if callable(sender_lookup) else None
             if sender and is_marketing_sender(sender):
                 it['_filter_reason'] = 'marketing_sender'
