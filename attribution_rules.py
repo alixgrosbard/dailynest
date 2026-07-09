@@ -1696,6 +1696,72 @@ def _rewrite_camp_title(title, kid_first, joined_display):
     return new_title
 
 
+def swap_invented_name_in_title(title, from_first, to_first):
+    """Rewrite a title/task that carries an INVENTED kid name so the text agrees
+    with a corrected attribution (the Charles/Luca visible-contradiction class).
+
+    Used ONLY on a MOVE where the from-kid's name was PROVEN absent from the
+    source email (invented personalization) — the caller guarantees this. We are
+    NOT rewriting anything the email actually said; we're undoing a name the
+    parser fabricated onto its own composed title.
+
+    Behavior, given from_first='Spencer', to_first='Julian':
+      - possessive "Spencer's" / "Spencer’s" -> "Julian's" (case-preserving),
+      - bare "Spencer"                         -> "Julian" (case-preserving),
+      whole-word, applied to EVERY occurrence (they're all the same invented
+      name, so all should agree with the new pill).
+
+    AMBIGUITY -> NEUTRAL STRIP instead of swap: if the from-name appears 3+ times
+    OR inside a quoted phrase ("..."/'...'/“...”), we don't trust a mechanical
+    swap to read cleanly, so we STRIP the invented possessive to neutral wording
+    ("Spencer's 3K registration packet" -> "the 3K registration packet") and drop
+    a bare-name occurrence. Neutral is always safe: it removes the wrong name
+    without asserting a new one in prose.
+
+    Returns the rewritten string, or the ORIGINAL unchanged when the from-name
+    isn't present at all (nothing to fix). Pure/deterministic. Never raises."""
+    try:
+        if not title or not from_first or not to_first:
+            return title
+        ff = from_first.lower()
+        low = title.lower()
+        poss = r"\b" + re.escape(ff) + r"(?:'s|’s)\b"
+        bare = r"\b" + re.escape(ff) + r"\b"
+        n_occ = len(re.findall(bare, low))  # possessive matches bare too
+        if n_occ == 0:
+            return title  # invented name not in the title -> nothing to do
+
+        # Ambiguity signals -> neutral strip rather than a mechanical swap.
+        # Only DOUBLE quotes (straight + curly) count as a quoted phrase: a
+        # straight single quote is almost always the possessive/contraction
+        # marker in these titles ("Spencer's"), not a quotation delimiter, so
+        # including it would false-fire on the common possessive case.
+        in_quote = bool(re.search(
+            r'["“”][^"“”]*\b' + re.escape(ff) + r'\b[^"“”]*["“”]',
+            title, re.IGNORECASE))
+        if n_occ >= 3 or in_quote:
+            # Possessive "Spencer's X" -> "the X"; collapse leftover double space.
+            out = re.sub(poss + r'\s+', 'the ', title, flags=re.IGNORECASE)
+            # Any remaining bare occurrences of the invented name: drop the token
+            # (with a neighboring space) so no wrong name survives.
+            out = re.sub(r'\s*' + bare, '', out, flags=re.IGNORECASE)
+            out = re.sub(r'\s{2,}', ' ', out).strip()
+            return out or title
+
+        # Clean swap. Possessive first so we don't strip the 's.
+        def _poss_sub(m):
+            return _preserve_case(m.group(0)[:len(from_first)], to_first) + \
+                m.group(0)[len(from_first):]
+        out = re.sub(poss, _poss_sub, title, flags=re.IGNORECASE)
+
+        def _bare_sub(m):
+            return _preserve_case(m.group(0), to_first)
+        out = re.sub(bare, _bare_sub, out, flags=re.IGNORECASE)
+        return out
+    except Exception:
+        return title
+
+
 def apply_camp_wide_kids(parsed_data, known_children, source_lookup=None):
     """CAMP-WIDE KID EXPANSION (default-OFF; caller owns the CAMP_WIDE_KIDS flag).
 
@@ -1992,6 +2058,22 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
                         continue
 
                 # All gates pass -> reattribute to the single matching kid.
+                # First, undo the INVENTED name in the title/task text so the
+                # pill and the text agree (a Julian pill over a "Spencer's ..."
+                # title is the Charles/Luca visible contradiction). Safe here:
+                # we've PROVEN the from-name is absent from the source, so the
+                # name in the composed title was fabricated by the parser.
+                title_field = ('title' if 'title' in it else
+                               'task' if 'task' in it else
+                               'change' if 'change' in it else None)
+                if title_field:
+                    _from_first = tagged.split()[0] if tagged else ''
+                    _to_first = matched_kid.split()[0] if matched_kid else ''
+                    _rew = swap_invented_name_in_title(
+                        it.get(title_field) or '', _from_first, _to_first)
+                    if _rew and _rew != it.get(title_field):
+                        it[title_field] = _rew
+
                 it[field] = matched_kid
                 it['_routing_source'] = 'grade_level_veto'
                 changed += 1

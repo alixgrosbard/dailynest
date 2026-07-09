@@ -140,6 +140,14 @@ def test_dry_finds_the_two_3k_moves(client, admin_key):
     assert 'ABSENT' in ev['note']
     assert ev['source_subject_checked'] == \
         "Summer registration for 3K seat at East 57th Street"
+    # The event title carried the invented "Spencer's" -> rewritten to Julian's.
+    ev_move = by_id['e-3k-spencer']
+    assert ev_move['title_rewritten'] is True
+    assert "Spencer" in ev_move['title_before']
+    assert "Spencer" not in ev_move['title_after']
+    assert "Julian's 3K registration" in ev_move['title_after']
+    # The action task named no kid -> title not rewritten.
+    assert by_id['a-3k-mason']['title_rewritten'] is False
 
 
 def test_dry_changes_nothing(client, admin_key, seeded_db):
@@ -162,6 +170,15 @@ def test_execute_applies_and_logs(client, admin_key, seeded_db):
     # Rows moved to Julian.
     assert _kid(db_path, 'pending_events', 'event_id', 'e-3k-spencer') == 'Julian'
     assert _kid(db_path, 'action_items', 'item_id', 'a-3k-mason') == 'Julian'
+    # The rewritten title is PERSISTED (pill + text agree in storage).
+    from database import Database as _DB
+    with _DB(db_path)._connection() as _c:
+        _c.row_factory = sqlite3.Row
+        _t = _c.execute(
+            "SELECT title FROM pending_events WHERE event_id=?",
+            ('e-3k-spencer',)).fetchone()['title']
+    assert "Spencer" not in _t
+    assert "Julian's 3K registration" in _t
     # Untouched rows unchanged.
     assert _kid(db_path, 'pending_events', 'event_id', 'e-swim') == 'Mason'
     assert _kid(db_path, 'pending_events', 'event_id', 'e-3k-julian') == 'Julian'

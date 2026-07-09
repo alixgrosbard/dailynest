@@ -104,6 +104,38 @@ def test_jp_3k_action_tagged_mason_moves_to_julian():
     assert contra == []
 
 
+def test_move_rewrites_invented_possessive_in_title():
+    # The pill moves Spencer -> Julian AND the invented "Spencer's" in the title
+    # is swapped to "Julian's" so pill and text agree.
+    data = {"events": [{
+        "title": "Gather required documents for Spencer's 3K registration "
+                 "appointment",
+        "child_name": "Spencer",
+        "gmail_id": "g1",
+    }]}
+    moved, _ = ar.apply_grade_level_attribution_veto(
+        data, _jp_roster(), source_lookup={"g1": _SRC_3K_SEAT})
+    assert moved == 1
+    assert data["events"][0]["child_name"] == "Julian"
+    assert "Spencer" not in data["events"][0]["title"]
+    assert "Julian's 3K registration" in data["events"][0]["title"]
+
+
+def test_named_in_source_title_never_rewritten():
+    # from-kid IS named in source -> the item is NOT moved and the title is left
+    # exactly as the email said it (we never rewrite faithful extraction).
+    src = {"subject": "Spencer's 3K seat",
+           "body": "Spencer has accepted a 3K seat. Bring Spencer to register."}
+    original = "Gather documents for Spencer's 3K registration appointment"
+    data = {"events": [{"title": original, "child_name": "Spencer",
+                        "gmail_id": "g3"}]}
+    moved, contra = ar.apply_grade_level_attribution_veto(
+        data, _jp_roster(), source_lookup={"g3": src})
+    assert moved == 0
+    assert data["events"][0]["title"] == original  # untouched
+    assert contra and contra[0]["reason"] == "tagged_kid_named_in_source"
+
+
 def test_tagged_kid_named_in_source_is_left_alone_and_logged():
     # Same 3K item, but this time the SOURCE really names Spencer -> faithful
     # extraction wins. Not moved; logged as a contradiction for QA.

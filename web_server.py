@@ -9203,10 +9203,14 @@ def admin_grade_attr_sweep():
         return {'error': f'query failed: {e}'}, 500
 
     # Snapshot the before-values so we can diff which rows the pure veto moved.
+    # The veto ALSO rewrites the invented name in the title/task in place, so we
+    # snapshot the pre-veto title text too (to show before/after + persist it).
     before = {}
+    before_text = {}
     for k in ('events', 'action_items'):
         for it in parsed[k]:
             before[it['_ref']] = (it.get('child_name') or '').strip()
+            before_text[it['_ref']] = (it.get('title') or it.get('task') or '')
 
     moved_count, contradictions = apply_grade_level_attribution_veto(
         parsed, children, source_lookup=None)
@@ -9235,11 +9239,15 @@ def admin_grade_attr_sweep():
                 _names_in_src = (
                     _registered_names_in_text(_src_subject, [_from_reg])
                     if _from_reg else [])
+                _title_before = before_text.get(ref) or ''
+                _title_after = (it.get('title') or it.get('task') or '')
                 moves.append({
                     'member_user_id': mid,
                     'kind': kind,
                     'id': sid,
-                    'title': it.get('title') or it.get('task'),
+                    'title_before': _title_before,
+                    'title_after': _title_after,
+                    'title_rewritten': _title_after != _title_before,
                     'before_kid': before.get(ref),
                     'after_kid': after_kid,
                     'source_email_id': it.get('source_email_id'),
@@ -9262,16 +9270,33 @@ def admin_grade_attr_sweep():
             try:
                 with db._connection() as conn:
                     c = conn.cursor()
+                    # Persist the corrected child_name AND, when the veto rewrote
+                    # the invented name out of the title/task, the new text — so
+                    # the stored row's pill and text agree.
+                    _new_text = mv.get('title_after')
+                    _rewrote = mv.get('title_rewritten')
                     if kind == 'event':
-                        c.execute(
-                            "UPDATE pending_events SET child_name = ? "
-                            "WHERE user_id = ? AND event_id = ?",
-                            (mv['after_kid'], mid, sid))
+                        if _rewrote:
+                            c.execute(
+                                "UPDATE pending_events SET child_name = ?, "
+                                "title = ? WHERE user_id = ? AND event_id = ?",
+                                (mv['after_kid'], _new_text, mid, sid))
+                        else:
+                            c.execute(
+                                "UPDATE pending_events SET child_name = ? "
+                                "WHERE user_id = ? AND event_id = ?",
+                                (mv['after_kid'], mid, sid))
                     else:
-                        c.execute(
-                            "UPDATE action_items SET child_name = ? "
-                            "WHERE user_id = ? AND item_id = ?",
-                            (mv['after_kid'], mid, sid))
+                        if _rewrote:
+                            c.execute(
+                                "UPDATE action_items SET child_name = ?, "
+                                "task = ? WHERE user_id = ? AND item_id = ?",
+                                (mv['after_kid'], _new_text, mid, sid))
+                        else:
+                            c.execute(
+                                "UPDATE action_items SET child_name = ? "
+                                "WHERE user_id = ? AND item_id = ?",
+                                (mv['after_kid'], mid, sid))
                     ok = c.rowcount > 0
                     if ok:
                         _dom = ''
