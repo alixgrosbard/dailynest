@@ -73,3 +73,16 @@ Sweep scope is back to FOUNDER. Three permanent fixes, in priority order:
 3. DEPLOY BLACKOUT (discipline, both briefs): NEVER git push to main between
    6:30-8:30am or 6:30-8:30pm ET — deploys restart the single worker mid-wave.
    Queue pushes outside those windows.
+4. CALM ALERTS (founder mandate 2026-07-10: "I don't want email alerts that
+   scare me"): redesign every founder alert email. Rules: (a) subject leads
+   with severity in plain words — [FYI] (self-recovered / no action),
+   [WATCHING] (system handling it, founder informed), [ACTION NEEDED] (the
+   only kind that should ever interrupt her); (b) body FIRST LINE = customer
+   impact in plain English ("Meg got her digest; we blocked a duplicate"),
+   then what the system is doing about it, then whether she must act; raw
+   tracebacks go at the BOTTOM, collapsed under a 'technical detail' label;
+   (c) INCIDENT BATCHING: N failures of the same class within 15 minutes =
+   ONE email ("14 digests are delayed by a deploy restart; retries are
+   running"), never N emails — today produced 50 identical alarm emails for
+   one incident. (d) A blocked-duplicate (Resend 409 idempotency) is an [FYI],
+   not a "Digest failed" traceback — reclassify that specific alert.
