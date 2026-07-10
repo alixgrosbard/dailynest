@@ -684,6 +684,29 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
+        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
+        # 19:30-20:29 user-local window gating, pilot allowlist, and the
+        # sms_moments idempotency claim all live inside run_moment_tick.
+        # Dark until BOTH SMS_ENABLED and SMS_MOMENTS_ENABLED are set.
+        # This tick is the ONLY caller — digest catch-up/rescue paths must
+        # never send SMS.
+        def _sms_moment_tick():
+            try:
+                import sms_moments
+                sms_moments.run_moment_tick(Database())
+            except Exception as e:
+                print(f"[sms-moment] tick error: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_sms_moment_tick, 'sms_moment_tick'),
+            trigger=IntervalTrigger(minutes=15),
+            id='sms_moment_tick',
+            name='Right-moment SMS tick',
+            replace_existing=True
+        )
+        print("[Scheduler] Right-moment SMS tick started (every 15 min, "
+              "sends only 19:30-20:29 user-local, dark until flags set)")
+
         # ============ NIGHTLY pending_events BACKFILL ============
         # Heals child_history → pending_events orphans created during
         # the pre-012b328 silent-persistence-failure window. Reuses
@@ -3391,6 +3414,29 @@ def settings_sms():
     db.set_user_sms_optin(user_id, phone)
     flash("You're set — we'll text you time-sensitive reminders.", 'success')
     return redirect(url_for('settings', sms_preview=1))
+
+
+@app.route('/dailynest.vcf')
+def dailynest_vcard():
+    """Contact card for the DailyNest toll-free number (SMS PRD section 5).
+    iOS and Android open .vcf links straight into add-contact, so texts show
+    up as 'DailyNest' instead of a bare toll-free number. Public route: the
+    number is public anyway (it's on every text we send)."""
+    number = os.environ.get('TWILIO_PHONE_NUMBER', '+18336325313')
+    vcf = (
+        'BEGIN:VCARD\r\n'
+        'VERSION:3.0\r\n'
+        'FN:DailyNest\r\n'
+        'N:;DailyNest;;;\r\n'
+        'ORG:DailyNest\r\n'
+        f'TEL;TYPE=CELL:{number}\r\n'
+        'URL:https://dailynest.io\r\n'
+        'END:VCARD\r\n'
+    )
+    return Response(
+        vcf, mimetype='text/vcard',
+        headers={'Content-Disposition':
+                 'attachment; filename="DailyNest.vcf"'})
 
 
 @app.route('/settings/children', methods=['GET', 'POST'])
@@ -26565,6 +26611,34 @@ def admin_sms_test():
     db = Database()
     result = sms_service.send_sms(to, body, db=db, force=True)
     return {'ok': bool(result.get('sent')), 'result': result}
+
+
+@app.route('/admin/sms/moment-preview')
+def admin_sms_moment_preview():
+    """Read-only dry-run of tonight's right-moment text for one user: which
+    of tomorrow's items qualify (and why), the exact text that would send,
+    and every gate's state. This is how the Phase 1 pilot week is verified
+    each morning without waiting for 19:30. Claims nothing, sends nothing.
+    Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_moments
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'ok': False, 'error': 'missing_user',
+                'usage': '/admin/sms/moment-preview?key=...&user=<email>'}
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'ok': False, 'error': 'no_such_user'}
+    ev = sms_moments.evaluate_user(db, user)
+    ev['ok'] = True
+    ev['note'] = ('Read-only preview. would_send reflects gates + items; '
+                  'the actual send additionally requires the 19:30-20:29 '
+                  'local window (in_window_now) and an unclaimed day.')
+    return ev
 
 
 @app.route('/sms/inbound', methods=['POST'])

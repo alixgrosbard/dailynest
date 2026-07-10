@@ -1,0 +1,477 @@
+"""
+Tests for the right-moment SMS (sms_moments.py + /admin/sms/moment-preview).
+
+NEVER sends: sms_service.send_sms is monkeypatched in every tick test.
+Covers the SMS PRD 3.1-3.3 contract:
+  - prep-style qualifiers (precision: negatives must NOT match)
+  - already-surfaced rule (no sent digest = no text; post-digest items skip)
+  - copy shapes incl. first-text STOP suffix + 160-char fit
+  - 19:30-20:29 window in the USER's tz; invalid tz = skip, never a default
+  - idempotency claim (one per user per local day; second tick no-ops)
+  - gates (flags, pilot allowlist, phone, opt-in)
+  - tick circuit breaker
+  - admin preview endpoint fail-closed on ADMIN_KEY
+"""
+
+import json
+from datetime import datetime
+
+import pytest
+import pytz
+
+import sms_moments
+import sms_service
+
+
+NY = pytz.timezone('America/New_York')
+LA = pytz.timezone('America/Los_Angeles')
+
+# A fixed evening in the send window, NY time. Tomorrow = 2026-07-10.
+NOW_IN_WINDOW = NY.localize(datetime(2026, 7, 9, 19, 45))
+NOW_BEFORE_WINDOW = NY.localize(datetime(2026, 7, 9, 19, 29))
+NOW_AFTER_WINDOW = NY.localize(datetime(2026, 7, 9, 20, 30))
+TOMORROW = '2026-07-10'
+
+PILOT_EMAIL = 'alixgrosbard@gmail.com'
+
+
+@pytest.fixture(autouse=True)
+def _flags(monkeypatch):
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    monkeypatch.setenv('SMS_MOMENTS_ENABLED', '1')
+
+
+def _make_pilot_user(db, email=PILOT_EMAIL, tz='America/New_York'):
+    uid = db.create_user(email, 'google-' + email, 'Alix')
+    db.update_user(uid, onboarding_complete=1, timezone=tz)
+    db.set_user_sms_optin(uid, '+12025550123')
+    return uid
+
+
+def _backdate(db, table, id_col, row_id, ts='2020-01-01 00:00:00'):
+    """Make an item predate any digest (the surfaced rule compares strings)."""
+    with db._connection() as conn:
+        conn.execute(f"UPDATE {table} SET created_at = ? WHERE {id_col} = ?",
+                     (ts, row_id))
+
+
+def _add_surfaced_event(db, uid, title, kid=None, event_id='ev1'):
+    db.add_pending_event(event_id=event_id, title=title,
+                         start_time=TOMORROW, child_name=kid, user_id=uid)
+    _backdate(db, 'pending_events', 'event_id', event_id)
+    db.log_digest(1, 1, 'digest body', user_id=uid)
+
+
+def _add_surfaced_action(db, uid, task, kid=None, item_id='ai1',
+                         item_type='action'):
+    db.add_action_item(item_id=item_id, task=task, user_id=uid,
+                       deadline=TOMORROW, child_name=kid,
+                       item_type=item_type)
+    _backdate(db, 'action_items', 'item_id', item_id)
+    db.log_digest(1, 1, 'digest body', user_id=uid)
+
+
+# ---- qualifiers -----------------------------------------------------------
+
+@pytest.mark.parametrize('title', [
+    'Spirit Day at Lincoln Elementary',
+    'Favorite Team Day at camp',
+    'Pajama Day',
+    'Crazy Hair Day',
+    'Water Day - bring a towel',
+    'Wear your class color',
+    'Bring a snack to share',
+    'Pack your swimsuit for the trip',
+    'Show-and-tell Friday',
+])
+def test_gear_theme_positives(title):
+    assert sms_moments.is_gear_theme(title) is True
+
+
+@pytest.mark.parametrize('title', [
+    "Ella's birthday party",
+    'Camp Walden Session 2',
+    'Field trip to the aquarium',
+    '5th Grade Celebration',
+    'Back to School Night',
+    'Soccer practice',
+])
+def test_gear_theme_negatives(title):
+    assert sms_moments.is_gear_theme(title) is False
+
+
+@pytest.mark.parametrize('title', [
+    'Early dismissal Friday',
+    'Early pickup at noon',
+    'Half-day for teacher conferences',
+    'Late start Wednesday',
+    'Noon dismissal',
+])
+def test_schedule_shift_positives(title):
+    assert sms_moments.is_schedule_shift(title) is True
+
+
+@pytest.mark.parametrize('title', [
+    'Soccer practice',
+    'School picnic',
+    'Early bird registration ends',   # 'early' alone must not match
+])
+def test_schedule_shift_negatives(title):
+    assert sms_moments.is_schedule_shift(title) is False
+
+
+# ---- surfaced rule --------------------------------------------------------
+
+def test_no_digest_ever_sent_means_nothing_qualifies():
+    events = [{'title': 'Spirit Day', 'created_at': '2020-01-01 00:00:00',
+               'child_name': '', 'event_id': 'e1'}]
+    assert sms_moments.qualify_items(events, [], None) == []
+
+
+def test_item_created_after_last_digest_is_excluded():
+    events = [{'title': 'Spirit Day', 'created_at': '2026-07-09 18:00:00',
+               'child_name': '', 'event_id': 'e1'}]
+    items = sms_moments.qualify_items(events, [], '2026-07-09 11:00:00')
+    assert items == []
+
+
+def test_priority_order_form_before_gear():
+    events = [{'title': 'Spirit Day', 'created_at': '2020-01-01 00:00:00',
+               'child_name': 'Lucie', 'event_id': 'e1'}]
+    actions = [{'task': 'Sign the permission slip',
+                'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+                'item_id': 'a1', 'item_type': 'permission_slip'}]
+    items = sms_moments.qualify_items(events, actions, '2026-01-01 00:00:00')
+    assert [i['kind'] for i in items] == ['form_due', 'gear']
+
+
+# ---- copy builder ---------------------------------------------------------
+
+def test_copy_form_due():
+    items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+              'text': "Sign Jack's aquarium permission slip", 'key': 'a1'}]
+    assert sms_moments.build_moment_text(items) == (
+        "DailyNest: Sign Jack's aquarium permission slip tonight. "
+        "It's due tomorrow.")
+
+
+def test_copy_gear_with_kid():
+    items = [{'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
+              'text': 'Favorite Team Day at camp', 'key': 'e1'}]
+    assert sms_moments.build_moment_text(items) == (
+        "DailyNest: Lay out what Lucie needs tonight. "
+        "Favorite Team Day at camp tomorrow.")
+
+
+def test_copy_gear_without_kid():
+    items = [{'kind': 'gear', 'priority': 1, 'kid': '',
+              'text': 'Water Day', 'key': 'e1'}]
+    assert sms_moments.build_moment_text(items) == (
+        "DailyNest: Lay out what's needed tonight. Water Day tomorrow.")
+
+
+def test_copy_schedule_shift():
+    items = [{'kind': 'schedule_shift', 'priority': 2, 'kid': 'Mia',
+              'text': 'Early pickup at noon', 'key': 'e1'}]
+    assert sms_moments.build_moment_text(items) == (
+        "DailyNest: Heads up for Mia tomorrow. Early pickup at noon.")
+
+
+def test_copy_two_items():
+    items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+              'text': "Sign Jack's aquarium slip", 'key': 'a1'},
+             {'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
+              'text': 'Team Day at camp', 'key': 'e1'}]
+    body = sms_moments.build_moment_text(items)
+    assert body.startswith('DailyNest: Two for tomorrow: ')
+    assert "Sign Jack's aquarium slip" in body
+    assert 'Team Day at camp' in body
+    assert body.endswith("Details in today's DailyNest.")
+
+
+def test_copy_three_items_says_and_more():
+    items = [{'kind': 'form_due', 'priority': 0, 'kid': '',
+              'text': f'Task {n}', 'key': f'a{n}'} for n in range(3)]
+    body = sms_moments.build_moment_text(items)
+    assert 'Three for tomorrow' in body
+    assert 'and more' in body
+
+
+def test_copy_first_ever_appends_stop():
+    items = [{'kind': 'gear', 'priority': 1, 'kid': '',
+              'text': 'Water Day', 'key': 'e1'}]
+    body = sms_moments.build_moment_text(items, first_ever=True)
+    assert body.endswith(' Reply STOP to opt out.')
+    assert len(body) <= 160
+
+
+def test_copy_fits_160_with_long_title():
+    items = [{'kind': 'gear', 'priority': 1, 'kid': 'Alexandra-Josephine',
+              'text': 'Spirit Week Superhero Costume Extravaganza Day for '
+                      'the Whole Lower School Community Celebration',
+              'key': 'e1'}]
+    body = sms_moments.build_moment_text(items, first_ever=True)
+    assert len(body) <= 160
+    assert body.endswith(' Reply STOP to opt out.')
+
+
+def test_copy_strips_em_dashes_and_newlines():
+    items = [{'kind': 'gear', 'priority': 1, 'kid': '',
+              'text': 'Water — Day\nbring a towel', 'key': 'e1'}]
+    body = sms_moments.build_moment_text(items)
+    assert '—' not in body
+    assert '\n' not in body
+
+
+def test_copy_empty_items_is_empty():
+    assert sms_moments.build_moment_text([]) == ''
+
+
+# ---- window + timezone ----------------------------------------------------
+
+def test_window_boundaries():
+    assert sms_moments.in_send_window(NOW_IN_WINDOW) is True
+    assert sms_moments.in_send_window(
+        NY.localize(datetime(2026, 7, 9, 19, 30))) is True
+    assert sms_moments.in_send_window(
+        NY.localize(datetime(2026, 7, 9, 20, 29))) is True
+    assert sms_moments.in_send_window(NOW_BEFORE_WINDOW) is False
+    assert sms_moments.in_send_window(NOW_AFTER_WINDOW) is False
+
+
+def test_local_now_invalid_tz_is_none():
+    assert sms_moments._local_now('Not/AZone') is None
+    assert sms_moments._local_now('') is None
+    assert sms_moments._local_now(None) is None
+
+
+def test_local_now_converts_between_zones():
+    # 19:45 NY is 16:45 LA — an LA user is NOT in their window yet.
+    la_local = sms_moments._local_now('America/Los_Angeles', NOW_IN_WINDOW)
+    assert la_local.hour == 16
+    assert sms_moments.in_send_window(la_local) is False
+
+
+# ---- evaluate_user gates --------------------------------------------------
+
+def test_evaluate_skips_when_not_in_pilot(temp_db):
+    uid = temp_db.create_user('other@example.com', 'g-other', 'Other')
+    temp_db.update_user(uid, timezone='America/New_York')
+    temp_db.set_user_sms_optin(uid, '+12025550199')
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] == 'gate:in_pilot'
+
+
+def test_evaluate_skips_without_optin(temp_db):
+    uid = temp_db.create_user(PILOT_EMAIL, 'g-alix', 'Alix')
+    temp_db.update_user(uid, timezone='America/New_York')
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] in ('gate:has_phone', 'gate:opted_in')
+
+
+def test_evaluate_skips_on_invalid_timezone(temp_db):
+    uid = _make_pilot_user(temp_db, tz='Mars/OlympusMons')
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] == 'gate:timezone_valid'
+
+
+def test_evaluate_skips_when_flag_off(temp_db, monkeypatch):
+    monkeypatch.delenv('SMS_MOMENTS_ENABLED', raising=False)
+    uid = _make_pilot_user(temp_db)
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] == 'gate:moments_enabled'
+
+
+def test_evaluate_previews_items_with_flags_off(temp_db, monkeypatch):
+    """The PRD's verify-then-flip order: the preview must show tonight's
+    items + exact copy while BOTH send flags are still off (would_send
+    stays False — that's the tick's business, not the preview's)."""
+    monkeypatch.delenv('SMS_ENABLED', raising=False)
+    monkeypatch.delenv('SMS_MOMENTS_ENABLED', raising=False)
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Favorite Team Day at camp',
+                        kid='Lucie')
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] == 'gate:sms_enabled'
+    assert len(ev['items']) == 1
+    assert 'Lucie' in ev['body']
+
+
+def test_qualify_dedupes_duplicate_titles():
+    events = [{'title': 'Water Day', 'created_at': '2020-01-01 00:00:00',
+               'child_name': '', 'event_id': 'e1'},
+              {'title': 'Water Day.', 'created_at': '2020-01-01 00:00:00',
+               'child_name': '', 'event_id': 'e2'}]
+    items = sms_moments.qualify_items(events, [], '2026-01-01 00:00:00')
+    assert len(items) == 1
+
+
+def test_evaluate_no_items_is_silent_night(temp_db):
+    uid = _make_pilot_user(temp_db)
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] == 'no_qualifying_items'
+
+
+def test_evaluate_full_path_would_send(temp_db):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Favorite Team Day at camp',
+                        kid='Lucie')
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is True
+    assert ev['in_window_now'] is True
+    assert ev['tomorrow'] == TOMORROW
+    assert 'Lucie' in ev['body']
+    assert ev['first_ever'] is True
+    assert ev['body'].endswith(' Reply STOP to opt out.')
+
+
+def test_evaluate_respects_existing_claim(temp_db):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    temp_db.claim_sms_moment(uid, '2026-07-09')
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+    assert ev['skip_reason'] == 'already_claimed_today'
+
+
+def test_evaluate_dismissed_item_does_not_qualify(temp_db):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE pending_events SET dismissed_at = "
+                     "CURRENT_TIMESTAMP WHERE event_id = 'ev1'")
+    user = temp_db.get_user(uid)
+    ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
+    assert ev['would_send'] is False
+
+
+# ---- idempotency ----------------------------------------------------------
+
+def test_claim_is_once_per_day(temp_db):
+    uid = _make_pilot_user(temp_db)
+    assert temp_db.claim_sms_moment(uid, '2026-07-09') is True
+    assert temp_db.claim_sms_moment(uid, '2026-07-09') is False
+    # A new local day claims fresh.
+    assert temp_db.claim_sms_moment(uid, '2026-07-10') is True
+
+
+def test_stamp_and_count(temp_db):
+    uid = _make_pilot_user(temp_db)
+    temp_db.claim_sms_moment(uid, '2026-07-09')
+    assert temp_db.count_sent_sms_moments(uid) == 0
+    temp_db.stamp_sms_moment(uid, '2026-07-09', 'sent')
+    assert temp_db.count_sent_sms_moments(uid) == 1
+    row = temp_db.get_sms_moment(uid, '2026-07-09')
+    assert row['status'] == 'sent'
+    assert row['sent_at'] is not None
+
+
+# ---- the tick -------------------------------------------------------------
+
+def _capture_sends(monkeypatch):
+    sends = []
+
+    def _fake_send(to, body, db=None, user_tz='America/New_York',
+                   force=False):
+        sends.append({'to': to, 'body': body, 'user_tz': user_tz,
+                      'force': force})
+        return {'sent': True}
+
+    monkeypatch.setattr(sms_moments.sms_service, 'send_sms', _fake_send)
+    return sends
+
+
+def test_tick_flags_off_sends_nothing(temp_db, monkeypatch):
+    monkeypatch.delenv('SMS_ENABLED', raising=False)
+    sends = _capture_sends(monkeypatch)
+    result = sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    assert result['aborted'] == 'flags_off'
+    assert sends == []
+
+
+def test_tick_sends_in_window_and_stamps(temp_db, monkeypatch):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Favorite Team Day at camp',
+                        kid='Lucie')
+    sends = _capture_sends(monkeypatch)
+    result = sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    assert len(sends) == 1
+    assert sends[0]['to'] == '+12025550123'
+    assert sends[0]['user_tz'] == 'America/New_York'
+    assert sends[0]['force'] is False          # quiet hours NEVER bypassed
+    assert 'Lucie' in sends[0]['body']
+    assert result['sent'] == [(PILOT_EMAIL, 'sent')]
+    assert temp_db.count_sent_sms_moments(uid) == 1
+
+
+def test_tick_is_idempotent_same_evening(temp_db, monkeypatch):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    sends = _capture_sends(monkeypatch)
+    sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    second = sms_moments.run_moment_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 20, 0)))
+    assert len(sends) == 1                     # no double text
+    assert (PILOT_EMAIL, 'already_claimed_today') in second['skipped']
+
+
+def test_tick_outside_window_sends_nothing(temp_db, monkeypatch):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    sends = _capture_sends(monkeypatch)
+    result = sms_moments.run_moment_tick(temp_db, NOW_BEFORE_WINDOW)
+    assert sends == []
+    assert (PILOT_EMAIL, 'outside_window') in result['skipped']
+    # Nothing was claimed — the 19:45 tick can still send tonight.
+    assert temp_db.get_sms_moment(uid, '2026-07-09') is None
+
+
+def test_tick_wrong_timezone_user_not_in_window(temp_db, monkeypatch):
+    # LA user at 19:45 NY time is 16:45 local — must NOT send.
+    _make_pilot_user(temp_db, tz='America/Los_Angeles')
+    sends = _capture_sends(monkeypatch)
+    result = sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    assert sends == []
+
+
+def test_tick_circuit_breaker(temp_db, monkeypatch):
+    emails = [f'pilot{n}@example.com' for n in range(6)]
+    monkeypatch.setattr(sms_moments, 'SMS_PILOT_ALLOWLIST',
+                        frozenset(emails))
+    for n, email in enumerate(emails):
+        uid = _make_pilot_user(temp_db, email=email)
+        _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='K',
+                            event_id=f'ev{n}')
+    sends = _capture_sends(monkeypatch)
+    result = sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    assert sends == []                         # abort = NOTHING sends
+    assert result['aborted'].startswith('circuit_breaker_')
+
+
+def test_tick_send_failure_stamps_failed(temp_db, monkeypatch):
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    monkeypatch.setattr(
+        sms_moments.sms_service, 'send_sms',
+        lambda *a, **k: {'sent': False, 'error': 'boom'})
+    result = sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    row = temp_db.get_sms_moment(uid, '2026-07-09')
+    assert row['status'] == 'failed'
+    assert result['sent'] == []
+    # The claim stands — we do NOT retry tonight (no retry loops on a
+    # channel that costs money; tomorrow is a fresh day).
+    assert temp_db.claim_sms_moment(uid, '2026-07-09') is False

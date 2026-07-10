@@ -3129,6 +3129,26 @@ class Database:
                 "ON sms_log(created_at)"
             )
 
+            # Right-moment SMS idempotency (SMS PRD 3.3). One row per
+            # (user, user-local date, purpose): the tick INSERTs a claim
+            # BEFORE sending, so a catch-up/second tick the same evening
+            # finds the row and no-ops. This table IS the one-per-day cap.
+            # sms_log stays privacy-scoped and is NOT the idempotency
+            # mechanism. status: 'claimed' -> 'sent' (or 'failed').
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_moments (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id    TEXT NOT NULL REFERENCES users(id),
+                    local_date TEXT NOT NULL,   -- YYYY-MM-DD in the user's tz
+                    purpose    TEXT NOT NULL,   -- 'right_moment'
+                    item_keys  TEXT,            -- JSON list of item ids sent about
+                    status     TEXT NOT NULL DEFAULT 'claimed',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    sent_at    TIMESTAMP,
+                    UNIQUE(user_id, local_date, purpose)
+                )
+            """)
+
             # Future pilot columns on users. Nullable; unused until the
             # per-user pilot ships. phone is E.164; sms_opted_in_at records
             # explicit web-form consent for toll-free verification records.
@@ -13280,3 +13300,119 @@ class Database:
         except Exception as e:                        # noqa: BLE001
             print(f"[sms] clear opt-in failed (non-fatal): {e}")
             return False
+
+    # ============ RIGHT-MOMENT SMS (SMS PRD Phase 1) ============
+
+    def claim_sms_moment(self, user_id: str, local_date: str,
+                         purpose: str = 'right_moment',
+                         item_keys: str = '') -> bool:
+        """Atomically claim tonight's moment slot for a user. Returns True if
+        THIS call claimed it (we may send), False if already claimed (another
+        tick got there first, or a DB error — fail toward NOT sending).
+        The UNIQUE(user_id, local_date, purpose) constraint is the guard."""
+        if not user_id or not local_date:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO sms_moments "
+                    "(user_id, local_date, purpose, item_keys) "
+                    "VALUES (?, ?, ?, ?)",
+                    (user_id, local_date, purpose, item_keys or ''))
+                return cur.rowcount == 1
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] claim failed (treating as claimed): {e}")
+            return False
+
+    def stamp_sms_moment(self, user_id: str, local_date: str,
+                         status: str, purpose: str = 'right_moment') -> None:
+        """Record the outcome ('sent' | 'failed') on tonight's claim."""
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE sms_moments SET status = ?, "
+                    "sent_at = CASE WHEN ? = 'sent' THEN CURRENT_TIMESTAMP "
+                    "ELSE sent_at END "
+                    "WHERE user_id = ? AND local_date = ? AND purpose = ?",
+                    (status, status, user_id, local_date, purpose))
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] stamp failed (non-fatal): {e}")
+
+    def get_sms_moment(self, user_id: str, local_date: str,
+                       purpose: str = 'right_moment') -> Optional[Dict]:
+        """Tonight's claim row for a user, or None."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                row = conn.execute(
+                    "SELECT * FROM sms_moments WHERE user_id = ? "
+                    "AND local_date = ? AND purpose = ?",
+                    (user_id, local_date, purpose)).fetchone()
+            return dict(row) if row else None
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] get failed (non-fatal): {e}")
+            return None
+
+    def count_sent_sms_moments(self, user_id: str) -> int:
+        """How many moment texts this user has ever been sent. 0 means the
+        next one is their first ever (gets the one-time STOP suffix)."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM sms_moments "
+                    "WHERE user_id = ? AND status = 'sent'",
+                    (user_id,)).fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] count failed (non-fatal): {e}")
+            return 0
+
+    def get_last_digest_sent_at(self, user_id: str) -> Optional[str]:
+        """MAX(sent_at) from digest_history for a user, or None if they have
+        never been sent a digest. Feeds the already-surfaced rule: a moment
+        text may only echo items the parent has already seen in a digest."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT MAX(sent_at) FROM digest_history WHERE user_id = ?",
+                    (user_id,)).fetchone()
+            return row[0] if row and row[0] else None
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] last-digest lookup failed (non-fatal): {e}")
+            return None
+
+    def get_moment_candidate_events(self, user_id: str,
+                                    date_str: str) -> List[Dict]:
+        """Live (not dismissed/hidden) events dated date_str (YYYY-MM-DD).
+        date(start_time) handles both bare dates and ISO datetimes; malformed
+        start_time yields NULL and simply doesn't match (precision > recall)."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT event_id, title, child_name, start_time, created_at "
+                    "FROM pending_events WHERE user_id = ? "
+                    "AND date(start_time) = ? "
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    (user_id, date_str)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] event query failed (non-fatal): {e}")
+            return []
+
+    def get_moment_candidate_actions(self, user_id: str,
+                                     date_str: str) -> List[Dict]:
+        """Live (not done/dismissed/hidden) action items due date_str."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT item_id, task, child_name, item_type, deadline, "
+                    "created_at FROM action_items WHERE user_id = ? "
+                    "AND date(deadline) = ? AND done = 0 "
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    (user_id, date_str)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-moment] action query failed (non-fatal): {e}")
+            return []

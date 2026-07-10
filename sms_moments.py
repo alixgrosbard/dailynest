@@ -1,0 +1,364 @@
+"""
+Right-moment SMS — Phase 1 of the SMS product (docs/handoffs/SMS_PRD.md).
+
+ONE text per user per local day, in the 19:30-20:29 user-local window, only
+when tomorrow has a prep-style item the parent has ALREADY SEEN in a sent
+digest. On nights with nothing to prep: silence. Founder-only pilot.
+
+Safety stack (every layer independent, all must pass to send):
+  - SMS_ENABLED (master flag, sms_service) AND SMS_MOMENTS_ENABLED (this
+    feature's flag) — both default OFF, both read at call time.
+  - SMS_PILOT_ALLOWLIST membership (founder only).
+  - users.phone + users.sms_opted_in_at present.
+  - users.timezone VALIDATES against pytz. A bad/missing tz means SKIP,
+    never a fallback guess (red-team: the quiet-hours helper fails open
+    toward "awake"; the window check must not inherit that).
+  - Already-surfaced rule: items must predate the user's latest sent
+    digest. A fresh extraction claim never goes out by text.
+  - Idempotency claim in sms_moments BEFORE send (the one-per-day cap).
+  - Tick-level circuit breaker: more than TICK_MAX_SENDS eligible users in
+    one tick means a gate broke — abort the whole tick loudly.
+
+This module is the ONLY code path that sends moment texts. The digest
+catch-up / rescue paths must never import it.
+"""
+
+import json
+import os
+import re
+from datetime import datetime, timedelta
+
+try:
+    import pytz
+except Exception:  # pragma: no cover - pytz is a hard dep elsewhere
+    pytz = None
+
+import sms_service
+
+
+# Founder only during the pilot (SMS PRD section 2). When this eventually
+# ramps, follow the dead-but-parked pattern: gate function keeps its
+# signature, constant kept for one-flip rollback.
+SMS_PILOT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+PURPOSE = 'right_moment'
+WINDOW_START_MIN = 19 * 60 + 30    # 19:30 inclusive
+WINDOW_END_MIN = 20 * 60 + 29      # 20:29 inclusive
+TICK_MAX_SENDS = 5                 # circuit breaker; pilot is 1 user
+SMS_CHAR_LIMIT = 160
+FIRST_TEXT_SUFFIX = ' Reply STOP to opt out.'
+
+
+def sms_moments_enabled() -> bool:
+    """Phase 1 feature flag. Default OFF, read at call time (house idiom),
+    so the tick can stay dark while SMS_ENABLED is on for admin test sends."""
+    return str(os.environ.get('SMS_MOMENTS_ENABLED', '')).strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def user_in_pilot(email: str) -> bool:
+    return (email or '').lower().strip() in SMS_PILOT_ALLOWLIST
+
+
+# ---------------------------------------------------------------------------
+# Qualifiers (pure functions; precision beats recall — when unsure, no text)
+# ---------------------------------------------------------------------------
+
+# GEAR/THEME: the event only works if something is laid out / packed tonight.
+_GEAR_PATTERNS = re.compile(
+    r'\b('
+    r'spirit (day|week)|theme day|dress[- ](up|down)|dress as|'
+    r'wear (your|a|red|blue|green|yellow|orange|purple|pink|white|black|'
+    r'team|school|class)|'
+    r'pajama|pyjama|crazy hair|silly sock|hat day|twin day|'
+    r'team day|jersey|costume|'
+    r'water day|splash day|swim ?suit|swim day|'
+    r'bring (a|your|in)|pack (a|your)|'
+    r'show[- ]and[- ]tell'
+    r')\b', re.IGNORECASE)
+
+# SCHEDULE SHIFT: tomorrow's pickup/dropoff differs from the normal day.
+_SCHEDULE_SHIFT_PATTERNS = re.compile(
+    r'\b('
+    r'early (pickup|pick[- ]up|dismissal|release|out)|'
+    r'half[- ]day|late start|delayed (start|opening)|'
+    r'noon dismissal|early closing|closes? early'
+    r')\b', re.IGNORECASE)
+
+# FORM DUE: any live action item with tomorrow's deadline qualifies by type.
+_FORM_ITEM_TYPES = {'action', 'permission_slip', 'rsvp', 'payment', 'form'}
+
+
+def is_gear_theme(title: str) -> bool:
+    return bool(_GEAR_PATTERNS.search(title or ''))
+
+
+def is_schedule_shift(title: str) -> bool:
+    return bool(_SCHEDULE_SHIFT_PATTERNS.search(title or ''))
+
+
+def _surfaced(item: dict, last_digest_sent_at: str) -> bool:
+    """Already-surfaced rule: the item must have existed before the user's
+    latest sent digest (so she has already seen it on a page where an
+    extraction error is cheap). String compare works — both timestamps are
+    SQLite CURRENT_TIMESTAMP format. No sent digest = nothing is surfaced."""
+    if not last_digest_sent_at:
+        return False
+    created = item.get('created_at') or ''
+    return bool(created) and created < last_digest_sent_at
+
+
+def qualify_items(events: list, actions: list,
+                  last_digest_sent_at: str) -> list:
+    """Filter tomorrow's raw items down to prep-style, already-surfaced ones.
+    Returns dicts sorted by priority: form due (0) > gear (1) > shift (2)."""
+    out = []
+    for a in actions or []:
+        if (a.get('item_type') or 'action') not in _FORM_ITEM_TYPES:
+            continue
+        if not _surfaced(a, last_digest_sent_at):
+            continue
+        out.append({'kind': 'form_due', 'priority': 0,
+                    'text': a.get('task') or '',
+                    'kid': a.get('child_name') or '',
+                    'key': a.get('item_id') or ''})
+    for e in events or []:
+        title = e.get('title') or ''
+        if not _surfaced(e, last_digest_sent_at):
+            continue
+        if is_gear_theme(title):
+            out.append({'kind': 'gear', 'priority': 1, 'text': title,
+                        'kid': e.get('child_name') or '',
+                        'key': e.get('event_id') or ''})
+        elif is_schedule_shift(title):
+            out.append({'kind': 'schedule_shift', 'priority': 2,
+                        'text': title,
+                        'kid': e.get('child_name') or '',
+                        'key': e.get('event_id') or ''})
+    out.sort(key=lambda i: i['priority'])
+    # Dedupe on normalized text: duplicate extracted rows for the same
+    # real-world thing are a known condition, and "Two for tomorrow:
+    # Water Day, and Water Day" burns trust. First (highest-priority) wins.
+    seen, deduped = set(), []
+    for i in out:
+        norm = _clean(i['text']).lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+        deduped.append(i)
+    return deduped
+
+
+# ---------------------------------------------------------------------------
+# Copy builder (SMS PRD 3.2 — deterministic, no links, no emoji, periods)
+# ---------------------------------------------------------------------------
+
+def _clean(text: str) -> str:
+    """One line, no em-dashes, no trailing period (templates add their own)."""
+    t = re.sub(r'\s+', ' ', (text or '')).strip()
+    t = t.replace('—', '-').replace('–', '-')
+    return t.rstrip('.').strip()
+
+
+def _fit(body: str, limit: int) -> str:
+    """Word-boundary truncation. Only used when a title blows the budget."""
+    if len(body) <= limit:
+        return body
+    cut = body[:limit - 3]
+    if ' ' in cut:
+        cut = cut.rsplit(' ', 1)[0]
+    return cut + '...'
+
+
+def _single_line(item: dict) -> str:
+    """The message body (no prefix) for one qualifying item."""
+    kind, text, kid = item['kind'], _clean(item['text']), item['kid']
+    if kind == 'form_due':
+        # Parser action titles are already imperative ("Sign Jack's ...").
+        return f"{text} tonight. It's due tomorrow."
+    if kind == 'gear':
+        if kid:
+            return f"Lay out what {kid} needs tonight. {text} tomorrow."
+        return f"Lay out what's needed tonight. {text} tomorrow."
+    # schedule_shift
+    if kid:
+        return f"Heads up for {kid} tomorrow. {text}."
+    return f"Heads up for tomorrow. {text}."
+
+
+def build_moment_text(items: list, first_ever: bool = False) -> str:
+    """Compose the one nightly text. One item = full sentence form. Two or
+    more = compact list pointing back at the digest ('today's DailyNest' is
+    correct by construction: the surfaced rule guarantees every named item
+    already appeared in a sent digest)."""
+    if not items:
+        return ''
+    suffix = FIRST_TEXT_SUFFIX if first_ever else ''
+    budget = SMS_CHAR_LIMIT - len(suffix)
+    if len(items) == 1:
+        body = 'DailyNest: ' + _single_line(items[0])
+    else:
+        shorts = [_fit(_clean(i['text']), 45) for i in items[:2]]
+        if len(items) == 2:
+            listing = f"{shorts[0]}, and {shorts[1]}"
+        else:
+            listing = f"{shorts[0]}, {shorts[1]}, and more"
+        count_word = {2: 'Two', 3: 'Three', 4: 'Four'}.get(len(items),
+                                                           str(len(items)))
+        body = (f"DailyNest: {count_word} for tomorrow: {listing}. "
+                f"Details in today's DailyNest.")
+    return _fit(body, budget) + suffix
+
+
+# ---------------------------------------------------------------------------
+# Window + evaluation
+# ---------------------------------------------------------------------------
+
+def _local_now(tz_name: str, now: datetime = None):
+    """The user's local now, or None on ANY tz problem. A None here means
+    skip — never fall back to a default timezone (red-team requirement)."""
+    if not pytz or not (tz_name or '').strip():
+        return None
+    try:
+        tz = pytz.timezone(tz_name.strip())
+    except Exception:                                 # noqa: BLE001
+        return None
+    if now is not None:
+        if now.tzinfo is None:
+            return None   # naive 'now' is a programming error; skip
+        return now.astimezone(tz)
+    return datetime.now(tz)
+
+
+def in_send_window(local_dt: datetime) -> bool:
+    minutes = local_dt.hour * 60 + local_dt.minute
+    return WINDOW_START_MIN <= minutes <= WINDOW_END_MIN
+
+
+def evaluate_user(db, user: dict, now: datetime = None) -> dict:
+    """Full audit of whether/what we'd text this user tonight. Powers both
+    the admin preview endpoint (read-only, any time of day) and the tick
+    (which additionally requires the send window + an idempotency claim).
+
+    Gates are REPORTED but do not stop item evaluation — the whole point of
+    the preview is verifying tonight's copy while the send flags are still
+    OFF (PRD 3.3 / build-order step 6). would_send is True only when every
+    gate passes AND items qualify AND today is unclaimed; the tick
+    additionally re-checks both env flags before it even iterates users, so
+    this looseness cannot cause a send. The one hard stop is an invalid
+    timezone: without it, 'tomorrow' is undefined. Never raises."""
+    out = {'email': (user.get('email') or ''), 'gates': {}, 'items': [],
+           'would_send': False, 'body': '', 'skip_reason': None,
+           'in_window_now': False, 'already_claimed_today': False}
+    g = out['gates']
+    g['sms_enabled'] = sms_service.sms_enabled()
+    g['moments_enabled'] = sms_moments_enabled()
+    g['in_pilot'] = user_in_pilot(user.get('email'))
+    g['has_phone'] = bool((user.get('phone') or '').strip())
+    g['opted_in'] = bool(user.get('sms_opted_in_at'))
+
+    local = _local_now(user.get('timezone'), now)
+    g['timezone_valid'] = local is not None
+    if local is None:
+        out['skip_reason'] = 'gate:timezone_valid'
+        return out
+
+    out['in_window_now'] = in_send_window(local)
+    local_today = local.strftime('%Y-%m-%d')
+    tomorrow = (local + timedelta(days=1)).strftime('%Y-%m-%d')
+    out['local_now'] = local.strftime('%Y-%m-%d %H:%M %Z')
+    out['tomorrow'] = tomorrow
+
+    out['already_claimed_today'] = bool(
+        db.get_sms_moment(user['id'], local_today, PURPOSE))
+
+    last_sent = db.get_last_digest_sent_at(user['id'])
+    out['last_digest_sent_at'] = last_sent
+    events = db.get_moment_candidate_events(user['id'], tomorrow)
+    actions = db.get_moment_candidate_actions(user['id'], tomorrow)
+    out['raw_candidates'] = {'events': len(events), 'actions': len(actions)}
+    items = qualify_items(events, actions, last_sent)
+    out['items'] = items
+    if items:
+        first_ever = db.count_sent_sms_moments(user['id']) == 0
+        out['first_ever'] = first_ever
+        out['body'] = build_moment_text(items, first_ever=first_ever)
+
+    failed_gate = next((name for name, ok in g.items() if not ok), None)
+    if failed_gate:
+        out['skip_reason'] = f'gate:{failed_gate}'
+    elif out['already_claimed_today']:
+        out['skip_reason'] = 'already_claimed_today'
+    elif not items:
+        out['skip_reason'] = 'no_qualifying_items'
+    else:
+        out['would_send'] = True
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The tick (called every 15 min by the web-service scheduler; NEVER by
+# catch-up or rescue paths)
+# ---------------------------------------------------------------------------
+
+def run_moment_tick(db, now: datetime = None) -> dict:
+    """One scheduler tick. Iterates the PILOT ALLOWLIST (not all users — the
+    allowlist is the outer boundary during the pilot), sends to those in
+    their window with a qualifying tomorrow, exactly once per local day.
+    Never raises."""
+    result = {'ran': False, 'sent': [], 'skipped': [], 'aborted': None}
+    try:
+        if not sms_service.sms_enabled() or not sms_moments_enabled():
+            result['aborted'] = 'flags_off'
+            return result
+        result['ran'] = True
+
+        eligible = []
+        for email in sorted(SMS_PILOT_ALLOWLIST):
+            user = db.get_user_by_email(email)
+            if not user:
+                result['skipped'].append((email, 'no_such_user'))
+                continue
+            ev = evaluate_user(db, user, now)
+            if not ev['would_send']:
+                result['skipped'].append((email, ev['skip_reason']))
+                continue
+            if not ev['in_window_now']:
+                result['skipped'].append((email, 'outside_window'))
+                continue
+            eligible.append((user, ev))
+
+        # Circuit breaker: the pilot is 1 user; >TICK_MAX_SENDS eligible
+        # means a gate broke. Abort the whole tick, send nothing.
+        if len(eligible) > TICK_MAX_SENDS:
+            result['aborted'] = f'circuit_breaker_{len(eligible)}_eligible'
+            print(f"[sms-moment] ABORT: {len(eligible)} eligible users in "
+                  f"one tick (cap {TICK_MAX_SENDS}) — a gate broke; "
+                  f"sending nothing")
+            return result
+
+        for user, ev in eligible:
+            local = _local_now(user.get('timezone'), now)
+            local_today = local.strftime('%Y-%m-%d')
+            keys = json.dumps([i['key'] for i in ev['items']])
+            if not db.claim_sms_moment(user['id'], local_today, PURPOSE, keys):
+                result['skipped'].append((user.get('email'),
+                                          'claim_lost_race'))
+                continue
+            send = sms_service.send_sms(
+                user['phone'], ev['body'], db=db,
+                user_tz=user.get('timezone'))
+            status = 'sent' if send.get('sent') else 'failed'
+            db.stamp_sms_moment(user['id'], local_today, status, PURPOSE)
+            result['sent' if status == 'sent' else 'skipped'].append(
+                (user.get('email'),
+                 status if status == 'sent'
+                 else f"send_failed:{send.get('skipped') or send.get('error')}"))
+            print(f"[sms-moment] {status} for user ending "
+                  f"...{(user.get('phone') or '')[-4:]} "
+                  f"({len(ev['items'])} item(s))")
+        return result
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms-moment] tick raised (non-fatal): {type(e).__name__}: {e}")
+        result['aborted'] = 'exception'
+        return result

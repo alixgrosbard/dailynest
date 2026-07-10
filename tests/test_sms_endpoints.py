@@ -40,6 +40,7 @@ def _env(monkeypatch):
     '/admin/sms/verify-submit',
     '/admin/sms/test?to=%2B15551230000',
     '/admin/sms/release?sid=PNabc',
+    '/admin/sms/moment-preview?user=x%40y.com',
 ])
 def test_admin_endpoints_reject_missing_key(client, path):
     resp = client.get(path)
@@ -159,6 +160,51 @@ def test_release_refuses_live_number(client, monkeypatch):
     data = resp.get_json()
     assert data['ok'] is False
     assert data['error'] == 'is_live_number'
+
+
+# ---- moment preview (Phase 1 dry-run surface) ----------------------------
+
+def test_moment_preview_requires_user_param(client):
+    resp = client.get('/admin/sms/moment-preview?key=testadminkey')
+    data = resp.get_json()
+    assert data['ok'] is False
+    assert data['error'] == 'missing_user'
+
+
+def test_moment_preview_unknown_user(client):
+    resp = client.get(
+        '/admin/sms/moment-preview?key=testadminkey&user=nobody%40x.com')
+    data = resp.get_json()
+    assert data['ok'] is False
+    assert data['error'] == 'no_such_user'
+
+
+def test_moment_preview_reports_gates(client, temp_db):
+    uid = temp_db.create_user('alixgrosbard@gmail.com', 'g-alix', 'Alix')
+    temp_db.update_user(uid, timezone='America/New_York')
+    resp = client.get('/admin/sms/moment-preview?key=testadminkey'
+                      '&user=alixgrosbard%40gmail.com')
+    data = resp.get_json()
+    assert data['ok'] is True
+    assert data['would_send'] is False
+    # SMS_ENABLED is deleted by the _env fixture: first gate to fail.
+    assert data['skip_reason'] == 'gate:sms_enabled'
+    assert 'gates' in data
+    # Items were still evaluated (none exist for this bare user).
+    assert data['items'] == []
+
+
+# ---- vCard (save DailyNest as a contact) ----------------------------------
+
+def test_vcard_serves_contact(client):
+    resp = client.get('/dailynest.vcf')
+    assert resp.status_code == 200
+    assert resp.mimetype == 'text/vcard'
+    body = resp.get_data(as_text=True)
+    assert 'FN:DailyNest' in body
+    assert 'TEL;TYPE=CELL:+18005551234' in body   # env from _env fixture
+    assert body.startswith('BEGIN:VCARD')
+    assert 'END:VCARD' in body
 
 
 # ---- inbound webhook -----------------------------------------------------

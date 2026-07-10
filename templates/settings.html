@@ -231,6 +231,12 @@ function toggleWeeklyDay() {
     <p class="text-muted" style="font-size: 12px; margin-top: 12px;">
         You're opted in. Uncheck the box and save to stop texts.
     </p>
+    <a href="{{ url_for('dailynest_vcard') }}" class="btn btn-primary"
+       style="margin-top: 4px; text-decoration: none;">
+        Save DailyNest to your contacts</a>
+    <p class="text-muted" style="font-size: 12px; margin-top: 8px;">
+        So our texts show up as DailyNest, not a mystery number.
+    </p>
     {% endif %}
 </div>
 {% endif %}
