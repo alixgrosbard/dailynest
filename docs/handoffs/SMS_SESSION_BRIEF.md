@@ -51,3 +51,8 @@ DONE and live on main:
 - Twilio's TFV API taught us its field names via live 400s (see git log
   sms_service.py) — trust the error text over docs.
 - Costs money: each send ~$0.008 + number $2/mo. No loops without caps.
+
+## DEPLOY BLACKOUT (added 2026-07-10 after the morning outage)
+NEVER git push to main between 6:30-8:30am or 6:30-8:30pm ET. Your 7:0x am push
+today deploy-killed 14 in-flight digest jobs mid-wave. Queue pushes outside
+those windows; sends run on a single worker that restarts on every deploy.

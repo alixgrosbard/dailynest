@@ -55,3 +55,21 @@ hard calls via Alix; do not relitigate decisions recorded here or in Notion.
 - ADMIN_KEY lives in Render env + Alix's password manager. Never commit it.
 - Shared-tree discipline if multiple agents build: stage only your own files at
   commit time; never leave files staged.
+
+## INCIDENT 2026-07-10 (morning wave outage) — your top priorities
+Root cause: JUDGE_SWEEP_SCOPE=fleet put ~40 in-band judge calls inside every
+send job; the 7am wave blew the 10-minute job timeout fleet-wide, compounded by
+a deploy landing mid-wave (killed 14 in-flight jobs; zombie 'running' rows that
+the watchdog would not retry). All families recovered by manual re-fire.
+Sweep scope is back to FOUNDER. Three permanent fixes, in priority order:
+1. MOVE THE SWEEP OUT OF THE SEND PATH: new nightly cron (mirror the
+   lup-aggregator pattern — cron hits an admin endpoint ~03:30 UTC, paginated
+   users, resumable) that runs judge_sweep per user OUT of band. Remove the
+   in-band sweep call from main.py's send flow. Then and only then is
+   JUDGE_SWEEP_SCOPE=fleet safe to re-flip (founder decision).
+2. ZOMBIE-JOB RECOVERY: a digest_jobs row stuck in 'running' whose process died
+   (deploy kill) is never retried by the stale sweep — fix the watchdog criteria
+   so running-but-silent jobs older than ~15 min are re-queued.
+3. DEPLOY BLACKOUT (discipline, both briefs): NEVER git push to main between
+   6:30-8:30am or 6:30-8:30pm ET — deploys restart the single worker mid-wave.
+   Queue pushes outside those windows.
