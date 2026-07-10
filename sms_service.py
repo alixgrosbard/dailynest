@@ -635,7 +635,8 @@ def resubmit_toll_free_verification(verification_sid: str,
                                     execute: bool = False,
                                     address: dict = None,
                                     business: dict = None,
-                                    notification_email: str = '') -> dict:
+                                    notification_email: str = '',
+                                    extra_info: str = '') -> dict:
     """Edit-and-resubmit a REJECTED verification in place (Twilio prioritizes
     resubmissions that update the existing HHxxxx within 7 days over brand-new
     submissions). Same wire shape as create — form-encoded PascalCase POSTed
@@ -678,6 +679,12 @@ def resubmit_toll_free_verification(verification_sid: str,
         # showed business_contact_email still on the founder's gmail). Keep
         # both on the official domain.
         payload['BusinessContactEmail'] = notification_email.strip()
+    # Reviewer-facing free text (e.g. the Delaware SoS verification URL +
+    # authentication number so 30484 can be checked against the public
+    # record). Appended after the DBA line.
+    if (extra_info or '').strip():
+        payload['opt_in_description'] = (
+            f"{payload['opt_in_description']} {extra_info.strip()}")
 
     body_form = build_verification_json(payload, number_sid)
     if payload.get('BusinessContactEmail'):

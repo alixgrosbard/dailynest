@@ -26610,7 +26610,8 @@ def admin_sms_verify_resubmit():
     return sms_service.resubmit_toll_free_verification(
         verification_sid=(request.args.get('sid') or '').strip(),
         execute=execute, address=address, business=business,
-        notification_email=(request.args.get('notification_email') or ''))
+        notification_email=(request.args.get('notification_email') or ''),
+        extra_info=(request.args.get('extra_info') or ''))
 
 
 @app.route('/admin/sms/test')

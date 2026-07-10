@@ -458,6 +458,18 @@ def test_resubmit_posts_to_instance_resource(monkeypatch):
         captured['data']['AdditionalInformation']
 
 
+def test_resubmit_extra_info_appended(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    result = sms_service.resubmit_toll_free_verification(
+        'HHrejected',
+        business={'legal_name': 'Luckie Luckie, LLC'},
+        extra_info='Delaware SoS file 10598690, verify at corp.delaware.gov.')
+    info = result['payload']['AdditionalInformation']
+    assert 'does business as DailyNest' in info
+    assert info.endswith('Delaware SoS file 10598690, '
+                         'verify at corp.delaware.gov.')
+
+
 def test_resubmit_surfaces_twilio_error(monkeypatch):
     monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
     monkeypatch.setattr(
