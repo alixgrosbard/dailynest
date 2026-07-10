@@ -14178,15 +14178,21 @@ class DigestSender:
             # THIS run's parse (often "nothing new came through" on an evening
             # with no fresh mail), but the digest below can be full of upcoming
             # items pulled from the durable store. Don't let the intro claim
-            # quiet when the week clearly isn't — fall through to the
-            # radar-framing fallback ("Here's what's still on the radar this
-            # week") instead.
+            # quiet when the digest clearly has items — fall through to the
+            # deterministic fallback instead.
+            # BUG FIX (2026-07-10): the guard previously only checked
+            # `this_week or coming_up` (event buckets). A digest with today-only
+            # ACTION ITEMS (deadline=today, no upcoming events) has an empty
+            # `this_week` and `coming_up`, so the guard missed it — the AI
+            # "quiet day, nothing new" narrative shipped above 10 action items
+            # (shireen.husain12, Jul 9). Now checks ALL four render buckets so
+            # ANY non-empty content suppresses the false-quiet summary.
             import re as _re_nar
             _false_quiet = (
                 bool(_re_nar.search(
                     r'(?i)(quiet|nothing (new|came|much|else)|no (new|updates)'
                     r'|came through|slow day)', first_sentence))
-                and bool(this_week or coming_up)
+                and bool(this_week or coming_up or actions or schedule_changes)
             )
             # Evening stale-today guard (2026-06-10): the 9:15 PM digest hero
             # said "Today is a big one -- make sure you're at 79th St." about

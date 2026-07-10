@@ -112,3 +112,78 @@ def test_exception_path_keeps_summary(monkeypatch):
     out = _text(ds, summary, schedule_changes=[42],
                 this_week=[{'title': 'x', 'date': '2026-07-11'}])
     assert out == summary
+
+
+# ---- false-quiet guard: actions bucket (BUG FIX 2026-07-10) ----------------
+# The guard previously only checked `this_week or coming_up`. A digest with
+# today-only action items (no events) would have empty `this_week` and
+# `coming_up`, so a "quiet, nothing new" AI summary passed through even while
+# the digest body showed those actions (shireen.husain12, Jul 9 2026).
+
+def _ds_today():
+    """A fixture whose _v2_now_local returns the same date as the test items."""
+    from datetime import datetime
+    ds = DigestSender.__new__(DigestSender)
+    ds._v2_now_local = lambda: datetime(2026, 7, 9, 8, 0)
+    ds._v2_evening_actual = lambda: False
+    ds._v2_first_name = lambda: ''
+    ds._is_sunday_send = False
+    return ds
+
+
+def test_false_quiet_suppressed_when_actions_only_this_week_empty():
+    """AI 'quiet/nothing new' summary must be suppressed when actions exist
+    even if this_week and coming_up are both empty."""
+    ds = _ds_today()
+    summary = "It looks like Thursday, July 9 is a nice quiet one, nothing new came through on the kids front today."
+    action_items = [
+        {'task': 'Sign permission slip for Shireen', 'deadline': '2026-07-09',
+         'child': 'Sam'},
+    ]
+    out = _text(ds, summary, this_week=[], actions=action_items, coming_up=[])
+    # The false-quiet guard should have fired; deterministic fallback takes over.
+    assert "quiet one" not in out
+    assert "nothing new came through" not in out
+
+
+def test_false_quiet_suppressed_when_actions_only_multiple_items():
+    """Guard suppresses with multiple action items and empty event buckets."""
+    ds = _ds_today()
+    summary = "Slow day — nothing came through on the kids front."
+    actions = [
+        {'task': 'RSVP for birthday', 'deadline': '2026-07-09', 'child': 'Jack'},
+        {'task': 'Return library books', 'deadline': '2026-07-09', 'child': 'Jack'},
+    ]
+    out = _text(ds, summary, this_week=[], actions=actions, coming_up=[])
+    assert "Slow day" not in out
+
+
+def test_false_quiet_suppressed_when_schedule_changes_only():
+    """Guard suppresses when only schedule_changes are present."""
+    ds = _ds_today()
+    summary = "Nothing new came through today, looks quiet."
+    sc = [{'change': 'Early dismissal at 1pm', 'child': 'Jack',
+           'date': '2026-07-09'}]
+    out = _text(ds, summary, this_week=[], actions=[], coming_up=[],
+                schedule_changes=sc)
+    assert "Nothing new came through" not in out
+
+
+def test_false_quiet_allowed_when_all_buckets_empty():
+    """When ALL buckets are truly empty, a quiet summary is legitimate and
+    should NOT be suppressed (the digest is genuinely quiet)."""
+    ds = _ds_today()
+    summary = "Nothing on the radar this week."
+    out = _text(ds, summary, this_week=[], actions=[], coming_up=[],
+                schedule_changes=[])
+    assert out == summary
+
+
+def test_false_quiet_suppressed_when_this_week_populated_unchanged():
+    """Regression: original behavior preserved — this_week populated still
+    suppresses a quiet AI summary."""
+    ds = _ds_today()
+    summary = "Came through quiet today, nothing much to report."
+    events = [{'title': 'Soccer practice', 'date': '2026-07-11', 'child': 'Jack'}]
+    out = _text(ds, summary, this_week=events, actions=[], coming_up=[])
+    assert "nothing much to report" not in out
