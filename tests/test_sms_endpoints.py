@@ -41,6 +41,7 @@ def _env(monkeypatch):
     '/admin/sms/test?to=%2B15551230000',
     '/admin/sms/release?sid=PNabc',
     '/admin/sms/moment-preview?user=x%40y.com',
+    '/admin/sms/verify-resubmit?sid=HHabc',
 ])
 def test_admin_endpoints_reject_missing_key(client, path):
     resp = client.get(path)

@@ -631,6 +631,81 @@ def submit_toll_free_verification(execute: bool = False,
         return {'ok': False, 'error': 'submit_exception'}
 
 
+def resubmit_toll_free_verification(verification_sid: str,
+                                    execute: bool = False,
+                                    address: dict = None,
+                                    business: dict = None,
+                                    notification_email: str = '') -> dict:
+    """Edit-and-resubmit a REJECTED verification in place (Twilio prioritizes
+    resubmissions that update the existing HHxxxx within 7 days over brand-new
+    submissions). Same wire shape as create — form-encoded PascalCase POSTed
+    to the instance resource. Dry-run by default. Never raises."""
+    verification_sid = (verification_sid or '').strip()
+    if not verification_sid.startswith('HH'):
+        return {'ok': False, 'error': 'verification_sid_required',
+                'note': 'Pass the HHxxxx sid of the rejected verification.'}
+    sid, token = _creds()
+    if not sid or not token:
+        return {'ok': False, 'error': 'no_creds'}
+
+    number_sid = _tollfree_number_sid()
+    payload = verification_payload(number_sid)
+    for k, field in (('street', 'BusinessStreetAddress'),
+                     ('city', 'BusinessCity'),
+                     ('state', 'BusinessStateProvinceRegion'),
+                     ('zip', 'BusinessPostalCode')):
+        if address and (address.get(k) or '').strip():
+            payload[field] = address[k].strip()
+    if business:
+        for k, field in (('type', 'BusinessType'),
+                         ('legal_name', 'BusinessName'),
+                         ('reg_number', 'BusinessRegistrationNumber'),
+                         ('reg_authority', 'BusinessRegistrationAuthority'),
+                         ('reg_country', 'BusinessRegistrationCountry')):
+            if (business.get(k) or '').strip():
+                payload[field] = business[k].strip()
+        # Rejection 30484 pairs a legal name with a brand-named website;
+        # spell out the DBA relationship so the reviewer can reconcile them.
+        legal = (business.get('legal_name') or '').strip()
+        if legal and legal.lower() != 'dailynest':
+            payload['opt_in_description'] = (
+                f"{payload['opt_in_description']} {legal} does business "
+                f"as DailyNest (dailynest.io).")
+    if (notification_email or '').strip():
+        payload['NotificationEmail'] = notification_email.strip()
+
+    body_form = build_verification_json(payload, number_sid)
+
+    if not execute:
+        return {'ok': True, 'dry_run': True,
+                'resubmit_sid': verification_sid, 'payload': body_form,
+                'note': ('Review these fields, then re-run with execute=1. '
+                         'This UPDATES the rejected verification in place '
+                         'so it lands in the prioritized resubmission '
+                         'queue.')}
+
+    if not number_sid:
+        return {'ok': False, 'error': 'no_tollfree_number'}
+    try:
+        resp = requests.post(
+            f"{TWILIO_MESSAGING_BASE}/Tollfree/Verifications/"
+            f"{verification_sid}",
+            auth=(sid, token), data=body_form, timeout=30)
+        if resp.status_code in (200, 201):
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+            return {'ok': True, 'resubmitted': True,
+                    'verification_sid': body.get('sid', verification_sid),
+                    'status': body.get('status', 'PENDING_REVIEW')}
+        return {'ok': False, 'error': f'resubmit_failed_{resp.status_code}',
+                'twilio_says': (resp.text or '')[:400]}
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] verification resubmit raised: {type(e).__name__}")
+        return {'ok': False, 'error': 'resubmit_exception'}
+
+
 def get_toll_free_verification_status() -> dict:
     """Look up the carrier review status of our toll-free verification.
 

@@ -403,6 +403,70 @@ def test_submit_surfaces_twilio_error(monkeypatch):
 
 
 # --------------------------------------------------------------------------
+# Toll-free verification edit-and-resubmit (rejected -> prioritized queue)
+# --------------------------------------------------------------------------
+
+def test_resubmit_requires_hh_sid():
+    result = sms_service.resubmit_toll_free_verification('', execute=True)
+    assert result['ok'] is False
+    assert result['error'] == 'verification_sid_required'
+    result = sms_service.resubmit_toll_free_verification('PNwrong')
+    assert result['error'] == 'verification_sid_required'
+
+
+def test_resubmit_dry_run_default(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    called = []
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: called.append(1))
+    result = sms_service.resubmit_toll_free_verification(
+        'HHrejected', notification_email='alix@dailynest.io')
+    assert result['ok'] is True
+    assert result['dry_run'] is True
+    assert called == []                       # nothing POSTed on dry-run
+    assert result['payload']['NotificationEmail'] == 'alix@dailynest.io'
+
+
+def test_resubmit_posts_to_instance_resource(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    captured = {}
+
+    def _post(url, auth=None, json=None, data=None, timeout=None):
+        captured['url'] = url
+        captured['data'] = data
+        return _FakeResp(200, {'sid': 'HHrejected',
+                               'status': 'PENDING_REVIEW'})
+
+    monkeypatch.setattr(sms_service.requests, 'post', _post)
+    result = sms_service.resubmit_toll_free_verification(
+        'HHrejected', execute=True,
+        business={'type': 'PRIVATE_PROFIT',
+                  'legal_name': 'Luckie Luckie, LLC'},
+        notification_email='alix@dailynest.io')
+    assert result['ok'] is True
+    assert result['resubmitted'] is True
+    assert result['status'] == 'PENDING_REVIEW'
+    # POSTs the UPDATE to the instance resource, not the collection.
+    assert captured['url'].endswith('/Tollfree/Verifications/HHrejected')
+    assert captured['data']['NotificationEmail'] == 'alix@dailynest.io'
+    assert captured['data']['BusinessName'] == 'Luckie Luckie, LLC'
+    # DBA reconciliation for rejection 30484.
+    assert 'does business as DailyNest' in \
+        captured['data']['AdditionalInformation']
+
+
+def test_resubmit_surfaces_twilio_error(monkeypatch):
+    monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
+    monkeypatch.setattr(
+        sms_service.requests, 'post',
+        lambda *a, **k: _FakeResp(400, text='{"code":30484,"message":"x"}'))
+    result = sms_service.resubmit_toll_free_verification(
+        'HHrejected', execute=True)
+    assert result['ok'] is False
+    assert '30484' in result['twilio_says']
+
+
+# --------------------------------------------------------------------------
 # Toll-free verification status check
 # --------------------------------------------------------------------------
 

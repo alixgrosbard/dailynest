@@ -26586,6 +26586,31 @@ def admin_sms_verify_submit():
                                                      business=business)
 
 
+@app.route('/admin/sms/verify-resubmit')
+def admin_sms_verify_resubmit():
+    """Edit-and-resubmit a REJECTED toll-free verification in place (stays in
+    Twilio's prioritized resubmission queue if within 7 days of rejection).
+    Dry by default — pass execute=1 to actually resubmit. Same transient
+    address/business params as verify-submit, plus `sid` (the HHxxxx
+    verification) and `notification_email` (must be on the business domain,
+    rejection 30482). Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_service
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    address = {k: (request.args.get(k) or '') for k in
+               ('street', 'city', 'state', 'zip')}
+    business = {k: (request.args.get(k) or '') for k in
+                ('type', 'legal_name', 'reg_number', 'reg_authority',
+                 'reg_country')}
+    return sms_service.resubmit_toll_free_verification(
+        verification_sid=(request.args.get('sid') or '').strip(),
+        execute=execute, address=address, business=business,
+        notification_email=(request.args.get('notification_email') or ''))
+
+
 @app.route('/admin/sms/test')
 def admin_sms_test():
     """Send ONE hardcoded-copy test SMS to `to` — the founder-phone pilot
