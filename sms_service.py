@@ -673,8 +673,15 @@ def resubmit_toll_free_verification(verification_sid: str,
                 f"as DailyNest (dailynest.io).")
     if (notification_email or '').strip():
         payload['NotificationEmail'] = notification_email.strip()
+        # Rejection 30482 checks the business CONTACT email too — a separate
+        # field from NotificationEmail (the live 2026-07-10 resubmit echo
+        # showed business_contact_email still on the founder's gmail). Keep
+        # both on the official domain.
+        payload['BusinessContactEmail'] = notification_email.strip()
 
     body_form = build_verification_json(payload, number_sid)
+    if payload.get('BusinessContactEmail'):
+        body_form['BusinessContactEmail'] = payload['BusinessContactEmail']
 
     if not execute:
         return {'ok': True, 'dry_run': True,
@@ -691,7 +698,9 @@ def resubmit_toll_free_verification(verification_sid: str,
             f"{TWILIO_MESSAGING_BASE}/Tollfree/Verifications/"
             f"{verification_sid}",
             auth=(sid, token), data=body_form, timeout=30)
-        if resp.status_code in (200, 201):
+        # 202 Accepted is Twilio's actual success code for this update
+        # (learned live 2026-07-10; a 202 was mis-reported as a failure).
+        if resp.status_code in (200, 201, 202):
             try:
                 body = resp.json()
             except Exception:

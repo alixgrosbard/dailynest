@@ -434,7 +434,8 @@ def test_resubmit_posts_to_instance_resource(monkeypatch):
     def _post(url, auth=None, json=None, data=None, timeout=None):
         captured['url'] = url
         captured['data'] = data
-        return _FakeResp(200, {'sid': 'HHrejected',
+        # 202 Accepted is the real Twilio success code for updates.
+        return _FakeResp(202, {'sid': 'HHrejected',
                                'status': 'PENDING_REVIEW'})
 
     monkeypatch.setattr(sms_service.requests, 'post', _post)
@@ -449,6 +450,8 @@ def test_resubmit_posts_to_instance_resource(monkeypatch):
     # POSTs the UPDATE to the instance resource, not the collection.
     assert captured['url'].endswith('/Tollfree/Verifications/HHrejected')
     assert captured['data']['NotificationEmail'] == 'alix@dailynest.io'
+    # Rejection 30482 covers the business CONTACT email too.
+    assert captured['data']['BusinessContactEmail'] == 'alix@dailynest.io'
     assert captured['data']['BusinessName'] == 'Luckie Luckie, LLC'
     # DBA reconciliation for rejection 30484.
     assert 'does business as DailyNest' in \
