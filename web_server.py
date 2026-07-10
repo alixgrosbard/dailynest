@@ -693,7 +693,9 @@ def _start_scheduler():
         def _sms_moment_tick():
             try:
                 import sms_moments
-                sms_moments.run_moment_tick(Database())
+                db = Database()
+                sms_moments.run_morning_report_tick(db)
+                sms_moments.run_moment_tick(db)
             except Exception as e:
                 print(f"[sms-moment] tick error: {e}")
 

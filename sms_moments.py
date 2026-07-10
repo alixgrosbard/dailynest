@@ -297,6 +297,94 @@ def evaluate_user(db, user: dict, now: datetime = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Pilot morning report — one email per local day (08:00-08:59 window) with
+# tonight's verdict: the exact text that will send, or why we'll be silent.
+# Founder-only, same flags, same idempotency table (purpose keeps the
+# claims apart). Email, never SMS — safe while carrier review is pending.
+# ---------------------------------------------------------------------------
+
+MORNING_WINDOW_START_MIN = 8 * 60        # 08:00 inclusive
+MORNING_WINDOW_END_MIN = 8 * 60 + 59     # 08:59 inclusive
+MORNING_PURPOSE = 'morning_preview'
+
+
+def _morning_report_html(ev: dict) -> str:
+    if ev['would_send'] or (ev['items'] and
+                            ev['skip_reason'] == 'already_claimed_today'):
+        items_rows = ''.join(
+            f"<li>{i['kind'].replace('_', ' ')}: {i['text']}"
+            f"{' (' + i['kid'] + ')' if i['kid'] else ''}</li>"
+            for i in ev['items'])
+        return (
+            f"<p><strong>Tonight's text (19:30):</strong></p>"
+            f"<p style=\"font-size:16px;background:#f6f6f6;padding:12px;"
+            f"border-radius:8px;\">{ev['body']}</p>"
+            f"<p>Qualifying items for {ev.get('tomorrow', 'tomorrow')}:</p>"
+            f"<ul>{items_rows}</ul>"
+            f"<p>If any of this is wrong (kid, day, item), that's a pilot "
+            f"finding — flag it before tonight.</p>")
+    return (
+        f"<p><strong>Silent night.</strong> No prep-style item for "
+        f"{ev.get('tomorrow', 'tomorrow')} qualified "
+        f"(reason: {ev['skip_reason']}). No text will send tonight. "
+        f"If your digest DOES show something prep-worthy for tomorrow, "
+        f"that's a missed-qualifier pilot finding.</p>")
+
+
+def run_morning_report_tick(db, now: datetime = None) -> dict:
+    """Email the founder tonight's moment-text verdict, once per local day,
+    inside the 08:00-08:59 window. Uses the sms_moments claim table with its
+    own purpose so it can never collide with the evening send. Never raises."""
+    result = {'ran': False, 'emailed': [], 'skipped': []}
+    try:
+        if not sms_service.sms_enabled() or not sms_moments_enabled():
+            result['skipped'].append(('*', 'flags_off'))
+            return result
+        result['ran'] = True
+        for email in sorted(SMS_PILOT_ALLOWLIST):
+            user = db.get_user_by_email(email)
+            if not user:
+                continue
+            local = _local_now(user.get('timezone'), now)
+            if local is None:
+                result['skipped'].append((email, 'bad_timezone'))
+                continue
+            minutes = local.hour * 60 + local.minute
+            if not (MORNING_WINDOW_START_MIN <= minutes
+                    <= MORNING_WINDOW_END_MIN):
+                result['skipped'].append((email, 'outside_morning_window'))
+                continue
+            local_today = local.strftime('%Y-%m-%d')
+            if not db.claim_sms_moment(user['id'], local_today,
+                                       MORNING_PURPOSE, ''):
+                result['skipped'].append((email, 'already_reported_today'))
+                continue
+            ev = evaluate_user(db, user, now)
+            try:
+                import email_service
+                notify = os.environ.get('NOTIFY_EMAIL',
+                                        'alixgrosbard@gmail.com')
+                subject = ('DailyNest SMS tonight: ' +
+                           ('1 text queued' if ev['would_send']
+                            else 'silent night'))
+                email_service.send_email(notify, subject,
+                                         _morning_report_html(ev))
+                db.stamp_sms_moment(user['id'], local_today, 'sent',
+                                    MORNING_PURPOSE)
+                result['emailed'].append(email)
+            except Exception as e:                    # noqa: BLE001
+                db.stamp_sms_moment(user['id'], local_today, 'failed',
+                                    MORNING_PURPOSE)
+                print(f"[sms-moment] morning report failed: "
+                      f"{type(e).__name__}")
+                result['skipped'].append((email, 'email_failed'))
+        return result
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms-moment] morning tick raised: {type(e).__name__}: {e}")
+        return result
+
+
+# ---------------------------------------------------------------------------
 # The tick (called every 15 min by the web-service scheduler; NEVER by
 # catch-up or rescue paths)
 # ---------------------------------------------------------------------------
