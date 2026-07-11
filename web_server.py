@@ -16,7 +16,6 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response
 
 from database import Database
-import referral_codes
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, handle_oauth_callback, logout, get_user_credentials
@@ -1138,28 +1137,6 @@ def landing_picture_day():
         session['referrer_id'] = ref
     _capture_attribution(landing_path='/picture-day')
     return render_template('landing.html', hero_variant='picture-day')
-
-
-@app.route('/r/<code>')
-def referral_link(code):
-    """Referral redirect: resolves a per-user code, drops the dn_ref
-    attribution cookie (30-day, apex-scoped so it survives the join.
-    subdomain hop), then sends the visitor on to the landing page.
-
-    Dark until REFERRAL_FLOW_ENABLED is set (referral_codes.referral_flow_enabled) —
-    until then this is a plain no-op redirect that drops no cookie, so an
-    early/leaked link can't attribute a signup."""
-    if not referral_codes.referral_flow_enabled():
-        return redirect('/')
-    referrer_id = referral_codes.user_id_for_referral_code(code)
-    resp = redirect('/')
-    if referrer_id:
-        db = Database()
-        if db.get_user(referrer_id):
-            resp.set_cookie('dn_ref', referrer_id, max_age=30 * 24 * 60 * 60,
-                             httponly=True, secure=True, samesite='Lax',
-                             domain='.dailynest.io')
-    return resp
 
 
 @app.route('/mothers-day')
