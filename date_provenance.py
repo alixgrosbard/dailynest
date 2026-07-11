@@ -233,6 +233,100 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
         return 0
 
 
+def _session_weekend_abstain_enabled():
+    """CLASS 8 (2026-07-10, default OFF) — plausibility tripwire for a session /
+    camp-START event dated on a WEEKEND. Camp sessions don't start Sat/Sun; a
+    weekend start-date on a session row is almost always a mis-bound date (a
+    different event's real Saturday date sewn onto a vague 'late July' session).
+    Set SESSION_START_WEEKEND_ABSTAIN to a truthy string ('1'/'true'/'yes'/'on')
+    to enable. Read at call time so a Render env flip takes effect on the next
+    parse with no redeploy. OFF = byte-identical."""
+    v = (os.environ.get('SESSION_START_WEEKEND_ABSTAIN') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# A title that names a session / camp START (the row-type this tripwire polices).
+# 'first day', 'session start(s)', 'camp begins', '... session' (the neha anchor).
+_SESSION_START_TITLE_RE = re.compile(
+    r'\b(?:session\s+start|starts?|begin|begins|first\s+day|opening\s+day|'
+    r'camp\s+(?:starts?|begins?|opens?))\b'
+    r'|\bsession\b',
+    re.IGNORECASE,
+)
+# The source explicitly places the start on this weekend day: 'starts Saturday',
+# 'first day is Sunday', 'session begins Sat'. Built per-weekday at call time.
+_START_CUE_RE = re.compile(
+    r'\b(?:start|starts|starting|begin|begins|beginning|first\s+day|opens?)\b',
+    re.IGNORECASE,
+)
+
+
+def demote_implausible_session_dates(parsed_data, emails, list_keys=('events',)):
+    """CLASS 8 tripwire (caller owns SESSION_START_WEEKEND_ABSTAIN). A session /
+    camp-START event dated on a WEEKEND (Sat/Sun) has its date DEMOTED to undated
+    UNLESS the SOURCE email explicitly puts the start on that weekend day (an
+    explicit 'starts Saturday' / 'first day is Sat' cue, or the explicit calendar
+    date sitting next to a start cue). The event survives as an undated 'Date to
+    confirm' row (recoverable), never a wrong Saturday.
+
+    Anchor (nehaleelaruch): 'Camp Southampton late July/August session' dated
+    Saturday Jul 25 — a mis-bound date (plausibly Bodie's Camp-Walden return),
+    since a session's title says 'late July/August', not a specific Saturday.
+
+    Mutates parsed_data in place; returns the count demoted. Deterministic +
+    fail-open (any error leaves parsed_data untouched)."""
+    try:
+        by_id = {}
+        for em in (emails or []):
+            gid = em.get('id') or em.get('gmail_id') or em.get('source_email_id')
+            if gid:
+                by_id[gid] = em
+        demoted = 0
+        for key in list_keys:
+            for ev in (parsed_data.get(key) or []):
+                if not isinstance(ev, dict):
+                    continue
+                title = ev.get('title') or ''
+                if not _SESSION_START_TITLE_RE.search(title):
+                    continue
+                d = _parse(_event_date(ev))
+                if d is None:
+                    continue
+                if d.weekday() < 5:
+                    continue  # Mon-Fri -> plausible session start, leave alone
+                # It's a WEEKEND-dated session row. Keep ONLY if the source
+                # explicitly places the START on this weekend day.
+                gid = ev.get('source_email_id') or ev.get('gmail_id')
+                em = by_id.get(gid) or {}
+                subject = em.get('subject') or ''
+                body = (subject + '\n'
+                        + (em.get('body') or em.get('snippet') or '')).lower()
+                weekday = d.strftime('%A').lower()          # 'saturday'
+                wabbr = d.strftime('%a').lower()            # 'sat'
+                explicit_start = False
+                if body:
+                    # 'starts Saturday' / 'first day ... Saturday' within ~40 chars
+                    near = rf'{_START_CUE_RE.pattern}.{{0,40}}\b(?:{weekday}|{wabbr})\b'
+                    if re.search(near, body, re.IGNORECASE) \
+                            or re.search(rf'\b(?:{weekday}|{wabbr})\b.{{0,40}}{_START_CUE_RE.pattern}',
+                                         body, re.IGNORECASE):
+                        explicit_start = True
+                    # Or the explicit calendar date sits right next to a start cue.
+                    elif _explicit_date_present(d, body) and _START_CUE_RE.search(body):
+                        explicit_start = True
+                if explicit_start:
+                    continue  # source honored the weekend start -> keep the date
+                ev['date'] = ''
+                ev['start_time'] = ''
+                ev['all_day'] = True
+                ev['_date_stripped'] = True
+                ev['_session_weekend_demoted'] = True
+                demoted += 1
+        return demoted
+    except Exception:
+        return 0
+
+
 def _email_iso(raw):
     """Best-effort RFC2822/Gmail date -> 'YYYY-MM-DD'. Empty on failure (which makes
     date_in_source conservative — it won't strip without an email date)."""

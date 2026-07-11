@@ -1889,6 +1889,22 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] date-provenance skipped (non-fatal): {e}")
 
+            # CLASS 8 (SESSION_START_WEEKEND_ABSTAIN, default OFF): a session /
+            # camp-START event dated on a WEEKEND is almost always a mis-bound
+            # date; demote it to undated unless the source explicitly places the
+            # start on that weekend day. Independent of provenance_enabled (rides
+            # its own flag), so it works for all users. Fail-open.
+            try:
+                import date_provenance as _dpw
+                if _dpw._session_weekend_abstain_enabled():
+                    _wn = _dpw.demote_implausible_session_dates(parsed_data, emails)
+                    if _wn:
+                        print(f"[Digest] session-weekend abstain demoted {_wn} "
+                              f"implausible weekend session-start date(s) for "
+                              f"{user_email}")
+            except Exception as e:
+                print(f"[Digest] session-weekend abstain skipped (non-fatal): {e}")
+
         # Auto-discovery, three paths. Each path is wrapped in its own
         # try/except so a failure in one does NOT prevent the others from
         # running. Path 3 reads the database, so it runs unconditionally
