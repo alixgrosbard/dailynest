@@ -9382,6 +9382,211 @@ def admin_fix_karyn_spotcheck():
     }), 200
 
 
+@app.route('/admin/fix-anne-spotcheck')
+def admin_fix_anne_spotcheck():
+    """SURGICAL one-shot correction for anne.s.bruder's 2026-07-10 spot-check.
+
+    Addressed by explicit id so nothing else is touched:
+
+      1. CHESS PAIR (Story Time Chess thread). The thread produced BOTH a
+         'Lesson cancelled' event (5ff24603...) and a companion 'Confirm
+         Caroline's Story Time Chess lesson...' event (9ce5083e...) that reads
+         like the confirmation action mis-minted as an event. Keep the
+         cancellation as the surviving card (retitled with the org prefix ->
+         'Story Time Chess: Lesson cancelled') and DISMISS the confirmation-event
+         duplicate (recoverable un-dismiss). The CLASS-5 companion fold pairs the
+         confirmation ACTION under the cancellation going forward; this endpoint
+         just cleans the already-stored event twin.
+
+      2. WAIVER TITLE (URL in title). Event 7f6584ac... 'Fill out waiver form
+         before the party at https://roller.app/s/...' -> the URL is stripped via
+         the SAME _strip_urls_from_title used at render (CLASS 6), giving 'Fill
+         out waiver form before the party'.
+
+      3. WAIVER/PHOTO ACTION TITLES (URLs in tasks). Two action_items carry raw
+         URLs (d19fc81e..., eef6c892...); the same URL strip is applied to each
+         task.
+
+    Every title change is computed by the shared render helper (not hardcoded),
+    so the stored value matches what the flag-on render would produce. The dismiss
+    is recoverable. Dry run by default.
+
+    Usage:
+      /admin/fix-anne-spotcheck?key=...            -> dry run (default)
+      /admin/fix-anne-spotcheck?key=...&execute=1  -> apply
+
+    Fail-closed on ADMIN_KEY; fail-open per row. NOT auto-revertible in bulk — the
+    dry-run JSON is the record.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    email = 'anne.s.bruder@gmail.com'
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    from digest_sender import _strip_urls_from_title
+
+    KEEP_CANCEL = '5ff24603-01c1-4163-8316-2d486ce7d8dc'   # retitle w/ org prefix
+    DROP_CONFIRM = '9ce5083e-92b4-43fd-94fa-b73651c4e483'  # confirm-event dup -> dismiss
+    CANCEL_TITLE = 'Story Time Chess: Lesson cancelled'
+    WAIVER_EVENT = '7f6584ac-ba00-42b5-932b-4136214fd4d6'  # URL-in-title event
+    URL_ACTIONS = ['d19fc81e-855c-4727-9fb7-2242b15d6bbb',
+                   'eef6c892-e2f3-40f7-b7c9-ff2e20cc31a1']
+
+    import sqlite3 as _sq
+    steps = []
+
+    def _fetch_event(event_id):
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            c = conn.cursor()
+            c.execute(
+                """SELECT event_id, title, child_name, start_time, dismissed_at
+                   FROM pending_events WHERE user_id = ? AND event_id = ?""",
+                (uid, event_id))
+            r = c.fetchone()
+            return dict(r) if r else None
+
+    def _fetch_action(item_id):
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            c = conn.cursor()
+            c.execute(
+                """SELECT item_id, task, dismissed_at
+                   FROM action_items WHERE user_id = ? AND item_id = ?""",
+                (uid, item_id))
+            r = c.fetchone()
+            return dict(r) if r else None
+
+    # --- Correction 1a: retitle the KEPT cancellation event ---------------------
+    cancel_row = _fetch_event(KEEP_CANCEL)
+    if not cancel_row:
+        steps.append({'step': 'retitle_cancellation', 'status': 'row_not_found',
+                      'event_id': KEEP_CANCEL})
+    else:
+        step = {'step': 'retitle_cancellation', 'event_id': KEEP_CANCEL,
+                'before_title': cancel_row.get('title'),
+                'after_title': CANCEL_TITLE}
+        if execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events SET title = ?
+                           WHERE user_id = ? AND event_id = ?""",
+                        (CANCEL_TITLE, uid, KEEP_CANCEL))
+                    conn.commit()
+                    step['status'] = 'updated' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_update'
+        steps.append(step)
+
+    # --- Correction 1b: DISMISS the confirmation-event duplicate -----------------
+    confirm_row = _fetch_event(DROP_CONFIRM)
+    if not confirm_row:
+        steps.append({'step': 'dismiss_confirm_event_dup', 'status': 'row_not_found',
+                      'event_id': DROP_CONFIRM})
+    else:
+        step = {'step': 'dismiss_confirm_event_dup', 'event_id': DROP_CONFIRM,
+                'title': confirm_row.get('title'),
+                'already_dismissed': bool(confirm_row.get('dismissed_at')),
+                'recoverable': 'un-dismiss'}
+        if confirm_row.get('dismissed_at'):
+            step['status'] = 'already_dismissed'
+        elif execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events
+                           SET dismissed_at = CURRENT_TIMESTAMP
+                           WHERE user_id = ? AND event_id = ?
+                             AND dismissed_at IS NULL""",
+                        (uid, DROP_CONFIRM))
+                    conn.commit()
+                    step['status'] = 'dismissed' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_dismiss'
+        steps.append(step)
+
+    # --- Correction 2: strip the URL from the waiver EVENT title -----------------
+    waiver_row = _fetch_event(WAIVER_EVENT)
+    if not waiver_row:
+        steps.append({'step': 'strip_url_waiver_event', 'status': 'row_not_found',
+                      'event_id': WAIVER_EVENT})
+    else:
+        before = waiver_row.get('title') or ''
+        after = _strip_urls_from_title(before)
+        step = {'step': 'strip_url_waiver_event', 'event_id': WAIVER_EVENT,
+                'before_title': before, 'after_title': after}
+        if after == before:
+            step['status'] = 'no_change'
+        elif execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events SET title = ?
+                           WHERE user_id = ? AND event_id = ?""",
+                        (after, uid, WAIVER_EVENT))
+                    conn.commit()
+                    step['status'] = 'updated' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_update'
+        steps.append(step)
+
+    # --- Correction 3: strip URLs from the waiver/photo ACTION tasks -------------
+    for item_id in URL_ACTIONS:
+        act = _fetch_action(item_id)
+        if not act:
+            steps.append({'step': 'strip_url_action', 'status': 'row_not_found',
+                          'item_id': item_id})
+            continue
+        before = act.get('task') or ''
+        after = _strip_urls_from_title(before)
+        step = {'step': 'strip_url_action', 'item_id': item_id,
+                'before_task': before, 'after_task': after}
+        if after == before:
+            step['status'] = 'no_change'
+        elif execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE action_items SET task = ?
+                           WHERE user_id = ? AND item_id = ?""",
+                        (after, uid, item_id))
+                    conn.commit()
+                    step['status'] = 'updated' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_update'
+        steps.append(step)
+
+    return jsonify({
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'not_auto_revertible': True,
+        'steps': steps,
+    }), 200
+
+
 @app.route('/admin/grade-attr-sweep')
 def admin_grade_attr_sweep():
     """RETROACTIVE grade-level attribution correction (the 3K/Pre-K fix).
@@ -20331,18 +20536,27 @@ def admin_camp_unhide_sweep():
 
 @app.route('/admin/detected-camps-cleanup')
 def admin_detected_camps_cleanup():
-    """FIX 4 (2026-07-08). detected_camps was ~32% junk (Amazon returns, Google
-    Play, Deuxmoi, personal gmails, jewelry, doctors). Soft-dismiss existing rows
-    whose domain is denylisted by camp_detection.is_camp_detection_denylisted
-    (personal inbox / consumer-commerce / marketing). Never hard-deletes — sets
-    dismissed_at so the audit trail survives; the scanner force-include tier stops
-    consulting them. New junk is blocked at detection time by the same filter.
+    """FIX 4 (2026-07-08) + PERSON-NAME HYGIENE (2026-07-10). detected_camps was
+    ~32% junk (Amazon returns, Google Play, Deuxmoi, personal gmails, doctors)
+    PLUS a class of person-named rows ('Erik Landgren at ECFS', 'Layla DeLuca')
+    that fabricate a human's name onto an org's mail when they canonicalize.
 
-    DRY-RUN by default (lists matched rows, mutates nothing). &execute=1 dismisses
+    Two passes, both soft (never hard-delete):
+      1. DOMAIN pass — soft-dismiss rows whose domain is denylisted by
+         camp_detection.is_camp_detection_denylisted.
+      2. PERSON-NAME pass — a camp_name that is a person is either normalized to
+         its org part ('Erik Landgren at ECFS' -> 'ECFS') or, when there's no
+         salvageable org, rewritten to the domain-derived org, else soft-dismissed.
+
+    Both set dismissed_at / rewrite camp_name so the audit trail survives; the
+    scanner force-include tier + the canonicalizer stop consulting the junk. New
+    junk is blocked at detection time by the same filters.
+
+    DRY-RUN by default (lists matched rows, mutates nothing). &execute=1 mutates
     and is founder-allowlisted.
 
-      /admin/detected-camps-cleanup?key=...            -> dry-run
-      /admin/detected-camps-cleanup?key=...&execute=1  -> dismiss (founder-gated)
+      /admin/detected-camps-cleanup?key=...            -> dry-run (both passes)
+      /admin/detected-camps-cleanup?key=...&execute=1  -> apply (founder-gated)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -20350,17 +20564,28 @@ def admin_detected_camps_cleanup():
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     try:
-        from camp_detection import is_camp_detection_denylisted
+        from camp_detection import (
+            is_camp_detection_denylisted, normalize_person_named_camp)
     except Exception as e:
-        return {'error': f'could not load denylist: {e}'}, 500
+        return {'error': f'could not load cleanup helpers: {e}'}, 500
     db = Database()
-    res = db.detected_camps_cleanup(is_camp_detection_denylisted, execute=execute)
+    domain_res = db.detected_camps_cleanup(
+        is_camp_detection_denylisted, execute=execute)
+    person_res = db.detected_camps_person_name_cleanup(
+        normalize_person_named_camp, execute=execute)
     return jsonify({
         'dry_run': not execute,
-        'count': res.get('count', 0),
-        'matched': res.get('matched', [])[:200],
-        'executed': res.get('executed', False),
-        'error': res.get('error'),
+        'executed': bool(execute),
+        'domain_pass': {
+            'count': domain_res.get('count', 0),
+            'matched': domain_res.get('matched', [])[:200],
+            'error': domain_res.get('error'),
+        },
+        'person_name_pass': {
+            'count': person_res.get('count', 0),
+            'matched': person_res.get('matched', [])[:200],
+            'error': person_res.get('error'),
+        },
     })
 
 
