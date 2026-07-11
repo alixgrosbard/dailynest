@@ -2299,6 +2299,20 @@ class DigestSender:
                 send_count += 1
                 sent_recipients.append(recipient_email)
             except Exception as e:
+                # A Resend 409 (invalid_idempotent_request) means a send with
+                # this idempotency key is already in flight or succeeded in the
+                # last 24 h — the recipient is getting the email, so this is a
+                # blocked duplicate ([FYI]), not a real failure. Treat it as
+                # success so the job does not raise and the founder does not get
+                # a scary "Digest failed" alert for a non-event.
+                _e_str = str(e)
+                if '409' in _e_str and 'idempotent' in _e_str.lower():
+                    print(f"[digest-blocked-dup] user={self.user_id} "
+                          f"to={recipient_email} — Resend 409 idempotency "
+                          f"block; email already in flight/delivered (FYI)")
+                    send_count += 1
+                    sent_recipients.append(recipient_email)
+                    continue
                 last_error = e
                 failed_recipients.append(recipient_email)
                 # Greppable prod truth: a SPECIFIC recipient's send failed even
