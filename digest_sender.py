@@ -1523,7 +1523,7 @@ def _quiet_summary_coherence_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
-QUIET_SUMMARY_LINE = ("All quiet today. We're watching the inbox - you'll "
+QUIET_SUMMARY_LINE = ("All quiet today. We're watching the inbox. You'll "
                       "know the moment something needs you.")
 
 
