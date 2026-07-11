@@ -9564,6 +9564,135 @@ def admin_fix_anne_spotcheck():
     }), 200
 
 
+@app.route('/admin/fix-meg-spotcheck')
+def admin_fix_meg_spotcheck():
+    """SURGICAL one-shot correction for meg.murphy07's 2026-07-11 spot-check.
+
+    ONE source email — the UNENROLLED ECFS Summer Family Packet
+    (source_email_id='19ecd246a9088e83') — minted a run of camp-pageantry rows
+    (Pajama Day / Fieldston-colors / Mismatch Day / Olympics-color dress
+    instructions + their Special-Event twins + this packet's OWN "Family Visiting
+    Day" row). The meg-schedule investigation graded the whole packet WRONG:
+    it's not the camp her kids attend. The founder's call is to HIDE every
+    currently-visible row from this source, RECOVERABLY (they show in the "We hid
+    the following items..." footer with signed Add buttons — never a silent
+    delete), and to clear any FABRICATED specific-kid pill to 'Unknown' before
+    hiding (the packet is Family-wide; the source names no individual camper, so
+    a 'Eddie'/'Charlie'/etc pill on a packet row is invented).
+
+    Scope is defined by the SOURCE, not a hardcoded id list: every pending_event
+    with this source_email_id that is currently VISIBLE (hidden_at IS NULL,
+    dismissed_at IS NULL, user_unhidden_at IS NULL). Already-hidden packet rows
+    (Week-N lunches) are left as-is; a row the user explicitly kept is left as-is.
+
+    NOT this source, so UNTOUCHED: the family's REAL "Camp Takajo Visiting Day"
+    (a different source_email_id) and every other Takajo/Ramapo row.
+
+    Hide reason is 'family_noise' — deliberately NOT 'marketing_sender' (which
+    get_hidden_items_for_user_since filters OUT of the footer). family_noise keeps
+    every hidden row footer-visible + recoverable. mark_event_hidden refuses a
+    row that is dismissed or user-kept, so this can never override a user choice.
+
+    Usage:
+      /admin/fix-meg-spotcheck?key=...            -> dry run (default)
+      /admin/fix-meg-spotcheck?key=...&execute=1  -> apply
+
+    Fail-closed on ADMIN_KEY; fail-open per row. Recoverable (footer Add buttons +
+    un-hide); the dry-run JSON is the record. NOT auto-revertible in bulk.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    email = 'meg.murphy07@gmail.com'
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    SOURCE_EMAIL_ID = '19ecd246a9088e83'
+    HIDE_REASON = 'family_noise'
+    # A pill on a packet row is REAL only if it's a generic family label; any
+    # specific-kid pill is fabricated (the packet names no individual camper).
+    _GENERIC_PILLS = ('', 'family', 'unknown', 'both')
+
+    import sqlite3 as _sq
+    steps = []
+
+    # Scope by SOURCE: every currently-visible packet row (not a hardcoded id
+    # list). Ordered by date so the dry-run reads in schedule order.
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        c = conn.cursor()
+        c.execute(
+            """SELECT event_id, title, child_name, start_time
+               FROM pending_events
+               WHERE user_id = ? AND source_email_id = ?
+                 AND hidden_at IS NULL
+                 AND dismissed_at IS NULL
+                 AND user_unhidden_at IS NULL
+               ORDER BY start_time""",
+            (uid, SOURCE_EMAIL_ID))
+        visible = [dict(r) for r in c.fetchall()]
+
+    for row in visible:
+        event_id = row['event_id']
+        child = (row.get('child_name') or '').strip()
+        will_clear = child.lower() not in _GENERIC_PILLS
+        step = {
+            'event_id': event_id,
+            'title': row.get('title'),
+            'start_time': row.get('start_time'),
+            'child_before': child or None,
+            'will_clear_child': will_clear,
+        }
+        if not execute:
+            step['status'] = ('would_clear_child_then_hide' if will_clear
+                              else 'would_hide')
+            steps.append(step)
+            continue
+
+        # EXECUTE. Clear the fabricated pill FIRST, then hide (recoverable).
+        try:
+            if will_clear:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events SET child_name = 'Unknown'
+                           WHERE user_id = ? AND event_id = ?
+                             AND dismissed_at IS NULL""",
+                        (uid, event_id))
+                    conn.commit()
+                    step['child_cleared'] = c.rowcount > 0
+                    step['child_after'] = 'Unknown'
+            hidden = db.mark_event_hidden(uid, event_id, HIDE_REASON)
+            step['hidden'] = bool(hidden)
+            step['hidden_reason'] = HIDE_REASON
+            step['status'] = 'hidden' if hidden else 'hide_no_op'
+        except Exception as e:      # noqa: BLE001
+            step['status'] = f'error: {e}'
+        steps.append(step)
+
+    actioned = sum(1 for s in steps if s.get('status') in (
+        'hidden', 'would_hide', 'would_clear_child_then_hide'))
+    return jsonify({
+        'user': email,
+        'source_email_id': SOURCE_EMAIL_ID,
+        'hide_reason': HIDE_REASON,
+        'execute': execute,
+        'dry_run': not execute,
+        'not_auto_revertible': True,
+        'recoverable': 'footer Add button / un-hide',
+        'visible_count': len(visible),
+        'actioned_count': actioned,
+        'steps': steps,
+    }), 200
+
+
 @app.route('/admin/fix-neha-spotcheck')
 def admin_fix_neha_spotcheck():
     """SURGICAL one-shot correction for nehaleelaruch's 2026-07-10 spot-check.

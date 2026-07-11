@@ -266,6 +266,89 @@ def apply_legal_boilerplate_guard(
     return kept, filtered
 
 
+# ---- Conditional / fine-print boilerplate (FIX 4, 2026-07-11, juliegessin) --
+# A payment-receipt email's escape-clause FINE PRINT was minted as a dated
+# parental task: "To cancel or stop a scheduled auto-debit payment, contact BBTM
+# at (888) 868-8828 no later than three business days before the scheduled
+# payment date" — Levi pill, dated Jul 15. That is not an obligation; it is a
+# CONDITIONAL ("IF you want to cancel, THEN do X"). Only an AFFIRMATIVE
+# obligation ("Cancel the reservation by Friday") is a real task. Deterministic
+# backstop behind the parser prompt rule: a title/task that OPENS with a
+# conditional trigger ("To cancel/stop/change X, ...", "If you wish to ...",
+# "Should you need ...") whose object is an account/payment escape verb is
+# fine print — hidden at birth, recoverably (reason 'boilerplate_fineprint').
+#
+# High-precision by construction (anchored at the START of the text): a real
+# imperative obligation NEVER opens with "To <verb>, ..." / "If you" / "Should
+# you". "Cancel the reservation by Friday" (imperative) and "Change into gym
+# clothes before practice" (imperative, non-escape verb) both pass through.
+_FINEPRINT_ESCAPE_VERB = (
+    r'cancel|stop|change|modify|update|dispute|unsubscribe|'
+    r'opt[\s-]?out|discontinue|terminate|remove|withdraw|decline'
+)
+_FINEPRINT_CONDITIONAL_RES = (
+    # "To cancel/stop/change [a] ... payment/subscription/..., <do Y>" — the
+    # infinitive "To <escape-verb>" opener followed (within the clause) by a
+    # comma introducing the instruction. The comma is what marks it as the
+    # protasis of a conditional rather than an imperative ("To cancel, call...").
+    re.compile(
+        r'^\s*to\s+(?:' + _FINEPRINT_ESCAPE_VERB + r')\b[^.?!\n]{0,120}?,',
+        re.IGNORECASE),
+    # "If you wish/want/need/would like to ...", "If you'd like to ..." — an
+    # explicit hypothetical antecedent.
+    re.compile(
+        r'^\s*if\s+you(?:\'d|\s+would|\s+wish|\s+want|\s+need|\s+prefer|\s+do'
+        r'|\s+ever|\s+choose|\s+no\s+longer)\b',
+        re.IGNORECASE),
+    # "Should you need/wish/want ..." — formal conditional inversion.
+    re.compile(r'^\s*should\s+you\b', re.IGNORECASE),
+)
+
+
+def is_conditional_fineprint_task(text) -> bool:
+    """True when `text` (a to-do/task/event title) is a CONDITIONAL escape-clause
+    from fine print rather than an affirmative obligation. Anchored to the START
+    of the text so an imperative ("Cancel the reservation by Friday") never
+    matches. Pure + deterministic."""
+    t = str(text or '')
+    if not t.strip():
+        return False
+    for rx in _FINEPRINT_CONDITIONAL_RES:
+        if rx.search(t):
+            return True
+    return False
+
+
+def apply_conditional_fineprint_guard(
+    items: Optional[List[Dict]],
+    item_kind: str = 'action',
+) -> Tuple[List[Dict], List[Dict]]:
+    """Split items into (kept, filtered) on is_conditional_fineprint_task over
+    the display text. Mirrors apply_legal_boilerplate_guard's contract so the
+    caller persists drops RECOVERABLY (hidden_reason='boilerplate_fineprint' ->
+    the Hidden footer). Deterministic only, applies regardless of kid
+    attribution (the BBTM row was kid-attributed). Already-hidden / explicitly-
+    recovered rows are kept. Fail-open: any per-item error keeps the item."""
+    items = items or []
+    kept: List[Dict] = []
+    filtered: List[Dict] = []
+    for it in items:
+        if not isinstance(it, dict):
+            kept.append(it)
+            continue
+        try:
+            if (not it.get('hidden_at')
+                    and not it.get('user_unhidden_at')
+                    and is_conditional_fineprint_task(_title_of(it, item_kind))):
+                it['_filter_reason'] = 'boilerplate_fineprint'
+                filtered.append(it)
+                continue
+        except Exception:
+            pass
+        kept.append(it)
+    return kept, filtered
+
+
 # ---- CONTENT-LEVEL marketing/promo classifier (2026-06-21) -----------------
 # The gap the sender denylists missed: an Artkive photo-print PROMO became a
 # digest's subject + headline because a promo is a promo regardless of the
