@@ -1779,6 +1779,49 @@ _EMOJI_RE = re.compile(
     '\U0001F1E6-\U0001F1FF'
     '\uFE0F\u200D]'
 )
+# CLASS 6 (2026-07-10): raw URLs baked into a title/task by the parser render
+# clipped mid-URL ("Fill out waiver form before the party at https://roller.app/
+# s/..."). The link is preserved in the source ("See email" carries it), so a
+# title never needs the URL. Two-stage strip at the sanitize chokepoint:
+#   (1) a trailing " at/via/here[:] <url>" fragment (the connective + the URL),
+#   (2) any residual bare http(s)/www token anywhere.
+# Rides CONTENT_QUALITY_FIXES. Conservative: only strips when a URL token is
+# present; a title with no URL is byte-identical.
+_TITLE_URL_TRAILING_RE = re.compile(
+    r'\s+(?:at|via|here|link|url|register|rsvp|sign\s*up|details?)\s*[:\-]?\s*'
+    r'(?:https?:\S*|www\.\S*|\S*//\S*)\s*$',
+    re.IGNORECASE,
+)
+_TITLE_BARE_URL_RE = re.compile(
+    r'\s*(?:\(\s*)?(?:https?://\S+|www\.\S+|\b\S+://\S+)\s*\)?',
+    re.IGNORECASE,
+)
+
+
+def _strip_urls_from_title(title: str) -> str:
+    """Remove raw URLs (and their leading 'at/via/here:' connective) from a
+    title/task. Two passes: the trailing connective+URL fragment first, then any
+    residual bare URL token. If stripping would empty the title, the pre-URL
+    clause is kept (never returns ''). No URL present -> unchanged. Deterministic
+    + fail-open (returns the original on any error)."""
+    try:
+        t = title or ''
+        if not t:
+            return title
+        # Fast path: nothing that looks like a URL -> unchanged (byte-identical).
+        low = t.lower()
+        if ('http' not in low and 'www.' not in low and '://' not in low):
+            return title
+        stripped = _TITLE_URL_TRAILING_RE.sub('', t)
+        stripped = _TITLE_BARE_URL_RE.sub(' ', stripped)
+        # Tidy dangling connectives/punct left behind ("... party at" -> "... party").
+        stripped = re.sub(
+            r'\s+(?:at|via|here|link|url|to|from|on|:|-|\u2013)\s*$', '',
+            stripped, flags=re.IGNORECASE)
+        stripped = re.sub(r'\s{2,}', ' ', stripped).strip(' :;,-\u2013').strip()
+        return stripped or title  # never empty a title
+    except Exception:
+        return title
 # Promo-cue tokens for the org-prefix rule (_v2_org_prefix_promo_title):
 # a generic promotional subject line pitching a program/offer. Deliberately
 # narrow — school operational titles ("Field day", "Early dismissal") must
@@ -7039,7 +7082,14 @@ class DigestSender:
             if _content_quality_fixes_enabled():
                 try:
                     from org_canonical import canonicalize_org
-                    org = canonicalize_org(org, self._detected_camp_names())
+                    # SOURCE VERIFICATION (org-label fabrication fix): pass THIS
+                    # email's sender so a stored canonical naming a person the
+                    # sender never carries ('Erik Landgren at ECFS' on a
+                    # 'Summer at ECFS <summercamp@ecfs.org>' mail) can't win —
+                    # it falls back to the cleaned sender org instead.
+                    org = canonicalize_org(
+                        org, self._detected_camp_names(),
+                        source_sender=item.get('source_sender') or '')
                 except Exception:
                     pass
             if self._v2_org_in_title(org, t):
@@ -9492,6 +9542,12 @@ class DigestSender:
         # pictographs ("... This Summer! 😎") are stripped from every rendered
         # title here at the single chokepoint (2026-06-11).
         t = _EMOJI_RE.sub('', t)
+        # CLASS 6 (CONTENT_QUALITY_FIXES, default OFF): strip raw URLs the parser
+        # baked into a title/task (the link is preserved in the source; "See
+        # email" carries it). Runs at the universal chokepoint so it covers both
+        # event titles and action tasks. Flag OFF -> byte-identical.
+        if _content_quality_fixes_enabled():
+            t = _strip_urls_from_title(t)
         t = _TITLE_ADDRESS_RE.sub('', t)
         t = _TITLE_MARKETING_SUFFIX_RE.sub('', t)
         t = _TITLE_RESCHEDULE_SUFFIX_RE.sub('', t)
