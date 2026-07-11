@@ -26248,6 +26248,247 @@ def admin_todo_classify_undated():
     }
 
 
+# Rough per-classification cost. Sonnet-4-6 batch of 10 undated to-dos is a
+# small prompt (~500 in / ~30 out tokens); measured ~$0.0004/row in the LUP
+# taxonomy backfill. Used only to print a cost estimate in the response — not
+# a billing figure.
+_PARENT_ACTIONABLE_COST_PER_ROW = 0.0004
+
+
+@app.route('/admin/backfill-parent-actionable')
+def admin_backfill_parent_actionable():
+    """Backfill parent_actionable on stored UNDATED action_items that are
+    still NULL, so the now-fleet-live 'Ongoing' undated to-do section can
+    render them (it strictly shows parent_actionable==1 only; NULL rows are
+    dropped — fail toward quiet — so a NULL tag makes a real to-do invisible).
+
+    Same decision rule the PARSER uses at extraction time
+    (todo_promotion.PARENT_ACTIONABLE_RUBRIC via _todo_actionable_classify_batch):
+    parent_actionable=1 when the recipient parent is the actor AND it's a
+    concrete task; =0 for FYIs/notes, shopping/promos, and someone-else's
+    tasks. The two callers share the one rubric so they can't drift.
+
+    Scope: only VISIBLE, not-done, undated action rows where
+    parent_actionable IS NULL — done / dismissed / hidden rows are excluded
+    (backfilling a tag on a row the user already cleared or we already hid
+    is wasted spend and can't affect any digest). Resumable: WHERE
+    parent_actionable IS NULL naturally advances. Fail-open per row.
+
+    Follows the LUP taxonomy-backfill precedent: 10-at-a-time to
+    claude-sonnet-4-6, per-row commit.
+
+    Modes:
+      dry-run (default): classify the FIRST batch + show the would-writes;
+                        persists NOTHING (spot-check surface).
+      execute (&execute=1): classify + write 1/0, up to &limit=N rows
+                        (default 40). Safe to re-run until remaining=0.
+
+    Usage:
+      Spot-check the founder's inbox:
+        /admin/backfill-parent-actionable?key=...
+      Run for one user:
+        /admin/backfill-parent-actionable?key=...&user=someone@x.com&execute=1&limit=40
+      Run across all active users:
+        /admin/backfill-parent-actionable?key=...&user=all&execute=1&limit=40
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user', '') or 'alixgrosbard@gmail.com').strip()
+    all_users = user_arg.lower() == 'all'
+    execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
+    try:
+        limit = max(1, min(int(request.args.get('limit', '40')), 200))
+    except ValueError:
+        limit = 40
+    sample_size = 10  # dry-run shows the first classified batch
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    import time as _time
+
+    def _safe_err(e):
+        msg = str(e)[:200]
+        import re as _re
+        msg = _re.sub(r'(?i)(authorization|bearer)[^\s,;]*', '<scrubbed>', msg)
+        return f"{type(e).__name__}: {msg[:100]}"
+
+    # Resolve scope user_ids.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if all_users:
+            cur.execute("SELECT id, email FROM users WHERE is_active = 1")
+        elif '@' in user_arg:
+            cur.execute("SELECT id, email FROM users WHERE LOWER(email) = ?",
+                        (user_arg.lower(),))
+        else:
+            cur.execute("SELECT id, email FROM users WHERE id = ?", (user_arg,))
+        scope_users = [dict(r) for r in cur.fetchall()]
+    if not scope_users:
+        return {'error': f'no users matched user={user_arg!r}'}, 404
+    user_ids = [u['id'] for u in scope_users]
+    uid_placeholders = ','.join(['?'] * len(user_ids))
+
+    # VISIBLE + not-done + undated + still-NULL. done / dismissed / hidden are
+    # excluded so we never spend a classify on a row the user already cleared
+    # or we already hid (and which can't render regardless).
+    _pred = (
+        "item_type = 'action' "
+        "AND parent_actionable IS NULL "
+        "AND (done IS NULL OR done = 0) "
+        "AND dismissed_at IS NULL "
+        "AND hidden_at IS NULL "
+        "AND (deadline IS NULL OR deadline = '' "
+        "     OR date(substr(deadline, 1, 10)) IS NULL)"
+    )
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM action_items "
+            f"WHERE user_id IN ({uid_placeholders}) AND {_pred}",
+            user_ids,
+        )
+        remaining = int(cur.fetchone()['c'] or 0)
+
+    cost_per_100 = round(_PARENT_ACTIONABLE_COST_PER_ROW * 100, 4)
+
+    # === Dry-run: classify the first batch, persist nothing. ===
+    if not execute:
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT item_id AS row_id, task AS title, source_subject, "
+                f"child_name, user_id FROM action_items "
+                f"WHERE user_id IN ({uid_placeholders}) AND {_pred} "
+                f"ORDER BY created_at ASC LIMIT ?",
+                user_ids + [sample_size],
+            )
+            sample_rows = [dict(r) for r in cur.fetchall()]
+
+        classifications = []
+        if sample_rows:
+            try:
+                classifications = _todo_actionable_classify_batch(sample_rows)
+            except Exception as e:
+                classifications = [f'(classifier error: {_safe_err(e)})'] * len(sample_rows)
+
+        spot_check = []
+        for r, cls in zip(sample_rows, classifications):
+            spot_check.append({
+                'row_id': r['row_id'],
+                'title': r['title'],
+                'child': r.get('child_name'),
+                'source_subject': r.get('source_subject'),
+                'parent_actionable': cls,
+            })
+        return {
+            'mode': 'dry_run',
+            'scope': ('all_active' if all_users else scope_users[0]['email']),
+            'matched_users': len(scope_users),
+            'remaining_undated_null': remaining,
+            'est_cost_per_100_rows_usd': cost_per_100,
+            'est_total_cost_usd': round(
+                _PARENT_ACTIONABLE_COST_PER_ROW * remaining, 4),
+            'sample_classifications': spot_check,
+            'note': (
+                'Nothing persisted. parent_actionable 1=show / 0=hide. If the '
+                'sample looks right, call again with &execute=1&limit=40 until '
+                'remaining=0.'
+            ),
+        }
+
+    # === Execute: classify + write, bounded by limit. ===
+    started = _time.time()
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT item_id AS row_id, task AS title, source_subject, "
+            f"child_name, user_id FROM action_items "
+            f"WHERE user_id IN ({uid_placeholders}) AND {_pred} "
+            f"ORDER BY created_at ASC LIMIT ?",
+            user_ids + [limit],
+        )
+        rows_to_process = [dict(r) for r in cur.fetchall()]
+
+    if not rows_to_process:
+        return {
+            'mode': 'execute',
+            'scope': ('all_active' if all_users else scope_users[0]['email']),
+            'processed': 0, 'failed': 0, 'remaining': remaining,
+            'duration_s': round(_time.time() - started, 2),
+            'note': 'nothing to do',
+        }
+
+    BATCH_SIZE = 10
+    processed = 0
+    failed = 0
+    batch_errors = []
+    for i in range(0, len(rows_to_process), BATCH_SIZE):
+        batch = rows_to_process[i:i + BATCH_SIZE]
+        try:
+            classifications = _todo_actionable_classify_batch(batch)
+        except Exception as e:
+            batch_errors.append({'batch_index': i // BATCH_SIZE,
+                                 'size': len(batch), 'error': _safe_err(e)})
+            failed += len(batch)
+            continue
+        if not isinstance(classifications, list) or len(classifications) != len(batch):
+            batch_errors.append({'batch_index': i // BATCH_SIZE,
+                                 'size': len(batch), 'error': 'shape mismatch'})
+            failed += len(batch)
+            continue
+        # Per-row commit so a crash mid-batch keeps earlier writes.
+        for r, cls in zip(batch, classifications):
+            val = 1 if str(cls).strip() == '1' else 0
+            try:
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "UPDATE action_items SET parent_actionable = ? "
+                        "WHERE item_id = ? AND parent_actionable IS NULL",
+                        (val, r['row_id']),
+                    )
+                    if cur.rowcount > 0:
+                        processed += 1
+                    conn.commit()
+            except Exception as e:
+                failed += 1
+                batch_errors.append({'row_id': r['row_id'], 'error': _safe_err(e)})
+
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM action_items "
+            f"WHERE user_id IN ({uid_placeholders}) AND {_pred}",
+            user_ids,
+        )
+        new_remaining = int(cur.fetchone()['c'] or 0)
+
+    return {
+        'mode': 'execute',
+        'scope': ('all_active' if all_users else scope_users[0]['email']),
+        'matched_users': len(scope_users),
+        'processed': processed,
+        'failed': failed,
+        'remaining': new_remaining,
+        'est_cost_this_call_usd': round(
+            _PARENT_ACTIONABLE_COST_PER_ROW * (processed + failed), 4),
+        'est_cost_per_100_rows_usd': cost_per_100,
+        'duration_s': round(_time.time() - started, 2),
+        'batch_errors': batch_errors[:10],
+        'note': ('Done.' if new_remaining == 0
+                 else f'Call again to continue. {new_remaining} rows left.'),
+    }
+
+
 def _todo_actionable_classify_batch(rows):
     """Classify a batch of undated to-do rows to parent_actionable 1/0.
 
