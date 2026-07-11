@@ -9587,6 +9587,138 @@ def admin_fix_anne_spotcheck():
     }), 200
 
 
+@app.route('/admin/fix-neha-spotcheck')
+def admin_fix_neha_spotcheck():
+    """SURGICAL one-shot correction for nehaleelaruch's 2026-07-10 spot-check.
+
+    By explicit id so nothing else is touched:
+
+      1. SOURCE COHERENCE (CLASS 7). ONE 'Sunflowers and Poppies Week 3' camp
+         newsletter resolved Lyla (the sunscreen row named her) but left 'Week 3
+         Nerf Battle' (24c052c0...), 'Week 3 Late Night' (e104024e...) and the
+         sunscreen ACTION (eddf449d...) as Unknown — all the same camp group's
+         content. Re-attribute the three Unknown rows to Lyla.
+
+      2. IMPLAUSIBLE WEEKEND SESSION DATE (CLASS 8). 'Camp Southampton late
+         July/August session' (2e4495b3..., child Bodie) is dated SATURDAY Jul 25
+         — a mis-bound date (a camp session doesn't start on a Saturday; Jul 25 is
+         plausibly Bodie's Camp-Walden return). DEMOTE the date to undated so it
+         renders as a recoverable 'Date to confirm' row instead of a wrong
+         Saturday. The title already carries 'late July/August', so the parent
+         keeps the timing context.
+
+    Only rows currently tagged Unknown are re-attributed (never clobbers a
+    specific tag); the date demotion clears date/start_time and sets all_day.
+    Dry run by default. Fail-closed on ADMIN_KEY, fail-open per row.
+
+    Usage:
+      /admin/fix-neha-spotcheck?key=...            -> dry run (default)
+      /admin/fix-neha-spotcheck?key=...&execute=1  -> apply
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    email = 'nehaleelaruch@gmail.com'
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    import sqlite3 as _sq
+    steps = []
+
+    # Rows to adopt Lyla (only when currently Unknown/Family/blank).
+    COHERENCE_EVENTS = ['24c052c0-028f-4575-93cb-aa7df3ccc6a5',   # Nerf Battle
+                        'e104024e-9c0f-4b1c-93f0-8cbe9db9fa9e']   # Late Night
+    COHERENCE_ACTIONS = ['eddf449d-8ce0-4a25-8e3e-73fd38aeddf5']  # sunscreen action
+    ADOPT_KID = 'Lyla'
+    DEMOTE_EVENT = '2e4495b3-0a89-43f3-ad56-c8de12d1a5d8'   # weekend session date
+
+    def _fetch(table, id_col, row_id):
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            c = conn.cursor()
+            c.execute(
+                f"""SELECT * FROM {table} WHERE user_id = ? AND {id_col} = ?""",
+                (uid, row_id))
+            r = c.fetchone()
+            return dict(r) if r else None
+
+    def _adopt(table, id_col, row_id, kind):
+        row = _fetch(table, id_col, row_id)
+        if not row:
+            return {'step': f'adopt_{kind}', 'status': 'row_not_found', 'id': row_id}
+        cur = (row.get('child_name') or '').strip()
+        step = {'step': f'adopt_{kind}', 'id': row_id,
+                'title': row.get('title') or row.get('task'),
+                'before_kid': cur, 'after_kid': ADOPT_KID}
+        if cur.lower() not in ('unknown', 'family', 'both', ''):
+            step['status'] = 'has_specific_kid_left_alone'
+            return step
+        if execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        f"""UPDATE {table} SET child_name = ?
+                            WHERE user_id = ? AND {id_col} = ?""",
+                        (ADOPT_KID, uid, row_id))
+                    conn.commit()
+                    step['status'] = 'updated' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_adopt'
+        return step
+
+    for eid in COHERENCE_EVENTS:
+        steps.append(_adopt('pending_events', 'event_id', eid, 'event'))
+    for aid in COHERENCE_ACTIONS:
+        steps.append(_adopt('action_items', 'item_id', aid, 'action'))
+
+    # --- CLASS 8: demote the weekend session date to undated --------------------
+    demote_row = _fetch('pending_events', 'event_id', DEMOTE_EVENT)
+    if not demote_row:
+        steps.append({'step': 'demote_weekend_session', 'status': 'row_not_found',
+                      'event_id': DEMOTE_EVENT})
+    else:
+        step = {'step': 'demote_weekend_session', 'event_id': DEMOTE_EVENT,
+                'title': demote_row.get('title'),
+                'before_date': demote_row.get('start_time'),
+                'after_date': None, 'note': 'renders as undated Date-to-confirm'}
+        if not (demote_row.get('start_time') or ''):
+            step['status'] = 'already_undated'
+        elif execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events
+                           SET start_time = NULL, end_time = NULL, all_day = 1
+                           WHERE user_id = ? AND event_id = ?""",
+                        (uid, DEMOTE_EVENT))
+                    conn.commit()
+                    step['status'] = 'demoted' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_demote'
+        steps.append(step)
+
+    return jsonify({
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'not_auto_revertible': True,
+        'steps': steps,
+    }), 200
+
+
 @app.route('/admin/grade-attr-sweep')
 def admin_grade_attr_sweep():
     """RETROACTIVE grade-level attribution correction (the 3K/Pre-K fix).
