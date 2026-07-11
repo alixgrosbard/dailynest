@@ -16966,6 +16966,290 @@ def admin_forget_processed_emails():
     })
 
 
+# Bound on how many Gmail messages a single deep-rescan call will fetch/parse.
+# One synchronous gunicorn worker runs each fetch + Sonnet batch inline, so a
+# too-large cap re-opens the 502 saturation seen on wide re-scans. 25 keeps one
+# call inside the 240s budget; paginate for more.
+DEEP_RESCAN_MAX_MESSAGES = 25
+
+
+@app.route('/admin/deep-rescan')
+def admin_deep_rescan():
+    """Gmail-LEVEL targeted re-parse: the deferred 'reparse at the Gmail
+    level' that forget-emails+wait can't do for OLD mail (scheduled scans
+    only look back ~24h, so a forgotten 3-week-old camp email is never
+    re-fetched).
+
+    For ONE user, fetch the SPECIFIC Gmail messages matching a sender
+    domain + a recent window DIRECTLY via the user's own OAuth token
+    (Gmail search `from:<sender> newer_than:<days>d`), then run them through
+    the NORMAL parse pipeline — the same classification the scanner uses
+    to decide kid-relevance, then reparse_emails_for_user() for the
+    fetch -> parse_emails -> add_pending_event/add_action_item persist
+    (all the dedup / provenance / hygiene the live scan gets). No second
+    parse path is forked; reparse_emails_for_user IS the per-message seam.
+
+    processed_emails skip: a message already in processed_emails is SKIPPED
+    (it was scanned before) UNLESS &include_processed=1, which forgets it
+    (deletes the processed_emails row) then parses it — so the fixed parser
+    re-runs on mail that a prior scan already consumed. This is what makes
+    the camp backfill work: the HMLD dates were parsed under an older
+    prompt and are stuck; include_processed=1 forces a fresh parse with
+    CAMP_EXTRACTION_FALLBACK live.
+
+    Modes:
+      dry-run (default): lists the messages it WOULD fetch (subject / date /
+                        already-processed) — metadata only, no classify,
+                        no parse, no write.
+      execute (&execute=1): classify + parse + persist, bounded to
+                        DEEP_RESCAN_MAX_MESSAGES messages per call. Paginate
+                        by re-calling (each call re-queries Gmail newest-first;
+                        include_processed advances as rows are consumed).
+
+    Usage:
+      Preview:
+        /admin/deep-rescan?key=...&user=jen.k.himmel@gmail.com&sender=horacemann.org&days=30
+      Backfill a camp sender's dates (force a fresh parse of old mail):
+        /admin/deep-rescan?key=...&user=jen.k.himmel@gmail.com&sender=horacemann.org&days=30&include_processed=1&execute=1
+
+    One user per call. sender= is a Gmail from: filter (domain or address
+    substring). days is clamped 1..365 (default 30).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    sender = (request.args.get('sender') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+    if not sender:
+        return {'error': 'missing required param: sender'}, 400
+
+    try:
+        days = int(request.args.get('days', '30'))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 365))
+
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    include_processed = (request.args.get('include_processed') or '').strip() in (
+        '1', 'true', 'yes')
+
+    db = Database()
+    import sqlite3 as _sqlite3
+
+    # Resolve the single target user (email or user_id).
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
+        urow = cur.fetchone()
+    if not urow:
+        return {'error': f'no user matched user={user_arg!r}'}, 404
+    user_id = urow['id']
+    user_email = urow['email']
+
+    # Build a Gmail client on the user's OAuth token — the exact machinery
+    # scans / reparse use. Fail loudly if the user needs re-auth.
+    from auth import get_user_credentials
+    from main import _build_gmail_client_from_creds
+    creds = get_user_credentials(user_id)
+    if not creds:
+        return {'error': f'no OAuth credentials for {user_email} (re-auth needed)'}, 409
+    try:
+        gmail_client = _build_gmail_client_from_creds(creds)
+    except Exception as e:
+        return {'error': f'gmail client build failed: {type(e).__name__}'}, 502
+
+    # Gmail search: newest-first, sender-scoped, in-window. `from:` accepts a
+    # bare domain (horacemann.org) or an address; `newer_than:Nd` bounds the
+    # window. Fetch a page of IDs, then hydrate metadata for the dry-run list.
+    gmail_query = f'from:{sender} newer_than:{days}d'
+    try:
+        listing = gmail_client.service.users().messages().list(
+            userId='me', q=gmail_query,
+            maxResults=DEEP_RESCAN_MAX_MESSAGES,
+        ).execute()
+    except Exception as e:
+        return {'error': f'gmail search failed: {type(e).__name__}'}, 502
+    msg_ids = [m['id'] for m in (listing.get('messages') or [])][:DEEP_RESCAN_MAX_MESSAGES]
+
+    if not msg_ids:
+        return {
+            'mode': 'execute' if execute else 'dry_run',
+            'user': user_email,
+            'gmail_query': gmail_query,
+            'window_days': days,
+            'messages': [],
+            'note': 'no Gmail messages matched sender + window',
+        }
+
+    # Which of these are already in processed_emails? One query, set membership.
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        placeholders = ','.join(['?'] * len(msg_ids))
+        cur.execute(
+            f"SELECT email_id FROM processed_emails "
+            f"WHERE user_id = ? AND email_id IN ({placeholders})",
+            [user_id] + msg_ids,
+        )
+        already_processed = {r['email_id'] for r in cur.fetchall()}
+
+    # === Dry-run: metadata only. No classify, no parse, no write. ===
+    if not execute:
+        messages = []
+        for mid in msg_ids:
+            subject = ''
+            date = ''
+            try:
+                meta = gmail_client.service.users().messages().get(
+                    userId='me', id=mid, format='metadata',
+                    metadataHeaders=['Subject', 'Date'],
+                ).execute()
+                for h in meta.get('payload', {}).get('headers', []):
+                    n = (h.get('name') or '').lower()
+                    if n == 'subject':
+                        subject = h.get('value', '')
+                    elif n == 'date':
+                        date = h.get('value', '')
+            except Exception:
+                pass
+            messages.append({
+                'gmail_id': mid,
+                'subject': subject,
+                'date': date,
+                'already_processed': mid in already_processed,
+            })
+        n_proc = sum(1 for m in messages if m['already_processed'])
+        return {
+            'mode': 'dry_run',
+            'user': user_email,
+            'gmail_query': gmail_query,
+            'window_days': days,
+            'include_processed': include_processed,
+            'message_cap': DEEP_RESCAN_MAX_MESSAGES,
+            'total_matched': len(messages),
+            'already_processed': n_proc,
+            'would_parse': (
+                len(messages) if include_processed
+                else len(messages) - n_proc
+            ),
+            'messages': messages,
+            'note': (
+                'Metadata only. Call with &execute=1 to classify + parse + '
+                'persist. Add &include_processed=1 to forget-then-parse the '
+                'already-processed ones.'
+            ),
+        }
+
+    # === Execute: select gids to process, classify, then reuse the
+    # reparse per-message seam for fetch -> parse -> persist. ===
+
+    # 1. Choose which gids we're allowed to touch. Default: skip
+    #    already-processed. include_processed: forget them first (delete the
+    #    processed_emails row, atomically per message) so the parse re-runs.
+    to_consider = []
+    forgotten = []
+    for mid in msg_ids:
+        if mid in already_processed:
+            if not include_processed:
+                continue
+            try:
+                with db._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "DELETE FROM processed_emails "
+                        "WHERE user_id = ? AND email_id = ?",
+                        (user_id, mid),
+                    )
+                    conn.commit()
+                forgotten.append(mid)
+            except Exception:
+                # Couldn't forget it — leave it processed and skip rather
+                # than parse a message we failed to un-mark (keeps the
+                # forget-then-parse atomic per message).
+                continue
+        to_consider.append(mid)
+
+    if not to_consider:
+        return {
+            'mode': 'execute',
+            'user': user_email,
+            'gmail_query': gmail_query,
+            'total_matched': len(msg_ids),
+            'already_processed': len(already_processed),
+            'forgotten': 0,
+            'classified_kid_related': 0,
+            'reparse': {},
+            'note': (
+                'All matched messages already processed. Add '
+                '&include_processed=1 to force a fresh parse.'
+            ),
+        }
+
+    # 2. Fetch full emails + run the SAME classification the scanner uses to
+    #    decide kid-relevance (keyword pre-filter + AI classify). Only
+    #    kid-related messages proceed to parse — mirrors scan() so we don't
+    #    mint items from a coincidental sender match.
+    from smart_scanner import SmartScanner as _SmartScanner
+    try:
+        import yaml as _yaml
+        model = (_yaml.safe_load(open('config.yaml')).get(
+            'claude', {}).get('model')) or 'claude-sonnet-4-6'
+    except Exception:
+        model = 'claude-sonnet-4-6'
+    scanner = _SmartScanner(gmail_client=gmail_client, model=model,
+                            user_id=user_id, db=db)
+    full_emails = scanner._fetch_full_emails(to_consider)
+    kid_gids = []
+    if full_emails:
+        try:
+            auto_ids, remaining = scanner._keyword_pre_filter(full_emails)
+            ai_ids = scanner._classify_emails(remaining) if remaining else []
+            kid_set = set(auto_ids) | set(ai_ids)
+            kid_gids = [g for g in to_consider if g in kid_set]
+        except Exception as e:
+            # Classification failed — fail toward parsing everything we
+            # fetched (mirrors the scanner's fail-OPEN bias: missing a real
+            # camp email is worse than an extra parse of junk).
+            print(f"[deep-rescan] classify failed, parsing all fetched: "
+                  f"{type(e).__name__}: {e}")
+            kid_gids = [e.get('id') for e in full_emails if e.get('id')]
+
+    # 3. Persist via the canonical per-message reparse seam. This is the
+    #    same fetch -> parse_emails -> add_pending_event/add_action_item
+    #    path the targeted reparse uses (dedup / provenance / hygiene
+    #    included); we do NOT duplicate it here.
+    reparse_counts = {}
+    if kid_gids:
+        from main import reparse_emails_for_user
+        reparse_counts = reparse_emails_for_user(user_id, kid_gids)
+
+    return {
+        'mode': 'execute',
+        'user': user_email,
+        'gmail_query': gmail_query,
+        'window_days': days,
+        'include_processed': include_processed,
+        'total_matched': len(msg_ids),
+        'already_processed': len(already_processed),
+        'forgotten': len(forgotten),
+        'considered': len(to_consider),
+        'classified_kid_related': len(kid_gids),
+        'reparse': reparse_counts,
+        'note': (
+            'Done. Re-call to paginate the next batch of matches '
+            '(newest-first; include_processed advances as rows are consumed).'
+        ),
+    }
+
+
 @app.route('/admin/reattribute-all')
 def admin_reattribute_all_users():
     """B-20: apply B-18 retroactive cleanup (all-school routing +
