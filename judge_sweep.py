@@ -137,6 +137,7 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
     enriched judge built from `client`/`model`."""
     summary = {'reviewed': 0, 'hidden': 0, 'kept': 0, 'errors': 0,
                'would_hide': 0, 'fulfill_floor_kept': 0,
+               'actionable_floor_kept': 0,
                'registered_kid_kept': 0, 'no_body_kept': 0, 'hide_items': []}
     try:
         kids = jc.build_kids_context(db, user_id)
@@ -236,17 +237,31 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
                     sender=ent.get('sender') or '', kid_names=kid_first)
             except Exception:              # noqa: BLE001 — fail-open: don't floor
                 floored = False
+            # ACTIONABLE FLOOR (JUDGE_ACTIONABLE_FLOOR, default OFF) — same
+            # keep-only rule as the in-digest consumer: a parent_actionable==1
+            # ACTION is the exact membership of the TODO_SURFACE 'Ongoing'
+            # section; the sweep must not erase that list either.
+            actionable_kept = False
+            if (not floored) and kind == 'action':
+                try:
+                    actionable_kept = (
+                        jc._judge_actionable_floor_enabled()
+                        and str(row.get('parent_actionable')).strip() == '1')
+                except Exception:          # noqa: BLE001 — fail-open: don't floor
+                    actionable_kept = False
             reg_kid = _child_resolves_registered(row.get('child_name'), children)
             marketing = jc._is_marketing_solicitation(
                 ent.get('title') or '', full or '')
             # body available OR the judge did not request enrichment.
             body_ok = state['body'] or (not state['requested'])
 
-            hide = ((not floored) and body_ok
+            hide = ((not floored) and (not actionable_kept) and body_ok
                     and ((not reg_kid) or marketing))
 
             if floored:
                 summary['fulfill_floor_kept'] += 1
+            elif actionable_kept:
+                summary['actionable_floor_kept'] += 1
             elif not body_ok:
                 summary['no_body_kept'] += 1
             elif reg_kid and not marketing:
