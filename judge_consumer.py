@@ -54,6 +54,28 @@ def _judge_fulfill_floor_enabled() -> bool:
         return False
 
 
+def _judge_actionable_floor_enabled() -> bool:
+    """Default-OFF flag (JUDGE_ACTIONABLE_FLOOR). On = a 'judge_relevance' drop
+    is REFUSED (downgraded to keep) for an ACTION ITEM the parser tagged
+    parent_actionable == 1 (the recipient parent is the actor + a concrete
+    task, per todo_promotion.PARENT_ACTIONABLE_RUBRIC). Root cause it patches
+    (found 2026-07-11): the TODO_SURFACE 'Ongoing' section only shows
+    parent_actionable==1 to-dos, but the judge hides that exact class on every
+    send (189 rows fleet-wide, incl. 'Pay $600 swim lesson fee', deadline
+    Jul 18) — the surface and the judge fight, and each render erodes the
+    list. Events are NOT floored (parent_actionable is an action-item
+    concept). Trade-off accepted by design: an optional org-newsletter pitch
+    tagged pa=1 will surface in Ongoing (dismissible, LUP learns from it)
+    rather than a real obligation being silently hidden — the cardinal-sin
+    direction is the hide. This floor ONLY turns a drop into a keep; it NEVER
+    creates a drop. Read at call time; fail-open (error -> no floor)."""
+    try:
+        return (os.environ.get("JUDGE_ACTIONABLE_FLOOR", "") or "").strip().lower() \
+            in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Fulfill-signal detector (TIGHTENED 2026-06-29 after the red-team measured the
 # v1 detector against the 1,278 REAL judge_relevance drops: v1 flipped 180 (14%)
@@ -460,11 +482,13 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
                "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,
-               "fulfill_floor_kept": 0, "reviewed_stamped": 0,
+               "fulfill_floor_kept": 0, "actionable_floor_kept": 0,
+               "reviewed_stamped": 0,
                "dropped_event_ids": [], "dropped_action_ids": [],
                "shadow": bool(shadow), "items": []}
 
     fulfill_floor_on = _judge_fulfill_floor_enabled()
+    actionable_floor_on = _judge_actionable_floor_enabled()
     # Registered kid first names — one of the fulfill-floor CONTEXT co-signals.
     _kid_first_names = []
     for _k in (kids or []):
@@ -606,11 +630,30 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                             kid_names=_kid_first_names)
                     except Exception:  # noqa: BLE001 — fail-open: don't floor
                         _floored = False
+                # ACTIONABLE FLOOR (default-OFF JUDGE_ACTIONABLE_FLOOR): a drop
+                # on an ACTION the parser tagged parent_actionable==1 is refused
+                # — that tag is the exact membership test of the TODO_SURFACE
+                # 'Ongoing' section, so a judge drop here silently deletes the
+                # to-do list the feature exists to show. Keep-only, fail-open.
+                _actionable_kept = False
+                if (not _floored) and actionable_floor_on and not is_event:
+                    try:
+                        _actionable_kept = (
+                            isinstance(item, dict)
+                            and str(item.get("parent_actionable")).strip() == "1")
+                    except Exception:  # noqa: BLE001 — fail-open: don't floor
+                        _actionable_kept = False
                 if _floored:
                     would["action"] = "fulfill_floor_kept"
                     summary["fulfill_floor_kept"] += 1
                     kept.append(item)
                     print(f"[fulfill-floor] kept judge_relevance "
+                          f"{(ent.get('title') or '')[:70]}")
+                elif _actionable_kept:
+                    would["action"] = "actionable_floor_kept"
+                    summary["actionable_floor_kept"] += 1
+                    kept.append(item)
+                    print(f"[actionable-floor] kept judge_relevance "
                           f"{(ent.get('title') or '')[:70]}")
                 elif not pid:
                     would["action"] = "would_hide_but_no_id_keep"

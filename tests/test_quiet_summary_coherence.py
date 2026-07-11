@@ -101,3 +101,22 @@ class ForceTodoSurfacePlumbing(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class JudgeActionableFloor(unittest.TestCase):
+    def test_flag_default_off(self):
+        import judge_consumer as jc
+        os.environ.pop('JUDGE_ACTIONABLE_FLOOR', None)
+        self.assertFalse(jc._judge_actionable_floor_enabled())
+
+    def test_flag_truthy(self):
+        import judge_consumer as jc
+        for v in ('1', 'true', 'yes', 'on'):
+            with mock.patch.dict(os.environ, {'JUDGE_ACTIONABLE_FLOOR': v}):
+                self.assertTrue(jc._judge_actionable_floor_enabled())
+
+    def test_flag_off_values(self):
+        import judge_consumer as jc
+        for v in ('0', 'false', ''):
+            with mock.patch.dict(os.environ, {'JUDGE_ACTIONABLE_FLOOR': v}):
+                self.assertFalse(jc._judge_actionable_floor_enabled())
