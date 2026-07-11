@@ -1447,6 +1447,36 @@ def _instruction_cross_dedup_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _cancellation_companion_fold_enabled() -> bool:
+    """CLASS 5 (2026-07-10) — fold a companion ACTION into a same-source,
+    same/adjacent-day CANCELLATION / schedule-change EVENT so a 'Lesson
+    cancelled' event and its 'Confirm attendance...' action render as ONE card
+    (the cancellation leads, the action folds as the card's action line, keeping
+    its affordances). DEFAULT OFF (it collapses two visible rows to one — vet
+    dark), read at call time. Truthy = ('1'/'true'/'yes'/'on'); else OFF
+    (byte-identical). This is the SAME-source SAME-kid companion case — distinct
+    from the CLASS-3 cross-kid fold guard, which BLOCKS folding two different
+    kids' distinct events.
+
+    Anchor: anne.s.bruder's Story Time Chess thread — 'Lesson cancelled' (event,
+    Sun Jul 12) + 'Confirm attendance for Sunday July 12th at 10:15' (action)
+    rendered as two disconnected same-day rows."""
+    v = (os.environ.get('CANCELLATION_COMPANION_FOLD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# CLASS 5: an event title that is a cancellation / schedule change. Broader than
+# the CLASS-4 generic pattern (this one also matches specific-titled changes like
+# 'Chess lesson cancelled') — it only needs to CONTAIN a change verb, because the
+# fold is gated further by same-source + same-kid + same/adjacent date.
+_CANCELLATION_EVENT_RE = re.compile(
+    r'\b(?:cancel+ed|cancell+ed|cancell?ing|cancellation|'
+    r'rescheduled|reschedul|postponed|moved|relocated|'
+    r'schedule\s+change|time\s+change)\b',
+    re.IGNORECASE,
+)
+
+
 def _narrative_grounding_enabled() -> bool:
     """FIX 2 — grounding guard for the AI narrative opening line. DEFAULT OFF.
 
@@ -4321,8 +4351,20 @@ class DigestSender:
 
         # Truncate the TITLE at a word boundary so the WHOLE subject (prefix +
         # title + suffix) stays under budget while prefix + suffix survive whole.
-        budget = self._SUBJECT_LEAD_MAX - len(prefix) - len(suffix)
-        lead = truncate_at_word(lead_text, max(8, budget))
+        #
+        # SUBJECT COMPLETENESS (CONTENT_QUALITY_FIXES, 2026-07-10). A real
+        # subject shipped "Louie: Dress camper in pajamas (and optionally...."
+        # — an ellipsis inside an unclosed parenthetical. The mechanical subject
+        # path must obey the SAME completeness rules the preheader got: no
+        # ellipsis, no dangling connector, drop an unclosed '(' aside, retreat to
+        # a clause boundary. preheader_clean does all four. Flag OFF =
+        # byte-identical to the old truncate_at_word (with its trailing ellipsis).
+        # The voice subject path is unaffected (no-ellipsis by contract already).
+        budget = max(8, self._SUBJECT_LEAD_MAX - len(prefix) - len(suffix))
+        if _content_quality_fixes_enabled():
+            lead = preheader_clean(lead_text, budget)
+        else:
+            lead = truncate_at_word(lead_text, max(8, budget))
         return f"{prefix}{lead}{suffix}".strip()
 
     def _v2_subject_for_v3_empty(self, state: str) -> str:
@@ -5745,6 +5787,13 @@ class DigestSender:
         # which Gmail then collapses to a "•••" trimmed-content row). Conservative
         # match: same date + same effective kid + title-core word overlap.
         actions, events = self._v2_attach_rsvp_actions_to_events(actions, events)
+        # CLASS 5 (CANCELLATION_COMPANION_FOLD, default OFF): fold a companion
+        # action into a same-source, same/adjacent-day, same-kid CANCELLATION /
+        # schedule-change event so 'Lesson cancelled' + 'Confirm attendance...'
+        # render as ONE card (cancellation leads, action folds as the action
+        # line). Runs after the RSVP attach so a genuine RSVP-to-event pairing is
+        # claimed first. Flag OFF -> no-op.
+        actions, events = self._v2_fold_cancellation_companion(actions, events)
         # Event clustering (Bug 2). For users on
         # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
         # same-school events into a single virtual event with a "from
@@ -12032,6 +12081,89 @@ class DigestSender:
             else:
                 remaining.append(a)
         return remaining, events
+
+    def _v2_fold_cancellation_companion(self, actions: list, events: list) -> tuple:
+        """CLASS 5 (CANCELLATION_COMPANION_FOLD, default OFF): a CANCELLATION /
+        schedule-change event and a companion ACTION from the SAME source thread,
+        same/adjacent day, same kid render as ONE card — the cancellation leads,
+        the action folds under it as the card's action line (via _attached_actions,
+        keeping its affordances). Anchor: anne.s.bruder's 'Lesson cancelled'
+        (event) + 'Confirm attendance for Sunday July 12th at 10:15' (action) on
+        the same Story Time Chess thread rendered as two disconnected rows.
+
+        Match (all required):
+          - the EVENT title matches _CANCELLATION_EVENT_RE (a change verb),
+          - the action and event share a source thread (thread_id) OR the same
+            source_email_id,
+          - their dates are the same or adjacent (<= 1 day apart),
+          - same effective kid (never fold across two different kids — that's the
+            CLASS-3 territory; here the source + kid must agree).
+        Conservative: an action with no source/date link, or a non-cancellation
+        event, is left as its own row. Returns (remaining_actions, events).
+        Deterministic + fail-open (any error leaves both streams unchanged)."""
+        if not _cancellation_companion_fold_enabled():
+            return list(actions), events
+        if not actions or not events:
+            return list(actions), events
+        try:
+            def _src_keys(it):
+                th = (it.get('thread_id') or it.get('threadId') or '').strip()
+                sid = (it.get('source_email_id') or it.get('gmail_id') or '').strip()
+                return th, sid
+
+            def _adjacent(d1, d2):
+                d1, d2 = (d1 or '')[:10], (d2 or '')[:10]
+                if not d1 or not d2:
+                    return False
+                if d1 == d2:
+                    return True
+                try:
+                    from datetime import datetime as _dt
+                    a = _dt.strptime(d1, '%Y-%m-%d').date()
+                    b = _dt.strptime(d2, '%Y-%m-%d').date()
+                    return abs((a - b).days) <= 1
+                except Exception:
+                    return False
+
+            # Index the cancellation events (in appearance order).
+            cancel_events = [
+                e for e in events
+                if _CANCELLATION_EVENT_RE.search(e.get('title') or '')]
+            if not cancel_events:
+                return list(actions), events
+
+            remaining = []
+            for a in actions:
+                a_th, a_sid = _src_keys(a)
+                a_date = (a.get('deadline') or a.get('date') or '')
+                a_kid = self._v2_effective_kid(
+                    {'child': a.get('child') or a.get('child_name'),
+                     'title': a.get('task')})
+                match = None
+                for e in cancel_events:
+                    e_th, e_sid = _src_keys(e)
+                    same_source = bool((a_th and a_th == e_th)
+                                       or (a_sid and a_sid == e_sid))
+                    if not same_source:
+                        continue
+                    if not _adjacent(a_date, e.get('date') or e.get('start_time')):
+                        continue
+                    # Same kid guard: never fold across two distinct kids.
+                    if self._v2_effective_kid(e) != a_kid:
+                        continue
+                    match = e
+                    break
+                if match is not None:
+                    match.setdefault('_attached_actions', []).append(a)
+                    print(f"[v2 cancel-companion] folded action "
+                          f"{(a.get('task') or '')[:60]!r} under cancellation "
+                          f"event {match.get('title')!r}")
+                else:
+                    remaining.append(a)
+            return remaining, events
+        except Exception as e:
+            print(f"[v2 cancel-companion] skipped (non-fatal): {e}")
+            return list(actions), events
 
     def _v2_attach_linked_actions_to_events(self, actions: list, events: list) -> tuple:
         """B-7 render-side adoption. When the parser populated an
