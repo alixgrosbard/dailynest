@@ -21494,6 +21494,65 @@ def admin_camp_unhide_sweep():
     })
 
 
+@app.route('/admin/unhide-item')
+def admin_unhide_item():
+    """Generic single-row unhide — clears hidden_at on ONE event or action so a
+    wrongly-hidden item renders again (the admin twin of the digest footer's
+    signed Add button, which needs the prod SECRET_KEY to mint). Replaces
+    building a one-shot fix-<family> endpoint for every single-row repair.
+
+    Recoverable-direction only (unhide, never hide). unhide_event/unhide_action
+    are idempotent and refuse dismissed rows, so this can never override a
+    user's explicit dismissal.
+
+    Usage:
+      /admin/unhide-item?key=...&user=<email>&kind=event|action&id=<row id>          -> dry (shows the row)
+      /admin/unhide-item?key=...&user=<email>&kind=action&id=<row id>&execute=1      -> unhide
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    user_email = (request.args.get('user') or '').strip().lower()
+    kind = (request.args.get('kind') or '').strip().lower()
+    item_id = (request.args.get('id') or '').strip()
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not user_email or kind not in ('event', 'action') or not item_id:
+        return {'error': 'need user=<email>, kind=event|action, id=<row id>'}, 400
+    db = Database()
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user for {user_email}'}, 404
+    uid = user['id']
+    import sqlite3 as _sq
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        if kind == 'event':
+            cur.execute("SELECT event_id AS id, title AS label, start_time AS when_, "
+                        "child_name, hidden_at, hidden_reason, dismissed_at "
+                        "FROM pending_events WHERE user_id=? AND event_id=?",
+                        (uid, item_id))
+        else:
+            cur.execute("SELECT item_id AS id, task AS label, deadline AS when_, "
+                        "child_name, hidden_at, hidden_reason, dismissed_at "
+                        "FROM action_items WHERE user_id=? AND item_id=?",
+                        (uid, item_id))
+        row = cur.fetchone()
+    if not row:
+        return {'error': f'no {kind} row {item_id} for {user_email}'}, 404
+    row_d = dict(row)
+    if not execute:
+        return {'dry_run': True, 'user': user_email, 'kind': kind, 'row': row_d,
+                'note': 'add &execute=1 to unhide'}
+    ok = (db.unhide_event(uid, item_id) if kind == 'event'
+          else db.unhide_action(uid, item_id))
+    return {'dry_run': False, 'user': user_email, 'kind': kind, 'row': row_d,
+            'unhidden': bool(ok),
+            'note': ('' if ok else 'refused — row is dismissed, or already visible')}
+
+
 @app.route('/admin/detected-camps-cleanup')
 def admin_detected_camps_cleanup():
     """FIX 4 (2026-07-08) + PERSON-NAME HYGIENE (2026-07-10). detected_camps was
@@ -24375,11 +24434,16 @@ def admin_send_digest(email):
     # to run_digest_for_user (which sets it on the DigestSender).
     force_pillless = str(request.args.get('force_unknown_pillless') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
+    # ?force_todo_surface=1 forces the TODO_SURFACE gate ON for THIS run only
+    # (durable to-do re-load + 'Ongoing' render section) — founder previews a
+    # user's real to-do list without the fleet env flip.
+    force_todo = str(request.args.get('force_todo_surface') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -24391,7 +24455,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()

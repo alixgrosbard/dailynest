@@ -1510,6 +1510,35 @@ def _narrative_grounding_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _quiet_summary_coherence_enabled() -> bool:
+    """QUIET_SUMMARY_COHERENCE (default OFF). The AI summary is written BEFORE
+    the digest-time hide guards run, so on a day where every item ends up
+    hidden it narrates things the body just hid (2026-07-11: an 'All quiet'
+    digest whose preheader + text part pitched a hidden Vrbo promo as 'one
+    low-priority item to keep on your radar'). When ON and the post-filter
+    digest is EMPTY, the preheader and the text/plain intro use the quiet line
+    instead of the stale summary. Non-empty digests are untouched. Read at
+    call time; fail-open at call sites."""
+    v = (os.environ.get('QUIET_SUMMARY_COHERENCE') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+QUIET_SUMMARY_LINE = ("All quiet today. We're watching the inbox - you'll "
+                      "know the moment something needs you.")
+
+
+def _digest_is_empty(parsed_data) -> bool:
+    """True when the post-filter digest carries no renderable items (the four
+    lists the 'found N things' counter uses). Fail-closed to False so an
+    error never swaps a real summary for the quiet line."""
+    try:
+        return not any(parsed_data.get(k) for k in
+                       ('events', 'action_items', 'schedule_changes',
+                        'items_to_bring'))
+    except Exception:
+        return False
+
+
 def _hide_authority_enabled() -> bool:
     """DB hide-state is authoritative at render. DEFAULT OFF.
 
@@ -3126,11 +3155,18 @@ class DigestSender:
         # 2026" off the server-UTC clock at a 22:04 ET Thursday send while
         # the HTML narrative anchored Thursday. One user-tz anchor.
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
+        _text_intro = parsed_data.get('summary', 'No updates today.')
+        try:
+            if (_quiet_summary_coherence_enabled()
+                    and _digest_is_empty(parsed_data)):
+                _text_intro = QUIET_SUMMARY_LINE
+        except Exception as _qs_e:
+            print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
         lines = [
             "DAILYNEST",
             today,
             "",
-            parsed_data.get('summary', 'No updates today.'),
+            _text_intro,
             "",
         ]
 
@@ -17200,9 +17236,11 @@ class DigestSender:
         #     to-dos are discarded unless that legacy flag is set.
         try:
             from todo_promotion import todo_surface_enabled as _todo_surface_enabled
-            _todo_surface_on = _todo_surface_enabled(self._cached_user_email or '')
+            _todo_surface_on = (_todo_surface_enabled(self._cached_user_email or '')
+                                or getattr(self, '_force_todo_surface', False))
         except Exception:
-            _todo_surface_on = False  # fail toward today's behavior
+            # fail toward today's behavior (preview force still honored)
+            _todo_surface_on = getattr(self, '_force_todo_surface', False)
         if _todo_surface_on:
             undated_actions = [
                 a for a in undated_actions
@@ -18384,7 +18422,15 @@ class DigestSender:
                 print(f"[v2 preheader rsvp-promote] skipped (non-fatal): {_ph_e}")
             preheader = preheader_clean(_ph_task, 120)
         elif parsed_data.get('summary'):
-            preheader = preheader_clean((parsed_data.get('summary') or ''), 120)
+            _ph_summary = parsed_data.get('summary') or ''
+            try:
+                if (_quiet_summary_coherence_enabled()
+                        and _digest_is_empty(parsed_data)):
+                    _ph_summary = QUIET_SUMMARY_LINE
+            except Exception as _qs_e:
+                print(f"[quiet-summary] preheader guard skipped "
+                      f"(non-fatal): {_qs_e}")
+            preheader = preheader_clean(_ph_summary, 120)
         else:
             preheader = self._v2_greeting()
 

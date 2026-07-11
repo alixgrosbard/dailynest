@@ -1652,7 +1652,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None, render_variant: str = 'prod',
                          subject_override: str = None,
-                         force_unknown_pillless: bool = False):
+                         force_unknown_pillless: bool = False,
+                         force_todo_surface: bool = False):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -1678,6 +1679,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     (UNKNOWN_PILLLESS_ENFORCED) ON for this single render, so the founder
     can preview the finished blank-attribution rule without flipping the
     prod env var. Still a no-op unless BLANK_ATTRIBUTION is on. Default
+    False = deployed behavior.
+
+    force_todo_surface (admin preview only): force the TODO_SURFACE gate ON
+    for this single run — BOTH the durable open-actions re-load here and the
+    'Ongoing' undated render section in digest_sender — so the founder can
+    preview a user's real to-do list without the fleet env flip. Default
     False = deployed behavior.
     """
     from auth import get_user_credentials
@@ -2118,15 +2125,25 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             '1', 'true', 'yes', 'on')
         try:
             from todo_promotion import todo_surface_enabled as _todo_surface_enabled
-            _todo_surface_on = _todo_surface_enabled(user_email)
+            _todo_surface_on = (_todo_surface_enabled(user_email)
+                                or bool(force_todo_surface))
         except Exception:
-            _todo_surface_on = False
+            _todo_surface_on = bool(force_todo_surface)
         if _todo_list_on or _todo_surface_on:
             try:
                 _durable_open = db.get_open_action_items(user_id) or []
                 if _todo_surface_on and not _todo_list_on:
-                    _durable_open = [r for r in _durable_open
-                                     if (r.get('deadline') or '').strip()]
+                    # Dated rows always resurface. Undated rows resurface ONLY
+                    # when the parser tagged them parent_actionable==1 — the
+                    # 'Ongoing' render section filters to the same set, but
+                    # this line predated parent_actionable (2026-06-30) and
+                    # dropped ALL undated rows, so a stored real to-do (an
+                    # RSVP scanned last week) could never reach the renderer.
+                    _durable_open = [
+                        r for r in _durable_open
+                        if (r.get('deadline') or '').strip()
+                        or str(r.get('parent_actionable')).strip() == '1'
+                    ]
                 parsed_data['action_items'] = _merge_durable_open_actions(
                     parsed_data.get('action_items', []),
                     _durable_open,
@@ -3538,6 +3555,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # resolver reads self._force_unknown_pillless; still a no-op unless
         # BLANK_ATTRIBUTION is also on. Default False = current behavior.
         sender._force_unknown_pillless = bool(force_unknown_pillless)
+        # TODO_SURFACE preview: the render-side 'Ongoing' gate also honors the
+        # force (main.py's durable re-load above already did).
+        sender._force_todo_surface = bool(force_todo_surface)
         if subject_override:
             sender._subject_override = subject_override
         if force_saturday_recap:
