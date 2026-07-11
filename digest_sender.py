@@ -1663,6 +1663,35 @@ def _content_quality_fixes_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _generic_title_org_enabled() -> bool:
+    """CLASS 4 (2026-07-10) — force the sender/subject org name into a GENERIC
+    title (a bare 'Lesson cancelled') EVEN when a kid pill exists, so the row
+    tells the parent WHICH program. DEFAULT OFF, read at call time so a Render
+    env-var flip takes effect on the next render with no redeploy. ON only when
+    GENERIC_TITLE_ORG is a truthy string ('1'/'true'/'yes'/'on'). OFF =
+    byte-identical render.
+
+    Anchor: anne.s.bruder's 'Lesson cancelled' (Caroline pill, Sun Jul 12) from a
+    Story Time Chess thread — the title gave no WHAT, and the ordinary org-prefix
+    path skips a kid-specific row, so the row read as a bare 'Lesson cancelled'."""
+    v = (os.environ.get('GENERIC_TITLE_ORG') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# CLASS 4: a title generic enough to carry NO 'what' — a bare status change on an
+# unnamed program. Narrow on purpose: a status verb (cancelled/moved/...) applied
+# to a generic activity noun (lesson/class/practice/...), <= 4 words, nothing
+# else. 'Piano recital cancelled at Carnegie' does NOT match (has 'piano',
+# 'recital', 'carnegie' -> specific). Anchored whole-string, case-insensitive.
+_GENERIC_STATUS_TITLE_RE = re.compile(
+    r'^\s*(?:lesson|class|practice|session|rehearsal|meeting|game|activity)s?\s+'
+    r'(?:is\s+|has\s+been\s+|was\s+|are\s+|have\s+been\s+)?'
+    r'(?:cancelled|canceled|moved|changed|rescheduled|postponed|'
+    r'relocated|updated)\s*$',
+    re.IGNORECASE,
+)
+
+
 def _program_prefix_enabled() -> bool:
     """CHANGE 1 — program name in the headline. DEFAULT OFF. Read at call time
     so a Render env-var flip takes effect on the next render with no redeploy.
@@ -6919,6 +6948,90 @@ class DigestSender:
             return self._v2_org_from_domain(s)
         return self._v2_org_from_domain(s)   # bare email -> try the domain
 
+    # CLASS 4: subject connectives that trail the program name ("Story Time Chess
+    # Lessons FOR Caroline!" -> "Story Time Chess"). We cut the subject at the
+    # first of these to isolate the leading program phrase.
+    _SUBJECT_ORG_TAIL_RE = re.compile(
+        r'\s+(?:for|with|at|update|updates|reminder|reminders|news|'
+        r'newsletter|schedule|registration|lessons?|classes?|class|'
+        r'sessions?|info|information|details?|re|fwd?)\b',
+        re.IGNORECASE,
+    )
+    # Generic head words that never stand alone as a program name — if the subject
+    # collapses to only these, we have no org.
+    _SUBJECT_ORG_GENERIC = frozenset({
+        'the', 'a', 'an', 'your', 'our', 'my', 'this', 'that', 'new',
+        'important', 'update', 'reminder', 'hello', 'hi', 'hey', 'welcome',
+        'lessons', 'lesson', 'class', 'classes', 'session', 'sessions',
+        'registration', 'schedule', 'news', 'newsletter', 'info',
+    })
+
+    def _v2_org_from_subject(self, source_subject: str) -> str:
+        """CLASS 4 — derive a program/org name from a SUBJECT line when the sender
+        yields none (a person-signed gmail thread: 'Story Time Chess Lessons for
+        Caroline!' -> 'Story Time Chess'). Strips Re:/Fwd:, cuts at the first
+        connective ('for'/'with'/'lessons'/...), title-cases the surviving lead
+        phrase, and returns '' when the residue is generic/empty or a single
+        generic word. Conservative + fail-open — the point is a HIGH-CONFIDENCE
+        multi-word program name, never a guess.
+
+        A subject with the kid's own name at the head ('Caroline's chess') is NOT
+        an org and self-excludes because the residue would be a personal name; we
+        also require >= 2 surviving words so a bare 'Chess' doesn't over-prefix."""
+        try:
+            s = (source_subject or '').strip()
+            if not s:
+                return ''
+            s = _FOLD_SUBJECT_PREFIX_RE.sub('', s)  # drop Re:/Fwd:
+            s = re.sub(r'[!?.]+\s*$', '', s).strip()
+            # Drop a leading possessive ("Caroline's Chess" -> "Chess") so a
+            # kid-headed subject can't masquerade as an org name.
+            s = re.sub(r"^\s*[A-Za-z][\w-]*['’]s\s+", '', s).strip()
+            m = self._SUBJECT_ORG_TAIL_RE.search(s)
+            head = (s[:m.start()] if m else s).strip()
+            words = [w for w in re.split(r'\s+', head) if w]
+            if len(words) < 2:
+                return ''  # need a distinctive multi-word program name
+            low = [w.lower().strip(".,':;") for w in words]
+            if all(w in self._SUBJECT_ORG_GENERIC for w in low):
+                return ''
+            # Title-case for display; keep short words lowercase mid-phrase only
+            # if they're already lowercase connectives (rare after the cut).
+            disp = ' '.join(w if w.isupper() else w.capitalize() for w in words)
+            return disp
+        except Exception:
+            return ''
+
+    def _v2_generic_title_org_prefix(self, title: str, item: dict,
+                                     kid: str = None) -> str:
+        """CLASS 4 — when a title is GENERIC ('Lesson cancelled') and an org name
+        is extractable from the sender OR the subject, force 'Org: title' EVEN
+        when a kid pill exists (the ordinary org-prefix path skips kid-specific
+        rows). Anchor: 'Lesson cancelled' (Caroline) from a Story Time Chess
+        thread -> 'Story Time Chess: Lesson cancelled'.
+
+        Narrow trigger: the title must match _GENERIC_STATUS_TITLE_RE (a status
+        verb on a generic activity noun, <= 4 words). A specific title ('Piano
+        recital cancelled at Carnegie') never matches. When no org is extractable
+        the title is unchanged. Gated by _generic_title_org_enabled at the call
+        site. Deterministic + fail-open."""
+        try:
+            t = (title or '').strip()
+            if not t or not _GENERIC_STATUS_TITLE_RE.match(t):
+                return title
+            it = item or {}
+            org = self._v2_extract_org_name(it.get('source_sender') or '')
+            if not org:
+                org = self._v2_org_from_subject(it.get('source_subject') or '')
+            if not org:
+                return title  # no org from sender or subject -> leave generic
+            if self._v2_org_in_title(org, t):
+                return title  # already named (shouldn't happen for a generic t)
+            return f"{org}: {t}"
+        except Exception as e:
+            print(f"[v2 generic-title-org] skipped (non-fatal): {e}")
+            return title
+
     # Org-name tokens too generic to prove the org already appears in a title.
     _ORG_PREFIX_STOPWORDS = frozenset({
         'the', 'and', 'for', 'inc', 'llc', 'co', 'of', 'at', 'a', 'an',
@@ -9737,6 +9850,12 @@ class DigestSender:
         # (off_passthrough=False), so the rollback is byte-identical here.
         title = self._v2_prefix_program(
             title, raw_title, event_dict, kid=kid, off_passthrough=False)
+        # CLASS 4 (GENERIC_TITLE_ORG, default OFF): a GENERIC status title
+        # ('Lesson cancelled') gets the sender/subject org forced in EVEN with a
+        # kid pill, since _v2_prefix_program skips kid-specific rows. Runs after
+        # it so a specific title already prefixed is left alone. Flag OFF -> no-op.
+        if _generic_title_org_enabled():
+            title = self._v2_generic_title_org_prefix(title, event_dict, kid=kid)
         date_iso = (event_dict.get('date') or '')[:10]
         full_date = event_dict.get('date') or ''
         all_day = bool(event_dict.get('all_day', False))
