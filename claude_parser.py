@@ -356,6 +356,20 @@ def _collective_kids_expansion_enabled() -> bool:
     return env_flag('COLLECTIVE_KIDS_EXPANSION', default_on=False)
 
 
+def _source_attribution_coherence_enabled() -> bool:
+    """Default-OFF flag (SOURCE_ATTRIBUTION_COHERENCE). On = a post-extraction
+    pass makes attribution COHERENT within one source email: when exactly ONE
+    registered kid is resolved across a source's rows, its Unknown/Family rows
+    (that name no other kid and aren't all-school/all-family) adopt that kid. A
+    source that resolves TWO kids is left alone. Anchor: nehaleelaruch's one
+    'Sunflowers and Poppies Week 3' camp newsletter minted a Lyla sunscreen row
+    plus Unknown 'Nerf Battle' / 'Late Night' rows that also belong to Lyla. Read
+    at call time so a Render env flip takes effect on the next parse with no
+    redeploy. OFF = byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('SOURCE_ATTRIBUTION_COHERENCE', default_on=False)
+
+
 def _grade_level_attribution_veto_enabled() -> bool:
     """Default-OFF flag (GRADE_LEVEL_ATTRIBUTION_VETO). On = a post-extraction
     pass reattributes an item whose content names a program LEVEL (3K / 4K / UPK
@@ -3461,6 +3475,37 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] legal-boilerplate guard failed: {e}")
 
+        # 6b.3. Conditional / fine-print boilerplate (FIX 4, 2026-07-11,
+        #        juliegessin): a payment-receipt escape clause ("To cancel or
+        #        stop a scheduled auto-debit payment, contact BBTM at ... no
+        #        later than three business days before ...") was minted as a
+        #        dated kid task. A conditional ("IF you want to cancel, THEN
+        #        do Y") is never an obligation. Deterministic backstop behind
+        #        the parser prompt rule; hides recoverably
+        #        (hidden_reason='boilerplate_fineprint' -> the Hidden footer).
+        #        Gated on CONTENT_QUALITY_FIXES so the flag-off render is
+        #        byte-identical.
+        try:
+            if _content_quality_fixes_enabled():
+                from family_filters import apply_conditional_fineprint_guard
+                for _fp_key, _fp_kind, _fp_sidecar in (
+                    ('events', 'event', '_hidden_events'),
+                    ('action_items', 'action', '_hidden_actions'),
+                    ('items_to_bring', 'action', '_hidden_brings'),
+                ):
+                    _fp_lst = all_results.get(_fp_key)
+                    if not (isinstance(_fp_lst, list) and _fp_lst):
+                        continue
+                    _fp_kept, _fp_filtered = apply_conditional_fineprint_guard(
+                        _fp_lst, item_kind=_fp_kind)
+                    if _fp_filtered:
+                        all_results[_fp_key] = _fp_kept
+                        all_results.setdefault(_fp_sidecar, []).extend(_fp_filtered)
+                        print(f"[parser] fineprint-boilerplate hid "
+                              f"{len(_fp_filtered)} {_fp_key} row(s)")
+        except Exception as e:
+            print(f"[parser] fineprint-boilerplate guard failed: {e}")
+
         # 6c. All-school routing + marketing-sender suppression (B-18).
         #     Anchor: Neha Ruch's 2026-05-29 audit showed 11:1 Bodie:Lyla
         #     attribution. Most Bodie-tagged ECFS events were school-wide
@@ -3687,6 +3732,34 @@ class ClaudeParser:
                               f"title={_c.get('title')!r}")
             except Exception as _gl_e:
                 print(f"[parser] grade-level veto skipped (non-fatal): {_gl_e}")
+
+            # Source-scoped attribution coherence (default-OFF,
+            # SOURCE_ATTRIBUTION_COHERENCE). Runs AFTER explicit-name + grade-veto
+            # so every per-row kid signal is final: within one source email, when
+            # exactly ONE registered kid is resolved, its Unknown/Family rows (that
+            # name no other kid and aren't all-school/all-family) adopt that kid.
+            # Anchor: neha's 'Sunflowers and Poppies Week 3' newsletter — Lyla
+            # sunscreen row resolved, Unknown 'Nerf Battle'/'Late Night' adopt
+            # Lyla. Fail-open.
+            try:
+                if _source_attribution_coherence_enabled():
+                    from attribution_rules import apply_source_attribution_coherence
+                    _sc_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if _gid:
+                            _sc_lookup[_gid] = {
+                                'subject': _e.get('subject') or '',
+                                'body': (_e.get('body') or _e.get('snippet') or ''),
+                            }
+                    _sc_adopted = apply_source_attribution_coherence(
+                        all_results, self.known_children or [],
+                        source_lookup=_sc_lookup)
+                    if _sc_adopted:
+                        print(f"[parser] source-coherence: {_sc_adopted} unresolved "
+                              f"row(s) adopted the source's single resolved kid")
+            except Exception as _sc_e:
+                print(f"[parser] source-coherence skipped (non-fatal): {_sc_e}")
 
             # MULTI-DATE LIST ordinal-strip backstop (default-OFF,
             # MULTI_DATE_LIST_EXTRACTION). Deterministic partner to prompt rule
@@ -5222,6 +5295,27 @@ ACTION ITEM TITLE QUALITY rules:
   surrounding context for the object (party name, teacher name, event
   title, form name) and include it. If you genuinely cannot identify an
   object, prefer NOT emitting an action item over emitting a vague one.
+
+CONDITIONAL / FINE-PRINT rule (NEVER mint an item from an escape clause):
+- A CONDITIONAL or HYPOTHETICAL instruction is NOT an action item and NOT
+  an event. Only an AFFIRMATIVE OBLIGATION the parent must actually do
+  becomes an item. If the instruction only applies IF the parent chooses
+  to do something optional, it is fine print — skip it entirely.
+- Skip anything phrased as:
+  - "To cancel / stop / change / dispute / unsubscribe / opt out of X,
+    contact ..." (a payment-receipt or subscription escape clause)
+  - "If you wish to ...", "If you would like to ...", "If you no longer
+    want ...", "Should you need to ..."
+  - Any "you MAY / you CAN, if you choose" optional path.
+  - YES skip (fine print): "To cancel or stop a scheduled auto-debit
+    payment, contact BBTM at (888) 868-8828 no later than three business
+    days before the scheduled payment date." — nothing is owed; it is the
+    receipt's cancellation policy.
+  - Still a real action (affirmative, imperative, NOT conditional):
+    "Cancel the reservation by Friday", "Submit the deposit by Aug 1".
+- The distinction: does the email tell the parent to DO something, or
+  merely explain what they COULD do if they wanted to change/stop a thing?
+  Only the former is an item.
 
 PARENT-ACTIONABLE FLAG rules (parent_actionable):
 {PARENT_ACTIONABLE_RUBRIC}

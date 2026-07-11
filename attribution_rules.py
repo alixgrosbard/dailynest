@@ -2043,6 +2043,137 @@ def apply_collective_kids_expansion(parsed_data, known_children, source_lookup=N
         return 0
 
 
+# ============ SOURCE-SCOPED ATTRIBUTION COHERENCE (2026-07-10) ================
+# Anchor (nehaleelaruch): ONE 'Sunflowers and Poppies Week 3 News Letter' email
+# produced 'Send a labeled sunscreen bottle to camp for Lyla' (resolved -> Lyla)
+# AND 'Week 3 Nerf Battle' (Unknown) AND 'Week 3 Late Night' (Unknown) — the
+# unresolved rows are the SAME camp group's content and belong to Lyla too. When
+# exactly ONE registered kid is resolved across a source's rows, and the rest are
+# Unknown/Family with NO text naming a DIFFERENT kid and NO all-school/all-family
+# language, the unresolved rows ADOPT that kid. Never touches a row with its own
+# distinct kid signal; a source that resolves TWO kids is left alone (it
+# legitimately splits). Pure/deterministic — caller owns SOURCE_ATTRIBUTION_COHERENCE.
+
+def apply_source_attribution_coherence(parsed_data, known_children,
+                                       source_lookup=None):
+    """SOURCE-SCOPED ATTRIBUTION COHERENCE (default-OFF; caller owns the
+    SOURCE_ATTRIBUTION_COHERENCE flag). See the section comment for the anchor.
+
+    Groups the event/action rows by source_email_id. For each group where EXACTLY
+    ONE registered kid is RESOLVED (named in a row's own text, or in the shared
+    source subject/body), the group's Unknown/Family/blank rows ADOPT that kid —
+    but ONLY when a row:
+      * carries NO registered kid name in its own text (never overriding a row's
+        own distinct signal), AND
+      * names NO OTHER registered kid in the source, AND
+      * is NOT all-school / all-family content (is_all_school_title / an explicit
+        'all families'/'all campers' phrase) — those legitimately stay Family.
+    A source that resolves 2+ distinct registered kids is left entirely alone.
+
+    `source_lookup`: dict/callable gmail_id -> {'subject','body'} (same shape as
+    the camp-wide / collective passes). Pure/deterministic — reads NO env.
+    Fail-open. Returns the count of rows adopted."""
+    try:
+        first_names = _registered_first_names(known_children)
+        if len(first_names) < 2:
+            return 0  # single-kid family: coherence is a no-op (already one kid)
+        reg_lowers = {lf for lf, _ in first_names}
+
+        def _src_text(it):
+            gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+            rec = None
+            if source_lookup and gid:
+                rec = (source_lookup(gid) if callable(source_lookup)
+                       else source_lookup.get(gid))
+            if rec:
+                return f"{rec.get('subject') or ''} {rec.get('body') or ''}"
+            return (it.get('source_subject_full') or it.get('source_subject') or '')
+
+        def _own_kid_names(it):
+            blob = ' '.join(str(it.get(f, '') or '')
+                            for f in _NAME_BEARING_FIELDS)
+            return _registered_names_in_text(blob, first_names)
+
+        def _tag_kids(it):
+            field = ('child' if ('child' in it and 'child_name' not in it)
+                     else 'child_name')
+            cur = (it.get(field) or '').strip()
+            return field, [k.strip() for k in cur.split(',') if k.strip()]
+
+        def _is_generic(labels):
+            if not labels:
+                return True
+            return all(l.lower() in ('family', 'unknown', 'both') for l in labels)
+
+        # 'all campers/families/parents' in a row's own text -> stays Family.
+        _all_group_re = re.compile(
+            r'\ball\s+(?:campers?|families|parents?|kids?|children|students?)\b',
+            re.IGNORECASE)
+
+        # Bucket every row by source email, keeping a handle to the row + its list.
+        groups = {}
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+                if not gid:
+                    continue
+                groups.setdefault(gid, []).append(it)
+
+        adopted = 0
+        for gid, rows in groups.items():
+            if len(rows) < 2:
+                continue
+            # Which registered kids are RESOLVED across this source?
+            resolved = set()
+            src_text = _src_text(rows[0])  # same source -> same text for all
+            src_names = {n.lower() for n in
+                         _registered_names_in_text(src_text, first_names)}
+            for it in rows:
+                _, labels = _tag_kids(it)
+                for l in labels:
+                    lf = l.lower().split()[0] if l else ''
+                    if lf in reg_lowers:
+                        resolved.add(lf)
+                for n in _own_kid_names(it):
+                    resolved.add(n.lower())
+            # Also fold in a single-kid source-name signal (the whole email is
+            # about one kid's camp group) — but only when it's exactly one.
+            if len(resolved) == 0 and len(src_names) == 1:
+                resolved = set(src_names)
+            if len(resolved) != 1:
+                continue  # 0 or 2+ resolved kids -> not a coherent single-kid source
+            the_kid_low = next(iter(resolved))
+            the_kid_disp = next((d for l, d in first_names if l == the_kid_low),
+                                the_kid_low)
+
+            for it in rows:
+                field, labels = _tag_kids(it)
+                if not _is_generic(labels):
+                    continue  # has a specific kid already -> leave alone
+                # Never adopt onto an all-school / all-family row.
+                title_blob = ' '.join(str(it.get(f, '') or '')
+                                      for f in _GENERIC_FILL_FIELDS)
+                if is_all_school_title(title_blob) or _all_group_re.search(title_blob):
+                    continue
+                # The row must not name a DIFFERENT registered kid in its own text.
+                own = {n.lower() for n in _own_kid_names(it)}
+                if own and the_kid_low not in own:
+                    continue  # names another kid -> its own distinct signal wins
+                it[field] = the_kid_disp
+                it['_routing_source'] = 'source_coherence'
+                adopted += 1
+        return adopted
+    except Exception as _e:
+        print(f"[attribution] source-coherence skipped (non-fatal): {_e}")
+        return 0
+
+
 # ============ MULTI-DATE LIST ordinal-strip backstop (2026-07-10) =============
 # Anchor (karyn.marciniak): silvermusic.org's 'Playing Party Dates: June 28,
 # July 19, August 9' minted ONE event 'Summer Lesson Playing Party #1' dated
