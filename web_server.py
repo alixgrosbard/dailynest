@@ -10081,6 +10081,378 @@ def admin_grade_attr_sweep():
     return jsonify(resp), 200
 
 
+@app.route('/admin/attribution-retro-sweep')
+def admin_attribution_retro_sweep():
+    """RETROACTIVE source-coherence / collective / title-names-both attribution
+    sweep over STORED rows.
+
+    The three parse-time passes that shipped this week are pure functions that
+    only touch NEW mail as it's parsed:
+      * attribution_rules.apply_source_attribution_coherence — when a source
+        email resolves exactly ONE registered kid across its rows, its Unknown/
+        Family/blank rows adopt that kid.
+      * attribution_rules.apply_collective_kids_expansion — a source collective
+        phrase ('the girls' / 'the kids' / 'both kids' / ...) that means ALL the
+        household's kids expands a single-kid/generic tag to the full roster.
+      * TITLE-NAMES-BOTH — a title that literally names 2+ registered kids
+        ('Submit medical form for Ari and Levi') on a row tagged to only one of
+        them expands to the named set. (This sweep implements the title-names-both
+        expansion directly against stored text; the parse-time analog is the
+        Colette-class fix. It is the strongest attribution evidence: the item's
+        own headline names the kids.)
+
+    Rows ALREADY stored before those passes landed stay wrong. This walks each
+    user's (and their household partner's) VISIBLE rows — hidden_at IS NULL,
+    dismissed_at IS NULL, future-or-undated — grouped by source_email_id, and
+    applies the SAME three rules. Attribution ONLY: it adopts/expands child_name,
+    never removes a kid, never mutates a title, never hides, never changes a date.
+
+    Source-body limitation: stored rows do NOT carry the raw Gmail body, only the
+    stored source_subject + description. The coherence + collective passes get a
+    source blob of subject+description; a collective phrase or a resolving name
+    that lived ONLY in the email body (not the subject or the extracted item text)
+    is invisible to this sweep, so it under-fires rather than over-fires. This is
+    the conservative direction — the dry run is still the review gate.
+
+    Usage:
+      /admin/attribution-retro-sweep?key=...&user=<email>          -> dry (default)
+      /admin/attribution-retro-sweep?key=...&user=<email>&dry=1    -> dry run
+      /admin/attribution-retro-sweep?key=...&user=<email>&execute=1-> apply + log
+      /admin/attribution-retro-sweep?key=...&user=all&execute=1    -> every user
+
+    execute=1 applies a per-row parameterized UPDATE of child_name ONLY and logs
+    one attribution_corrections row per move with field_changed='child_name',
+    from_value/to_value, sender_lock_applied=0, and a distinct source tag via the
+    'retro_coherence' correction_source in the response (the corrections table has
+    no source column, so the tag is the sweep's response contract + the per-rule
+    _routing_source recorded in the dry run). Fail-open per row. Fail-closed on a
+    missing/wrong ADMIN_KEY. Idempotent: a second run proposes nothing new.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email> (or &user=all)'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    db = Database()
+    import sqlite3 as _sq
+
+    # Resolve the target user set. user=all sweeps every account; each account is
+    # swept together with its household partner (they share kid-state), de-duped
+    # so a paired household is not processed twice.
+    if email == 'all':
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                c = conn.cursor()
+                c.execute("SELECT id, email FROM users WHERE email IS NOT NULL")
+                target_users = [dict(r) for r in c.fetchall()]
+        except Exception as e:                       # noqa: BLE001
+            return {'error': f'user list failed: {e}'}, 500
+    else:
+        user = db.get_user_by_email(email)
+        if not user:
+            return {'error': f'no user for {email}'}, 404
+        target_users = [{'id': user.get('id') or user.get('user_id'),
+                         'email': email}]
+
+    def _sweep_user(user_row):
+        """Sweep ONE account (+ its household partner). Returns a per-user result
+        dict. Fail-open: an error on one user does not abort user=all."""
+        uid = user_row.get('id')
+        uemail = user_row.get('email')
+        u = db.get_user_by_email(uemail) if uemail else None
+        hh_id = (u or {}).get('household_id')
+
+        # Household member set — partners share kid-state, so a coherence/expand
+        # move can land on a row stored under either member. Solo -> one uid.
+        member_ids = [uid]
+        if hh_id:
+            try:
+                with db._connection() as conn:
+                    conn.row_factory = _sq.Row
+                    c = conn.cursor()
+                    c.execute("SELECT id FROM users WHERE household_id = ?",
+                              (hh_id,))
+                    member_ids = [r['id'] for r in c.fetchall()] or [uid]
+            except Exception:
+                member_ids = [uid]
+
+        # Shared roster across the household, de-duped on child id.
+        children = []
+        _seen = set()
+        for mid in member_ids:
+            for c in (db.get_user_children(mid) or []):
+                cid = c.get('id')
+                if cid in _seen:
+                    continue
+                _seen.add(cid)
+                children.append(c)
+
+        from attribution_rules import (
+            apply_source_attribution_coherence,
+            apply_collective_kids_expansion,
+            _registered_first_names, _registered_names_in_text,
+            is_all_school_title)
+
+        first_names = _registered_first_names(children)
+        # < 2 registered kids: every rule here is a no-op (coherence needs a
+        # sibling to disambiguate, collective/title-names-both need 2+ kids).
+        if len(first_names) < 2:
+            return {'user': uemail, 'household_id': hh_id,
+                    'household_member_count': len(member_ids),
+                    'skipped_reason': 'fewer than 2 registered kids',
+                    'proposed_moves': 0, 'moves': []}
+
+        # Pull VISIBLE, future-or-undated rows for every member into a
+        # parsed_data-shaped dict. Each row is tagged with a _ref -> (member,
+        # kind, id) so a move writes back to the exact row. The source blob for
+        # the pure passes is subject + description (body is unavailable).
+        rows_by_ref = {}
+        parsed = {'events': [], 'action_items': []}
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                for mid in member_ids:
+                    cur.execute(
+                        """SELECT event_id AS sid, title, description,
+                                  child_name, source_email_id, source_subject
+                             FROM pending_events
+                            WHERE user_id = ?
+                              AND hidden_at IS NULL
+                              AND dismissed_at IS NULL
+                              AND (start_time = 'TBD'
+                                   OR start_time NOT LIKE '____-__-__%'
+                                   OR start_time >= date('now'))""",
+                        (mid,))
+                    for r in cur.fetchall():
+                        ref = f"{mid}:event:{r['sid']}"
+                        rows_by_ref[ref] = (mid, 'event', r['sid'])
+                        _subj = (r['source_subject'] or '')
+                        _desc = (r['description'] or '')
+                        parsed['events'].append({
+                            '_ref': ref,
+                            'title': r['title'],
+                            'description': _desc,
+                            'child_name': r['child_name'],
+                            'source_email_id': r['source_email_id'],
+                            # subject + description is the best source-text proxy
+                            # we have for a stored row (no raw body).
+                            'source_subject': f"{_subj} {_desc}".strip(),
+                        })
+                    cur.execute(
+                        """SELECT item_id AS sid, task, child_name,
+                                  source_email_id, source_subject
+                             FROM action_items
+                            WHERE user_id = ?
+                              AND hidden_at IS NULL
+                              AND dismissed_at IS NULL
+                              AND (deadline IS NULL OR deadline = ''
+                                   OR deadline NOT LIKE '____-__-__%'
+                                   OR deadline >= date('now'))""",
+                        (mid,))
+                    for r in cur.fetchall():
+                        ref = f"{mid}:action:{r['sid']}"
+                        rows_by_ref[ref] = (mid, 'action', r['sid'])
+                        _subj = (r['source_subject'] or '')
+                        parsed['action_items'].append({
+                            '_ref': ref,
+                            'task': r['task'],
+                            'child_name': r['child_name'],
+                            'source_email_id': r['source_email_id'],
+                            'source_subject': _subj,
+                        })
+        except Exception as e:                        # noqa: BLE001
+            return {'user': uemail, 'error': f'query failed: {e}',
+                    'proposed_moves': 0, 'moves': []}
+
+        # Snapshot before-values so we can diff which rows each rule moved.
+        before = {}
+        for k in ('events', 'action_items'):
+            for it in parsed[k]:
+                before[it['_ref']] = (it.get('child_name') or '').strip()
+
+        # ---- Rule 1: SOURCE COHERENCE (adopt) --------------------------------
+        # Reuses the shipped pure function. It groups by source_email_id, adopts
+        # the one resolved kid onto generic rows, skips all-school/all-family,
+        # skips 2-kid sources, never overrides a distinct kid signal.
+        apply_source_attribution_coherence(parsed, children, source_lookup=None)
+
+        # ---- Rule 2: COLLECTIVE PHRASES (expand) -----------------------------
+        # Reuses the shipped pure function. Source body is unavailable for stored
+        # rows, so the collective phrase must appear in the stored subject or the
+        # extracted item text — noted as a limitation in the response.
+        apply_collective_kids_expansion(parsed, children, source_lookup=None)
+
+        # ---- Rule 3: TITLE-NAMES-BOTH (expand) -------------------------------
+        # A title/task literally naming 2+ registered kids on a row tagged to a
+        # single one of them expands to the named set. Additive only; the current
+        # kid is always kept. Skips all-school titles (a title naming kids is not
+        # all-school, but the guard is cheap and defensive).
+        reg_lowers = {lf for lf, _ in first_names}
+        for k in ('events', 'action_items'):
+            for it in parsed[k]:
+                # Don't stack rule 3 on top of a row another rule just changed.
+                if it.get('_routing_source') in ('source_coherence',
+                                                  'collective_kids'):
+                    continue
+                title = (it.get('title') or it.get('task') or '')
+                if is_all_school_title(title):
+                    continue
+                named = _registered_names_in_text(title, first_names)
+                if len(named) < 2:
+                    continue  # need 2+ registered kids named in the title
+                cur = (it.get('child_name') or '').strip()
+                cur_kids = [x.strip() for x in cur.split(',') if x.strip()]
+                if len(cur_kids) != 1:
+                    continue  # only expand a SINGLE-kid tag (2+ already split)
+                low = cur_kids[0].lower().split()[0] if cur_kids else ''
+                if low not in reg_lowers:
+                    continue  # current tag isn't a registered kid -> hands off
+                # Expand to the named set in roster order, keeping the current
+                # kid if the title happened to omit it (additive).
+                named_set = list(named)
+                if cur_kids[0] not in named_set:
+                    named_set = [cur_kids[0]] + named_set
+                # Re-order to roster order for a stable value.
+                disp_by_low = {lf: d for lf, d in first_names}
+                ordered = [disp_by_low[lf] for lf, _ in first_names
+                           if any(n.lower().split()[0] == lf for n in named_set)]
+                new_value = ','.join(ordered)
+                if new_value and new_value != cur:
+                    it['child_name'] = new_value
+                    it['_routing_source'] = 'title_names_both'
+
+        # Collect the rows that actually changed, with per-rule evidence.
+        rule_counts = {'source_coherence': 0, 'collective_kids': 0,
+                       'title_names_both': 0}
+        moves = []
+        for k in ('events', 'action_items'):
+            for it in parsed[k]:
+                ref = it['_ref']
+                after_kid = (it.get('child_name') or '').strip()
+                rsrc = it.get('_routing_source')
+                if after_kid == before.get(ref) or rsrc not in rule_counts:
+                    continue
+                mid, kind, sid = rows_by_ref[ref]
+                title = (it.get('title') or it.get('task') or '')
+                if rsrc == 'title_names_both':
+                    evidence = _registered_names_in_text(title, first_names)
+                elif rsrc == 'collective_kids':
+                    evidence = 'collective phrase in stored subject/text'
+                else:  # source_coherence
+                    evidence = ('one registered kid resolved across '
+                                f'source_email_id')
+                rule_counts[rsrc] += 1
+                moves.append({
+                    'member_user_id': mid,
+                    'kind': kind,
+                    'id': sid,
+                    'rule': rsrc,
+                    'title': title,
+                    'before_kid': before.get(ref),
+                    'after_kid': after_kid,
+                    'source_email_id': it.get('source_email_id'),
+                    'evidence': evidence,
+                })
+
+        applied = 0
+        if execute:
+            for mv in moves:
+                mid, kind, sid = mv['member_user_id'], mv['kind'], mv['id']
+                try:
+                    with db._connection() as conn:
+                        c = conn.cursor()
+                        if kind == 'event':
+                            c.execute(
+                                "UPDATE pending_events SET child_name = ? "
+                                "WHERE user_id = ? AND event_id = ?",
+                                (mv['after_kid'], mid, sid))
+                        else:
+                            c.execute(
+                                "UPDATE action_items SET child_name = ? "
+                                "WHERE user_id = ? AND item_id = ?",
+                                (mv['after_kid'], mid, sid))
+                        ok = c.rowcount > 0
+                        if ok:
+                            c.execute(
+                                """INSERT INTO attribution_corrections
+                                   (user_id, item_id, item_kind, source_email_id,
+                                    sender_domain, field_changed, from_value,
+                                    to_value, sender_lock_applied)
+                                   VALUES (?, ?, ?, ?, '', 'child_name', ?, ?, 0)""",
+                                (mid, sid, kind, mv.get('source_email_id') or '',
+                                 mv['before_kid'], mv['after_kid']))
+                        conn.commit()
+                    mv['applied'] = bool(ok)
+                    if ok:
+                        applied += 1
+                except Exception as e:                # noqa: BLE001 fail-open
+                    mv['error'] = str(e)
+                    mv['applied'] = False
+
+        res = {
+            'user': uemail,
+            'household_id': hh_id,
+            'household_member_count': len(member_ids),
+            'proposed_moves': len(moves),
+            'rule_counts': rule_counts,
+            'moves': moves,
+        }
+        if execute:
+            res['applied'] = applied
+        return res
+
+    per_user = []
+    total_proposed = 0
+    total_applied = 0
+    agg_counts = {'source_coherence': 0, 'collective_kids': 0,
+                  'title_names_both': 0}
+    for ur in target_users:
+        try:
+            r = _sweep_user(ur)
+        except Exception as e:                        # noqa: BLE001 fail-open
+            r = {'user': ur.get('email'), 'error': str(e),
+                 'proposed_moves': 0, 'moves': []}
+        # For user=all keep the payload readable: drop per-user results with no
+        # proposed moves (still counted in totals). Single-user always shown.
+        if email != 'all' or r.get('proposed_moves'):
+            per_user.append(r)
+        total_proposed += r.get('proposed_moves', 0)
+        total_applied += r.get('applied', 0)
+        for kk, vv in (r.get('rule_counts') or {}).items():
+            agg_counts[kk] = agg_counts.get(kk, 0) + vv
+
+    resp = {
+        'scope': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'correction_source': 'retro_coherence',
+        'not_auto_revertible': True,
+        'attribution_only': True,
+        'source_body_available': False,
+        'source_body_note': ('stored rows carry only source_subject + '
+                             'description, not the raw Gmail body; a collective '
+                             'phrase or resolving name that lived only in the '
+                             'body is invisible to this sweep (under-fires)'),
+        'users_swept': len(target_users),
+        'users_with_moves': sum(1 for r in per_user if r.get('proposed_moves')),
+        'total_proposed_moves': total_proposed,
+        'rule_counts': agg_counts,
+        'results': per_user,
+    }
+    if execute:
+        resp['total_applied'] = total_applied
+    return jsonify(resp), 200
+
+
 _JUDGE_DRYRUN_JOBS = {}
 
 
