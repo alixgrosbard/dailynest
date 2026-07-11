@@ -9805,7 +9805,7 @@ def admin_fix_neha_spotcheck():
                     c = conn.cursor()
                     c.execute(
                         """UPDATE pending_events
-                           SET start_time = NULL, end_time = NULL, all_day = 1
+                           SET start_time = 'TBD', end_time = NULL, all_day = 1
                            WHERE user_id = ? AND event_id = ?""",
                         (uid, DEMOTE_EVENT))
                     conn.commit()
