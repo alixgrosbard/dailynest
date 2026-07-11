@@ -417,6 +417,46 @@ def test_short_thing_keeps_connector_that_is_mid_phrase():
     assert sv._short_thing('Sign up for camp') == 'Sign up for camp'
 
 
+# CASE 3 (2026-07-10): beckykatzdavis 'Next up' preview line read
+# "Oliver's Performances in the Park Jesse" — "Jesse" is the first word
+# of the band name "Jesse Liam Band" that got split at the 34-char word
+# boundary. Fix: after word-boundary truncation, retreat to the last clause
+# separator (dash/colon/comma) when the tail after it is a single word.
+
+def test_short_thing_retreats_to_dash_before_performer_name():
+    # Title "Performances in the Park - Jesse Liam Band": the " - " separator
+    # sits before the performer name; after 34-char cut we get
+    # "Performances in the Park - Jesse". The retreat should prefer
+    # "Performances in the Park" over leaving "Jesse" dangling.
+    result = sv._short_thing("Performances in the Park - Jesse Liam Band")
+    assert result == "Performances in the Park"
+    assert "Jesse" not in result
+
+
+def test_short_thing_retreats_to_dash_single_trailing_word():
+    # Explicit one-word tail after the separator: the retreat fires.
+    result = sv._short_thing("Fun Night at the Community Center - Jazz")
+    # tail = "Jazz" (1 word) -> retreat to "Fun Night at the Community Center"
+    assert "Jazz" not in result
+    assert "Community Center" in result
+
+
+def test_short_thing_no_retreat_when_tail_is_complete_phrase():
+    # When the tail after the separator has 2+ words, it looks like real content;
+    # don't retreat (keeps existing behavior for "Event: Full Subtitle Here").
+    result = sv._short_thing("Camp Day: Learn and Explore Together")
+    # The colon sits at char 8; tail = "Learn and Explore Together" (4 words)
+    # — we should NOT retreat past it, so the colon should remain reachable
+    # but the result should NOT be "Camp Day" (that would over-truncate).
+    assert len(result) > 8
+
+
+def test_short_thing_no_regression_short_titles():
+    # Titles under 34 chars with no separator are byte-identical.
+    assert sv._short_thing('Swim lessons') == 'Swim lessons'
+    assert sv._short_thing('Camp registration due') == 'Camp registration due'
+
+
 def test_preheader_companion_no_dangling_fusion():
     nxt = [
         {'text': "Gather required documents for Charlotte's 3rd Birthday Party"},

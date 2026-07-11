@@ -371,6 +371,10 @@ _LABEL_DANGLING_TAIL_WORDS = frozenset({
     'without', 'within', 'toward', 'towards', 'regarding', 're',
 })
 
+# Clause separators a truncated label can retreat to. Mirrors title_utils.
+# _CLAUSE_SEP_RE — duplicated here to keep this module import-cycle free.
+_LABEL_CLAUSE_SEP_RE = re.compile(r'[;,:]|\s[-–—]\s')
+
 
 def _strip_dangling_tail(t: str) -> str:
     """Retreat over any trailing connector/preposition so a truncated label
@@ -403,6 +407,20 @@ def _short_thing(text: str) -> str:
         return _strip_dangling_tail(t)
     cut = t[:34].rsplit(' ', 1)[0].strip(' .,:;-')
     cut = cut or t[:34].strip()
+    # If a clause separator (dash/colon/comma) sits inside the cut, prefer the
+    # text before the last one when what follows is a single word or nothing.
+    # This prevents "Event Title - Jesse" from leaving "Jesse" dangling when
+    # "Jesse Liam Band" is the performer suffix that got split at the word
+    # boundary (beckykatzdavis 'Next up' issue, 2026-07-10).
+    try:
+        seps = list(_LABEL_CLAUSE_SEP_RE.finditer(cut))
+        if seps:
+            head = cut[:seps[-1].start()].rstrip(' .,:;-')
+            tail = cut[seps[-1].end():].strip()
+            if head and len(tail.split()) < 2:
+                cut = head
+    except Exception:
+        pass
     return _strip_dangling_tail(cut)
 
 
