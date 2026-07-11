@@ -17229,7 +17229,23 @@ def admin_deep_rescan():
     #    anti-pattern as the sweep-in-the-send-path incident (2026-07-10).
     #    Long AI work never runs on the request thread.
     reparse_started = False
-    if kid_gids:
+    reparse_result = None
+    reparse_error = None
+    # &sync=1: run the parse INLINE and return the outcome/error in the
+    # response — allowed only for small batches (<=6) so the single worker
+    # is never pinned for minutes (the 2026-07-11 outage lesson). Debugging
+    # aid: background failures are log-only, sync failures are visible.
+    sync_ok = (request.args.get('sync') in ('1', 'true', 'yes')
+               and len(kid_gids) <= 6)
+    if kid_gids and sync_ok:
+        try:
+            from main import reparse_emails_for_user
+            reparse_result = reparse_emails_for_user(user_id, kid_gids)
+        except Exception as e:                         # noqa: BLE001
+            import traceback
+            reparse_error = (f"{type(e).__name__}: {e} | "
+                             + traceback.format_exc()[-400:])
+    elif kid_gids:
         import threading as _threading
 
         def _run_reparse(uid=user_id, gids=list(kid_gids)):
@@ -17258,6 +17274,8 @@ def admin_deep_rescan():
         'considered': len(to_consider),
         'classified_kid_related': len(kid_gids),
         'reparse_started_in_background': reparse_started,
+        'reparse_result': reparse_result,
+        'reparse_error': reparse_error,
         'note': (
             'Parse dispatched to a background thread; check new rows in '
             '~1-3 min via /admin/sql. Re-call to paginate the next batch '
