@@ -1476,6 +1476,22 @@ _CANCELLATION_EVENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# CLASS 5 (general): an action task that GENERICALLY references its companion
+# event — 'the party', 'the event', 'before class', 'for the lesson', 'the
+# game/recital/trip/show'. When the action carries only a generic reference (no
+# distinctive token overlap with any candidate event), it may attach ONLY when
+# there is a SINGLE event from that source (no ambiguity). With 2+ candidate
+# events the distinctive-token match must decide, so a generic-only reference in
+# a multi-event newsletter never mis-attaches.
+_ACTION_GENERIC_EVENT_REF_RE = re.compile(
+    r'\b(?:the|this|that|your|for)\s+'
+    r'(?:party|event|celebration|birthday|lesson|class|game|match|'
+    r'recital|show|performance|trip|outing|meeting|practice|rehearsal|'
+    r'session|tournament|playdate|gathering)\b'
+    r'|\bbefore\s+(?:the\s+)?(?:party|event|class|lesson|game|trip|show)\b',
+    re.IGNORECASE,
+)
+
 
 def _narrative_grounding_enabled() -> bool:
     """FIX 2 — grounding guard for the AI narrative opening line. DEFAULT OFF.
@@ -9408,6 +9424,12 @@ class DigestSender:
         seen_tasks: set = set()
         for a in attached_actions:
             task_text = self._v2_strip_trailing_date((a.get('task') or '').strip())
+            # CLASS 6 order-of-ops: a companion action attached under an event
+            # (CLASS 5) still gets its raw URL stripped on the attached line
+            # ('Fill out the waiver form before the party' under Ada's card).
+            # Same helper + flag as the sanitize chokepoint.
+            if _content_quality_fixes_enabled():
+                task_text = _strip_urls_from_title(task_text)
             if not task_text:
                 continue
             key = task_text.lower()
@@ -12082,34 +12104,63 @@ class DigestSender:
                 remaining.append(a)
         return remaining, events
 
-    def _v2_fold_cancellation_companion(self, actions: list, events: list) -> tuple:
-        """CLASS 5 (CANCELLATION_COMPANION_FOLD, default OFF): a CANCELLATION /
-        schedule-change event and a companion ACTION from the SAME source thread,
-        same/adjacent day, same kid render as ONE card — the cancellation leads,
-        the action folds under it as the card's action line (via _attached_actions,
-        keeping its affordances). Anchor: anne.s.bruder's 'Lesson cancelled'
-        (event) + 'Confirm attendance for Sunday July 12th at 10:15' (action) on
-        the same Story Time Chess thread rendered as two disconnected rows.
+    # CLASS 5: title tokens that carry no event identity — dropped before the
+    # distinctive-token overlap test so a shared 'the'/'party'/'for' can't decide
+    # an attachment.
+    _COMPANION_STOP = frozenset({
+        'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of', 'in', 'is',
+        'on', 'at', 'be', 'this', 'that', 'your', 'our', 'my', 'party', 'event',
+        'family', 'before', 'after', 'please', 'fill', 'out', 'form', 'complete',
+        'confirm', 'rsvp', 'reply', 'sign', 'register', 'submit', 'return',
+        'birthday', 'celebration', 'lesson', 'class', 'day', 'big',
+    })
 
-        Match (all required):
-          - the EVENT title matches _CANCELLATION_EVENT_RE (a change verb),
-          - the action and event share a source thread (thread_id) OR the same
-            source_email_id,
-          - their dates are the same or adjacent (<= 1 day apart),
-          - same effective kid (never fold across two different kids — that's the
-            CLASS-3 territory; here the source + kid must agree).
-        Conservative: an action with no source/date link, or a non-cancellation
-        event, is left as its own row. Returns (remaining_actions, events).
-        Deterministic + fail-open (any error leaves both streams unchanged)."""
+    def _v2_companion_tokens(self, text: str) -> set:
+        """Distinctive lowercase word-set of a title/task, generic stopwords +
+        the CLASS-5 companion stopwords removed. Used for the token-overlap test
+        that decides which event an action attaches to."""
+        toks = set(self._v2_normalize_text(text or '').split())
+        return {t for t in toks if len(t) > 2 and t not in self._COMPANION_STOP}
+
+    def _v2_fold_cancellation_companion(self, actions: list, events: list) -> tuple:
+        """CLASS 5 (CANCELLATION_COMPANION_FOLD, default OFF) — GENERAL same-source
+        companion attach. When an ACTION and an EVENT come from the SAME source
+        email and the action is that event's companion to-do, the action ATTACHES
+        to the event's card as its action line (via _attached_actions, keeping its
+        own affordances incl. the future 'Did it') instead of rendering as a
+        standalone row. Two founder anchors, ONE rule:
+          - party+waiver: 'Ada's Big Day! (Birthday Party ...)' event + 'Fill out
+            the venue waiver for the party ...' action, same source email.
+          - cancellation+confirm: 'Lesson cancelled' event + 'Confirm attendance
+            ...' action, same Story Time Chess thread.
+
+        An action attaches to a same-source event (same/adjacent day, same
+        effective kid) when ANY of:
+          (1) the action shares a DISTINCTIVE token with the event title, OR
+          (2) the action GENERICALLY references the event ('the party', 'before
+              class', ...) — this alone attaches ONLY when the source has exactly
+              ONE candidate event (no ambiguity), OR
+          (3) the event is a cancellation/schedule-change (_CANCELLATION_EVENT_RE)
+              and the action names a change/confirm companion.
+
+        MULTI-EVENT GUARD: when the source email has 2+ candidate events, only the
+        DISTINCTIVE-token match (1) decides — a generic-only reference does NOT
+        mis-attach to the wrong event in a multi-event newsletter.
+
+        Never attaches across two different kids (that's CLASS-3 territory; here
+        the source + kid must agree). Standalone actions (no same-source event)
+        are unchanged. Returns (remaining_actions, events). Fail-open."""
         if not _cancellation_companion_fold_enabled():
             return list(actions), events
         if not actions or not events:
             return list(actions), events
         try:
-            def _src_keys(it):
-                th = (it.get('thread_id') or it.get('threadId') or '').strip()
-                sid = (it.get('source_email_id') or it.get('gmail_id') or '').strip()
-                return th, sid
+            def _sid(it):
+                return (it.get('source_email_id') or it.get('gmail_id')
+                        or '').strip()
+
+            def _thread(it):
+                return (it.get('thread_id') or it.get('threadId') or '').strip()
 
             def _adjacent(d1, d2):
                 d1, d2 = (d1 or '')[:10], (d2 or '')[:10]
@@ -12125,44 +12176,66 @@ class DigestSender:
                 except Exception:
                     return False
 
-            # Index the cancellation events (in appearance order).
-            cancel_events = [
-                e for e in events
-                if _CANCELLATION_EVENT_RE.search(e.get('title') or '')]
-            if not cancel_events:
-                return list(actions), events
-
             remaining = []
             for a in actions:
-                a_th, a_sid = _src_keys(a)
+                a_sid, a_th = _sid(a), _thread(a)
                 a_date = (a.get('deadline') or a.get('date') or '')
+                a_task = a.get('task') or ''
                 a_kid = self._v2_effective_kid(
                     {'child': a.get('child') or a.get('child_name'),
-                     'title': a.get('task')})
-                match = None
-                for e in cancel_events:
-                    e_th, e_sid = _src_keys(e)
-                    same_source = bool((a_th and a_th == e_th)
-                                       or (a_sid and a_sid == e_sid))
+                     'title': a_task})
+                a_toks = self._v2_companion_tokens(a_task)
+                a_generic_ref = bool(_ACTION_GENERIC_EVENT_REF_RE.search(a_task))
+
+                # Candidate events: SAME source email (or thread), same/adjacent
+                # day, same effective kid.
+                cands = []
+                for e in events:
+                    same_source = bool(
+                        (a_sid and a_sid == _sid(e))
+                        or (a_th and a_th == _thread(e)))
                     if not same_source:
                         continue
                     if not _adjacent(a_date, e.get('date') or e.get('start_time')):
                         continue
-                    # Same kid guard: never fold across two distinct kids.
                     if self._v2_effective_kid(e) != a_kid:
                         continue
-                    match = e
-                    break
+                    cands.append(e)
+                if not cands:
+                    remaining.append(a)
+                    continue
+
+                # Score each candidate: distinctive-token overlap count.
+                scored = []
+                for e in cands:
+                    overlap = len(a_toks & self._v2_companion_tokens(e.get('title') or ''))
+                    is_cancel = bool(_CANCELLATION_EVENT_RE.search(e.get('title') or ''))
+                    scored.append((overlap, is_cancel, e))
+                scored.sort(key=lambda s: s[0], reverse=True)
+                best_overlap, best_cancel, best = scored[0]
+
+                match = None
+                if best_overlap >= 1:
+                    # (1) distinctive-token match wins, even with multiple events.
+                    match = best
+                elif len(cands) == 1:
+                    # Single candidate: a generic reference (2) or a cancellation
+                    # companion (3) attaches; otherwise leave it standalone.
+                    only = cands[0]
+                    if a_generic_ref or _CANCELLATION_EVENT_RE.search(only.get('title') or ''):
+                        match = only
+                # 2+ candidates with NO distinctive overlap -> ambiguous ->
+                # never mis-attach (multi-event newsletter guard).
+
                 if match is not None:
                     match.setdefault('_attached_actions', []).append(a)
-                    print(f"[v2 cancel-companion] folded action "
-                          f"{(a.get('task') or '')[:60]!r} under cancellation "
-                          f"event {match.get('title')!r}")
+                    print(f"[v2 companion-attach] folded action "
+                          f"{a_task[:60]!r} under event {match.get('title')!r}")
                 else:
                     remaining.append(a)
             return remaining, events
         except Exception as e:
-            print(f"[v2 cancel-companion] skipped (non-fatal): {e}")
+            print(f"[v2 companion-attach] skipped (non-fatal): {e}")
             return list(actions), events
 
     def _v2_attach_linked_actions_to_events(self, actions: list, events: list) -> tuple:
