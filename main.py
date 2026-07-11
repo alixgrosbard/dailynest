@@ -2660,7 +2660,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # Fail-open: any error leaves parsed_data untouched.
         try:
             from event_consolidation import consolidate_event_lists
-            _removed = consolidate_event_lists(parsed_data)
+            _cel_kids = [c for c in (db.get_user_children(user_id) or [])
+                         if c.get('name')]
+            _removed = consolidate_event_lists(
+                parsed_data, known_children=_cel_kids)
             if _removed:
                 print(f"[Digest] event-consolidation folded {_removed} "
                       f"duplicate row(s) for {user_email}")

@@ -299,8 +299,77 @@ def _title_overlap(a, b):
     return len(ta & tb) / len(ta | tb)
 
 
-def _same_event(a, b):
-    """Do two rows describe the SAME real-world event?"""
+def _registered_first_lowers(known_children):
+    """Set of registered first-name lowers from the roster, for the cross-kid
+    fold guard. Empty when no roster is available."""
+    out = set()
+    for c in (known_children or []):
+        full = str((c.get('name') if isinstance(c, dict) else c) or '').strip()
+        if full:
+            out.add(full.split()[0].lower())
+    return out
+
+
+def _single_registered_kid(row, reg_lowers):
+    """The row's registered-kid first-name lower IF the row is attributed to
+    EXACTLY ONE registered kid; else ''. Family/Unknown/blank/multi-kid and
+    labels that aren't on the roster all return '' (out of scope for the
+    cross-kid guard). Compares on the first token so a stored 'Etta Marciniak'
+    still resolves. `reg_lowers` empty -> '' (guard disabled, no roster)."""
+    if not reg_lowers:
+        return ''
+    cur = (_get_child(row) or '').strip()
+    labels = [k.strip() for k in cur.split(',') if k.strip()]
+    if len(labels) != 1:
+        return ''
+    first = labels[0].split()[0].lower()
+    if first in ('family', 'both', 'unknown', ''):
+        return ''
+    return first if first in reg_lowers else ''
+
+
+def _titles_near_identical(a, b):
+    """True iff two event titles describe the genuinely-SAME event once the kids'
+    names are removed: after stripping the two rows' kid labels, the remaining
+    distinctive tokens are equal (and non-empty). 'Jack's first day of camp' vs
+    'Lucie's first day of camp' -> near-identical (folds, kid-union). 'Private
+    swim lesson with Emily K., little pool' vs '...with Brandon, big pool' ->
+    distinctive tokens differ (emily/k/little vs brandon/big) -> NOT identical."""
+    names = [_get_child(a), _get_child(b)]
+    ta = _distinctive_tokens(_strip_kids_for_conflict(a.get('title'), names))
+    tb = _distinctive_tokens(_strip_kids_for_conflict(b.get('title'), names))
+    return bool(ta) and ta == tb
+
+
+def _cross_kid_fold_blocked(a, b, reg_lowers):
+    """CROSS-KID FOLD GUARD (2026-07-10, karyn.marciniak spot-check). Two rows
+    attributed to DIFFERENT single registered kids must NOT fold into one card
+    unless their titles are near-identical (the genuinely-shared-event case the
+    kid-UNION fix 807f1df handles). Anchor: Hazel's 'Private swim lesson with
+    Brandon, big pool' got folded as a sub-line UNDER Etta's 'Private swim lesson
+    with Emily K., little pool' — same day+time+activity, but a DISTINCT event
+    (different teacher, pool, kid). A distinct-titled distinct-kid row always
+    stands alone. Returns True to BLOCK the fold. Pure/deterministic; when no
+    roster is available (reg_lowers empty) it never blocks (byte-identical)."""
+    ka = _single_registered_kid(a, reg_lowers)
+    kb = _single_registered_kid(b, reg_lowers)
+    if not ka or not kb or ka == kb:
+        return False  # not two DISTINCT registered kids -> guard doesn't apply
+    return not _titles_near_identical(a, b)
+
+
+def _same_event(a, b, reg_lowers=frozenset()):
+    """Do two rows describe the SAME real-world event?
+
+    `reg_lowers`: set of registered first-name lowers (from the caller's roster)
+    for the cross-kid fold guard. Empty -> guard disabled (byte-identical to the
+    pre-guard behavior)."""
+    # CROSS-KID FOLD GUARD (runs FIRST). Two rows tagged to DIFFERENT single
+    # registered kids never fold unless their titles are near-identical — a
+    # distinct-titled distinct-kid pair (Hazel's swim vs Etta's swim) always
+    # stands alone. See _cross_kid_fold_blocked for the anchor.
+    if _cross_kid_fold_blocked(a, b, reg_lowers):
+        return False
     # CAMP-PREP FOLD (Track C, founder 2026-06-23). Prep instructions in a camp's
     # bus/welcome/packing email are often extracted WITHOUT the camp sender, so
     # _is_camp is False for them; they then neither merge with the camp's first-day
@@ -407,11 +476,12 @@ def _same_event(a, b):
     return _title_overlap(a.get('title'), b.get('title')) >= _TITLE_OVERLAP_MIN
 
 
-def group_events(rows):
+def group_events(rows, reg_lowers=frozenset()):
     """Partition rows into connected components under :func:`_same_event`.
 
     Pure + order-stable: returns a list of groups (each a list of the original row
     dicts) in first-appearance order. Singletons are returned as 1-element groups.
+    `reg_lowers` is forwarded to _same_event for the cross-kid fold guard.
     """
     n = len(rows)
     parent = list(range(n))
@@ -424,7 +494,7 @@ def group_events(rows):
 
     for i in range(n):
         for j in range(i + 1, n):
-            if find(i) != find(j) and _same_event(rows[i], rows[j]):
+            if find(i) != find(j) and _same_event(rows[i], rows[j], reg_lowers):
                 parent[find(j)] = find(i)
 
     groups = {}
@@ -569,13 +639,18 @@ def select_survivor(group):
     return survivor
 
 
-def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up')):
+def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up'),
+                            known_children=None):
     """Consolidate same-event rows across the parsed_data event lists in place.
 
     Pure side effect on ``parsed_data``: multi-row same-event groups collapse to ONE
     survivor (richest base, kid-set unioned, date resolved, facets folded into the
     description). The survivor takes the slot of the group's first-scanned member;
     the other members are removed from their list. Singleton groups are untouched.
+
+    `known_children`: the family roster, forwarded to the cross-kid fold guard so
+    two DISTINCT registered kids' distinct-titled rows never fold. When omitted,
+    the guard is disabled and behavior is byte-identical to the pre-guard pass.
 
     Returns the number of rows removed (folded duplicates). Never raises on a single
     bad row -- grouping is best-effort and any failure leaves the lists unchanged.
@@ -589,7 +664,8 @@ def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up')):
     if len(rows) < 2:
         return 0
 
-    groups = group_events(rows)
+    reg_lowers = _registered_first_lowers(known_children)
+    groups = group_events(rows, reg_lowers)
     return apply_groups(parsed_data, groups, list_keys)
 
 

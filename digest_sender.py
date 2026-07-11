@@ -17140,11 +17140,16 @@ class DigestSender:
             # facets (same camp + same date, or same-email re-scan drift).
             try:
                 from event_consolidation import consolidate_event_lists as _cel
+                try:
+                    _cel_kids = [c for c in (self.db.get_user_children(self.user_id) or [])
+                                 if c.get('name')] if (self.db and self.user_id) else None
+                except Exception:
+                    _cel_kids = None
                 _te = {'events': today_events, 'coming_up': []}
-                _cel(_te)
+                _cel(_te, known_children=_cel_kids)
                 today_events = _te['events']
                 _rf = {'events': rest_this_week, 'coming_up': coming_up_capped}
-                _cel(_rf)
+                _cel(_rf, known_children=_cel_kids)
                 rest_this_week, coming_up_capped = _rf['events'], _rf['coming_up']
             except Exception as _ce2:
                 print(f"[v2 final event-consolidation] skipped (non-fatal): {_ce2}")
