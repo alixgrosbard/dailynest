@@ -17222,14 +17222,29 @@ def admin_deep_rescan():
                   f"{type(e).__name__}: {e}")
             kid_gids = [e.get('id') for e in full_emails if e.get('id')]
 
-    # 3. Persist via the canonical per-message reparse seam. This is the
-    #    same fetch -> parse_emails -> add_pending_event/add_action_item
-    #    path the targeted reparse uses (dedup / provenance / hygiene
-    #    included); we do NOT duplicate it here.
-    reparse_counts = {}
+    # 3. Persist via the canonical per-message reparse seam — in a DAEMON
+    #    THREAD. The first live execute (2026-07-11, jen/horacemann, ~20
+    #    messages) ran the parse INLINE and pinned the single gunicorn
+    #    worker for the full 600s timeout: a ~10-minute fleet outage. Same
+    #    anti-pattern as the sweep-in-the-send-path incident (2026-07-10).
+    #    Long AI work never runs on the request thread.
+    reparse_started = False
     if kid_gids:
-        from main import reparse_emails_for_user
-        reparse_counts = reparse_emails_for_user(user_id, kid_gids)
+        import threading as _threading
+
+        def _run_reparse(uid=user_id, gids=list(kid_gids)):
+            try:
+                from main import reparse_emails_for_user
+                counts = reparse_emails_for_user(uid, gids)
+                print(f"[deep-rescan] background reparse done "
+                      f"user={uid[:8]} gids={len(gids)} counts={counts}")
+            except Exception as e:                     # noqa: BLE001
+                print(f"[deep-rescan] background reparse failed: "
+                      f"{type(e).__name__}: {e}")
+
+        _threading.Thread(target=_run_reparse, daemon=True,
+                          name='deep-rescan-reparse').start()
+        reparse_started = True
 
     return {
         'mode': 'execute',
@@ -17242,9 +17257,10 @@ def admin_deep_rescan():
         'forgotten': len(forgotten),
         'considered': len(to_consider),
         'classified_kid_related': len(kid_gids),
-        'reparse': reparse_counts,
+        'reparse_started_in_background': reparse_started,
         'note': (
-            'Done. Re-call to paginate the next batch of matches '
+            'Parse dispatched to a background thread; check new rows in '
+            '~1-3 min via /admin/sql. Re-call to paginate the next batch '
             '(newest-first; include_processed advances as rows are consumed).'
         ),
     }
