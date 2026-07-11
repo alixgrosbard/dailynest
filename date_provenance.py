@@ -247,12 +247,33 @@ def _session_weekend_abstain_enabled():
 
 # A title that names a session / camp START (the row-type this tripwire polices).
 # 'first day', 'session start(s)', 'camp begins', '... session' (the neha anchor).
+# Principal night-4 fix: a bare 'starts/begins' only counts WITH a session/camp
+# noun in the title — 'Birthday party starts at 2pm' on a Saturday must keep
+# its date. Party/celebration titles are excluded outright.
+_PARTY_TITLE_RE = re.compile(
+    r'\b(?:party|parties|birthday|celebration|playdate|play\s+date)\b',
+    re.IGNORECASE,
+)
+_SESSION_NOUN_RE = re.compile(
+    r'\b(?:session|camp|semester|term|program|classes)\b', re.IGNORECASE)
 _SESSION_START_TITLE_RE = re.compile(
-    r'\b(?:session\s+start|starts?|begin|begins|first\s+day|opening\s+day|'
+    r'\b(?:session\s+start|first\s+day|opening\s+day|'
     r'camp\s+(?:starts?|begins?|opens?))\b'
     r'|\bsession\b',
     re.IGNORECASE,
 )
+_BARE_START_RE = re.compile(r'\bstarts?\b|\bbegins?\b', re.IGNORECASE)
+
+
+def _is_session_start_title(title: str) -> bool:
+    """True only for genuine session/camp-start shapes. A bare start verb
+    needs a session noun beside it; party-ish titles never qualify."""
+    t = title or ''
+    if _PARTY_TITLE_RE.search(t):
+        return False
+    if _SESSION_START_TITLE_RE.search(t):
+        return True
+    return bool(_BARE_START_RE.search(t) and _SESSION_NOUN_RE.search(t))
 # The source explicitly places the start on this weekend day: 'starts Saturday',
 # 'first day is Sunday', 'session begins Sat'. Built per-weekday at call time.
 _START_CUE_RE = re.compile(
@@ -287,7 +308,7 @@ def demote_implausible_session_dates(parsed_data, emails, list_keys=('events',))
                 if not isinstance(ev, dict):
                     continue
                 title = ev.get('title') or ''
-                if not _SESSION_START_TITLE_RE.search(title):
+                if not _is_session_start_title(title):
                     continue
                 d = _parse(_event_date(ev))
                 if d is None:

@@ -106,3 +106,19 @@ def test_flag_on(monkeypatch):
 def test_fail_open():
     assert dp.demote_implausible_session_dates({'events': [None]}, []) == 0
     assert dp.demote_implausible_session_dates({}, []) == 0
+
+
+# Principal night-4 fix-first: bare start verbs need a session noun; parties
+# NEVER qualify, so a Saturday party keeps its date.
+def test_saturday_party_with_starts_keeps_date():
+    from date_provenance import _is_session_start_title
+    assert not _is_session_start_title("Birthday party starts at 2pm")
+    assert not _is_session_start_title("Pizza party begins after school")
+    assert not _is_session_start_title("Colette's 5th Birthday Pool Party")
+
+
+def test_bare_start_with_session_noun_still_qualifies():
+    from date_provenance import _is_session_start_title
+    assert _is_session_start_title("Camp Southampton late July/August session")
+    assert _is_session_start_title("Fall semester begins")
+    assert _is_session_start_title("Summer program starts next week")
