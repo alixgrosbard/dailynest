@@ -16,6 +16,7 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response
 
 from database import Database
+import referral_codes
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, handle_oauth_callback, logout, get_user_credentials
@@ -1137,6 +1138,28 @@ def landing_picture_day():
         session['referrer_id'] = ref
     _capture_attribution(landing_path='/picture-day')
     return render_template('landing.html', hero_variant='picture-day')
+
+
+@app.route('/r/<code>')
+def referral_link(code):
+    """Referral redirect: resolves a per-user code, drops the dn_ref
+    attribution cookie (30-day, apex-scoped so it survives the join.
+    subdomain hop), then sends the visitor on to the landing page.
+
+    Dark until REFERRAL_FLOW_ENABLED is set (referral_codes.referral_flow_enabled) —
+    until then this is a plain no-op redirect that drops no cookie, so an
+    early/leaked link can't attribute a signup."""
+    if not referral_codes.referral_flow_enabled():
+        return redirect('/')
+    referrer_id = referral_codes.user_id_for_referral_code(code)
+    resp = redirect('/')
+    if referrer_id:
+        db = Database()
+        if db.get_user(referrer_id):
+            resp.set_cookie('dn_ref', referrer_id, max_age=30 * 24 * 60 * 60,
+                             httponly=True, secure=True, samesite='Lax',
+                             domain='.dailynest.io')
+    return resp
 
 
 @app.route('/mothers-day')
@@ -9178,6 +9201,185 @@ def admin_reattribute_named_kid():
     if execute:
         resp['corrected'] = corrected
     return jsonify(resp), 200
+
+
+@app.route('/admin/fix-karyn-spotcheck')
+def admin_fix_karyn_spotcheck():
+    """SURGICAL one-shot correction for karyn.marciniak's 2026-07-10 spot-check.
+
+    Three findings, three targeted corrections, addressed by explicit event_id so
+    nothing else is touched:
+
+      1. MULTI-DATE LIST (Silver Music Playing Party). The parser minted TWO
+         Aug-9 rows for the SAME party series — 'Summer Lesson Playing Party #1'
+         (event 204b90e2...) and 'Hazel -- Silver Music Playing Party' (event
+         0990feee...). Aug 9 IS a real party date, so we KEEP one row: retitle it
+         'Silver Music Playing Party' (strip the fabricated '#1' and the leading
+         'Hazel -- '), keep its Aug-9 date, and DISMISS the duplicate (recoverable
+         via un-dismiss — never a hard delete). July 19 (the other future party
+         date) is NOT auto-minted here: minting a brand-new row from an admin
+         endpoint is riskier than a reparse. The reparse path (forget-emails +
+         MULTI_DATE_LIST_EXTRACTION on) is the clean way to recover July 19; this
+         endpoint only repairs the two rows that already exist.
+
+      2. COLLECTIVE-KID PHRASE (Babysitting with Dahlia). Event 774e1aff... is
+         tagged Etta only; the source said 'Dahlia to babysit the girls'. Expand
+         child_name to 'Etta,Hazel' (roster order).
+
+      3. CROSS-KID SWIM FOLD. Only ONE swim row is stored (Etta's 'Private swim
+         lesson with Emily K.'); Hazel's distinct lesson was never minted as its
+         own DB row, so there is nothing to split here. The fold the founder saw
+         is prevented going forward by the CLASS 3 code guard
+         (event_consolidation cross-kid fold guard). No data change for this one;
+         it is reported as 'no_stored_split_needed'.
+
+    Usage:
+      /admin/fix-karyn-spotcheck?key=...            -> dry run (default)
+      /admin/fix-karyn-spotcheck?key=...&execute=1  -> apply
+
+    Every change is recoverable: the retitle keeps the old title in the response,
+    the dedupe DISMISSES (un-dismissable) rather than deletes, and the expansion
+    only ADDS a sibling. Fail-closed on a missing/wrong ADMIN_KEY; fail-open per
+    row. NOT auto-revertible in bulk — the dry-run JSON is the record.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    email = 'karyn.marciniak@gmail.com'
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    # The exact event_ids from the 2026-07-10 spot-check (verified against prod).
+    KEEP_PARTY = '0990feee-cfee-4168-9101-3cad09896caa'   # retitle + keep Aug 9
+    DROP_PARTY = '204b90e2-413e-48a9-acca-0b0075696ceb'   # the '#1' dupe -> dismiss
+    BABYSIT = '774e1aff-780e-46a4-a287-841d6a60897b'      # Etta -> Etta,Hazel
+    NEW_PARTY_TITLE = 'Silver Music Playing Party'
+
+    import sqlite3 as _sq
+    steps = []
+
+    def _fetch(event_id):
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            c = conn.cursor()
+            c.execute(
+                """SELECT event_id, title, child_name, start_time, dismissed_at
+                   FROM pending_events WHERE user_id = ? AND event_id = ?""",
+                (uid, event_id))
+            r = c.fetchone()
+            return dict(r) if r else None
+
+    # --- Correction 1a: retitle the KEEP party row (strip '#1' / 'Hazel -- ') ---
+    keep_row = _fetch(KEEP_PARTY)
+    if not keep_row:
+        steps.append({'step': 'retitle_party', 'status': 'row_not_found',
+                      'event_id': KEEP_PARTY})
+    else:
+        step = {'step': 'retitle_party', 'event_id': KEEP_PARTY,
+                'before_title': keep_row.get('title'),
+                'after_title': NEW_PARTY_TITLE,
+                'date_kept': (keep_row.get('start_time') or '')[:10]}
+        if execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events SET title = ?
+                           WHERE user_id = ? AND event_id = ?""",
+                        (NEW_PARTY_TITLE, uid, KEEP_PARTY))
+                    conn.commit()
+                    step['status'] = 'updated' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_update'
+        steps.append(step)
+
+    # --- Correction 1b: DISMISS the duplicate '#1' Aug-9 party row --------------
+    drop_row = _fetch(DROP_PARTY)
+    if not drop_row:
+        steps.append({'step': 'dismiss_dup_party', 'status': 'row_not_found',
+                      'event_id': DROP_PARTY})
+    else:
+        step = {'step': 'dismiss_dup_party', 'event_id': DROP_PARTY,
+                'title': drop_row.get('title'),
+                'already_dismissed': bool(drop_row.get('dismissed_at')),
+                'recoverable': 'un-dismiss'}
+        if drop_row.get('dismissed_at'):
+            step['status'] = 'already_dismissed'
+        elif execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events
+                           SET dismissed_at = CURRENT_TIMESTAMP
+                           WHERE user_id = ? AND event_id = ?
+                             AND dismissed_at IS NULL""",
+                        (uid, DROP_PARTY))
+                    conn.commit()
+                    step['status'] = 'dismissed' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_dismiss'
+        steps.append(step)
+
+    # --- Correction 2: expand Babysitting Etta -> Etta,Hazel -------------------
+    bs_row = _fetch(BABYSIT)
+    if not bs_row:
+        steps.append({'step': 'expand_babysitting', 'status': 'row_not_found',
+                      'event_id': BABYSIT})
+    else:
+        # Roster order (Etta, Hazel per children table). Only expand if currently
+        # a single kid — never clobber an already-correct multi-kid tag.
+        cur_kid = (bs_row.get('child_name') or '').strip()
+        target = 'Etta,Hazel'
+        step = {'step': 'expand_babysitting', 'event_id': BABYSIT,
+                'title': bs_row.get('title'),
+                'before_kid': cur_kid, 'after_kid': target}
+        if ',' in cur_kid:
+            step['status'] = 'already_multi_kid'
+        elif execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    c.execute(
+                        """UPDATE pending_events SET child_name = ?
+                           WHERE user_id = ? AND event_id = ?""",
+                        (target, uid, BABYSIT))
+                    conn.commit()
+                    step['status'] = 'updated' if c.rowcount > 0 else 'no_change'
+            except Exception as e:      # noqa: BLE001
+                step['status'] = f'error: {e}'
+        else:
+            step['status'] = 'would_expand'
+        steps.append(step)
+
+    # --- Correction 3: swim fold — nothing stored to split ---------------------
+    steps.append({
+        'step': 'swim_cross_kid',
+        'status': 'no_stored_split_needed',
+        'note': ("Only Etta's swim row is stored; Hazel's distinct lesson was "
+                 "never minted as its own DB row. The render-time fold is "
+                 "prevented going forward by the CLASS 3 cross-kid fold guard in "
+                 "event_consolidation. No data change."),
+    })
+
+    return jsonify({
+        'user': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'not_auto_revertible': True,
+        'steps': steps,
+    }), 200
 
 
 @app.route('/admin/grade-attr-sweep')
