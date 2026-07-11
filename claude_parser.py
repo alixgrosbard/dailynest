@@ -340,6 +340,22 @@ def _camp_wide_kids_enabled() -> bool:
     return env_flag('CAMP_WIDE_KIDS', default_on=False)
 
 
+def _collective_kids_expansion_enabled() -> bool:
+    """Default-OFF flag (COLLECTIVE_KIDS_EXPANSION). On = a post-extraction pass
+    expands an item tagged to ONE registered kid (or Unknown/blank) to ALL the
+    household's kids when the SOURCE email uses a collective-kid phrase ('the
+    girls' / 'the boys' / 'the kids' / 'both' / 'all three') as the operative
+    subject. Sibling of CAMP_WIDE_KIDS (same expand-to-roster shape) but triggered
+    by the source phrase, not a shared-camp match. Anchor: karyn.marciniak's
+    'Babysitting with Dahlia' tagged Etta only; the source said 'Dahlia to babysit
+    THE GIRLS'. Conservative: 'the girls'/'the boys' expand only in 2-kid
+    households; 3+-kid households expand only on genderless 'the kids/all'. Read
+    at call time so a Render env flip takes effect on the next parse with no
+    redeploy. OFF = byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('COLLECTIVE_KIDS_EXPANSION', default_on=False)
+
+
 def _grade_level_attribution_veto_enabled() -> bool:
     """Default-OFF flag (GRADE_LEVEL_ATTRIBUTION_VETO). On = a post-extraction
     pass reattributes an item whose content names a program LEVEL (3K / 4K / UPK
@@ -393,6 +409,27 @@ def _camp_recap_fold_enabled() -> bool:
     to today."""
     from user_config import env_flag
     return env_flag('CAMP_RECAP_FOLD', default_on=False)
+
+
+def _multi_date_list_extraction_enabled() -> bool:
+    """Default-OFF flag (MULTI_DATE_LIST_EXTRACTION). On = two layers ride this
+    one flag: (1) a prompt rule (2m) telling the model that when an email
+    enumerates N dates for ONE recurring/series item ('Dates: X, Y, Z',
+    'sessions on...', a comma-separated date list under a shared heading) it must
+    emit ONE EVENT PER FUTURE DATE with a consistent series title and NEVER invent
+    ordinals (#1/#2) the source didn't write; (2) a deterministic post-extraction
+    backstop that STRIPS an ordinal ('#N' / 'Part N' / 'Session N') from a title
+    when that exact ordinal is absent from the source email — the no-fabrication
+    principle (rule 1) extended from dates to ordinals.
+
+    Anchor: karyn.marciniak's silvermusic.org email said 'Playing Party Dates:
+    June 28, July 19, August 9 from 1-2pm' and the parser minted ONE event
+    'Summer Lesson Playing Party #1' dated Aug 9 (wrong: #1 should be June 28;
+    Aug 9 is the THIRD date; July 19 missing entirely). Read at call time so a
+    Render env flip takes effect on the next parse with no redeploy. OFF =
+    byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('MULTI_DATE_LIST_EXTRACTION', default_on=False)
 
 
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
@@ -508,6 +545,52 @@ _CAMP_RECAP_RULE_2L = (
     "   When in doubt, ask \"does a parent have to DO something or be somewhere?\"\n"
     "   If no, do not emit an event or action for it. A missing recap line is\n"
     "   recoverable; a staff party rendered as your child's event is not."
+)
+
+
+# Rule 2m (MULTI-DATE LISTS — ONE EVENT PER FUTURE DATE, NO INVENTED ORDINALS).
+# Rides the MULTI_DATE_LIST_EXTRACTION flag. Leading "\n\n" + NO trailing newline
+# so it slots byte-cleanly after the milestone/recap blocks; empty string leaves
+# the surrounding text unchanged. Anchor: silvermusic.org's 'Playing Party Dates:
+# June 28, July 19, August 9 from 1-2pm' minted ONE event 'Summer Lesson Playing
+# Party #1' dated Aug 9 (should be 3 dates, no #1). Distinct from rule 2h
+# (contiguous RANGE = one event with end_date) — this is N DISCRETE dates for a
+# recurring/series item, each its own event.
+_MULTI_DATE_LIST_RULE_2M = (
+    "\n\n2m. MULTI-DATE LISTS — ONE EVENT PER FUTURE DATE, NEVER INVENT ORDINALS.\n"
+    "   When an email enumerates SEVERAL discrete dates for ONE recurring or\n"
+    "   series item under a shared heading or context — a comma-separated date\n"
+    "   list (\"Playing Party Dates: June 28, July 19, August 9\"), \"sessions on\n"
+    "   X, Y, and Z\", \"we meet June 28, July 19 and August 9 from 1-2pm\" — emit\n"
+    "   ONE EVENT PER DATE, all sharing a consistent title (the series name).\n"
+    "\n"
+    "   This is DIFFERENT from rule 2h. Rule 2h is a CONTIGUOUS range (\"June 25 -\n"
+    "   August 14\") = ONE event with end_date. Rule 2m is N SEPARATE dates that\n"
+    "   are NOT contiguous = N separate events, one per date.\n"
+    "\n"
+    "   RULES for the emitted events:\n"
+    "     - SKIP any date already in the PAST relative to the email's send date\n"
+    "       (rule 2a). Only emit the future occurrences.\n"
+    "     - Give every event the SAME title, the series name as the source writes\n"
+    "       it (\"Silver Music Playing Party\"). Attach each event to its own date.\n"
+    "     - NEVER invent an ordinal. Do NOT number them \"#1\", \"#2\", \"Part 1\",\n"
+    "       \"Session 1\" UNLESS the SOURCE email itself numbers that specific date\n"
+    "       (\"Session 1: June 28, Session 2: July 19\"). If the source gives a\n"
+    "       plain list with no numbers, the titles carry no numbers. Inventing\n"
+    "       \"#1\" for the third date in the list is the exact anchor bug — do not.\n"
+    "     - Bind the shared time/location (\"from 1-2pm at 72nd St\") to EVERY\n"
+    "       emitted event.\n"
+    "\n"
+    "   YES example:\n"
+    "     \"Playing Party Dates: June 28, July 19, August 9 from 1-2pm at 72nd St\"\n"
+    "     sent July 1 -> TWO events (June 28 is past, skip it):\n"
+    "       * title=\"Silver Music Playing Party\", date=July 19, 1-2pm, 72nd St\n"
+    "       * title=\"Silver Music Playing Party\", date=Aug 9, 1-2pm, 72nd St\n"
+    "     NO \"#1\"/\"#2\" — the source listed plain dates.\n"
+    "\n"
+    "   This rule NEVER overrides rule 1: emit a date only when the source states\n"
+    "   it. Do not fill gaps or guess additional occurrences beyond the listed\n"
+    "   dates."
 )
 
 
@@ -3530,6 +3613,33 @@ class ClaudeParser:
             except Exception as _cw_e:
                 print(f"[parser] camp-wide kids skipped (non-fatal): {_cw_e}")
 
+            # Collective-kid expansion (default-OFF, COLLECTIVE_KIDS_EXPANSION).
+            # Sibling of the camp-wide pass: an item tagged to ONE kid (or
+            # Unknown) whose SOURCE email uses a collective phrase ('the girls',
+            # 'the kids', 'both') as the operative subject is expanded to ALL the
+            # household's registered kids. Anchor: 'Babysitting with Dahlia'
+            # tagged Etta only; source said 'Dahlia to babysit the girls'.
+            # Conservative gender handling lives in the helper. Fail-open.
+            try:
+                if _collective_kids_expansion_enabled():
+                    from attribution_rules import apply_collective_kids_expansion
+                    _ck_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if _gid:
+                            _ck_lookup[_gid] = {
+                                'subject': _e.get('subject') or '',
+                                'body': (_e.get('body') or _e.get('snippet') or ''),
+                            }
+                    _ck_expanded = apply_collective_kids_expansion(
+                        all_results, self.known_children or [],
+                        source_lookup=_ck_lookup)
+                    if _ck_expanded:
+                        print(f"[parser] collective-kids: {_ck_expanded} item(s) "
+                              f"expanded to all kids on a collective-phrase source")
+            except Exception as _ck_e:
+                print(f"[parser] collective-kids skipped (non-fatal): {_ck_e}")
+
             # Explicit-name attribution (default-OFF, EXPLICIT_NAME_ATTRIBUTION).
             # The strongest signal: a registered kid NAMED in the item's own text
             # wins over the sender/camp/school priors above. Runs LAST so it
@@ -3577,6 +3687,31 @@ class ClaudeParser:
                               f"title={_c.get('title')!r}")
             except Exception as _gl_e:
                 print(f"[parser] grade-level veto skipped (non-fatal): {_gl_e}")
+
+            # MULTI-DATE LIST ordinal-strip backstop (default-OFF,
+            # MULTI_DATE_LIST_EXTRACTION). Deterministic partner to prompt rule
+            # 2m: strip a fabricated ordinal ('#1'/'Part 2'/'Session 3') from an
+            # extracted title when the SOURCE email never wrote that ordinal
+            # (rule 1's no-invention principle extended from dates to ordinals).
+            # A source-numbered series keeps its number. Fail-open.
+            try:
+                if _multi_date_list_extraction_enabled():
+                    from attribution_rules import strip_fabricated_ordinals
+                    _ord_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if _gid:
+                            _ord_lookup[_gid] = {
+                                'subject': _e.get('subject') or '',
+                                'body': (_e.get('body') or _e.get('snippet') or ''),
+                            }
+                    _ord_stripped = strip_fabricated_ordinals(
+                        all_results, source_lookup=_ord_lookup)
+                    if _ord_stripped:
+                        print(f"[parser] ordinal-strip: {_ord_stripped} fabricated "
+                              f"ordinal(s) removed from title(s)")
+            except Exception as _ord_e:
+                print(f"[parser] ordinal-strip skipped (non-fatal): {_ord_e}")
 
             # SHADOW telemetry (log-only, NO flag, NO render effect): count items
             # whose attributed kid's first name appears NOWHERE in the source
@@ -4303,6 +4438,13 @@ Return ONLY the JSON object. No commentary."""
         # byte-identical prompt.
         if _camp_action_required_extraction_enabled():
             camp_milestone_block = camp_milestone_block + _CAMP_RECAP_RULE_2L
+
+        # Rule 2m (MULTI-DATE LISTS). Independent of the provenance gate — it only
+        # tells the model how to shape N SOURCE-STATED dates (never mints a date
+        # of its own). Rides its own MULTI_DATE_LIST_EXTRACTION flag. Appended so
+        # it sits after 2k/2l. Flag OFF = byte-identical prompt.
+        if _multi_date_list_extraction_enabled():
+            camp_milestone_block = camp_milestone_block + _MULTI_DATE_LIST_RULE_2M
 
         prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
 

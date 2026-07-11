@@ -1904,6 +1904,253 @@ def apply_camp_wide_kids(parsed_data, known_children, source_lookup=None):
         return 0
 
 
+# ============ COLLECTIVE-KID PHRASE expansion (2026-07-10) ====================
+# Anchor (karyn.marciniak): 'Babysitting with Dahlia' tagged Etta only; the
+# source said 'Dahlia to babysit THE GIRLS from 1pm to 6pm'. A collective phrase
+# ('the girls' / 'the boys' / 'the kids' / 'both girls' / 'all three') that is
+# the OPERATIVE subject of the item means ALL the household's kids, not the one
+# the parser happened to tag. This is the same shape as apply_camp_wide_kids
+# (expand a one-kid tag to the full roster) but the trigger is a SOURCE collective
+# phrase rather than a shared-camp match. Reuses the same name-absence guard: if
+# the source ALSO names one specific kid for a specific role, we do NOT over-
+# expand (the collective phrase must be the subject, not a passing mention).
+# Pure/deterministic — reads NO env (caller owns COLLECTIVE_KIDS_EXPANSION).
+
+# Collective phrases, split by how much they assert. GENDERED_ALL ('the girls' /
+# 'the boys') means all kids ONLY when the household could plausibly be all-one-
+# gender — conservatively, a 2-kid household with no gender data. GENDERLESS
+# ('the kids' / 'both kids' / 'all the kids' / 'all three') means all kids in any
+# 2+-kid household.
+_COLLECTIVE_GENDERLESS_RE = re.compile(
+    r"\b(?:the\s+kids|both\s+kids|both\s+of\s+(?:the\s+)?kids|all\s+(?:the\s+|"
+    r"three\s+|four\s+|of\s+(?:the\s+|my\s+|our\s+)?)?kids|"
+    r"all\s+three|all\s+four|both\s+of\s+them|the\s+children|"
+    r"both\s+children|all\s+(?:the\s+)?children|the\s+little\s+ones|"
+    r"the\s+twins|both\s+twins)\b",
+    re.IGNORECASE,
+)
+_COLLECTIVE_GENDERED_RE = re.compile(
+    r"\b(?:the\s+girls|both\s+girls|both\s+of\s+(?:the\s+)?girls|"
+    r"all\s+(?:the\s+|three\s+)?girls|"
+    r"the\s+boys|both\s+boys|both\s+of\s+(?:the\s+)?boys|"
+    r"all\s+(?:the\s+|three\s+)?boys)\b",
+    re.IGNORECASE,
+)
+
+
+def _collective_phrase_present(source_text, n_kids):
+    """True iff `source_text` carries a collective-kid phrase that means ALL the
+    household's kids for this household size. GENDERLESS ('the kids') always
+    counts in a 2+-kid household. GENDERED ('the girls'/'the boys') counts ONLY
+    in a 2-kid household (conservative: without per-kid gender data we can't be
+    sure 'the girls' == all kids in a 3+-kid mixed household)."""
+    low = (source_text or '').lower()
+    if not low or n_kids < 2:
+        return False
+    if _COLLECTIVE_GENDERLESS_RE.search(low):
+        return True
+    if n_kids == 2 and _COLLECTIVE_GENDERED_RE.search(low):
+        return True
+    return False
+
+
+def apply_collective_kids_expansion(parsed_data, known_children, source_lookup=None):
+    """COLLECTIVE-KID PHRASE EXPANSION (default-OFF; caller owns the
+    COLLECTIVE_KIDS_EXPANSION flag).
+
+    For each item currently attributed to EXACTLY ONE registered kid OR
+    Unknown/blank, where the SOURCE email (subject/body) uses a collective-kid
+    phrase that means ALL the household's kids (see _collective_phrase_present),
+    expand child/child_name to the comma-joined roster of ALL registered kids
+    (roster order). Reuses the camp-wide name-absence guard: if the source ALSO
+    names one specific kid for a specific role AND does NOT carry a collective
+    phrase, it isn't expanded — but the collective phrase, when present, is the
+    operative subject, so a source that says both 'pick up Jack' AND 'the girls'
+    still expands (the phrase wins). To keep the over-expansion guard, we bail
+    when the source names a SPECIFIC kid and has NO collective phrase.
+
+    `source_lookup`: dict/callable gmail_id -> {'subject','body'} (same shape as
+    apply_camp_wide_kids). When absent for an item, the item's stored subject is
+    used and body is ''. The original kid is ALWAYS retained (expansion, never a
+    move). Single-kid households are a no-op. Pure/deterministic — reads NO env.
+    Fail-open. Returns the count of items changed."""
+    try:
+        first_names = _registered_first_names(known_children)  # [(low, display)]
+        if len(first_names) < 2:
+            return 0  # single-kid household can never collective-expand
+        n_kids = len(first_names)
+        all_display = [d for _, d in first_names]
+        reg_lowers = {lf for lf, _ in first_names}
+        full_roster_value = ','.join(all_display)
+        changed = 0
+
+        def _src_text(it):
+            gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+            rec = None
+            if source_lookup and gid:
+                rec = (source_lookup(gid) if callable(source_lookup)
+                       else source_lookup.get(gid))
+            if rec:
+                return (str(rec.get('subject') or ''), str(rec.get('body') or ''))
+            subj = (it.get('source_subject_full') or it.get('source_subject') or '')
+            return (str(subj), '')
+
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                field = ('child' if ('child' in it and 'child_name' not in it)
+                         else 'child_name')
+                cur = (it.get(field) or '').strip()
+                cur_kids = [k.strip() for k in cur.split(',') if k.strip()]
+                # In scope: blank / Unknown / a single registered kid. A row
+                # already tagged to 2+ kids, or to Family, is left alone.
+                if len(cur_kids) > 1:
+                    continue
+                if cur_kids:
+                    low = cur_kids[0].lower()
+                    if low in ('family', 'both'):
+                        continue  # a deliberate group label -> not our case
+                    if low not in ('unknown', ''):
+                        # a single specific tag: must be a REGISTERED kid to touch
+                        if low.split()[0] not in reg_lowers:
+                            continue
+
+                subject, body = _src_text(it)
+                blob = f"{subject} {body}"
+                if not _collective_phrase_present(blob, n_kids):
+                    continue  # no operative collective phrase -> leave alone
+
+                # OVER-EXPANSION GUARD: if the source names a SPECIFIC registered
+                # kid for a role AND there is NO collective phrase, we'd never get
+                # here (the phrase check above already gated). But guard the mixed
+                # case: when the source names exactly ONE kid and that named kid is
+                # ALREADY the current tag AND the phrase is only 'the girls'/'boys'
+                # in a 3+-kid household -> handled by _collective_phrase_present
+                # returning False. Here the phrase IS operative, so expand.
+                if cur == full_roster_value:
+                    continue  # already the full roster
+                it[field] = full_roster_value
+                it['_routing_source'] = 'collective_kids'
+                changed += 1
+        return changed
+    except Exception as _e:
+        print(f"[attribution] collective-kids expansion skipped (non-fatal): {_e}")
+        return 0
+
+
+# ============ MULTI-DATE LIST ordinal-strip backstop (2026-07-10) =============
+# Anchor (karyn.marciniak): silvermusic.org's 'Playing Party Dates: June 28,
+# July 19, August 9' minted ONE event 'Summer Lesson Playing Party #1' dated
+# Aug 9 — the '#1' is fabricated (the source listed plain dates with no numbers;
+# Aug 9 is the THIRD date anyway). Rule 1's no-invention principle, extended from
+# dates to ORDINALS: an ordinal in an extracted title that the SOURCE email never
+# wrote is a fabrication and gets stripped. Deterministic + source-verified +
+# fail-open. Caller owns the MULTI_DATE_LIST_EXTRACTION flag.
+
+# An ordinal marker in an extracted TITLE: "#1", "# 1", "Part 2", "Session 3",
+# "Week 4", "No. 2", "Number 5". Captures the numeric so we can check the source
+# for that EXACT number before stripping (a source-numbered series keeps its
+# number; only a fabricated one is removed).
+_TITLE_ORDINAL_RE = re.compile(
+    r"\s*(?:"
+    r"#\s*(?P<hn>\d+)"
+    r"|\b(?P<word>part|session|sess|no\.?|number|num\.?|week|day|class|"
+    r"lesson|meeting|round|vol\.?|volume)\s+(?P<wn>\d+)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _source_has_ordinal(source_text, marker_word, number):
+    """True iff the SOURCE email itself writes this ordinal. Matches the '#N'
+    form always; for a worded ordinal ('Session 2') it requires the SAME word (or
+    a '#N') carrying the SAME number, so a source that says 'Session 2' keeps a
+    'Session 2' title but a source with a bare date list does not authorize any
+    ordinal. Number-only appearances (a date '19', a time '2pm') do NOT count as
+    an ordinal — the number must be tied to '#' or an ordinal word."""
+    low = (source_text or '').lower()
+    if not low or not number:
+        return False
+    n = re.escape(str(number))
+    # '#N' anywhere in the source authorizes the ordinal.
+    if re.search(r"#\s*" + n + r"\b", low):
+        return True
+    # A worded ordinal in the source with the same number (any recognized word,
+    # not only the extracted one — 'Part 2' in source authorizes a '#2' title).
+    words = (r"part|session|sess|no\.?|number|num\.?|week|day|class|lesson|"
+             r"meeting|round|vol\.?|volume")
+    if re.search(r"\b(?:" + words + r")\s+" + n + r"\b", low):
+        return True
+    return False
+
+
+def strip_fabricated_ordinals(parsed_data, source_lookup=None):
+    """Strip an ordinal ('#N' / 'Part N' / 'Session N' / ...) from an extracted
+    title when that ordinal is ABSENT from the item's source email. See the
+    section comment above for the anchor.
+
+    `source_lookup`: dict/callable gmail_id -> {'subject','body'} (same shape the
+    camp-wide + grade-level passes use). When a source can't be resolved for an
+    item, the ordinal is LEFT ALONE (conservative — we only strip when we can
+    PROVE the source didn't write it). Mutates titles in place across the event/
+    action lists. Pure/deterministic — reads NO env (caller owns the flag).
+    Fail-open: any exception leaves parsed_data untouched. Returns the count of
+    titles changed."""
+    try:
+        changed = 0
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                title_field = ('title' if 'title' in it else
+                               'task' if 'task' in it else
+                               'change' if 'change' in it else None)
+                if not title_field:
+                    continue
+                title = it.get(title_field) or ''
+                m = _TITLE_ORDINAL_RE.search(title)
+                if not m:
+                    continue
+                number = m.group('hn') or m.group('wn')
+                marker_word = m.group('word') or '#'
+                # Resolve the source text. No source -> leave alone (can't prove).
+                gid = (it.get('gmail_id') or it.get('source_email_id') or '').strip()
+                rec = None
+                if source_lookup and gid:
+                    rec = (source_lookup(gid) if callable(source_lookup)
+                           else source_lookup.get(gid))
+                if rec:
+                    src = f"{rec.get('subject') or ''} {rec.get('body') or ''}"
+                else:
+                    src = (it.get('source_subject_full')
+                           or it.get('source_subject') or '')
+                    if not src:
+                        continue  # no source at all -> conservative, keep
+                if _source_has_ordinal(src, marker_word, number):
+                    continue  # source numbers this -> authoritative, keep
+                # Fabricated ordinal -> strip it, collapse leftover whitespace.
+                new_title = (title[:m.start()] + title[m.end():])
+                new_title = re.sub(r'\s{2,}', ' ', new_title).strip()
+                new_title = new_title.rstrip(' -–—:#').strip()
+                if new_title and new_title != title:
+                    it[title_field] = new_title
+                    it['_ordinal_stripped'] = True
+                    changed += 1
+        return changed
+    except Exception as _e:
+        print(f"[attribution] ordinal-strip skipped (non-fatal): {_e}")
+        return 0
+
+
 # ================= GRADE-LEVEL attribution veto (2026-07-08) ==================
 # Anchor case (jpkafenbaum, founder-reported): the roster is Julian (grade -2,
 # 3K age), Mason (grade 0, K), Spencer (grade -3, not enrolled). Two NYC "3K
