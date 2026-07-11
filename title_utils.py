@@ -336,6 +336,28 @@ _DANGLING_TAIL_WORDS = frozenset({
 _CLAUSE_SEP_RE = re.compile(r'[;,:]|\s[-–—]\s')
 
 
+def _drop_unclosed_parenthetical(text: str) -> str:
+    """If `text` opens a parenthetical '(' that is never closed within it, drop
+    from that '(' onward — the aside was truncated. A parenthetical is always
+    supplementary, so removing an unclosed one reads clean:
+    'Dress camper in pajamas (and optionally' -> 'Dress camper in pajamas'.
+    Balanced parens are left untouched. Also drops a dangling trailing '('."""
+    t = text or ''
+    depth = 0
+    last_open = -1
+    for i, ch in enumerate(t):
+        if ch == '(':
+            if depth == 0:
+                last_open = i
+            depth += 1
+        elif ch == ')':
+            if depth > 0:
+                depth -= 1
+    if depth > 0 and last_open >= 0:
+        t = t[:last_open]
+    return t.rstrip(' \t,;:&·–—-(')
+
+
 def preheader_clean(text, limit: int = 120) -> str:
     """Fit `text` into `limit` chars WITHOUT an ellipsis and WITHOUT a dangling
     connector/preposition tail.
@@ -361,6 +383,12 @@ def preheader_clean(text, limit: int = 120) -> str:
         if ' ' in cut.strip():
             cut = cut[:cut.rfind(' ')]
         cut = cut.rstrip(' \t,;:&·–—-')
+        # Unclosed parenthetical: an '(' with no matching ')' in the cut means
+        # the aside was amputated ("Dress camper in pajamas (and optionally" ->
+        # drop the whole "(and optionally"). The parenthetical is supplementary,
+        # so dropping it always reads clean. Done BEFORE the dangling-tail
+        # retreat so a word newly exposed at the end is also checked.
+        cut = _drop_unclosed_parenthetical(cut)
         # Retreat over dangling tail words.
         words = cut.split()
         while words and words[-1].strip(".,;:&'\"").lower() in \

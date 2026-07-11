@@ -67,3 +67,57 @@ class TestCanonicalize:
     def test_two_camps_one_matches(self):
         camps = ["Ramapo Country Day Camp", "Elite Gymnastics"]
         assert canonicalize_org("Ramapo Camp", camps) == "Ramapo Country Day Camp"
+
+
+class TestSourceVerification:
+    """The org-label fabrication fix: a stored canonical must be verifiable
+    against THIS email's sender before it can label the row. The founder's ECFS
+    incident is the anchor."""
+
+    ECFS_SENDER = "Summer at ECFS <summercamp@ecfs.org>"
+
+    def test_person_named_canonical_never_wins(self):
+        # The exact founder shape: a detected camp named a PERSON ('Erik
+        # Landgren at ECFS'). The sender ('Summer at ECFS <summercamp@ecfs.org>')
+        # names no Erik Landgren, so the canonical must NOT be applied. The org
+        # falls back to what the caller extracted ('Summer at ECFS').
+        camps = ["Erik Landgren at ECFS"]
+        assert canonicalize_org(
+            "Summer at ECFS", camps, source_sender=self.ECFS_SENDER) \
+            == "Summer at ECFS"
+
+    def test_matching_canonical_still_canonicalizes(self):
+        # A canonical whose tokens ARE in the sender still wins. 'Ramapo Country
+        # Day Camp' has distinctive token 'ramapo', present in the domain.
+        camps = ["Ramapo Country Day Camp"]
+        sender = "Ramapo Camp Office <office@ramapocamp.com>"
+        assert canonicalize_org("Ramapo Camp", camps, source_sender=sender) \
+            == "Ramapo Country Day Camp"
+
+    def test_verified_by_display_name(self):
+        # Canonical whose only distinctive token ('wildwood') is present in the
+        # display name (not the domain) still verifies and wins.
+        camps = ["Wildwood Day Camp"]
+        sender = "Camp Wildwood <hello@cw-mail.campminder.com>"
+        assert canonicalize_org("Wildwood Camp", camps, source_sender=sender) \
+            == "Wildwood Day Camp"
+
+    def test_none_sender_keeps_legacy_behavior(self):
+        # source_sender=None (default) => no verification, legacy behavior.
+        camps = ["Erik Landgren at ECFS"]
+        assert canonicalize_org("Summer at ECFS", camps) == "Erik Landgren at ECFS"
+
+    def test_bare_address_sender_verifies_on_domain(self):
+        camps = ["Ramapo Country Day Camp"]
+        assert canonicalize_org(
+            "Ramapo Camp", camps, source_sender="office@ramapocamp.com") \
+            == "Ramapo Country Day Camp"
+
+    def test_partial_person_canonical_blocked(self):
+        # 'Jodi Pfeffer at JCC' — sender is the JCC but names no Jodi Pfeffer.
+        camps = ["Jodi Pfeffer at JCC"]
+        sender = "JCC Camps <camps@jccmanhattan.org>"
+        # org extracted from sender would be 'JCC Camps'; distinctive {'jcc'} ⊂
+        # {'jodi','pfeffer','jcc'} but 'jodi'/'pfeffer' aren't in the sender.
+        assert canonicalize_org("JCC Camps", camps, source_sender=sender) \
+            == "JCC Camps"

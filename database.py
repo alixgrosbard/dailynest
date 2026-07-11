@@ -10056,15 +10056,20 @@ class Database:
 
     # ============ REFERRALS ============
 
-    def create_referral(self, referrer_id: str, referred_id: str) -> str:
-        """Create a referral record. Returns the referral ID."""
+    def create_referral(self, referrer_id: str, referred_id: str, status: str = 'converted') -> str:
+        """Create a referral record. Returns the referral ID.
+
+        status defaults to 'converted' to preserve the existing Mother's Day
+        referral flow (count-only, no reward). The /r/<code> cookie flow
+        passes status='pending' so the Stripe webhook can flip it to
+        'converted' and grant the reward exactly once."""
         referral_id = str(uuid.uuid4())
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO referrals (id, referrer_user_id, referred_user_id, status)
-                   VALUES (?, ?, ?, 'converted')""",
-                (referral_id, referrer_id, referred_id)
+                   VALUES (?, ?, ?, ?)""",
+                (referral_id, referrer_id, referred_id, status)
             )
         return referral_id
 
@@ -10077,6 +10082,25 @@ class Database:
                 (user_id,)
             )
             return cursor.fetchone()[0]
+
+    def get_referral_by_referred_user(self, referred_id: str) -> Optional[Dict]:
+        """Return the referral row where this user was the one referred, if any."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM referrals WHERE referred_user_id = ?", (referred_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mark_referral_converted(self, referral_id: str) -> None:
+        """Flip a pending referral to converted. Scoped to status='pending'
+        so a retried Stripe webhook can't grant the reward twice."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE referrals SET status = 'converted' WHERE id = ? AND status = 'pending'",
+                (referral_id,)
+            )
 
     # ============ DIGEST JOBS (error tracking) ============
 
@@ -12594,6 +12618,67 @@ class Database:
                     conn.commit()
         except Exception as e:
             print(f"[DB] detected_camps_cleanup failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
+    def detected_camps_person_name_cleanup(self, classify_fn,
+                                            execute: bool = False) -> Dict:
+        """PERSON-NAMED CAMP HYGIENE (2026-07-10). A detected_camps.camp_name
+        that is a PERSON ('Erik Landgren at ECFS', 'Layla DeLuca') is not a camp
+        NAME — it fabricates a person the source never carried when it
+        canonicalizes an org's rows. `classify_fn(camp_name)` returns
+        ('keep'|'normalize'|'dismiss', value):
+          - 'normalize' -> rewrite camp_name to the ORG part (value), e.g.
+                           'Erik Landgren at ECFS' -> 'ECFS'. The row is kept.
+          - 'dismiss'   -> a bare person with no salvageable org part
+                           ('Layla DeLuca'): soft-dismiss (set dismissed_at). We
+                           deliberately do NOT invent a domain-derived name
+                           ('Fscamps') — a clean org-signed email re-registers it.
+
+        Never hard-deletes. Returns {'matched': [{user_id, domain, camp_name,
+        action, new_name}], 'count', 'executed'}. DRY by default."""
+        out = {'matched': [], 'count': 0, 'executed': bool(execute)}
+        if not callable(classify_fn):
+            return out
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "WHERE dismissed_at IS NULL").fetchall()
+                plan = []
+                for r in rows:
+                    try:
+                        action, value = classify_fn(r['camp_name'])
+                    except Exception:
+                        action, value = ('keep', r['camp_name'])
+                    if action == 'keep':
+                        continue
+                    plan.append({
+                        'user_id': r['user_id'], 'domain': r['domain'],
+                        'camp_name': r['camp_name'], 'action': action,
+                        'new_name': value if action == 'normalize' else None,
+                    })
+                out['matched'] = plan
+                out['count'] = len(plan)
+                if execute and plan:
+                    now = datetime.now()
+                    for m in plan:
+                        if m['action'] == 'normalize' and m['new_name']:
+                            conn.execute(
+                                "UPDATE detected_camps SET camp_name = ? "
+                                "WHERE user_id = ? AND domain = ? "
+                                "AND dismissed_at IS NULL",
+                                (m['new_name'], m['user_id'], m['domain']))
+                        else:
+                            conn.execute(
+                                "UPDATE detected_camps SET dismissed_at = ? "
+                                "WHERE user_id = ? AND domain = ? "
+                                "AND dismissed_at IS NULL",
+                                (now, m['user_id'], m['domain']))
+                    conn.commit()
+        except Exception as e:
+            print(f"[DB] detected_camps_person_name_cleanup failed: {e}")
             out['error'] = str(e)[:300]
         return out
 

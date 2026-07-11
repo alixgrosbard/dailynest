@@ -166,6 +166,164 @@ def is_camp_detection_denylisted(domain: str) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------
+# PERSON-NAMED CAMP HYGIENE (org-label fabrication fix, 2026-07-10). A
+# detected_camps.camp_name that is a PERSON ('Erik Landgren at ECFS', 'Layla
+# DeLuca', 'Michelle & Mitchell Kessler') is not a camp NAME — it was minted
+# from one person-signed email and then canonicalized every row on that org's
+# domain, fabricating a name the source never carried. A camp NAME is an org, not
+# a human. So:
+#   - 'First Last at Org' / 'Camp X | Leslie Collier' -> normalize to the ORG
+#     part ('ECFS', 'Camp X').
+#   - 'First Last' / 'First & First Last' with NO org part -> dismiss (there is
+#     no salvageable org name; the domain-derived org is the safe fallback).
+# Deterministic, conservative: a real camp name ('Ramapo Country Day Camp',
+# 'Kingswood Camp for Boys') must be left untouched. We only act on the
+# well-known person-name shapes, and only when a clear person-name signature is
+# present. Fail-open: any error -> treat as a normal camp name (keep).
+# --------------------------------------------------------------------------
+
+# Org-ish tokens: if any of these appears in a name, it carries organizational
+# vocabulary and is very unlikely to be a bare person name.
+_ORG_WORD_RE = re.compile(
+    r'\b(camp|camps|academy|school|center|centre|club|program|programs|'
+    r'league|studio|gym|gymnastics|dance|arts?|day|country|jcc|ymca| y|'
+    r'synagogue|temple|church|scouts?|troop|foundation|council|association|'
+    r'college|university|institute|conservatory|athletics?|sports?|'
+    r'swim|soccer|baseball|basketball|hockey|tennis|lacrosse|theater|theatre|'
+    r'music|nature|adventure|adventures|wilderness|ranch|farm|lake|woods?|'
+    r'summer|winter|spring|fall|kids?|youth|children|community|jewish|'
+    r'montessori|preschool|nursery|elementary|middle|high|prep|preparatory)\b',
+    re.I)
+
+# The " at Org" / " of Org" / " | Org" / " - Org" separators between a person
+# name and the org they belong to.
+_PERSON_ORG_SPLIT_RE = re.compile(
+    r'\s+(?:at|from|of|with|@)\s+|\s*[|–—\-/]\s*', re.I)
+
+# A single "First Last" token pair: two (or three) capitalized alphabetic words,
+# optionally with a middle initial. Surnames may carry an internal capital
+# ('DeLuca', "O'Brien", 'McKay') or a hyphen ('Smith-Jones'). Anchored whole.
+_NAME_WORD = r"[A-Z][A-Za-z'’]*(?:-[A-Z][A-Za-z'’]*)?"
+_PERSON_NAME_RE = re.compile(
+    rf"^{_NAME_WORD}(?:\s+[A-Z]\.?)?\s+{_NAME_WORD}$")
+
+# "First & First Last" / "First and First Last" (two people sharing a surname).
+_TWO_PEOPLE_RE = re.compile(
+    rf"^{_NAME_WORD}\s+(?:&|and)\s+{_NAME_WORD}\s+{_NAME_WORD}$",
+    re.I)
+
+
+# A compact set of common US given names. A two-word "First Last" is only
+# confidently a PERSON (vs a two-word proper-noun org like 'Chelsea Piers' or
+# 'Willow Grove') when the FIRST word is a recognizable given name OR the surname
+# carries a person-name signature (internal capital / apostrophe / hyphen, e.g.
+# 'DeLuca', "O'Brien", 'Smith-Jones'). This keeps two-word org names safe.
+_COMMON_GIVEN_NAMES = frozenset({
+    'aaron', 'adam', 'alan', 'alex', 'alexa', 'alexis', 'alice', 'alison',
+    'allison', 'amanda', 'amy', 'andrea', 'andrew', 'angela', 'ann', 'anna',
+    'anne', 'anthony', 'ariel', 'ashley', 'barbara', 'becky', 'ben', 'beth',
+    'brian', 'bruce', 'caitlin', 'carol', 'carolyn', 'catherine', 'chris',
+    'christina', 'christine', 'christopher', 'claire', 'dan', 'dana', 'daniel',
+    'danielle', 'david', 'deborah', 'debra', 'diana', 'diane', 'donna',
+    'dorothy', 'edward', 'elaine', 'eleanor', 'elizabeth', 'ellen', 'emily',
+    'emma', 'eric', 'erik', 'erica', 'erin', 'evan', 'frank', 'gary', 'george',
+    'gina', 'grace', 'greg', 'hannah', 'heather', 'helen', 'henry', 'jack',
+    'jacob', 'james', 'jamie', 'jane', 'janet', 'jason', 'jeff', 'jeffrey',
+    'jen', 'jenn', 'jennifer', 'jeremy', 'jessica', 'jill', 'jim', 'joan',
+    'joanne', 'jodi', 'jody', 'joe', 'john', 'jonathan', 'jordan', 'joseph',
+    'josh', 'joshua', 'joyce', 'judith', 'judy', 'julia', 'julie', 'justin',
+    'karen', 'karyn', 'katherine', 'kathleen', 'kathy', 'katie', 'kayla',
+    'keith', 'kelly', 'ken', 'kevin', 'kim', 'kimberly', 'kyle', 'laura',
+    'lauren', 'layla', 'leslie', 'linda', 'lisa', 'lucia', 'marc', 'marcia',
+    'margaret', 'maria', 'marie', 'mark', 'mary', 'matt', 'matthew', 'megan',
+    'meg', 'melissa', 'michael', 'michelle', 'mike', 'miriam', 'mitchell',
+    'nancy', 'nathan', 'neha', 'nicholas', 'nicole', 'noah', 'pamela', 'patricia',
+    'patrick', 'paul', 'peter', 'philip', 'rachel', 'rebecca', 'richard',
+    'robert', 'robin', 'ronald', 'rose', 'ruth', 'ryan', 'sabrina', 'sam',
+    'samantha', 'samuel', 'sandra', 'sara', 'sarah', 'scott', 'sean', 'sharon',
+    'shirley', 'stephanie', 'stephen', 'steve', 'steven', 'susan', 'tara',
+    'teresa', 'thomas', 'tim', 'timothy', 'tina', 'tom', 'tracy', 'victoria',
+    'vincent', 'virginia', 'walter', 'wayne', 'wendy', 'william', 'zachary',
+})
+
+
+def _is_given_name(word: str) -> bool:
+    return re.sub(r"[^A-Za-z]", '', word or '').lower() in _COMMON_GIVEN_NAMES
+
+
+def _looks_like_person_name(text: str) -> bool:
+    """True when `text` (a single chunk, already org-stripped) reads as a bare
+    human name and carries NO organizational vocabulary.
+
+    CONSERVATIVE by design (validated against prod detected_camps, 2026-07-10):
+    the FIRST word must be a recognized common given name. That is the one signal
+    that reliably separates a person ('Layla DeLuca', 'Amy Green') from a
+    two-word proper-noun ORG ('Chelsea Piers', 'LaurelSouth HealthCenter',
+    'JustMelt MedSpa', 'Forms & Flows Administrator') — orgs rarely LEAD with a
+    given name. We do NOT infer a person from surname shape alone (that misfired
+    on 'HealthCenter'/'MedSpa'). Worst case we KEEP a person-named row (which the
+    render-side source verification in FIX 1 already neutralizes); we never nuke
+    a real org."""
+    t = (text or '').strip().strip('"').strip()
+    if not t:
+        return False
+    if _ORG_WORD_RE.search(t):
+        return False
+    m2 = _TWO_PEOPLE_RE.match(t)
+    if m2:
+        # 'First & First Last' — both leading tokens must be given names, so
+        # 'Forms & Flows Administrator' (org) is NOT a person.
+        toks = re.split(r'\s+(?:&|and)\s+', t, maxsplit=1, flags=re.I)
+        left = toks[0].split()[0] if toks and toks[0].split() else ''
+        right = toks[1].split()[0] if len(toks) > 1 and toks[1].split() else ''
+        return _is_given_name(left) and _is_given_name(right)
+    if not _PERSON_NAME_RE.match(t):
+        return False
+    return _is_given_name(t.split()[0])
+
+
+def normalize_person_named_camp(camp_name: str):
+    """Return (action, value) for a detected-camp NAME:
+      ('keep', camp_name)      -> not a person name; unchanged.
+      ('normalize', org)       -> a person name attached to an ORG; use the org.
+      ('dismiss', '')          -> a bare person name with no salvageable org.
+
+    A camp NAME must be an org, never a human. 'Erik Landgren at ECFS' ->
+    ('normalize', 'ECFS'); 'Camp Ramaquois | Leslie Collier' ->
+    ('normalize', 'Camp Ramaquois'); 'Layla DeLuca' -> ('dismiss', '').
+    Real camp names ('Ramapo Country Day Camp') keep unchanged. Fail-open."""
+    try:
+        raw = (camp_name or '').strip().strip('"').strip()
+        if not raw:
+            return ('keep', camp_name)
+        # If the whole name already carries org vocabulary AND is not a
+        # 'person at org' / 'org | person' composite, it's a normal camp name.
+        parts = [p.strip() for p in _PERSON_ORG_SPLIT_RE.split(raw) if p.strip()]
+        if len(parts) >= 2:
+            # A composite ('Erik Landgren at ECFS', 'Camp X | Leslie Collier').
+            # The org is the side that ISN'T a person. Prefer the non-person
+            # part; an acronym org ('ECFS') carries no org-word but is still the
+            # org because the other side is a clear person name.
+            person_parts = [p for p in parts if _looks_like_person_name(p)]
+            non_person = [p for p in parts if not _looks_like_person_name(p)]
+            if person_parts and non_person:
+                # Prefer a part that carries explicit org vocabulary; else the
+                # first non-person part (an acronym / proper-noun org).
+                for p in non_person:
+                    if _ORG_WORD_RE.search(p):
+                        return ('normalize', p)
+                return ('normalize', non_person[0])
+            # composite but no clear person/org split -> leave alone.
+            return ('keep', camp_name)
+        # Single chunk. A bare person name with no org vocabulary -> dismiss.
+        if _looks_like_person_name(raw):
+            return ('dismiss', '')
+        return ('keep', camp_name)
+    except Exception:
+        return ('keep', camp_name)
+
+
 def _domain_of(sender: str) -> str:
     """Lower-cased domain from a (possibly display-formatted) sender header."""
     s = (sender or '').lower()
@@ -377,6 +535,22 @@ def detect_camps_for_user(
             signals.append(f"{d['camp_signal_mails']} camp-logistics mails")
 
         camp_name = _clean_camp_name(d['names'][0] if d['names'] else '', domain)
+
+        # PERSON-NAMED CAMP HYGIENE (2026-07-10): a camp NAME must be an org, not
+        # a human. 'Erik Landgren at ECFS' -> 'ECFS'. For a bare person display
+        # ('Erik Landgren') we still keep the camp — the domain ALREADY cleared
+        # the camp-identity gate above (platform / 'camp' domain / camp display /
+        # strong enrollment), so the camp is real; we just can't name it from the
+        # person. Derive the name from the DOMAIN instead of storing the human.
+        # The render path never fabricates the name either (FIX 1 source-verify).
+        try:
+            action, value = normalize_person_named_camp(camp_name)
+            if action == 'normalize' and value:
+                camp_name = value
+            elif action == 'dismiss':
+                camp_name = _clean_camp_name('', domain)
+        except Exception:
+            pass
 
         candidate = DetectedCamp(
             domain=domain,
