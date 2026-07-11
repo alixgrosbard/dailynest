@@ -3937,7 +3937,8 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
     db = Database()
     counts = {'emails': 0, 'events_deleted': 0, 'actions_deleted': 0,
               'events_persisted': 0, 'actions_persisted': 0, 'errors': 0,
-              'skipped_gids': [], 'error': None}
+              'events_skipped_past': 0, 'events_parsed': 0, 'actions_parsed': 0,
+              'skipped_gids': [], 'error_details': [], 'error': None}
     user = db.get_user(user_id)
     if not user:
         counts['error'] = 'user not found'
@@ -3984,10 +3985,13 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
             counts['actions_deleted'] += ac_d
             counts['emails'] += 1
             parsed = parser.parse_emails([email])
+            counts['events_parsed'] += len(parsed.get('events', []))
+            counts['actions_parsed'] += len(parsed.get('action_items', []))
             for event in parsed.get('events', []):
                 try:
                     ed = (event.get('date') or '').strip()
                     if not ed or ed[:10] < today_str:
+                        counts['events_skipped_past'] += 1
                         continue
                     mt = (event.get('memory_type') or 'durable').strip().lower()
                     if mt not in ('durable', 'milestone', 'transactional'):
@@ -4009,6 +4013,9 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                     counts['events_persisted'] += 1
                 except Exception as _pe:
                     counts['errors'] += 1
+                    if len(counts['error_details']) < 10:
+                        counts['error_details'].append(
+                            f"event gid={gid} {type(_pe).__name__}: {_pe}"[:200])
                     print(f"[reparse persist-fail event] gid={gid} "
                           f"title={(event.get('title') or '')!r} exc={type(_pe).__name__}: {_pe}")
             for item in parsed.get('action_items', []):
@@ -4030,11 +4037,17 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                     counts['actions_persisted'] += 1
                 except Exception as _pa:
                     counts['errors'] += 1
+                    if len(counts['error_details']) < 10:
+                        counts['error_details'].append(
+                            f"action gid={gid} {type(_pa).__name__}: {_pa}"[:200])
                     print(f"[reparse persist-fail action] gid={gid} "
                           f"task={(item.get('task') or '')!r} exc={type(_pa).__name__}: {_pa}")
             _time.sleep(max(0.0, pace_seconds))   # pace: keep the single worker responsive
         except Exception as e:
             counts['errors'] += 1
+            if len(counts['error_details']) < 10:
+                counts['error_details'].append(
+                    f"gid={gid} {type(e).__name__}: {e}"[:200])
             print(f"[reparse] gid={gid} failed: {type(e).__name__}: {e}")
     return counts
 

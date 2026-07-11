@@ -17237,26 +17237,58 @@ def admin_deep_rescan():
     # aid: background failures are log-only, sync failures are visible.
     sync_ok = (request.args.get('sync') in ('1', 'true', 'yes')
                and len(kid_gids) <= 6)
+
+    # Persist the outcome to digest_quality_events so it's queryable via
+    # /admin/sql: Render's edge 502s any request past ~100s, so sync-mode
+    # responses are routinely lost, and background failures were log-only
+    # with no log access. kind='deep_rescan_outcome'.
+    def _record_outcome(uid, uemail, payload):
+        try:
+            import json as _json
+            with db._connection() as conn:
+                conn.cursor().execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_id, user_email, kind, detail, severity) "
+                    "VALUES (?, ?, 'deep_rescan_outcome', ?, 'info')",
+                    (uid, uemail, _json.dumps(payload, default=str)[:4000]))
+                conn.commit()
+        except Exception as _re:                       # noqa: BLE001
+            print(f"[deep-rescan] outcome record failed: {_re}")
+
     if kid_gids and sync_ok:
         try:
             from main import reparse_emails_for_user
             reparse_result = reparse_emails_for_user(user_id, kid_gids)
+            _record_outcome(user_id, user_email,
+                            {'mode': 'sync', 'gids': len(kid_gids),
+                             'counts': reparse_result})
         except Exception as e:                         # noqa: BLE001
             import traceback
             reparse_error = (f"{type(e).__name__}: {e} | "
                              + traceback.format_exc()[-400:])
+            _record_outcome(user_id, user_email,
+                            {'mode': 'sync', 'gids': len(kid_gids),
+                             'error': reparse_error})
     elif kid_gids:
         import threading as _threading
 
-        def _run_reparse(uid=user_id, gids=list(kid_gids)):
+        def _run_reparse(uid=user_id, uemail=user_email, gids=list(kid_gids)):
             try:
                 from main import reparse_emails_for_user
                 counts = reparse_emails_for_user(uid, gids)
                 print(f"[deep-rescan] background reparse done "
                       f"user={uid[:8]} gids={len(gids)} counts={counts}")
+                _record_outcome(uid, uemail,
+                                {'mode': 'background', 'gids': len(gids),
+                                 'counts': counts})
             except Exception as e:                     # noqa: BLE001
-                print(f"[deep-rescan] background reparse failed: "
-                      f"{type(e).__name__}: {e}")
+                import traceback
+                err = (f"{type(e).__name__}: {e} | "
+                       + traceback.format_exc()[-400:])
+                print(f"[deep-rescan] background reparse failed: {err}")
+                _record_outcome(uid, uemail,
+                                {'mode': 'background', 'gids': len(gids),
+                                 'error': err})
 
         _threading.Thread(target=_run_reparse, daemon=True,
                           name='deep-rescan-reparse').start()
