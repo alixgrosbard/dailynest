@@ -118,11 +118,14 @@ def qualify_items(events: list, actions: list,
             continue
         if not _surfaced(a, last_digest_sent_at):
             continue
+        if _is_fragment_task(a.get('task')):
+            continue
         out.append({'kind': 'form_due', 'priority': 0,
                     'text': a.get('task') or '',
                     'kid': a.get('child_name') or '',
                     'key': a.get('item_id') or '',
-                    'source': a.get('source_email_id') or ''})
+                    'source': a.get('source_email_id') or '',
+                    'thread': a.get('thread_id') or ''})
     for e in events or []:
         title = e.get('title') or ''
         if not _surfaced(e, last_digest_sent_at):
@@ -131,15 +134,29 @@ def qualify_items(events: list, actions: list,
             out.append({'kind': 'gear', 'priority': 1, 'text': title,
                         'kid': e.get('child_name') or '',
                         'key': e.get('event_id') or '',
-                        'source': e.get('source_email_id') or ''})
+                        'source': e.get('source_email_id') or '',
+                        'thread': e.get('thread_id') or ''})
         elif is_schedule_shift(title):
             out.append({'kind': 'schedule_shift', 'priority': 2,
                         'text': title,
                         'kid': e.get('child_name') or '',
                         'key': e.get('event_id') or '',
-                        'source': e.get('source_email_id') or ''})
+                        'source': e.get('source_email_id') or '',
+                        'thread': e.get('thread_id') or ''})
     out.sort(key=lambda i: i['priority'])
     return _consolidate(out)
+
+
+# A task starting with a connective is by construction not a standalone
+# task — it's a fragment of a sibling instruction the parser split off
+# ("Alternatively, mail a check...", backtest 2026-06-14). Never text it.
+_FRAGMENT_LEADS = re.compile(
+    r'^\s*(alternatively|also|additionally|otherwise|or,|and,|'
+    r'if needed|if necessary|optionally)\b', re.IGNORECASE)
+
+
+def _is_fragment_task(task: str) -> bool:
+    return bool(_FRAGMENT_LEADS.match(task or ''))
 
 
 def _content_words(text: str) -> set:
@@ -152,17 +169,23 @@ def _consolidate(items: list) -> list:
     ONE text-worthy item (backtest 2026-07-11 findings: a tuition email
     shredded into three 'tasks'; Team Day arriving as an action AND an
     event). Items are pre-sorted by priority; the first survivor wins.
-      1. Same source email -> one item (fragments like 'Alternatively,
-         mail a check...' are always same-email siblings).
+      1. Same source email OR same Gmail thread -> one item (billing
+         reminder threads spread one obligation across several messages;
+         2026-07-12 backtest re-review proved source-only grouping missed
+         the ECFS tuition cluster because each fragment came from a
+         different email in the thread).
       2. Same normalized text -> one item (duplicate extraction rows).
       3. Word-containment overlap >= 0.6 -> one item (action vs event
          phrasings of the same thing, e.g. 'Dress Lucie ... for Favorite
          Team Day' vs 'Favorite Team Day (Theme Day Week 2)')."""
     survivors = []
-    seen_sources, seen_norms = set(), set()
+    seen_sources, seen_threads, seen_norms = set(), set(), set()
     for i in items:
         src = i.get('source') or ''
         if src and src in seen_sources:
+            continue
+        thread = i.get('thread') or ''
+        if thread and thread in seen_threads:
             continue
         norm = _clean(i['text']).lower()
         if norm in seen_norms:
@@ -179,6 +202,8 @@ def _consolidate(items: list) -> list:
             continue
         if src:
             seen_sources.add(src)
+        if thread:
+            seen_threads.add(thread)
         seen_norms.add(norm)
         survivors.append(i)
     return survivors

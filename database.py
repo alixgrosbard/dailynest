@@ -13481,7 +13481,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     "SELECT event_id, title, child_name, start_time, "
-                    "created_at, source_email_id "
+                    "created_at, source_email_id, thread_id "
                     "FROM pending_events WHERE user_id = ? "
                     "AND date(start_time) = ? "
                     "AND dismissed_at IS NULL AND hidden_at IS NULL",
@@ -13499,7 +13499,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     "SELECT item_id, task, child_name, item_type, deadline, "
-                    "created_at, source_email_id "
+                    "created_at, source_email_id, thread_id "
                     "FROM action_items WHERE user_id = ? "
                     "AND date(deadline) = ? AND done = 0 "
                     "AND dismissed_at IS NULL AND hidden_at IS NULL",

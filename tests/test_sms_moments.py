@@ -356,6 +356,59 @@ def test_qualify_collapses_action_and_event_for_same_thing():
     assert items[0]['kind'] == 'form_due'   # the actionable phrasing wins
 
 
+def test_qualify_skips_connective_fragments():
+    """'Alternatively, mail a check...' is parser shrapnel from a sibling
+    instruction, never a standalone task (2026-07-12 backtest re-review:
+    the fragments came from DIFFERENT emails, so source grouping alone
+    missed them)."""
+    actions = [
+        {'task': 'Alternatively, mail a check payable to Ethical Culture '
+                 'Fieldston School',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1'},
+        {'task': 'Also, remember to bring a towel',
+         'created_at': '2020-01-01 00:00:00', 'child_name': '',
+         'item_id': 'a2', 'item_type': 'action', 'source_email_id': 'em2'},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert items == []
+
+
+def test_qualify_collapses_same_thread_different_emails():
+    """Billing reminder threads spread one obligation across messages —
+    the 2026-06-14 ECFS tuition wall had four distinct source emails."""
+    actions = [
+        {'task': 'Pay $326.09 ECFS tuition balance for Jack',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1',
+         'thread_id': 'thread-ecfs'},
+        {'task': 'Review ECFS account statement carefully before paying',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a2', 'item_type': 'action', 'source_email_id': 'em2',
+         'thread_id': 'thread-ecfs'},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert len(items) == 1
+    assert items[0]['text'].startswith('Pay $326.09')
+
+
+def test_qualify_null_threads_do_not_group():
+    """Legacy rows have NULL thread_id — two unrelated items with empty
+    threads must both survive."""
+    actions = [
+        {'task': "Sign Jack's aquarium permission slip",
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1',
+         'thread_id': None},
+        {'task': 'Return the library books to the front office',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a2', 'item_type': 'action', 'source_email_id': 'em2',
+         'thread_id': None},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert len(items) == 2
+
+
 def test_qualify_keeps_distinct_items_from_distinct_emails():
     actions = [
         {'task': "Sign Jack's aquarium permission slip",
