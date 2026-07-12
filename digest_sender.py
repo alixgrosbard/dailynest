@@ -5233,7 +5233,7 @@ class DigestSender:
             f'<a href="{href}" style="display:inline-block;'
             f'background:#DCE7FB;color:#3565C7;'
             f'font-family:Nunito,sans-serif;font-size:13px;font-weight:800;'
-            f'line-height:24px;min-height:40px;padding:8px 16px;'
+            f'line-height:20px;padding:7px 14px;'
             f'border-radius:8px;text-decoration:none;letter-spacing:0.2px;'
             f'text-align:center;">Did it &#10003;</a>'
         )
@@ -5375,7 +5375,7 @@ class DigestSender:
             f'<a href="{_href}" style="display:inline-block;'
             f'background:#4A7AE5;color:#ffffff;'
             f'font-family:Nunito,sans-serif;font-size:13px;font-weight:800;'
-            f'line-height:24px;min-height:40px;padding:8px 18px;'
+            f'line-height:20px;padding:7px 16px;'
             f'border-radius:8px;text-decoration:none;letter-spacing:0.2px;'
             f'text-align:center;">{_esc(label)}</a>'
         )

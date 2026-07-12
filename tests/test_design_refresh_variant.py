@@ -234,7 +234,7 @@ def test_new_variant_did_it_pill_is_founder_button():
     assert 'padding:8px 16px' in pill
     assert 'font-size:13px' in pill
     assert 'border-radius:8px' in pill
-    assert 'min-height:40px' in pill
+    assert 'line-height:20px' in pill  # founder 2026-07-12: compact buttons, no tall blue area
     assert 'background:#DCE7FB' in pill      # blue-soft, not solid blue
 
 
