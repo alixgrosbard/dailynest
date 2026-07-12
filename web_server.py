@@ -1511,6 +1511,17 @@ def _roster_reconfirm_prompt_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _home_v4_enabled() -> bool:
+    """Default-OFF (HOME_V4). On = the /dashboard route renders the new
+    settings-first home (templates/home_v4.html) instead of dashboard_v3.html.
+    Read at call time so a Render env-var flip takes effect immediately.
+    The ?home_v4=1 query param forces it on per-request for a founder preview
+    regardless of the env flag; dashboard_v3.html stays on disk as the rollback
+    artifact."""
+    return (os.environ.get('HOME_V4', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 def _in_summer_months(now=None) -> bool:
     """True May–Aug (months 5–8) — when the camp-onboarding nudge is relevant."""
     now = now or datetime.now()
@@ -2760,6 +2771,78 @@ def dashboard():
         roster_reconfirm_due = _roster_reconfirm_due(
             (state_owner or {}).get('roster_confirmed_at')
         )
+
+    # HOME_V4: the settings-first home replaces the v3 dashboard render when the
+    # env flag is on OR ?home_v4=1 forces a founder preview. dashboard_v3.html is
+    # untouched on disk (rollback artifact). Reuses the data already assembled
+    # above; the only new reads are two cheap single lookups (categories +
+    # first-name greeting) built inline here.
+    force_home_v4 = request.args.get('home_v4') in ('1', 'true', 'yes', 'on')
+    if _home_v4_enabled() or force_home_v4:
+        # Greeting: "Morning/Afternoon/Evening, {first name}." The name renders
+        # in the blue-italic signature pattern in the template.
+        greet_hour = datetime.now().hour
+        if greet_hour < 12:
+            greeting_word = 'Morning'
+        elif greet_hour < 18:
+            greeting_word = 'Afternoon'
+        else:
+            greeting_word = 'Evening'
+        greeting_name = (
+            (user.get('display_name') or '').strip().split()[0]
+            if (user.get('display_name') or '').strip()
+            else user.get('email', '').split('@')[0]
+        )
+
+        # Per-kid cards for the settings-first family section. Reuses
+        # get_user_children (already fetched above) and shows the data itself
+        # (grade, school, camp) so the edit path is obvious. Missing camp
+        # becomes its own call to action in the template.
+        home_kid_cards = []
+        for c in children:
+            cname = (c.get('name') or '').strip()
+            if not cname:
+                continue
+            grade_label = ''
+            if c.get('grade') is not None:
+                grade_label = GRADE_LABEL_BY_INT.get(c.get('grade'), '')
+            bad_schools = {'gmail', 'yahoo', 'hotmail', 'outlook', 'aol',
+                           'icloud', 'mail', 'noreply', 'info', 'admin'}
+            school = (c.get('school') or '').strip()
+            if school.lower() in bad_schools:
+                school = ''
+            camp = (c.get('camp') or '').strip()
+            home_kid_cards.append({
+                'id': c.get('id'),
+                'name': cname,
+                'first_name': cname.split()[0],
+                'grade_label': grade_label,
+                'school': school,
+                'camp': camp,
+            })
+
+        # Digest summary rows. recipient_count is people beyond the account
+        # owner (from digest_recipients, already fetched). categories_count is
+        # a single cheap lookup.
+        recipient_count = len(recipients)
+        categories_count = len(db.get_user_content_categories(state_owner_uid))
+
+        # Manage-subscription target: hidden for partners (same as v3). Billing
+        # portal is a POST form in the template.
+        return render_template('home_v4.html',
+                              user=user,
+                              children=children,
+                              home_kid_cards=home_kid_cards,
+                              greeting_word=greeting_word,
+                              greeting_name=greeting_name,
+                              recipient_count=recipient_count,
+                              categories_count=categories_count,
+                              household_member_count=household_member_count,
+                              household=household,
+                              user_role=user_role,
+                              now_iso=now_iso,
+                              household_cadence=household_cadence,
+                              prorated_upgrade_amount=prorated_upgrade_amount)
 
     return render_template(template_name,
                           user=user,

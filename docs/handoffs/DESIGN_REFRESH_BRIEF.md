@@ -172,11 +172,15 @@ Founder direction 2026-07-11: "the dashboard is useless, forget it. Settings
 must be easy to navigate from a phone (that's where moms use this). The PDF
 uploader stays central." Approved mock: dn_refresh_mockups.html third screen.
 - Layout: greeting ("Morning, Alix." Fraunces + blue italic name) + "Your
-  digest arrives at 7:00 AM" subline; then card stack, thumb-first:
-  1. UPLOAD CARD (hero, solid blue, full-width): "Upload a school schedule /
-     PDF or photo. We'll pull every date out for you." -> existing PDF upload
-     flow.
-  2. YOUR FAMILY: NOT chips — full-width kid CARDS (founder correction
+  digest arrives at 7:00 AM" subline; then card stack, thumb-first.
+  FOUNDER AMENDMENT 2026-07-12: the PDF uploader is NOT the hero — "it just
+  needs to be obviously findable." The kid cards lead; the uploader is a
+  compact, clearly visible card directly after the family section (white card,
+  blue-tinted upload icon + "Upload a school schedule" title + "PDF or photo.
+  We'll pull every date out for you." subline, full-width tap target). Not
+  buried in a submenu, not a chevron row — a real card you can't miss while
+  scrolling, just not the loudest thing on the page.
+  1. YOUR FAMILY: NOT chips — full-width kid CARDS (founder correction
      2026-07-11: "it's not obvious that's where you go to put camp and school
      information," and that data is the most important thing to keep current;
      schools change, camps aren't known until late spring). Each card shows
@@ -192,6 +196,7 @@ uploader stays central." Approved mock: dn_refresh_mockups.html third screen.
      mid-Sep the card leads with "New school year — still Riverside?"
      [Yes / Update]; Apr-May it leads with "Summer plans set? Add a camp."
      One-tap confirm writes a freshness timestamp so the nudge stops.
+  2. UPLOAD CARD (compact, per the amendment above).
   3. YOUR DIGEST: rows with chevrons — "Arrives at · 7:00 AM", "Who gets
      it · You + Ben", "What we watch for · 5 categories", "Text
      reminders · Off" (SMS opt-in row; wire to the existing settings opt-in

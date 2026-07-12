@@ -1,0 +1,340 @@
+{% extends "base.html" %}
+
+{# Settings-first home (HOME_V4). Replaces the v3 dashboard when the HOME_V4
+   env flag is on or ?home_v4=1 forces a founder preview. dashboard_v3.html
+   stays on disk as the rollback artifact. Mobile-first: moms use this on a
+   phone, so the whole page is a single thumb-friendly card stack in the
+   default 720px reading column. Brand tokens only (no new hex). #}
+
+{% block title %}DailyNest{% endblock %}
+
+{% block extra_head %}
+<style>
+    .home4 {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 8px 0 40px;
+    }
+
+    /* ---- Greeting ---- */
+    .home4-greeting {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400;
+        font-size: 30px;
+        line-height: 1.2;
+        color: var(--ink);
+        margin: 8px 0 6px;
+    }
+    .home4-greeting em {
+        font-style: italic;
+        color: var(--blue);
+    }
+    .home4-subline {
+        font-family: Nunito, sans-serif;
+        font-size: 15px;
+        color: var(--text-dim);
+        margin: 0 0 28px;
+        line-height: 1.5;
+    }
+
+    /* ---- Section eyebrows ---- */
+    .home4-eyebrow {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 2.4px;
+        text-transform: uppercase;
+        color: var(--coral);
+        margin: 32px 0 12px;
+    }
+    .home4-eyebrow:first-of-type { margin-top: 0; }
+
+    /* ---- Cards (shared shell) ---- */
+    .home4-card {
+        display: block;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 18px 20px;
+        margin-bottom: 12px;
+        text-decoration: none;
+        color: inherit;
+        transition: border-color 0.15s ease;
+    }
+    a.home4-card:hover { border-color: var(--blue-soft); }
+
+    /* ---- Kid card ---- */
+    .home4-kid-name {
+        font-family: Nunito, sans-serif;
+        font-weight: 800;
+        font-size: 17px;
+        color: var(--ink);
+    }
+    .home4-kid-name .grade {
+        font-weight: 600;
+        color: var(--text-dim);
+    }
+    .home4-kid-line {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: var(--text-dim);
+        margin-top: 4px;
+        line-height: 1.5;
+    }
+    .home4-kid-nocamp {
+        display: inline-block;
+        background: var(--coral-soft);
+        color: var(--coral-deep);
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 13px;
+        padding: 3px 10px;
+        border-radius: 100px;
+        margin-top: 8px;
+    }
+    .home4-kid-edit {
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 13px;
+        color: var(--blue);
+        margin-top: 12px;
+    }
+
+    /* ---- Add-a-kid row ---- */
+    .home4-addkid {
+        display: block;
+        text-align: left;
+        background: transparent;
+        border: 1px dashed var(--line);
+        border-radius: 16px;
+        padding: 16px 20px;
+        margin-bottom: 12px;
+        text-decoration: none;
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 15px;
+        color: var(--blue);
+    }
+    .home4-addkid:hover { border-color: var(--blue-soft); }
+
+    /* ---- Upload card ---- */
+    .home4-upload {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+    }
+    .home4-upload-icon {
+        flex-shrink: 0;
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        background: var(--blue-soft);
+        color: var(--blue);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 22px;
+        font-weight: 700;
+    }
+    .home4-upload-title {
+        font-family: Nunito, sans-serif;
+        font-weight: 800;
+        font-size: 16px;
+        color: var(--ink);
+    }
+    .home4-upload-sub {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        color: var(--text-dim);
+        margin-top: 2px;
+        line-height: 1.45;
+    }
+
+    /* ---- Chevron rows ---- */
+    .home4-rows {
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        overflow: hidden;
+    }
+    .home4-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 15px 20px;
+        border-bottom: 1px solid var(--line);
+        text-decoration: none;
+        color: inherit;
+        background: transparent;
+        width: 100%;
+        text-align: left;
+        font: inherit;
+        cursor: pointer;
+    }
+    .home4-row:last-child { border-bottom: none; }
+    .home4-row:hover { background: var(--cream); }
+    .home4-row-label {
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 14px;
+        color: var(--ink);
+        flex-shrink: 0;
+    }
+    .home4-row-value {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: var(--text-dim);
+        margin-left: auto;
+        text-align: right;
+    }
+    .home4-row-chevron {
+        color: var(--text-mute);
+        font-size: 16px;
+        flex-shrink: 0;
+        margin-left: 4px;
+    }
+    /* Rows in the "DailyNest & you" group have no value, just a label + chevron */
+    .home4-row.nav .home4-row-chevron { margin-left: auto; }
+
+    /* ---- Closing line ---- */
+    .home4-closing {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: var(--text-mute);
+        text-align: center;
+        margin: 36px 0 0;
+        line-height: 1.5;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="home4">
+
+    <h1 class="home4-greeting">{{ greeting_word }}, <em>{{ greeting_name }}</em>.</h1>
+    <p class="home4-subline">
+        Your digest arrives at {{ user.digest_time|format_time }}
+        {%- if user.is_active %} · next one tomorrow{% endif %}.
+    </p>
+
+    {# ===== 1. YOUR FAMILY (kid cards lead) ===== #}
+    <div class="home4-eyebrow">Your family</div>
+
+    {% for k in home_kid_cards %}
+    {# Whole card links to the settings kid editor (name, grade, school,
+       class, keywords, camp). #}
+    {# SEASONAL FRESHNESS NUDGE goes here (deferred tonight): the time-triggered
+       "New school year, still {school}?" / "Summer plans set? Add a camp." lead
+       line. Needs the confirmation-timestamp plumbing before it can ship. #}
+    <a href="{{ url_for('settings_children') }}" class="home4-card">
+        <div class="home4-kid-name">
+            {{ k.first_name }}{% if k.grade_label %} <span class="grade">· {{ k.grade_label }}</span>{% endif %}
+        </div>
+        {% if k.school or k.camp %}
+        <div class="home4-kid-line">
+            {%- if k.school %}{{ k.school }}{% endif -%}
+            {%- if k.school and k.camp %} · {% endif -%}
+            {%- if k.camp %}Camp: {{ k.camp }}{% endif -%}
+        </div>
+        {% endif %}
+        {% if not k.camp %}
+        <div class="home4-kid-nocamp">No camp yet, add it when you know</div>
+        {% endif %}
+        <div class="home4-kid-edit">Update school or camp</div>
+    </a>
+    {% endfor %}
+
+    <a href="{{ url_for('settings_children') }}" class="home4-addkid">+ Add a kid</a>
+
+    {# ===== 2. UPLOAD CARD (compact, clearly findable, not the hero) ===== #}
+    <a href="{{ url_for('upload_calendar') }}" class="home4-card home4-upload">
+        <div class="home4-upload-icon" aria-hidden="true">&#8593;</div>
+        <div>
+            <div class="home4-upload-title">Upload a school schedule</div>
+            <div class="home4-upload-sub">PDF or photo. We'll pull every date out for you.</div>
+        </div>
+    </a>
+
+    {# ===== 3. YOUR DIGEST ===== #}
+    <div class="home4-eyebrow">Your digest</div>
+    <div class="home4-rows">
+        <a href="{{ url_for('settings') }}" class="home4-row">
+            <span class="home4-row-label">Arrives at</span>
+            <span class="home4-row-value">{{ user.digest_time|format_time }}</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        <a href="{{ url_for('settings_recipients') }}" class="home4-row">
+            <span class="home4-row-label">Who gets it</span>
+            <span class="home4-row-value">
+                {%- if recipient_count == 0 -%}
+                    Just you
+                {%- elif recipient_count == 1 -%}
+                    You + 1 other
+                {%- else -%}
+                    You + {{ recipient_count }} others
+                {%- endif -%}
+            </span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        <a href="{{ url_for('settings') }}" class="home4-row">
+            <span class="home4-row-label">What we watch for</span>
+            <span class="home4-row-value">
+                {%- if categories_count == 1 -%}
+                    1 category
+                {%- else -%}
+                    {{ categories_count }} categories
+                {%- endif -%}
+            </span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        {# Text reminders: SMS opt-in lives on the settings page; the row points
+           there. Value stays "Off" until Twilio verification clears. #}
+        <a href="{{ url_for('settings') }}" class="home4-row">
+            <span class="home4-row-label">Text reminders</span>
+            <span class="home4-row-value">Off</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+    </div>
+
+    {# ===== 4. DAILYNEST & YOU ===== #}
+    <div class="home4-eyebrow">DailyNest &amp; you</div>
+    <div class="home4-rows">
+        <a href="{{ url_for('settings_learning') }}" class="home4-row nav">
+            <span class="home4-row-label">What we've learned</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        <a href="{{ url_for('history') }}" class="home4-row nav">
+            <span class="home4-row-label">Your family timeline</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        <form action="{{ url_for('trigger_digest') }}" method="POST" style="margin:0;">
+            <button type="submit" class="home4-row nav">
+                <span class="home4-row-label">Send a test digest</span>
+                <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+            </button>
+        </form>
+        {% if household_member_count == 1 and user_role == 'primary' %}
+        <button type="button" class="home4-row nav"
+                onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
+            <span class="home4-row-label">Add another inbox</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </button>
+        {% endif %}
+        {% if user_role != 'partner' %}
+        <form action="{{ url_for('billing_portal') }}" method="POST" style="margin:0;">
+            <button type="submit" class="home4-row nav">
+                <span class="home4-row-label">Billing</span>
+                <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+            </button>
+        </form>
+        {% endif %}
+    </div>
+
+    <p class="home4-closing">Everything else happens in your inbox, where it belongs.</p>
+
+</div>
+
+{% if household_member_count == 1 and user_role == 'primary' %}
+{% include 'partials/add_another_inbox_modal.html' %}
+{% endif %}
+{% endblock %}
