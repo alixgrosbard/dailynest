@@ -5164,23 +5164,24 @@ class DigestSender:
         return getattr(self, '_render_variant', 'prod') == 'new'
 
     def _v2_did_it_pill(self, action_id: str) -> str:
-        """The keystone 'Did it' pill for undated to-do rows in the new
-        variant. Blue-soft tinted (NOT solid blue — brand law reserves solid
-        blue for a single CTA; twelve solid pills read like marketing). Label
-        is 'Did it' + U+2713 text glyph, never emoji. Founder-sized (decision
-        #3): padding 8px 16px, font 12.5px — a >=40px effective touch target
-        via line-height. Href is the existing /done/<id> route; the tap logs
-        the marked_done LUP positive signal server-side. Returns '' when there
-        is no action_id to build a link from."""
+        """The 'Did it' confirm button for On-your-list to-do rows in the new
+        variant. Blue-soft tinted (NOT solid blue — the contextual primary
+        button owns the one solid-blue CTA per row; blue-soft is the secondary
+        confirm). Founder design: it now reads as a button alongside the
+        primary — radius 8px, min-height 40px, 13px/800 — matching her
+        btn-done. Label is 'Did it' + U+2713 text glyph, never emoji. Href is
+        the existing /done/<id> route; the tap logs the marked_done LUP
+        positive signal server-side. Returns '' with no action_id."""
         if not action_id:
             return ''
         href = f'{self.base_url}/done/{action_id}'
         return (
             f'<a href="{href}" style="display:inline-block;'
             f'background:#DCE7FB;color:#3565C7;'
-            f'font-family:Nunito,sans-serif;font-size:12.5px;font-weight:800;'
-            f'line-height:20px;padding:8px 16px;border-radius:100px;'
-            f'text-decoration:none;letter-spacing:0.2px;">Did it &#10003;</a>'
+            f'font-family:Nunito,sans-serif;font-size:13px;font-weight:800;'
+            f'line-height:24px;min-height:40px;padding:8px 16px;'
+            f'border-radius:8px;text-decoration:none;letter-spacing:0.2px;'
+            f'text-align:center;">Did it &#10003;</a>'
         )
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
@@ -5194,10 +5195,11 @@ class DigestSender:
 
     def _v2_on_your_list_eyebrow(self, open_count: int) -> str:
         """The 'ON YOUR LIST' eyebrow for the new variant, carrying the open
-        count (brief item 3): 'ON YOUR LIST · 5 open' with the count in blue
-        700. The '· N fewer than yesterday' clause is deferred (needs a
-        persisted per-day count from digest_history that isn't stored yet).
-        Reduced bottom margin (10px) since it precedes the tinted band."""
+        count (brief item 3). Founder design: the eyebrow itself is BLUE
+        (#4A7AE5) — her design colors this section head blue where the dated
+        sections stay coral — with the count also in blue 700. The '· N fewer
+        than yesterday' clause is deferred (needs a persisted per-day count
+        from digest_history that isn't stored yet)."""
         _count_html = (
             f'<span style="color:#8a8a94;font-weight:800;">&middot; </span>'
             f'<span style="color:#4A7AE5;font-weight:700;letter-spacing:0;'
@@ -5205,8 +5207,8 @@ class DigestSender:
         ) if open_count and open_count > 0 else ''
         return (
             f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
-            f'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
-            f'text-transform:uppercase;margin:34px 0 10px 0;">On your list{_count_html}</div>'
+            f'font-size:12px;font-weight:800;color:#4A7AE5;letter-spacing:2.4px;'
+            f'text-transform:uppercase;margin:34px 0 14px 0;">On your list{_count_html}</div>'
         )
 
     def _v2_proof_line_html(self, email_count: int, has_items: bool) -> str:
@@ -5237,10 +5239,263 @@ class DigestSender:
         (brief item 3): #F8F0E6 tinted panel, 14px radius. The rows inside
         switch their hairlines to cream (#FDF8F3) so they read as gaps in the
         band rather than lines on paper — handled in the row renderer via the
-        _v2_in_band flag. New variant only."""
+        _v2_in_band flag. New variant only.
+
+        RETIRED from the render path 2026-07-12: the founder's own design
+        (DailyNest_Digest_Refined_Phone) distinguishes the On-your-list section
+        by its contextual buttons, not a tinted band. Kept as a helper only so
+        the byte-identity + band-wrap unit tests still exercise it; no assembly
+        path calls it in the current new variant."""
         return (
             f'<div style="background:#F8F0E6;border-radius:14px;'
             f'padding:6px 20px;">{inner_html}</div>'
+        )
+
+    # --- Egg-dot divider (founder design, brief item 4) ---
+    def _v2_egg_dot_divider(self) -> str:
+        """Three left-aligned egg dots, middle coral, after the intro. Pure
+        inline-styled spans so it renders in every email client (no CSS
+        pseudo-elements). New variant only — callers gate on _is_new_variant."""
+        _dot = ('<span style="display:inline-block;width:5px;height:7px;'
+                'border-radius:50%;background:{c};margin-right:8px;">&nbsp;</span>')
+        return (
+            '<div style="margin:26px 0 0 0;line-height:0;font-size:0;">'
+            + _dot.format(c='#E4DCD0')
+            + _dot.format(c='#E8726A')
+            + _dot.format(c='#E4DCD0')
+            + '</div>'
+        )
+
+    # --- Contextual to-do button (founder design, brief item 3) ---
+    @staticmethod
+    def _v2_contextual_button_label(task_text: str) -> str:
+        """Pick the primary-button label for an On-your-list to-do from the
+        task text (founder design decision #3). Order matters — the most
+        specific intents win before the generic fallback:
+
+          RSVP           — the task is an RSVP / reply / respond ask
+          Open form(s)   — a form / permission slip / paperwork submit ask
+                           ('forms' plural when the task names multiple)
+          Set up portal  — creating/registering a portal or account
+          Open portal    — messaging / using an existing portal
+          Open           — everything else
+
+        Deterministic + case-insensitive. Fail-open to 'Open'."""
+        try:
+            t = (task_text or '').lower()
+        except Exception:
+            return 'Open'
+        if not t:
+            return 'Open'
+        # RSVP / reply intents first — an RSVP task can also mention a form,
+        # but the reply is the primary act.
+        if re.search(r'\brsvp\b|\breply\b|\brespond\b|\bregrets\b', t):
+            return 'RSVP'
+        # Portal SET-UP (create/register an account) before portal USE.
+        if (re.search(r'\b(set up|create|register|sign up|activate)\b', t)
+                and re.search(r'\b(portal|account|login|profile)\b', t)):
+            return 'Set up portal'
+        # Portal message / use of an existing portal.
+        if re.search(r'\bportal\b', t):
+            return 'Open portal'
+        # Form / paperwork submit intents.
+        if re.search(r'\bforms?\b|permission slip|\bpaperwork\b'
+                     r'|\bsubmit\b|\bfill (out|in)\b|\bcomplete .*form',
+                     t):
+            return 'Open forms' if re.search(r'\bforms\b', t) else 'Open form'
+        return 'Open'
+
+    def _v2_contextual_button(self, task_text: str, href: str) -> str:
+        """Solid-blue primary button for an On-your-list to-do (founder design
+        decision #3): 13px/800, radius 8px, min-height 40px, label from
+        _v2_contextual_button_label. New variant only."""
+        label = self._v2_contextual_button_label(task_text)
+        _href = href or f'{self.base_url}/dashboard'
+        return (
+            f'<a href="{_href}" style="display:inline-block;'
+            f'background:#4A7AE5;color:#ffffff;'
+            f'font-family:Nunito,sans-serif;font-size:13px;font-weight:800;'
+            f'line-height:24px;min-height:40px;padding:8px 18px;'
+            f'border-radius:8px;text-decoration:none;letter-spacing:0.2px;'
+            f'text-align:center;">{_esc(label)}</a>'
+        )
+
+    # --- Item anatomy: the dated-row top line (founder design, brief item 2) ---
+    def _v2_new_item_top(self, date_label: str, pill_html: str) -> str:
+        """Dated event/action rows lead with a two-column top line: the date
+        label (13px/800 caps ink) LEFT and the kid chip(s) RIGHT. Laid out as
+        a table so the split holds in Gmail. Returns '' when there's neither a
+        date nor a pill. New variant only."""
+        label = (date_label or '').strip()
+        if not label and not pill_html:
+            return ''
+        _left = (
+            f'<span style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:800;color:#1a1a1f;letter-spacing:1.6px;'
+            f'text-transform:uppercase;">{_esc(label)}</span>'
+        ) if label else ''
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" '
+            'border="0" style="width:100%;border-collapse:collapse;margin:0 0 8px 0;">'
+            '<tr>'
+            f'<td style="vertical-align:middle;text-align:left;">{_left}</td>'
+            f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{pill_html}</td>'
+            '</tr></table>'
+        )
+
+    # --- Week strip (founder design, brief item 1) ---
+    _WEEK_STRIP_NEUTRAL_BAR = '#C9C2B5'   # Family/Unknown items → neutral gray
+
+    def _v2_week_strip_html(self, parsed_data: dict) -> str:
+        """The 7-day week strip (founder design, brief item 1). A 7-column
+        TABLE (Gmail-safe, not CSS grid), one cell per day of the CURRENT week
+        (Sun→Sat containing today). Each cell: 9px uppercase dow, serif 19px day
+        number, then up to 3 activity bars (3px colored rows) — one per busy
+        kid on that day, colored from the kid-pill palette fg (Family/Unknown →
+        neutral gray). Cell states: today gets a 1.5px blue border; any busy day
+        gets the paper bg. A legend (kid name + dot, same palette) renders under
+        the strip. New variant only; returns '' on any error (fail-open)."""
+        try:
+            today = self._v2_now_local().date()
+            # Week start = Sunday on/before today.
+            week_start = today - timedelta(days=(today.weekday() + 1) % 7)
+            days = [week_start + timedelta(days=i) for i in range(7)]
+            week_end = days[-1]
+
+            # Collect dated items in the window: parsed events + dated actions.
+            # Each contributes (date, kid_name) → a bar on that day for that kid.
+            per_day = {d: [] for d in days}          # date -> list of kid keys
+            legend_order = []                        # kid display names, in order
+            legend_seen = set()
+
+            def _kid_of(item):
+                return (item.get('child') or item.get('child_name') or '').strip()
+
+            def _mark(date_obj, kid_name):
+                if date_obj < week_start or date_obj > week_end:
+                    return
+                key = (kid_name or '').strip()
+                is_family = (not key or key.lower()
+                             in ('family', 'unknown', 'both'))
+                bucket = per_day[date_obj]
+                # De-dup so one kid doesn't stack 3 identical bars for 3 events.
+                marker = 'family' if is_family else key.lower()
+                if marker not in bucket:
+                    bucket.append(marker)
+                if not is_family and key not in legend_seen:
+                    legend_seen.add(key)
+                    legend_order.append(key)
+
+            for e in (parsed_data.get('events') or []):
+                if not isinstance(e, dict):
+                    continue
+                if e.get('dismissed_at') or e.get('hidden_at'):
+                    continue
+                raw = (e.get('date') or '')[:10]
+                if not raw:
+                    continue
+                try:
+                    d = datetime.strptime(raw, '%Y-%m-%d').date()
+                except Exception:
+                    continue
+                _mark(d, _kid_of(e))
+            for a in (parsed_data.get('action_items') or []):
+                if not isinstance(a, dict):
+                    continue
+                if a.get('dismissed_at') or a.get('hidden_at'):
+                    continue
+                raw = (a.get('deadline') or '')[:10]
+                if not raw:
+                    continue
+                try:
+                    d = datetime.strptime(raw, '%Y-%m-%d').date()
+                except Exception:
+                    continue
+                _mark(d, _kid_of(a))
+
+            def _bar_color(marker):
+                if marker == 'family':
+                    return self._WEEK_STRIP_NEUTRAL_BAR
+                return self._v2_kid_pill_colors(marker)['fg']
+
+            cells = []
+            for d in days:
+                markers = per_day[d][:3]     # cap 3 bars per cell
+                is_today = (d == today)
+                is_busy = bool(markers)
+                # Cell background + border per state.
+                if is_today:
+                    cell_bg = '#FFFFFF'
+                    cell_border = 'border:1.5px solid #4A7AE5;'
+                elif is_busy:
+                    cell_bg = '#FFFFFF'
+                    cell_border = 'border:1px solid #E4DCD0;'
+                else:
+                    cell_bg = '#F3EDE3'      # cream-deep (empty day)
+                    cell_border = 'border:1px solid #F3EDE3;'
+                bars = ''.join(
+                    f'<div style="height:3px;border-radius:2px;'
+                    f'background:{_bar_color(m)};margin-top:2px;">&nbsp;</div>'
+                    for m in markers)
+                bars_block = (
+                    f'<div style="min-height:9px;margin-top:4px;">{bars}</div>')
+                cells.append(
+                    f'<td style="width:14.28%;text-align:center;vertical-align:top;'
+                    f'padding:0 2px;">'
+                    f'<div style="background:{cell_bg};{cell_border}'
+                    f'border-radius:8px;padding:7px 3px 8px;">'
+                    f'<div style="font-family:Nunito,sans-serif;font-size:9px;'
+                    f'font-weight:800;letter-spacing:1.2px;text-transform:uppercase;'
+                    f'color:#8a8a94;">{d.strftime("%a")[:2]}</div>'
+                    f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:19px;'
+                    f'line-height:1.25;color:#1a1a1f;">{d.day}</div>'
+                    f'{bars_block}'
+                    f'</div></td>')
+
+            legend_html = ''
+            if legend_order:
+                _spans = []
+                for kid in legend_order:
+                    _c = self._v2_kid_pill_colors(kid)['fg']
+                    _spans.append(
+                        f'<span style="display:inline-block;margin-right:16px;'
+                        f'font-family:Nunito,sans-serif;font-size:11px;'
+                        f'font-weight:700;color:#4a4a52;white-space:nowrap;">'
+                        f'<span style="display:inline-block;width:8px;height:8px;'
+                        f'border-radius:50%;background:{_c};margin-right:6px;'
+                        f'vertical-align:0px;">&nbsp;</span>{_esc(kid)}</span>')
+                legend_html = (
+                    f'<div style="margin:12px 2px 0;">{"".join(_spans)}</div>')
+
+            return (
+                '<table role="presentation" cellpadding="0" cellspacing="0" '
+                'border="0" style="width:100%;border-collapse:separate;'
+                'margin:24px 0 0;"><tr>'
+                + ''.join(cells)
+                + '</tr></table>'
+                + legend_html
+            )
+        except Exception as exc:
+            print(f"[new variant] week strip skipped (non-fatal): {exc}")
+            return ''
+
+    # --- On-your-list to-do title (founder design, brief item 3) ---
+    def _v2_new_todo_title(self, task: str, pill_html: str) -> str:
+        """On-your-list to-do row: serif 18px title LEFT + kid chip RIGHT on
+        one baseline-aligned line (her todo__top). New variant only."""
+        _title = (
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
+            f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+            f'{_esc(task)}</div>'
+        )
+        if not pill_html:
+            return _title
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" '
+            'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+            f'<td style="vertical-align:top;text-align:left;padding-right:10px;">{_title}</td>'
+            f'<td style="vertical-align:top;text-align:right;white-space:nowrap;">{pill_html}</td>'
+            '</tr></table>'
         )
 
     # Bare URL inside a task text — http(s) or a www. link.
@@ -9844,16 +10099,32 @@ class DigestSender:
             )
         affordances_html = ''.join(affordance_parts)
 
-        # NEW VARIANT (design refresh, founder decision #3): replace the
-        # Edit/Dismiss/assignee cluster with a single bottom line — Did-it
-        # pill LEFT, quiet links (Hide, See email) RIGHT — laid out as table
-        # cells so the split holds on every client at 560px. Edit + the
-        # "Who's got it" chip are CUT from rows. The pill only appears on
-        # undated to-do rows (date_label == 'Ongoing'); dated action rows keep
-        # just the quiet links. Prod/old never enter this branch.
+        # NEW VARIANT (founder design, brief item 2/3): the bottom line splits
+        # by row kind. Edit + the "Who's got it" chip are CUT from every row.
+        #
+        #   On-your-list (Ongoing) to-do rows get her button anatomy:
+        #     [contextual primary]  [Did it ✓]        ... Hide  (right)
+        #   where the primary label is chosen from the task text and links to
+        #   the task's URL (none is extracted today → the See-email source link)
+        #   and the See-email link is subsumed by that primary, so it isn't
+        #   repeated.
+        #
+        #   Dated action rows keep just the quiet links (Hide · See email),
+        #   right-aligned. (No + Calendar — a to-do has no calendar target; the
+        #   event row owns that affordance.)
+        # Prod/old never enter this branch.
         affordance_wrap_margin = 10
         if self._is_new_variant():
-            quiet_links = []
+            _is_undated = (date_label == 'Ongoing')
+            # The See-email source link (also the button's URL fallback).
+            _tracked_src2 = ''
+            if source_url:
+                _tracked_src2 = signed_track_url(
+                    self.base_url, self.user_id, 'action', action_id,
+                    'see_email', source_url, source='digest',
+                ) if action_id else source_url
+            # Hide link (shared by both row kinds).
+            _hide_link = ''
             if (action_id and self._dismiss_enabled()
                     and self._dismiss_eligible(action_dict)
                     and not getattr(self, '_v2_hard_fit_mode', False)):
@@ -9865,30 +10136,46 @@ class DigestSender:
                             self.base_url, self.user_id, 'action', action_id,
                             'dismiss', _hide_url, source='digest',
                         )
-                        quiet_links.append(
-                            self._v2_new_quiet_link(_tracked_hide, 'Hide'))
+                        _hide_link = self._v2_new_quiet_link(_tracked_hide, 'Hide')
                 except Exception as e:
                     print(f"[new variant] action Hide link failed for {action_id}: {e}")
-            if source_url:
-                _tracked_src2 = signed_track_url(
-                    self.base_url, self.user_id, 'action', action_id,
-                    'see_email', source_url, source='digest',
-                ) if action_id else source_url
-                quiet_links.append(
-                    self._v2_new_quiet_link(_tracked_src2, 'See email'))
-            _new_sep = (
-                '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
-                'font-size:11px;margin:0 6px;">&middot;</span>')
-            _links_html = _new_sep.join(quiet_links)
-            _is_undated = (date_label == 'Ongoing')
-            _pill_html_aff = (
-                self._v2_did_it_pill(action_id) if _is_undated else '')
-            affordances_html = (
-                '<table role="presentation" cellpadding="0" cellspacing="0" '
-                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                f'<td style="vertical-align:middle;text-align:left;">{_pill_html_aff}</td>'
-                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
-                '</tr></table>')
+            if _is_undated:
+                # Button anatomy. Primary button links to the task URL (none
+                # extracted yet → See-email source), then Did-it, then Hide right.
+                _btn_href = _tracked_src2
+                _primary_btn = (self._v2_contextual_button(task, _btn_href)
+                                if not getattr(self, '_v2_hard_fit_mode', False)
+                                else '')
+                _did_it = (self._v2_did_it_pill(action_id)
+                           if not getattr(self, '_v2_hard_fit_mode', False)
+                           else '')
+                _left_cluster = _primary_btn
+                if _did_it:
+                    _left_cluster += (
+                        '<span style="display:inline-block;width:8px;">&nbsp;</span>'
+                        + _did_it)
+                affordances_html = (
+                    '<table role="presentation" cellpadding="0" cellspacing="0" '
+                    'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                    f'<td style="vertical-align:middle;text-align:left;">{_left_cluster}</td>'
+                    f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_hide_link}</td>'
+                    '</tr></table>')
+            else:
+                quiet_links = []
+                if _hide_link:
+                    quiet_links.append(_hide_link)
+                if _tracked_src2:
+                    quiet_links.append(
+                        self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                _new_sep = (
+                    '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                    'font-size:11px;margin:0 6px;">&middot;</span>')
+                _links_html = _new_sep.join(quiet_links)
+                affordances_html = (
+                    '<table role="presentation" cellpadding="0" cellspacing="0" '
+                    'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                    f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
+                    '</tr></table>')
             affordance_wrap_margin = 12
 
         # ============ Row layout ============
@@ -9911,12 +10198,23 @@ class DigestSender:
         # date eyebrow (the word appears ~13x/screen); the band + section
         # eyebrow already say the rows are undated.
         if self._is_new_variant():
+            # Founder design (2026-07-12): titles stay Fraunces serif 18px
+            # weight 400 — both dated rows and On-your-list to-dos. (The earlier
+            # refresh had flipped these to Nunito 700; her own design keeps the
+            # serif discipline for every item title.) For dated action rows the
+            # date+chips ride the item__top line built below; the per-row date
+            # eyebrow is suppressed so it isn't shown twice.
             _eyebrow_html = ('' if date_label == 'Ongoing'
-                             else self._v2_date_eyebrow(date_label))
+                             else self._v2_new_item_top(date_label, _pill_html))
             _title_html = (
-                f'<div style="font-family:Nunito,sans-serif;font-size:16px;'
-                f'line-height:1.45;color:#1a1a1f;font-weight:700;">'
-                f'{_pill_html}{_esc(task)}</div>')
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
+                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+                f'{_esc(task)}</div>')
+            # Ongoing (On-your-list) rows keep the pill inline with the title
+            # (right-aligned chip, no date line) — handled by the ledger render
+            # below via _v2_new_todo_title, so restore the inline pill here.
+            if date_label == 'Ongoing':
+                _title_html = self._v2_new_todo_title(task, _pill_html)
         else:
             _eyebrow_html = self._v2_date_eyebrow(date_label)
             _title_html = (
@@ -10186,6 +10484,25 @@ class DigestSender:
                 f'<a href="{self.base_url}/history" '
                 'style="color:#4A7AE5;font-weight:700;text-decoration:none;">'
                 'See your full week</a></div>'
+            )
+        except Exception:
+            return ''
+
+    def _v2_todo_show_more_link(self, count: int) -> str:
+        """On-your-list 'Show N more →' link (founder design, brief item 3).
+        Unlike _v2_overflow_link (gated on the CAP_PRIORITY experiment), the
+        6-cap is intrinsic to her design, so this link always renders in the
+        new variant when the list was trimmed. Links to the family timeline.
+        Empty when nothing was cut or not the new variant."""
+        try:
+            if count <= 0 or not self._is_new_variant():
+                return ''
+            return (
+                '<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                'font-weight:700;margin:14px 0 4px 0;">'
+                f'<a href="{self.base_url}/history" '
+                'style="color:#4A7AE5;text-decoration:none;">'
+                f'Show {count} more &rarr;</a></div>'
             )
         except Exception:
             return ''
@@ -10695,21 +11012,26 @@ class DigestSender:
             )
         affordances_html = ''.join(affordance_parts)
 
-        # NEW VARIANT (design refresh): event rows keep one quiet line —
-        # + Calendar, Hide, See email, all one mute tier. Edit + the "Who's
-        # got it" chip are CUT (founder decision #4). No Did-it pill on event
-        # rows (that keystone is to-do-only). Prod/old never enter here.
+        # NEW VARIANT (founder design, brief item 2): the acts line splits —
+        # '+ Calendar' as the blue 14px/700 primary LEFT, and the muted
+        # 'Hide · See email' pair RIGHT, laid out as table cells so the split
+        # holds in Gmail. Edit + the "Who's got it" chip are CUT (decision #4).
+        # No Did-it pill on event rows (that keystone is to-do-only). Prod/old
+        # never enter here.
         affordance_wrap_margin_ev = 10
         if self._is_new_variant():
-            new_links = []
+            _cal_link = ''
             if cal_url and not getattr(self, '_v2_hard_fit_mode', False):
                 _tracked_cal2 = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,
                     'add_to_calendar', cal_url, source='digest',
                     embed_dest=False,
                 ) if event_id else cal_url
-                new_links.append(
-                    self._v2_new_quiet_link(_tracked_cal2, '+ Calendar'))
+                _cal_link = (
+                    f'<a href="{_tracked_cal2}" style="font-family:Nunito,sans-serif;'
+                    f'font-size:14px;font-weight:700;color:#4A7AE5;'
+                    f'text-decoration:none;letter-spacing:0.2px;">+ Calendar</a>')
+            _mute_links = []
             if (event_id and self._dismiss_enabled()
                     and self._dismiss_eligible(event_dict)
                     and not getattr(self, '_v2_hard_fit_mode', False)):
@@ -10726,7 +11048,7 @@ class DigestSender:
                             self.base_url, self.user_id, 'event', event_id,
                             'dismiss', _hide_url_ev, source='digest',
                         )
-                        new_links.append(
+                        _mute_links.append(
                             self._v2_new_quiet_link(_tracked_hide_ev, 'Hide'))
                 except Exception as e:
                     print(f"[new variant] event Hide link failed for {event_id}: {e}")
@@ -10735,14 +11057,18 @@ class DigestSender:
                     self.base_url, self.user_id, 'event', event_id,
                     'see_email', source_url, source='digest',
                 ) if event_id else source_url
-                new_links.append(
+                _mute_links.append(
                     self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
             _new_sep_ev = (
                 '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
                 'font-size:11px;margin:0 6px;">&middot;</span>')
+            _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = (
-                f'<span style="white-space:normal;">'
-                f'{_new_sep_ev.join(new_links)}</span>')
+                '<table role="presentation" cellpadding="0" cellspacing="0" '
+                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                f'<td style="vertical-align:middle;text-align:left;">{_cal_link}</td>'
+                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_mute_html_ev}</td>'
+                '</tr></table>')
             affordance_wrap_margin_ev = 12
 
         # ============ Row layout ============
@@ -10767,23 +11093,35 @@ class DigestSender:
         # org prefix; the returned title is `title` unchanged when 2b is OFF.
         _pill, title = self._v2_resolve_pill(event_dict, title)
         _pill_html = self._v2_kid_pill(_pill, valign=(2 if self._is_new_variant() else 1)) if _pill else ''
-        # NEW VARIANT: Fraunces discipline — event titles go Nunito 700 16px.
-        # Serif survives only in the hero + footer sign-off (brief item 4).
+        # NEW VARIANT (founder design, brief item 2): event titles are Fraunces
+        # serif 18px weight 400 (her item__title), with the time appended as a
+        # 15px text-mute span (her .time). The kid chip moves OFF the title line
+        # to the item-top row (date LEFT / chips RIGHT); the per-row date eyebrow
+        # is replaced by that top line so the date isn't shown twice.
         if self._is_new_variant():
+            if time_label:
+                _new_time_html = (
+                    f'<span style="color:#8a8a94;font-family:\'Fraunces\',Georgia,serif;'
+                    f'font-size:15px;font-weight:400;white-space:nowrap;">'
+                    f' &middot; {_esc(time_label)}</span>')
+            else:
+                _new_time_html = ''
             _title_html_ev = (
-                f'<div style="font-family:Nunito,sans-serif;font-size:16px;'
-                f'line-height:1.45;color:#1a1a1f;font-weight:700;">'
-                f'{_pill_html}{_esc(title)}{time_html}</div>')
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
+                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+                f'{_esc(title)}{_new_time_html}</div>')
+            _eyebrow_html_ev = self._v2_new_item_top(date_label, _pill_html)
         else:
             _title_html_ev = (
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
                 f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
                 f'{_pill_html}{_esc(title)}{time_html}</div>')
+            _eyebrow_html_ev = self._v2_date_eyebrow(date_label)
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
-            f'{self._v2_date_eyebrow(date_label)}'
+            f'{_eyebrow_html_ev}'
             f'{_title_html_ev}'
             f'{honoree_subtitle_html}'
             f'{why_subtitle_html}'
@@ -15116,10 +15454,30 @@ class DigestSender:
         # NEW VARIANT (brief item 4): the narrative paragraph goes Nunito
         # 15px/500 — Fraunces survives only in the hero + footer sign-off.
         if self._is_new_variant():
+            # Founder design (brief item 6): bold the ASK sentence when the
+            # narrative trivially contains one (e.g. "...Two quick forms
+            # whenever you can."). Conservative — only a trailing sentence that
+            # reads as an ask (form/RSVP/sign/reply/register/submit/permission)
+            # is bolded ink; everything else renders plain. Never overreach:
+            # single-sentence narratives and non-ask closers stay unbolded.
+            _body = _esc(text)
+            try:
+                _sentences = re.split(r'(?<=[.!?])\s+', text.strip())
+                if len(_sentences) >= 2:
+                    _last = _sentences[-1].strip()
+                    if re.search(r'(?i)\b(form|forms|rsvp|sign|reply|register'
+                                 r'|submit|permission|respond)\b', _last):
+                        _lead = ' '.join(_sentences[:-1]).strip()
+                        _body = (
+                            f'{_esc(_lead)} '
+                            f'<strong style="color:#1a1a1f;font-weight:700;">'
+                            f'{_esc(_last)}</strong>')
+            except Exception as _ask_e:
+                print(f"[new variant] ask-bold skipped (non-fatal): {_ask_e}")
             return (
                 f'<p style="font-family:Nunito,sans-serif;font-weight:500;'
                 f'font-size:15px;line-height:1.6;color:#4A4A52;margin:0 0 6px 0;">'
-                f'{_esc(text)}</p>'
+                f'{_body}</p>'
             )
         return (
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
@@ -17713,8 +18071,13 @@ class DigestSender:
         # family timeline" link shows + counts them (they're in pending_events,
         # recoverable via /history — never silently dropped).
         coming_up_overflow += getattr(self, '_v2_deferred_camp_event_count', 0)
-        undated_overflow = max(0, len(undated_actions) - UNDATED_ACTIONS_CAP)
-        undated_actions = undated_actions[:UNDATED_ACTIONS_CAP]
+        # NEW VARIANT (founder design, brief item 3): the On-your-list section
+        # caps visible to-dos at 6, then a 'Show N more →' link to the family
+        # timeline. Prod/old keep the 12-cap. The overflow count is computed
+        # against whichever cap applies so the show-more count is honest.
+        _und_cap = 6 if self._is_new_variant() else UNDATED_ACTIONS_CAP
+        undated_overflow = max(0, len(undated_actions) - _und_cap)
+        undated_actions = undated_actions[:_und_cap]
         # rest_actions cap. CAP_PRIORITY_ENABLED (default-OFF) changes only WHICH
         # 8 survive when there are more than 8: keep the highest-priority (money/
         # medical/registration/forms/RSVP/camp-start over a trivial theme-day),
@@ -18357,29 +18720,28 @@ class DigestSender:
             # sign-ups). Previously rendered nowhere in v3; each row shows an
             # 'Ongoing' date label. Surfaced inside the email (no separate
             # to-do list), so an undated RSVP/form is never silently hidden.
-            # NEW VARIANT: this is the ledger — count-bearing eyebrow + tinted
-            # band + cream hairlines. Prod path is unchanged (plain eyebrow +
+            # NEW VARIANT (founder design): blue count-bearing 'On your list'
+            # eyebrow, serif to-do titles + contextual buttons per row, NO
+            # tinted band (her design distinguishes via the buttons), and a
+            # 'Show N more →' link when >6. Prod path unchanged (plain eyebrow +
             # table, byte-identical).
             _new = self._is_new_variant()
-            if _new:
-                self._v2_in_band = True
             v3_undated_rows = self._v2_render_sorted_rows(undated_actions, [])
-            if _new:
-                self._v2_in_band = False
             if v3_undated_rows:
                 if _new:
                     sections.append(
                         self._v2_on_your_list_eyebrow(len(undated_actions)))
-                    sections.append(self._v2_band_wrap(
+                    sections.append(
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                        f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'))
+                        f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>')
+                    sections.append(self._v2_todo_show_more_link(undated_overflow))
                 else:
                     sections.append(self._v2_eyebrow('On your list'))
                     sections.append(
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                         f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'
                     )
-                sections.append(_overflow_link(undated_overflow))
+                    sections.append(_overflow_link(undated_overflow))
 
             # Looking ahead — events beyond this calendar week, INTERLEAVED with
             # far-future to-dos (v3_late_a) and sorted by date, so chronology
@@ -18437,28 +18799,25 @@ class DigestSender:
                 sections.append(_overflow_link(rest_overflow_count))
             # Ongoing — undated standing to-dos (mirror of the v3 'Ongoing'
             # section) so the legacy fallback also surfaces them. Same
-            # new-variant ledger treatment as the v3 path.
+            # new-variant treatment as the v3 path (no band, buttons, show-more).
             if undated_actions:
                 _new_leg = self._is_new_variant()
-                if _new_leg:
-                    self._v2_in_band = True
                 _legacy_und_rows = self._v2_render_sorted_rows(undated_actions, [])
-                if _new_leg:
-                    self._v2_in_band = False
                 if _legacy_und_rows:
                     if _new_leg:
                         sections.append(
                             self._v2_on_your_list_eyebrow(len(undated_actions)))
-                        sections.append(self._v2_band_wrap(
+                        sections.append(
                             f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                            f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'))
+                            f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>')
+                        sections.append(self._v2_todo_show_more_link(undated_overflow))
                     else:
                         sections.append(self._v2_eyebrow('On your list'))
                         sections.append(
                             f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                             f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'
                         )
-                    sections.append(_overflow_link(undated_overflow))
+                        sections.append(_overflow_link(undated_overflow))
             # Looking ahead — events beyond this week, interleaved with far-future
             # to-dos (late_actions) and date-sorted, matching the v3 path.
             _la_row_sink.clear()  # a failed v3 attempt may have part-filled it
@@ -18963,6 +19322,18 @@ class DigestSender:
         except Exception as _pl_e:
             print(f"[new variant] proof line skipped (non-fatal): {_pl_e}")
 
+        # NEW VARIANT header (founder design, brief items 1 + 4): an egg-dot
+        # divider closes the intro, then the 7-day week strip renders before
+        # the first section. Both are new-variant only + fail-open to ''.
+        week_header_html = ''
+        try:
+            if self._is_new_variant():
+                _strip = self._v2_week_strip_html(parsed_data)
+                if _strip:
+                    week_header_html = self._v2_egg_dot_divider() + _strip
+        except Exception as _wk_e:
+            print(f"[new variant] week header skipped (non-fatal): {_wk_e}")
+
         # NEW VARIANT footer rewrite (brief item 7): rows lose Edit, so the
         # footer can't teach it. The instructional Fraunces line becomes the
         # Hide sentence + the reply prompt folded in; the italic "We'll learn
@@ -18984,6 +19355,28 @@ class DigestSender:
                 '    We’ll learn from it.</td></tr>\n'
                 '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
                 '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
+            )
+
+        # NEW VARIANT footer sign-off (founder design, brief item 5): a warm,
+        # state-aware sign-off line leads the footer table ("You're on top of
+        # it. Enjoy your evening." / "...your morning.") followed by a Digest
+        # settings link. The existing trust plumbing below it (Hide instruction,
+        # italic 'We'll learn from it.', hidden-items 'Left out:' line,
+        # unsubscribe) is untouched. Prod/old render no sign-off row.
+        footer_signoff_html = ''
+        if self._is_new_variant():
+            try:
+                _hr = self._v2_now_local().hour
+            except Exception:
+                _hr = 8
+            _tod = 'morning' if _hr < 12 else ('afternoon' if _hr < 17 else 'evening')
+            footer_signoff_html = (
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+                'font-weight:400;color:#1a1a1f;line-height:1.45;letter-spacing:-0.1px;'
+                'padding-bottom:6px;">\n'
+                f'    You’re on top of it. Enjoy your {_tod}. '
+                '<span style="color:#8a8a94;font-weight:400;font-family:Nunito,sans-serif;font-size:13px;">&middot;</span> '
+                f'<a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;">Digest settings</a></td></tr>\n'
             )
 
         html_out = (
@@ -19039,19 +19432,27 @@ class DigestSender:
             f'{greeting_html}\n'
             f'{narrative_html}\n'
             f'{proof_line_html}\n'
+            # NEW VARIANT: egg-dot divider + week strip close the intro and
+            # introduce the sections (founder design, brief items 1 + 4).
+            f'{week_header_html}\n'
             f'{new_names_html}\n'
             f'{notable_announcements_html}\n'
             f'{schedule_changes_html}\n'
             # Pre-sections divider only renders when there ARE operational
             # sections to introduce. Saturday recap suppresses it (sections
-            # are stripped) so we don't get a stray rule under the magazine.
-            + ((f'<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:{28 if self._is_new_variant() else 36}px 0 0;">&nbsp;</div>\n') if sections_html else '') +
+            # are stripped) so we don't get a stray rule under the magazine. In
+            # the new variant, the egg-dot divider + week strip already separate
+            # the intro from the sections, so the hairline rule is suppressed
+            # when the week header rendered (avoids a double divider).
+            + (('' if (self._is_new_variant() and week_header_html)
+                else f'<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:{28 if self._is_new_variant() else 36}px 0 0;">&nbsp;</div>\n') if sections_html else '') +
             f'{sections_html}\n'
             f'{sat_closing_html}\n'
             f'{memory_hook_html}\n'
             f'{activation_footer_html}\n'
             '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:40px 0 22px;">&nbsp;</div>\n'
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">\n'
+            f'{footer_signoff_html}'
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#4A7AE5;line-height:1.5;">\n'
             f'    <a href="{self.base_url}/dashboard" style="color:#4A7AE5;text-decoration:none;">Open Dashboard</a>\n'
             '    <span style="color:#8a8a94;font-weight:400;">&nbsp; &middot; &nbsp;</span>\n'

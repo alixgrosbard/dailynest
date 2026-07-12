@@ -167,10 +167,12 @@ def test_new_variant_dated_action_row_has_no_did_it_pill():
     assert '/done/' not in html
 
 
-def test_new_variant_uses_nunito_ledger_title_not_fraunces():
+def test_new_variant_uses_serif_todo_title():
+    # Founder design (2026-07-12): On-your-list to-do titles are Fraunces serif
+    # 18px weight 400 (her item__title), NOT the earlier Nunito ledger title.
     html = _sender('new')._v2_render_action_row(dict(UNDATED))
-    # Ledger rows go Nunito 700; the row title div must not be Fraunces.
-    assert "font-family:Nunito,sans-serif;font-size:16px" in html
+    assert "font-family:'Fraunces',Georgia,serif;font-size:18px" in html
+    assert "font-family:Nunito,sans-serif;font-size:16px" not in html
 
 
 def test_new_variant_suppresses_ongoing_per_row_eyebrow():
@@ -185,12 +187,21 @@ def test_new_variant_action_row_uses_hide_not_dismiss():
     assert '>Dismiss<' not in html
 
 
-def test_new_variant_event_row_uses_hide_and_nunito_title():
+def test_new_variant_event_row_uses_hide_and_serif_title():
     html = _sender('new')._v2_render_event_row(dict(EVENT))
     assert '>Hide<' in html
     assert '>Dismiss<' not in html
     assert 'Edit' not in html  # Edit is cut from rows (founder decision #4)
-    assert "font-family:Nunito,sans-serif;font-size:16px" in html
+    # Founder design: event titles are Fraunces serif 18px (her item__title).
+    assert "font-family:'Fraunces',Georgia,serif;font-size:18px" in html
+    assert "font-family:Nunito,sans-serif;font-size:16px" not in html
+
+
+def test_new_variant_event_row_has_calendar_primary_link():
+    # + Calendar is the blue 14px/700 primary on the acts line (her item__acts).
+    html = _sender('new')._v2_render_event_row(dict(EVENT))
+    assert '+ Calendar' in html
+    assert 'font-size:14px;font-weight:700;color:#4A7AE5' in html
 
 
 def test_new_variant_on_your_list_eyebrow_carries_count():
@@ -216,11 +227,120 @@ def test_new_variant_did_it_pill_returns_empty_without_action_id():
     assert _sender('new')._v2_did_it_pill('') == ''
 
 
-def test_new_variant_did_it_pill_is_founder_sized():
-    # Founder decision #3: smaller pill — padding 8px 16px, font 12.5px.
+def test_new_variant_did_it_pill_is_founder_button():
+    # Founder design (2026-07-12): 'Did it' now reads as a blue-soft BUTTON
+    # alongside the contextual primary — radius 8px, min-height 40px, 13px/800.
     pill = _sender('new')._v2_did_it_pill('act-1')
     assert 'padding:8px 16px' in pill
-    assert 'font-size:12.5px' in pill
+    assert 'font-size:13px' in pill
+    assert 'border-radius:8px' in pill
+    assert 'min-height:40px' in pill
+    assert 'background:#DCE7FB' in pill      # blue-soft, not solid blue
+
+
+# ===========================================================================
+# FOUNDER DESIGN RETARGET (2026-07-12) — week strip, contextual buttons,
+# blue On-your-list eyebrow, footer sign-off, show-more link.
+# ===========================================================================
+
+def test_new_variant_on_your_list_eyebrow_is_blue():
+    # Her design colors the On-your-list section head BLUE (dated sections
+    # stay coral).
+    eb = _sender('new')._v2_on_your_list_eyebrow(5)
+    assert 'On your list' in eb
+    assert 'color:#4A7AE5' in eb          # blue eyebrow
+    assert 'color:#E8726A' not in eb      # not coral
+
+
+def test_contextual_button_labels_by_task_text():
+    s = _sender('new')
+    lbl = s._v2_contextual_button_label
+    assert lbl("RSVP to Sophia's 7th birthday") == 'RSVP'
+    assert lbl('Over-the-counter medication form') == 'Open form'
+    assert lbl('Camper forms for Future Stars camp') == 'Open forms'
+    assert lbl('Set up your Ramapo Portal account') == 'Set up portal'
+    assert lbl('Message camp through the portal') == 'Open portal'
+    assert lbl('Bring a labeled water bottle') == 'Open'   # generic fallback
+
+
+def test_new_variant_undated_row_renders_contextual_button():
+    # The On-your-list to-do row carries the solid-blue contextual primary
+    # (label from the task) + the Did-it button, and links to the See-email
+    # source when no task URL was extracted.
+    row = dict(UNDATED)
+    row['gmail_id'] = 'g-99'
+    html = _sender('new')._v2_render_action_row(row)
+    assert '>RSVP<' in html                       # contextual label for an RSVP task
+    assert 'background:#4A7AE5;color:#ffffff' in html   # solid-blue primary
+    assert 'Did it' in html
+
+
+def test_new_variant_todo_show_more_link_over_six():
+    link = _sender('new')._v2_todo_show_more_link(4)
+    assert 'Show 4 more' in link
+    assert '&rarr;' in link
+    assert '/history' in link
+
+
+def test_new_variant_todo_show_more_empty_when_none_cut():
+    assert _sender('new')._v2_todo_show_more_link(0) == ''
+
+
+def test_prod_todo_show_more_link_never_renders():
+    assert _sender('prod')._v2_todo_show_more_link(4) == ''
+
+
+def test_new_variant_week_strip_has_seven_cells():
+    # The week strip is a 7-column table (7 day cells) built from the digest's
+    # own dated event set. today=2026-07-12 (harness clock) sits in the week.
+    s = _sender('new')
+    data = {'events': [
+        {'title': 'Swim lesson', 'child': 'Lucie', 'date': '2026-07-12 15:00'},
+        {'title': 'Camp bus', 'child': 'Jack', 'date': '2026-07-13'},
+    ], 'action_items': []}
+    strip = s._v2_week_strip_html(data)
+    # 7 day cells (one <td> per day). Each cell has the serif day number style.
+    assert strip.count("font-family:'Fraunces',Georgia,serif;font-size:19px") == 7
+    # A legend line names the busy kids with a colored dot.
+    assert 'Lucie' in strip and 'Jack' in strip
+
+
+def test_new_variant_week_strip_family_item_uses_neutral_bar():
+    s = _sender('new')
+    data = {'events': [
+        {'title': 'School closed', 'child': 'Family', 'date': '2026-07-14'},
+    ], 'action_items': []}
+    strip = s._v2_week_strip_html(data)
+    assert '#C9C2B5' in strip              # neutral gray bar for Family/Unknown
+
+
+def test_new_variant_egg_dot_divider_three_dots_middle_coral():
+    div = _sender('new')._v2_egg_dot_divider()
+    assert div.count('border-radius:50%') == 3
+    assert '#E8726A' in div                # middle dot coral
+
+
+def test_new_variant_footer_signoff_present_in_full_render():
+    s = DigestSender(None, 'https://dailynest.io', _FullStubDB(), user_id='u1')
+    s._render_variant = 'new'
+    data = {'events': [], 'action_items': [], 'items_to_bring': [],
+            'schedule_changes': [], 'coming_up': []}
+    html = s._generate_html_v2(dict(data), 11)
+    assert 'You’re on top of it. Enjoy your' in html
+    assert 'Digest settings' in html
+    # Trust plumbing kept.
+    assert "Hide anything that isn't yours." in html
+    assert 'We’ll learn from it.' in html
+
+
+def test_prod_full_render_has_no_founder_signoff():
+    s = DigestSender(None, 'https://dailynest.io', _FullStubDB(), user_id='u1')
+    s._render_variant = 'prod'
+    data = {'events': [], 'action_items': [], 'items_to_bring': [],
+            'schedule_changes': [], 'coming_up': []}
+    html = s._generate_html_v2(dict(data), 11)
+    assert 'You’re on top of it. Enjoy your' not in html
+    assert 'Show ' not in html or 'more &rarr;' not in html
 
 
 # ===========================================================================
