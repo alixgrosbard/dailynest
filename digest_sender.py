@@ -10297,17 +10297,13 @@ class DigestSender:
                     '</tr></table>')
             else:
                 quiet_links = []
-                # Compressed dated row (item 3): single mute "See email" only.
-                if _act_compressed:
-                    if _tracked_src2:
-                        quiet_links.append(
-                            self._v2_new_quiet_link(_tracked_src2, 'See email'))
-                else:
-                    if _hide_link:
-                        quiet_links.append(_hide_link)
-                    if _tracked_src2:
-                        quiet_links.append(
-                            self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                # FOUNDER 2026-07-12: compressed rows keep full affordances
+                # (Hide + See email); compression = meta + padding only.
+                if _hide_link:
+                    quiet_links.append(_hide_link)
+                if _tracked_src2:
+                    quiet_links.append(
+                        self._v2_new_quiet_link(_tracked_src2, 'See email'))
                 _new_sep = (
                     '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
                     'font-size:11px;margin:0 6px;">&middot;</span>')
@@ -11176,22 +11172,11 @@ class DigestSender:
         # "See email" link (no + Calendar, no Hide). Only in the new variant.
         _ev_compressed = (self._is_new_variant()
                           and getattr(self, '_v2_row_compressed', False))
-        if self._is_new_variant() and _ev_compressed:
-            _tracked_src_ev_c = ''
-            if source_url:
-                _tracked_src_ev_c = signed_track_url(
-                    self.base_url, self.user_id, 'event', event_id,
-                    'see_email', source_url, source='digest',
-                ) if event_id else source_url
-            _see_c = (self._v2_new_quiet_link(_tracked_src_ev_c, 'See email')
-                      if _tracked_src_ev_c else '')
-            affordances_html = (
-                '<table role="presentation" cellpadding="0" cellspacing="0" '
-                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_see_c}</td>'
-                '</tr></table>')
-            affordance_wrap_margin_ev = 8
-        elif self._is_new_variant():
+        # FOUNDER 2026-07-12 (second flag on the same read): affordances are
+        # function, not decoration - compressed rows keep the FULL act line
+        # (+ Calendar / Hide / See email); compression touches only the meta
+        # block and padding.
+        if self._is_new_variant():
             _cal_link = ''
             if cal_url and not getattr(self, '_v2_hard_fit_mode', False):
                 _tracked_cal2 = signed_track_url(

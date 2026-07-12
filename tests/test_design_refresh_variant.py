@@ -569,13 +569,16 @@ def test_density_first_five_rows_full_rows_six_plus_compressed():
     assert html.count('padding:14px 0') == 2
 
 
-def test_density_compressed_row_drops_extra_acts():
+def test_density_compressed_rows_keep_full_affordances():
+    # FOUNDER 2026-07-12 (flagged twice on real digests): affordances are
+    # function, not decoration. Compressed rows keep + Calendar / Hide /
+    # See email; compression touches only meta + padding. All 7 rows carry
+    # the calendar link.
     s = _sender('new')
     html = s._v2_render_sorted_rows([], _dated_events(7), compress_after=5)
-    # The 6th+ compressed rows must not carry a + Calendar affordance — only the
-    # single mute 'See email' survives. The 5 full rows keep + Calendar, so
-    # exactly 5 + Calendar links appear.
-    assert html.count('+ Calendar') == 5
+    assert html.count('+ Calendar') == 7
+    # ...while the visual compression still applies to rows 6-7.
+    assert html.count('padding:14px 0') == 2
 
 
 def test_density_no_compression_without_flag():
