@@ -437,6 +437,17 @@ def _merge_durable_open_actions(parsed_actions, durable_rows):
             'source_subject': r.get('source_subject') or '',
             'item_id': r.get('item_id'),
             'related_event_title': r.get('related_event_title'),
+            # Fields the renderer keys on — without them a resurfaced row is
+            # invisible to the surfaces built for it (2026-07-12: the
+            # 'On your list' section never rendered in ANY real send because
+            # this mapping dropped parent_actionable, so the pa==1 filter
+            # discarded every durable row; unit tests passed on hand-built
+            # dicts that carried the tag).
+            'parent_actionable': r.get('parent_actionable'),
+            '_action_id': r.get('item_id'),
+            'gmail_id': r.get('source_email_id') or '',
+            'activity_type': r.get('activity_type'),
+            'priority': r.get('priority'),
             '_durable_open': True,
         })
     return out

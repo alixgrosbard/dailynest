@@ -120,3 +120,25 @@ class JudgeActionableFloor(unittest.TestCase):
         for v in ('0', 'false', ''):
             with mock.patch.dict(os.environ, {'JUDGE_ACTIONABLE_FLOOR': v}):
                 self.assertFalse(jc._judge_actionable_floor_enabled())
+
+
+class MergeDurableCarriesRenderFields(unittest.TestCase):
+    """2026-07-12: 'On your list' never rendered in any REAL send because
+    _merge_durable_open_actions dropped parent_actionable, so the renderer's
+    pa==1 filter discarded every resurfaced row. Lock the full field contract."""
+
+    def test_resurfaced_row_carries_renderer_fields(self):
+        from main import _merge_durable_open_actions
+        rows = [{'task': 'RSVP to the party', 'deadline': None,
+                 'child_name': 'Jack', 'urgency': 'high',
+                 'source_email_id': 'g123', 'source_subject': 'Party!',
+                 'item_id': 'id-1', 'related_event_title': None,
+                 'parent_actionable': 1, 'activity_type': 'SOCIAL',
+                 'priority': 1}]
+        out = _merge_durable_open_actions([], rows)
+        self.assertEqual(len(out), 1)
+        r = out[0]
+        self.assertEqual(str(r.get('parent_actionable')), '1')
+        self.assertEqual(r.get('_action_id'), 'id-1')
+        self.assertEqual(r.get('gmail_id'), 'g123')
+        self.assertEqual(r.get('activity_type'), 'SOCIAL')
