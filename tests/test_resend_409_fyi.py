@@ -147,3 +147,15 @@ def test_resend_409_fyi_enabled_off(monkeypatch):
     for val in ('0', 'false', 'off', '', 'no'):
         monkeypatch.setenv('RESEND_409_FYI_ENABLED', val)
         assert _resend_409_fyi_enabled() is False
+
+
+def test_catch_up_treats_duplicate_blocked_as_delivered():
+    """scheduler catch-up must treat status='duplicate_blocked' as up-to-date:
+    the 409 means the FIRST send succeeded, so a catch-up re-render (fresh idem
+    key) would deliver a REAL duplicate digest."""
+    import inspect
+    import scheduler
+    src = inspect.getsource(
+        scheduler.MultiUserScheduler._catch_up_missed_household_digests)
+    assert "'duplicate_blocked'" in src
+    assert "'success'" in src

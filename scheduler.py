@@ -284,7 +284,13 @@ class MultiUserScheduler:
                         last_time = datetime.fromisoformat(last_time)
                     if last_time.tzinfo is None:
                         last_time = pytz.utc.localize(last_time).astimezone(tz)
-                    if last_job.get('status') == 'success' and last_time >= expected_last:
+                    # 'duplicate_blocked' counts as delivered: Resend 409'd a
+                    # RETRY because the first send for that key went through —
+                    # the customer has the email. Without this, the 409-FYI
+                    # reclassification would make catch-up re-render (new idem
+                    # key) and send a REAL duplicate digest.
+                    if (last_job.get('status') in ('success', 'duplicate_blocked')
+                            and last_time >= expected_last):
                         continue  # They're up to date
 
                 # They missed a digest — catch up.
