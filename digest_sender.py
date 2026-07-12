@@ -1510,6 +1510,50 @@ def _narrative_grounding_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _summary_truncation_guard_enabled() -> bool:
+    """When ON, strips trailing incomplete sentences from parsed_data['summary']
+    before it reaches the preheader and plaintext body. The HTML body already
+    guards itself (first-sentence split + terminal-punct check at ~line 14590);
+    this covers the two unprotected paths. Root incident: 'making sure Oliver
+    has a REAL' visible in Becky's inbox preview (2026-07-11 spot-check).
+    DEFAULT OFF. Fail-open: off = byte-identical to before. Read at call time."""
+    v = (os.environ.get('SUMMARY_TRUNCATION_GUARD_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _idempotency_key_full_payload_enabled() -> bool:
+    """When ON, the Resend idempotency key seed includes hashes of subject_to_send
+    and text_to_send in addition to html_to_send. Without this, a non-deterministic
+    LLM subject review can produce a different subject while HTML stays identical,
+    giving the same key but a different Resend payload — triggering a 409.
+    Root incident: meg.murphy07 2026-07-10 (postmortem item d).
+    DEFAULT OFF. Fail-open: off = old html-only hash. Read at call time."""
+    v = (os.environ.get('IDEMPOTENCY_KEY_FULL_PAYLOAD_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _drop_trailing_incomplete_sentence(text: str) -> str:
+    """Return text with any trailing fragment that lacks terminal punctuation removed.
+
+    'Sentence A. Sentence B. Truncated frag' -> 'Sentence A. Sentence B.'
+    'Only one truncated fragment'             -> '' (caller should fall back to original)
+
+    A terminator (. ! ? ellipsis) counts only when at end-of-string or followed
+    by whitespace — avoids splitting 'Mrs. Smith' or decimal numbers mid-word.
+    """
+    if not text:
+        return ''
+    last_end = -1
+    for i, ch in enumerate(text):
+        if ch in ('.', '!', '?', '…'):
+            if i == len(text) - 1 or text[i + 1] in (' ', '\n', '\r', '\t'):
+                last_end = i
+    if last_end == -1:
+        return ''
+    return text[:last_end + 1]
+
+
+
 def _quiet_summary_coherence_enabled() -> bool:
     """QUIET_SUMMARY_COHERENCE (default OFF). The AI summary is written BEFORE
     the digest-time hide guards run, so on a day where every item ends up
@@ -2383,7 +2427,20 @@ class DigestSender:
                 body_hash = _hashlib.sha256(
                     (html_to_send or '').encode('utf-8', errors='ignore')
                 ).hexdigest()[:16]
-                idem_seed = f"{self.user_id or 'unknown'}|{ymd_local}|{recipient_email.lower()}|{trigger_source}|{body_hash}"
+                if _idempotency_key_full_payload_enabled():
+                    subj_hash = _hashlib.sha256(
+                        (subject_to_send or '').encode('utf-8', errors='ignore')
+                    ).hexdigest()[:8]
+                    text_hash = _hashlib.sha256(
+                        (text_to_send or '').encode('utf-8', errors='ignore')
+                    ).hexdigest()[:8]
+                    idem_seed = (
+                        f"{self.user_id or 'unknown'}|{ymd_local}|"
+                        f"{recipient_email.lower()}|{trigger_source}|"
+                        f"{body_hash}|{subj_hash}|{text_hash}"
+                    )
+                else:
+                    idem_seed = f"{self.user_id or 'unknown'}|{ymd_local}|{recipient_email.lower()}|{trigger_source}|{body_hash}"
                 idem_key = 'dn-' + _hashlib.sha256(idem_seed.encode('utf-8')).hexdigest()[:32]
             except Exception:
                 idem_key = None
@@ -3156,6 +3213,13 @@ class DigestSender:
         # the HTML narrative anchored Thursday. One user-tz anchor.
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         _text_intro = parsed_data.get('summary', 'No updates today.')
+        if _summary_truncation_guard_enabled() and _text_intro:
+            try:
+                _txt_clean = _drop_trailing_incomplete_sentence(_text_intro)
+                if _txt_clean:
+                    _text_intro = _txt_clean
+            except Exception:
+                pass
         try:
             if (_quiet_summary_coherence_enabled()
                     and _digest_is_empty(parsed_data)):
@@ -18430,6 +18494,13 @@ class DigestSender:
             except Exception as _qs_e:
                 print(f"[quiet-summary] preheader guard skipped "
                       f"(non-fatal): {_qs_e}")
+            if _summary_truncation_guard_enabled():
+                try:
+                    _ph_clean = _drop_trailing_incomplete_sentence(_ph_summary)
+                    if _ph_clean:
+                        _ph_summary = _ph_clean
+                except Exception:
+                    pass
             preheader = preheader_clean(_ph_summary, 120)
         else:
             preheader = self._v2_greeting()
