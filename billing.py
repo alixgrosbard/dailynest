@@ -11,6 +11,7 @@ import os
 import stripe
 from datetime import datetime, timedelta
 from database import Database
+import referral_codes
 
 
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
@@ -19,6 +20,7 @@ STRIPE_PRICE_ID_MONTHLY = os.environ.get('STRIPE_PRICE_ID_MONTHLY', '')  # month
 STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID = os.environ.get('STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID', '')
 STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID = os.environ.get('STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID', '')
 STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
+STRIPE_REFERRAL_COUPON_ID = os.environ.get('STRIPE_REFERRAL_COUPON_ID', '')  # one-month 100%-off coupon, referral reward
 
 stripe.api_key = STRIPE_SECRET_KEY
 
@@ -351,6 +353,37 @@ def _on_checkout_completed(session):
         db.update_user_billing(user_id, stripe_customer_id=customer_id,
                                stripe_subscription_id=subscription_id)
         print(f"[Billing] Linked customer {customer_id} to user {user_id}")
+        _maybe_grant_referral_reward(db, user_id, subscription_id)
+
+
+def _maybe_grant_referral_reward(db, referred_user_id, referred_subscription_id):
+    """If this checkout completes a /r/<code> referral, apply the one-month
+    100%-off coupon to both sides and flip the referral row to converted.
+
+    Dark unless REFERRAL_FLOW_ENABLED is set. Skips (and logs) if
+    STRIPE_REFERRAL_COUPON_ID hasn't been created in Stripe yet rather than
+    guessing at a coupon id. Idempotent: mark_referral_converted only flips
+    a 'pending' row, so a retried webhook can't double-credit."""
+    if not referral_codes.referral_flow_enabled():
+        return
+    referral = db.get_referral_by_referred_user(referred_user_id)
+    if not referral or referral['status'] != 'pending':
+        return
+    if not STRIPE_REFERRAL_COUPON_ID:
+        print(f"[Referral] STRIPE_REFERRAL_COUPON_ID not set, skipping reward for referral {referral['id']}")
+        return
+    if referred_subscription_id:
+        try:
+            stripe.Subscription.modify(referred_subscription_id, coupon=STRIPE_REFERRAL_COUPON_ID)
+        except Exception as e:
+            print(f"[Referral] Failed to apply reward coupon to referred user {referred_user_id}: {e}")
+    referrer = db.get_user(referral['referrer_user_id'])
+    if referrer and referrer.get('stripe_subscription_id'):
+        try:
+            stripe.Subscription.modify(referrer['stripe_subscription_id'], coupon=STRIPE_REFERRAL_COUPON_ID)
+        except Exception as e:
+            print(f"[Referral] Failed to apply reward coupon to referrer {referrer['id']}: {e}")
+    db.mark_referral_converted(referral['id'])
 
 
 def _on_subscription_created(subscription):

@@ -17,6 +17,7 @@ from googleapiclient.discovery import build
 
 from database import Database
 from token_manager import TokenManager
+import referral_codes
 
 
 # OAuth scopes
@@ -464,14 +465,22 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         except Exception as _sre:
             print(f"[Auth] re-auth resume reschedule failed (non-fatal): {_sre}")
 
-    # Log referral if this is a new user who came via a referral link
+    # Log referral if this is a new user who came via a referral link.
+    # Two sources: the older session-based ?ref= (Mother's Day email,
+    # count-only, no reward) and the new /r/<code> cookie flow (dark
+    # until REFERRAL_FLOW_ENABLED, rewarded on conversion via billing.py).
     if not existing_user:
         referrer_id = session.get('referrer_id')
+        referral_status = 'converted'
+        if not referrer_id and referral_codes.referral_flow_enabled():
+            referrer_id = request.cookies.get('dn_ref')
+            referral_status = 'pending'
         if referrer_id:
             try:
                 referrer = db.get_user(referrer_id)
-                if referrer and referrer_id != user_id:
-                    db.create_referral(referrer_id, user_id)
+                if (referrer and referrer_id != user_id
+                        and not db.get_referral_by_referred_user(user_id)):
+                    db.create_referral(referrer_id, user_id, status=referral_status)
             except Exception as e:
                 print(f"[Referral] Failed to log referral: {e}")
             # Clean up so it doesn't get logged again
