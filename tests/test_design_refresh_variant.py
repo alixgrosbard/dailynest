@@ -413,3 +413,39 @@ def test_prod_overflow_link_unchanged(monkeypatch):
     link = s._v2_overflow_link(3)
     assert '+3 more this week' in link
     assert 'See your full week' in link
+
+
+# ---------------------------------------------------------------------------
+# FOUNDER 2026-07-12: refined layout as the DAILY layout for the pilot trio.
+# ---------------------------------------------------------------------------
+
+def test_new_layout_allowlist_members(monkeypatch):
+    import digest_sender as ds
+    monkeypatch.delenv('DIGEST_NEW_LAYOUT', raising=False)
+    assert ds.new_layout_enabled('alixgrosbard@gmail.com') is True
+    assert ds.new_layout_enabled('jpkafenbaum@gmail.com') is True
+    assert ds.new_layout_enabled('beckykatzdavis@gmail.com') is True
+    assert ds.new_layout_enabled('zrousou@gmail.com') is False
+    assert ds.new_layout_enabled(None) is False
+
+
+def test_new_layout_kill_switch_beats_allowlist(monkeypatch):
+    import digest_sender as ds
+    monkeypatch.setenv('DIGEST_NEW_LAYOUT', '0')
+    assert ds.new_layout_enabled('alixgrosbard@gmail.com') is False
+
+
+def test_new_layout_fleet_ramp(monkeypatch):
+    import digest_sender as ds
+    monkeypatch.setenv('DIGEST_NEW_LAYOUT', '1')
+    assert ds.new_layout_enabled('someone.else@gmail.com') is True
+
+
+def test_auto_resolved_layout_has_no_subject_prefix():
+    """The scheduled-path auto-resolution must not leak the 'NEW version'
+    preview prefix into real 7am subjects. Source-contract check."""
+    import inspect
+    import main
+    src = inspect.getsource(main.run_digest_for_user)
+    assert '_auto_new_layout' in src
+    assert "'' if _auto_new_layout else" in src

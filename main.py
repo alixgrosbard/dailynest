@@ -3590,8 +3590,22 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # A/B render variant ('prod' default = byte-identical to deployed).
         # 'new' renames the lower sections (This Week / Coming Up); 'old' is
         # the pre-overhaul baseline. Subject gets a matching label prefix.
+        # FOUNDER 2026-07-12: the refined layout is the DAILY layout for the
+        # pilot trio (digest_sender.NEW_LAYOUT_ALLOWLIST, DIGEST_NEW_LAYOUT
+        # kill switch). Auto-resolve ONLY when the caller asked for the
+        # default — an explicit admin &variant=... always wins. Auto-resolved
+        # sends get NO subject prefix (that's a preview artifact).
+        _auto_new_layout = False
+        if render_variant == 'prod':
+            try:
+                from digest_sender import new_layout_enabled as _nl_enabled
+                if _nl_enabled(user_email):
+                    render_variant = 'new'
+                    _auto_new_layout = True
+            except Exception as _nl_e:
+                print(f"[new-layout] resolve skipped (non-fatal): {_nl_e}")
         sender._render_variant = render_variant
-        sender._subject_prefix = {
+        sender._subject_prefix = '' if _auto_new_layout else {
             'new': 'NEW version · ',
             'old': 'Previous version · ',
         }.get(render_variant, '')

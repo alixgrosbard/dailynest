@@ -1553,6 +1553,33 @@ def _drop_trailing_incomplete_sentence(text: str) -> str:
     return text[:last_end + 1]
 
 
+# FOUNDER 2026-07-12 ("Let's use this as our 7am layout for myself, Becky and
+# Jp tomorrow"): the refined variant=new render IS the daily scheduled layout
+# for the pilot trio. main.py auto-resolves render_variant to 'new' for these
+# accounts (no subject prefix — that's a preview artifact). Env kill switch
+# DIGEST_NEW_LAYOUT: an off-value (0/false/no/off) disables even the
+# allowlist (one-flip rollback); a truthy value ramps the layout fleet-wide;
+# unset = allowlist only. Read at call time.
+NEW_LAYOUT_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+})
+
+
+def new_layout_enabled(user_email=None) -> bool:
+    """Is the refined layout the DAILY layout for this user? See
+    NEW_LAYOUT_ALLOWLIST above. Fail-open to False = prod layout."""
+    try:
+        v = (os.environ.get('DIGEST_NEW_LAYOUT') or '').strip().lower()
+        if v in ('0', 'false', 'no', 'off'):
+            return False
+        if v in ('1', 'true', 'yes', 'on'):
+            return True
+        return (user_email or '').strip().lower() in NEW_LAYOUT_ALLOWLIST
+    except Exception:
+        return False
+
 
 def _quiet_summary_coherence_enabled() -> bool:
     """QUIET_SUMMARY_COHERENCE (default OFF). The AI summary is written BEFORE
