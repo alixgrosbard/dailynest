@@ -1567,6 +1567,47 @@ def _quiet_summary_coherence_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _narrative_post_filter_grounding_enabled() -> bool:
+    """NARRATIVE_POST_FILTER_GROUNDING (default OFF). The NON-empty sibling of
+    QUIET_SUMMARY_COHERENCE. The AI summary is written and grounding-checked
+    BEFORE the digest-time hide guards run, so on a day where the item the
+    summary sold as the highlight gets hidden (judge relevance / family-noise /
+    marketing), the intro pitches something the body no longer contains
+    (2026-07-11: jpkafenbaum's intro sold 'Bug Safari Week ... on Monday' while
+    the body carried no such item — the judge had hidden it after the summary
+    was grounded). When ON and the post-filter digest is NON-empty, the pipeline
+    clears parsed_data['summary'] whenever a multi-word proper noun in the
+    summary survives only in a hidden/dropped item (not in any rendered survivor)
+    so the renderer's deterministic fallback takes over. Read at call time;
+    fail-open at the call site."""
+    v = (os.environ.get('NARRATIVE_POST_FILTER_GROUNDING') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _post_filter_grounding_should_clear(summary, survivor_texts, hidden_texts,
+                                        exclude=()) -> bool:
+    """Pure decision for NARRATIVE_POST_FILTER_GROUNDING. Return True when the
+    summary names a multi-word proper noun that survives ONLY in a hidden item.
+
+    A True result means: some multi-word proper noun in `summary` (kid/parent
+    names excluded) appears as a case-insensitive substring of the concatenated
+    `hidden_texts` but NOT of the concatenated `survivor_texts` — i.e. the intro
+    is selling something the body hid. Text-in / bool-out; the caller decides
+    what to do (clear the summary). Fail-open by construction: no proper nouns,
+    or an all-grounded summary, returns False. Raises only if a caller passes a
+    non-iterable, which the call site wraps in try/except."""
+    nouns = _extract_multiword_proper_nouns(summary or '', exclude=exclude)
+    if not nouns:
+        return False
+    surv_hay = ' '.join(survivor_texts or []).lower()
+    hidden_hay = ' '.join(hidden_texts or []).lower()
+    for n in nouns:
+        nl = n.lower()
+        if nl in hidden_hay and nl not in surv_hay:
+            return True
+    return False
+
+
 QUIET_SUMMARY_LINE = ("All quiet today. We're watching the inbox. You'll "
                       "know the moment something needs you.")
 

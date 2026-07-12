@@ -3591,6 +3591,90 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             parsed_data.get('_canonical_dropped_event_ids') or [])
         sender._v2_canonical_dropped_action_ids = set(
             parsed_data.get('_canonical_dropped_action_ids') or [])
+
+        # POST-FILTER NARRATIVE GROUNDING (NARRATIVE_POST_FILTER_GROUNDING,
+        # default OFF). The NON-empty sibling of QUIET_SUMMARY_COHERENCE. The AI
+        # summary is written + grounding-checked at parse time, BEFORE the
+        # digest-time hide guards (judge relevance, family-noise, marketing,
+        # membership-org) run. On a day where the item the summary sold as the
+        # highlight gets hidden, the intro pitches something the body no longer
+        # contains (2026-07-11: jpkafenbaum's intro sold "Bug Safari Week ... on
+        # Monday" while the judge had hidden that pending_events row after the
+        # summary was grounded). Here, AFTER every hide has run and the survivor
+        # lists are final, we re-check the summary against what actually shipped:
+        # if any MULTI-word proper noun in the summary appears in a HIDDEN item's
+        # title/task text but in NO surviving rendered item, clear the summary so
+        # the renderer's deterministic (row-derived, grounded-by-construction)
+        # fallback takes over. Items are never touched. OFF = byte-identical.
+        # Fail-open everywhere: any exception leaves the summary as-is.
+        try:
+            import digest_sender as _pfg_ds
+            _pfg_summary = (parsed_data.get('summary') or '').strip()
+            if (_pfg_summary
+                    and _pfg_ds._narrative_post_filter_grounding_enabled()):
+                # Kid names + parent first name are excluded from the proper-noun
+                # gate, mirroring the parse-time grounding guard in
+                # digest_sender.py (~14701). A kid/parent name in the summary is
+                # never an ungrounded-highlight signal.
+                _pfg_exclude = []
+                try:
+                    for _c in (db.get_user_children(user_id) or []):
+                        _nm = (_c.get('name') or '').strip()
+                        if _nm:
+                            _pfg_exclude.append(_nm)
+                except Exception:
+                    pass
+                try:
+                    _pfn = (user.get('display_name') or '').strip().split()
+                    if _pfn:
+                        _pfg_exclude.append(_pfn[0])
+                except Exception:
+                    pass
+                # Survivor haystack: every rendered list the digest will show.
+                _pfg_survivors = []
+                for _sk in ('events', 'coming_up', 'schedule_changes',
+                            'action_items', 'items_to_bring'):
+                    for _si in (parsed_data.get(_sk) or []):
+                        if not isinstance(_si, dict):
+                            continue
+                        for _f in ('title', 'task', 'item', 'change',
+                                   'description'):
+                            _v = _si.get(_f)
+                            if isinstance(_v, str) and _v:
+                                _pfg_survivors.append(_v)
+                # Hidden haystack: everything hidden this cycle (judge,
+                # family-noise, marketing, membership-org, legal). Reuse the
+                # exact surface the recoverable Hidden footer reads (25h window),
+                # so this covers every hide reason, not just the dropped-id sets.
+                # marketing_sender rows are already excluded by the query.
+                _pfg_hidden_texts = []
+                try:
+                    from datetime import datetime as _pfg_dt, timedelta as _pfg_td
+                    _pfg_since = (_pfg_dt.now() - _pfg_td(hours=25)).strftime(
+                        '%Y-%m-%d %H:%M:%S')
+                    _pfg_hidden = db.get_hidden_items_for_user_since(
+                        user_id, _pfg_since) or {}
+                    for _hi in (_pfg_hidden.get('events') or []):
+                        _t = _hi.get('title') or _hi.get('description') or ''
+                        if _t:
+                            _pfg_hidden_texts.append(_t)
+                    for _hi in (_pfg_hidden.get('actions') or []):
+                        _t = _hi.get('task') or _hi.get('item') or ''
+                        if _t:
+                            _pfg_hidden_texts.append(_t)
+                except Exception as _pfg_he:
+                    print(f"[post-filter-grounding] hidden-item fetch "
+                          f"skipped (non-fatal): {_pfg_he}")
+                if _pfg_ds._post_filter_grounding_should_clear(
+                        _pfg_summary, _pfg_survivors, _pfg_hidden_texts,
+                        exclude=_pfg_exclude):
+                    print(f"[post-filter-grounding] veto: a summary proper noun "
+                          f"survives only in a hidden item; clearing summary "
+                          f"for {user.get('email')}")
+                    parsed_data['summary'] = ''
+        except Exception as _pfg_e:
+            print(f"[post-filter-grounding] guard skipped (non-fatal): {_pfg_e}")
+
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
         if not success:
