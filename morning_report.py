@@ -162,6 +162,36 @@ def handled_overnight_lines(notion_client, today=None):
 
 
 # ---------------------------------------------------------------------------
+# RENDER CONTRACT (digest_lint.py shadow findings, last 24h)
+# ---------------------------------------------------------------------------
+
+def render_contract_lines(db):
+    """One-line summary of the pre-send RENDER CONTRACT's last-24h shadow
+    findings, so a broken assembled email surfaces to the founder daily instead
+    of being hunted by hand. Reads digest_quality_events (kind='render_contract').
+    A clean day reads '0 violations'. Fails open to an 'unavailable' note; never
+    blocks the report."""
+    if not hasattr(db, 'render_contract_events_last_24h'):
+        return ['RENDER CONTRACT', '  Unavailable (no telemetry method).']
+    try:
+        stats = db.render_contract_events_last_24h() or {}
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] render-contract read failed (fail-open): {e}")
+        return ['RENDER CONTRACT', '  Unavailable.']
+    count = int(stats.get('count', 0) or 0)
+    if count == 0:
+        return ['RENDER CONTRACT', '  0 violations in the last 24h.']
+    rules = stats.get('rules') or {}
+    if rules:
+        breakdown = ', '.join(f'{r} x{n}' for r, n in
+                              sorted(rules.items(), key=lambda kv: (-kv[1], kv[0])))
+        detail = f"  {count} digest(s) tripped the render contract: {breakdown}"
+    else:
+        detail = f"  {count} digest(s) tripped the render contract."
+    return ['RENDER CONTRACT', detail]
+
+
+# ---------------------------------------------------------------------------
 # WAITING ON YOU (docs/qa/NEEDS_FOUNDER.md)
 # ---------------------------------------------------------------------------
 
@@ -240,6 +270,9 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         findings = []
     found_lines = found_last_night_lines(findings)
 
+    # --- RENDER CONTRACT (pre-send lint, last 24h shadow findings) ---
+    contract_lines = render_contract_lines(db)
+
     # --- HANDLED OVERNIGHT ---
     handled_lines = handled_overnight_lines(notion_client, today=today)
 
@@ -262,6 +295,7 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     if health:
         blocks += [health, ""]
     blocks += found_lines + [""]
+    blocks += contract_lines + [""]
     blocks += handled_lines + [""]
     blocks += waiting_lines + [""]
     blocks.append("Full detail lives in the Production Log and "

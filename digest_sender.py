@@ -2420,6 +2420,64 @@ class DigestSender:
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
+        # PRE-SEND RENDER CONTRACT (digest_lint.py, 2026-07-12). Lints the FINAL
+        # assembled base_html for the class of assembled-email defects unit tests
+        # miss (row with no affordance, eyebrow/row count mismatch, empty section,
+        # leaked A/B prefix, dead href, template leak). Gated on the RENDER_CONTRACT
+        # env, read at call time so a Render flip takes effect next send with no
+        # redeploy:
+        #   unset / 'off'  -> skipped entirely (byte-identical, zero work)
+        #   'shadow'       -> lint, log each violation to digest_quality_events
+        #                     (kind='render_contract'), print one line; SEND ALWAYS
+        #                     PROCEEDS
+        #   'enforce'      -> reserved, NOT implemented tonight; raise-safe fallback
+        #                     to shadow with a log line
+        # Fully fail-open: any error here logs and the send proceeds unchanged.
+        try:
+            _rc_mode = (os.environ.get('RENDER_CONTRACT', '') or '').strip().lower()
+            if _rc_mode in ('shadow', 'enforce'):
+                if _rc_mode == 'enforce':
+                    print("[render-contract] 'enforce' is reserved and not "
+                          "implemented — falling back to shadow (send proceeds)")
+                import digest_lint as _dl
+                _rc_owner = getattr(self, '_cached_user_email', '') or ''
+                if not _rc_owner and self.db and self.user_id:
+                    try:
+                        _rc_owner = (self.db.get_user(self.user_id) or {}).get('email') or ''
+                    except Exception:
+                        _rc_owner = ''
+                _rc_variant = getattr(self, '_render_variant', 'prod')
+                _rc_ctx = {
+                    'is_preview': bool(getattr(self, '_subject_prefix', '')),
+                    'variant': _rc_variant,
+                    'owner': _rc_owner or self.user_id or '',
+                }
+                _rc_violations = _dl.lint_digest_html(base_html, _rc_ctx)
+                if _rc_violations:
+                    import json as _rc_json
+                    _rc_rules = sorted({v.get('rule') for v in _rc_violations})
+                    _rc_detail = _rc_json.dumps({
+                        'rules': _rc_rules,
+                        'owner': _rc_owner or self.user_id or '',
+                        'variant': _rc_variant,
+                        'violations': _rc_violations[:20],
+                    })
+                    try:
+                        self.db.log_quality_event(
+                            user_id=self.user_id, user_email=_rc_owner,
+                            kind='render_contract', detail=_rc_detail,
+                            severity='shadow')
+                    except Exception as _rc_log_err:
+                        print(f"[render-contract] log skipped (non-fatal): {_rc_log_err}")
+                    print(f"[render-contract] SHADOW user={_rc_owner or self.user_id} "
+                          f"variant={_rc_variant} violations={len(_rc_violations)} "
+                          f"rules={','.join(_rc_rules)} — send proceeds")
+                else:
+                    print(f"[render-contract] SHADOW user={_rc_owner or self.user_id} "
+                          f"variant={_rc_variant} clean — send proceeds")
+        except Exception as _rc_err:
+            print(f"[render-contract] skipped (non-fatal): {_rc_err}")
+
         from email_service import send_email as sendgrid_send
 
         send_count = 0
@@ -5108,7 +5166,13 @@ class DigestSender:
         )
 
     def _v2_eyebrow(self, label: str) -> str:
+        # RENDER CONTRACT marker (digest_lint.py R3): every section eyebrow is
+        # prefixed with a zero-pixel <!--dn-eyebrow--> comment so the lint can
+        # detect an empty section (an eyebrow with no row before the next one)
+        # without pattern-matching the inline style. Emitted for every section
+        # heading in both variants.
         return (
+            f'<!--dn-eyebrow-->'
             f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
             f'text-transform:uppercase;margin:34px 0 14px 0;">{_esc(label)}</div>'
@@ -5259,7 +5323,13 @@ class DigestSender:
             f'<span style="color:#4A7AE5;font-weight:700;letter-spacing:0;'
             f'text-transform:none;">{open_count} open</span>'
         ) if open_count and open_count > 0 else ''
+        # RENDER CONTRACT markers (digest_lint.py). <!--dn-eyebrow--> lets R3
+        # count this as a section boundary; <!--dn-onlist:N--> carries the open
+        # count the eyebrow claims so R2 (count coherence) can compare it against
+        # the rendered to-do rows + any 'Show K more' link. Zero-pixel, source-only.
+        _n = int(open_count or 0)
         return (
+            f'<!--dn-eyebrow--><!--dn-onlist:{_n}-->'
             f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:12px;font-weight:800;color:#4A7AE5;letter-spacing:2.4px;'
             f'text-transform:uppercase;margin:34px 0 14px 0;">On your list{_count_html}</div>'
@@ -10375,8 +10445,15 @@ class DigestSender:
                 f'{self._v2_attached_actions_html(action_dict)}'
                 f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}')
             _row_pad = '18px 0'
+        # RENDER CONTRACT markers (digest_lint.py). Two HTML comments emitted
+        # identically in BOTH variants so the pre-send lint can detect a row and
+        # count its affordance links without pattern-matching the ever-shifting
+        # inline styles. Comments render zero pixels; they are source-only. The
+        # count is the number of live <a> affordances in this row's action line.
+        _dn_acts_n = affordances_html.count('<a ')
         return (
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
+            f'<!--dn-row--><!--dn-acts:{_dn_acts_n}-->'
             f'<td style="padding:{_row_pad};border-bottom:1px solid {_row_border};'
             f'vertical-align:top;">'
             f'{_eyebrow_html}'
@@ -10644,7 +10721,11 @@ class DigestSender:
         try:
             if count <= 0 or not self._is_new_variant():
                 return ''
+            # RENDER CONTRACT marker (digest_lint.py R2): carry the 'Show K more'
+            # K so count coherence can reconcile it against the eyebrow's open
+            # count and the rendered to-do rows. Zero-pixel, source-only.
             return (
+                f'<!--dn-showmore:{int(count)}-->'
                 '<div style="font-family:Nunito,sans-serif;font-size:13px;'
                 'font-weight:700;margin:14px 0 4px 0;">'
                 f'<a href="{self.base_url}/history" '
@@ -11294,8 +11375,14 @@ class DigestSender:
                 f'{cluster_badge_html}'
                 f'{group_more_html}')
             _row_pad = '18px 0'
+        # RENDER CONTRACT markers (digest_lint.py). Mirror of the action row:
+        # <!--dn-row--> starts a rendered item, <!--dn-acts:N--> carries the
+        # count of live <a> affordances so R1 (affordance floor) can assert
+        # every row keeps at least one. Emitted identically in both variants.
+        _dn_acts_n_ev = affordances_html.count('<a ')
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
+            f'<!--dn-row--><!--dn-acts:{_dn_acts_n_ev}-->'
             f'<td style="padding:{_row_pad};border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
             f'{_eyebrow_html_ev}'

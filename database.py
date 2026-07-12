@@ -13227,6 +13227,36 @@ class Database:
             print(f"[quality-events] summary skipped (non-fatal): {e}")
         return out
 
+    def render_contract_events_last_24h(self) -> Dict:
+        """Count RENDER CONTRACT shadow findings (kind='render_contract') logged
+        in the last 24 hours, for the founder's morning report. Returns
+        {'count': int, 'rules': {rule: n}}. 'count' is the number of digests that
+        tripped at least one rule; 'rules' is per-rule occurrence counts parsed
+        from the JSON detail. Fail-soft: any error returns a zeroed dict so the
+        report renders a clean line instead of blocking. Read-only telemetry."""
+        out = {'count': 0, 'rules': {}}
+        try:
+            import json as _json
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT detail FROM digest_quality_events "
+                    "WHERE kind = 'render_contract' "
+                    "AND created_at >= datetime('now', '-24 hours')"
+                ).fetchall()
+            out['count'] = len(rows)
+            for (detail,) in rows:
+                if not detail:
+                    continue
+                try:
+                    payload = _json.loads(detail)
+                except (ValueError, TypeError):
+                    continue
+                for rule in (payload.get('rules') or []):
+                    out['rules'][rule] = out['rules'].get(rule, 0) + 1
+        except Exception as e:                        # noqa: BLE001 — fail-soft
+            print(f"[render-contract] 24h count skipped (non-fatal): {e}")
+        return out
+
     def record_qa_findings(self, run_date: str, findings: List[Dict]) -> int:
         """Persist a batch of daily Digest Spot-Check QA findings (digest_qa.py).
 

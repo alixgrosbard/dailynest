@@ -8,3 +8,4 @@ you today."
 - Flip QUIET_SUMMARY_COHERENCE=1 and NARRATIVE_POST_FILTER_GROUNDING=1 in Render when ready.
 - Delete the exposed Resend API key after the connector works.
 - Empty the Mac Trash (56GB).
+- Set RENDER_CONTRACT=shadow in Render: turns on the pre-send email checker (logs problems before customers see them; your morning report shows the count).
