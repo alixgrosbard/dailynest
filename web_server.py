@@ -850,6 +850,48 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
+        # ============ MORNING QA REPORT ============
+        # The founder's ONE merged morning email: what the evening spot-check
+        # found, what the overnight fixer handled (Production Log), and the
+        # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
+        # 23:45 UTC evening sweep persisted findings and the overnight fixer
+        # logged its work. Threaded like every other interval/cron job so the
+        # assembly + Notion read + Resend send never hold APScheduler's
+        # max_instances=1 slot (see the scheduler-resilience comment above).
+        # The SEND is gated on MORNING_REPORT_ENABLED (default OFF, read at
+        # call time) so nothing emails until the founder flips it; the job
+        # otherwise assembles and no-ops.
+        def _morning_qa_report_tick():
+            enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
+            if enabled not in ('1', 'true', 'yes', 'on'):
+                print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
+                return
+            try:
+                from morning_report import build_morning_report
+                notion = None
+                try:
+                    from notion_api import NotionClient
+                    notion = NotionClient()
+                except Exception as _ne:
+                    print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
+                subject, html, text = build_morning_report(Database(), notion)
+                from email_service import send_email
+                to = (os.environ.get('NOTIFY_EMAIL')
+                      or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
+                send_email(to, subject, html, text_body=text)
+                print(f"[Scheduler] morning QA report sent to {to}")
+            except Exception as _e:
+                print(f"[Scheduler] morning QA report failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_morning_qa_report_tick, 'morning_qa_report'),
+            trigger=CronTrigger(hour=10, minute=45, timezone=pytz.utc),
+            id='morning_qa_report',
+            name='Morning QA merged report (found + handled + waiting)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
+
         # Boot-lane queue resilience (2026-06-13): re-run the diagnostic /
         # preview-probe / render-probe / extract-trial queues on a recurring
         # interval so a queued probe still runs on the next tick even when the
@@ -17009,6 +17051,59 @@ def admin_qa_findings():
     except Exception as e:
         return {'error': f'{type(e).__name__}: {e}'}, 500
     return {'date': date, 'count': len(findings), 'findings': findings}, 200
+
+
+@app.route('/admin/qa/morning-report')
+def admin_qa_morning_report():
+    """The founder's ONE merged morning QA email (see morning_report.py).
+
+    Combines yesterday's quality topline + digest-health deltas, the QA
+    findings persisted overnight, the Production Log rows a fixer agent handled
+    overnight (via Notion), and the hub-curated 'waiting on you' list. Reporter
+    only — reads state, never touches a send pipeline.
+
+    Default (dry): returns the assembled subject + text as JSON so a preview
+    never emails. Pass &send=1 to actually email NOTIFY_EMAIL. The scheduled
+    daily send is additionally gated on MORNING_REPORT_ENABLED (default OFF)
+    so nothing goes out until the founder flips it; this endpoint's &send=1 is
+    the manual escape hatch and is NOT gated on that flag.
+
+    Usage: /admin/qa/morning-report?key=...        (dry JSON preview)
+           /admin/qa/morning-report?key=...&send=1 (email it now)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    from morning_report import build_morning_report
+
+    def _notion():
+        try:
+            from notion_api import NotionClient
+            return NotionClient()
+        except Exception as e:
+            print(f"[admin/qa/morning-report] notion init failed (fail-open): {e}")
+            return None
+
+    try:
+        subject, html, text = build_morning_report(Database(), _notion())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    if request.args.get('send') in ('1', 'true', 'yes'):
+        try:
+            from email_service import send_email
+            to = (os.environ.get('NOTIFY_EMAIL')
+                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
+            send_email(to, subject, html, text_body=text)
+            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+        except Exception as e:
+            return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
 @app.route('/admin/forget-emails')

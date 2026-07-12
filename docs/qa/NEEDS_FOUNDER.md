@@ -1,0 +1,10 @@
+# Needs founder
+
+Hub-curated list of things only Alix can do. The morning QA report renders every
+top-level `- ` line below verbatim. Keep each item to one line, action first.
+Clear a line once it's done. If this list is empty, the report says "Nothing needs
+you today."
+
+- Flip QUIET_SUMMARY_COHERENCE=1 and NARRATIVE_POST_FILTER_GROUNDING=1 in Render when ready.
+- Delete the exposed Resend API key after the connector works.
+- Empty the Mac Trash (56GB).

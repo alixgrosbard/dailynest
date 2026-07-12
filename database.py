@@ -13278,6 +13278,35 @@ class Database:
             print(f"[qa-findings] read skipped (non-fatal): {e}")
             return []
 
+    def get_recent_qa_findings(self, hours: int = 30) -> List[Dict]:
+        """Return QA findings persisted within the last `hours`, newest first.
+
+        Powers the morning report's "found last night" section, which spans a
+        single overnight sweep rather than a whole run_date. Ordered by
+        created_at DESC so the most recent sweep leads, then severity so the
+        worst within it surfaces first. Read-only; fail-soft to []."""
+        order = ("CASE severity WHEN 'catastrophic' THEN 0 WHEN 'high' THEN 1 "
+                 "WHEN 'major' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 "
+                 "ELSE 2 END")
+        try:
+            cutoff = f"-{int(hours)} hours"
+        except (TypeError, ValueError):
+            cutoff = "-30 hours"
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    f"SELECT id, run_date, user_email, bucket, severity, "
+                    f"check_id, message, digest_date, created_at "
+                    f"FROM qa_findings "
+                    f"WHERE created_at >= datetime('now', ?) "
+                    f"ORDER BY created_at DESC, {order}, user_email",
+                    (cutoff,)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                       # noqa: BLE001
+            print(f"[qa-findings] recent read skipped (non-fatal): {e}")
+            return []
+
     # ============ SMS ============
 
     @staticmethod
