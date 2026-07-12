@@ -153,7 +153,6 @@
                 <label for="school-{{ child.id }}">School</label>
                 <input type="text" id="school-{{ child.id }}" name="school" placeholder="e.g., PS 234" value="{{ clean_school }}">
             </div>
-            {% with programs = child.programs, scope = child.id %}{% include '_program_rows.html' %}{% endwith %}
             <div class="form-group">
                 <label for="grade-{{ child.id }}">Grade{% if child.grade is none %}<span class="text-muted" style="margin-left: 8px; font-size: 12px; color: var(--coral-deep);">Not set yet</span>{% endif %}</label>
                 <select id="grade-{{ child.id }}" name="grade">
@@ -164,6 +163,7 @@
                 </select>
                 <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
             </div>
+            {% with programs = child.programs, scope = child.id %}{% include '_program_rows.html' %}{% endwith %}
             <div class="form-group">
                 <label for="class-{{ child.id }}">Teacher</label>
                 <input type="text" id="class-{{ child.id }}" name="class_identifier" placeholder="e.g., Mrs. Lee" value="{{ child.class_identifier or '' }}">
@@ -220,7 +220,6 @@
             <label for="school">School</label>
             <input type="text" id="school" name="school" placeholder="e.g., PS 234" value="{{ prefill.school if prefill else '' }}"{% if prefill %} autofocus{% endif %}>
         </div>
-        {% with programs = [], scope = 'add' %}{% include '_program_rows.html' %}{% endwith %}
         <div class="form-group">
             <label for="grade">Grade</label>
             <select id="grade" name="grade">
@@ -231,6 +230,7 @@
             </select>
             <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
         </div>
+        {% with programs = [], scope = 'add' %}{% include '_program_rows.html' %}{% endwith %}
         <div class="form-group">
             <label for="class_identifier">Teacher</label>
             <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., Mrs. Lee">
