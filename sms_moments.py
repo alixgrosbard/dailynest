@@ -121,7 +121,8 @@ def qualify_items(events: list, actions: list,
         out.append({'kind': 'form_due', 'priority': 0,
                     'text': a.get('task') or '',
                     'kid': a.get('child_name') or '',
-                    'key': a.get('item_id') or ''})
+                    'key': a.get('item_id') or '',
+                    'source': a.get('source_email_id') or ''})
     for e in events or []:
         title = e.get('title') or ''
         if not _surfaced(e, last_digest_sent_at):
@@ -129,24 +130,58 @@ def qualify_items(events: list, actions: list,
         if is_gear_theme(title):
             out.append({'kind': 'gear', 'priority': 1, 'text': title,
                         'kid': e.get('child_name') or '',
-                        'key': e.get('event_id') or ''})
+                        'key': e.get('event_id') or '',
+                        'source': e.get('source_email_id') or ''})
         elif is_schedule_shift(title):
             out.append({'kind': 'schedule_shift', 'priority': 2,
                         'text': title,
                         'kid': e.get('child_name') or '',
-                        'key': e.get('event_id') or ''})
+                        'key': e.get('event_id') or '',
+                        'source': e.get('source_email_id') or ''})
     out.sort(key=lambda i: i['priority'])
-    # Dedupe on normalized text: duplicate extracted rows for the same
-    # real-world thing are a known condition, and "Two for tomorrow:
-    # Water Day, and Water Day" burns trust. First (highest-priority) wins.
-    seen, deduped = set(), []
-    for i in out:
-        norm = _clean(i['text']).lower()
-        if norm in seen:
+    return _consolidate(out)
+
+
+def _content_words(text: str) -> set:
+    return {w for w in re.findall(r'[a-z0-9]+', (text or '').lower())
+            if len(w) > 2}
+
+
+def _consolidate(items: list) -> list:
+    """Collapse multiple extracted rows about the same real-world thing to
+    ONE text-worthy item (backtest 2026-07-11 findings: a tuition email
+    shredded into three 'tasks'; Team Day arriving as an action AND an
+    event). Items are pre-sorted by priority; the first survivor wins.
+      1. Same source email -> one item (fragments like 'Alternatively,
+         mail a check...' are always same-email siblings).
+      2. Same normalized text -> one item (duplicate extraction rows).
+      3. Word-containment overlap >= 0.6 -> one item (action vs event
+         phrasings of the same thing, e.g. 'Dress Lucie ... for Favorite
+         Team Day' vs 'Favorite Team Day (Theme Day Week 2)')."""
+    survivors = []
+    seen_sources, seen_norms = set(), set()
+    for i in items:
+        src = i.get('source') or ''
+        if src and src in seen_sources:
             continue
-        seen.add(norm)
-        deduped.append(i)
-    return deduped
+        norm = _clean(i['text']).lower()
+        if norm in seen_norms:
+            continue
+        words = _content_words(i['text'])
+        overlaps = False
+        for s in survivors:
+            s_words = _content_words(s['text'])
+            smaller = min(len(words), len(s_words)) or 1
+            if len(words & s_words) / smaller >= 0.6:
+                overlaps = True
+                break
+        if overlaps:
+            continue
+        if src:
+            seen_sources.add(src)
+        seen_norms.add(norm)
+        survivors.append(i)
+    return survivors
 
 
 # ---------------------------------------------------------------------------
@@ -174,8 +209,14 @@ def _single_line(item: dict) -> str:
     """The message body (no prefix) for one qualifying item."""
     kind, text, kid = item['kind'], _clean(item['text']), item['kid']
     if kind == 'form_due':
-        # Parser action titles are already imperative ("Sign Jack's ...").
-        return f"{text} tonight. It's due tomorrow."
+        # Short imperative tasks read best with the 'tonight' framing.
+        # Long tasks (own clauses, dates, parentheticals) garble when
+        # 'tonight' is bolted mid-sentence ("...verify your cell number
+        # tonight. It's due...") — lead with the deadline instead, which
+        # is robust to any task structure (backtest 2026-07-11 finding).
+        if len(text) <= 60:
+            return f"{text} tonight. It's due tomorrow."
+        return f"Due tomorrow: {text}."
     if kind == 'gear':
         if kid:
             return f"Lay out what {kid} needs tonight. {text} tomorrow."

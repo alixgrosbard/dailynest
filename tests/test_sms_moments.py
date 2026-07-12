@@ -316,6 +316,74 @@ def test_qualify_dedupes_duplicate_titles():
     assert len(items) == 1
 
 
+def test_qualify_collapses_same_email_fragments():
+    """The 2026-06-14 backtest failure: one tuition email shredded into
+    three 'tasks' ('Pay...', 'Alternatively, mail a check...', 'Review the
+    statement...'). Same source email -> ONE item in the text."""
+    actions = [
+        {'task': 'Pay $326.09 ECFS tuition balance for Jack',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1'},
+        {'task': 'Alternatively, mail a check payable to Ethical Culture '
+                 'Fieldston School with Lucie\'s name on the check',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a2', 'item_type': 'action', 'source_email_id': 'em1'},
+        {'task': 'Review ECFS account statement carefully before paying',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a3', 'item_type': 'action', 'source_email_id': 'em1'},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert len(items) == 1
+    assert items[0]['text'].startswith('Pay $326.09')
+
+
+def test_qualify_collapses_action_and_event_for_same_thing():
+    """The 2026-07-08 backtest failure: Favorite Team Day arrived as an
+    action AND an event from different rows — the text named it twice."""
+    actions = [
+        {'task': 'Dress Lucie in her favorite team jersey, shirt, or hat '
+                 'for Favorite Team Day at Ramapo Country Day Camp',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1'},
+    ]
+    events = [
+        {'title': 'Favorite Team Day (Theme Day Week 2)',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack,Lucie',
+         'event_id': 'e1', 'source_email_id': 'em2'},
+    ]
+    items = sms_moments.qualify_items(events, actions, '2026-01-01 00:00:00')
+    assert len(items) == 1
+    assert items[0]['kind'] == 'form_due'   # the actionable phrasing wins
+
+
+def test_qualify_keeps_distinct_items_from_distinct_emails():
+    actions = [
+        {'task': "Sign Jack's aquarium permission slip",
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1'},
+    ]
+    events = [
+        {'title': 'Pajama Day', 'created_at': '2020-01-01 00:00:00',
+         'child_name': 'Lucie', 'event_id': 'e1',
+         'source_email_id': 'em2'},
+    ]
+    items = sms_moments.qualify_items(events, actions, '2026-01-01 00:00:00')
+    assert len(items) == 2
+
+
+def test_copy_long_task_leads_with_deadline():
+    """Long tasks garbled with mid-sentence 'tonight' (2026-06-21 backtest:
+    '...verify your cell number tonight. It's due...'). Lead with the
+    deadline instead."""
+    items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Lucie',
+              'text': 'Watch for Ramapo Camp transportation test text '
+                      'message and notify camp if not received',
+              'key': 'a1'}]
+    body = sms_moments.build_moment_text(items)
+    assert body.startswith('DailyNest: Due tomorrow: Watch for Ramapo')
+    assert 'tonight. It' not in body
+
+
 def test_evaluate_no_items_is_silent_night(temp_db):
     uid = _make_pilot_user(temp_db)
     user = temp_db.get_user(uid)
