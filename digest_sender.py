@@ -288,11 +288,20 @@ KID_PILL_FAMILY = {'bg': '#DCE7FB', 'fg': '#3565C7'}    # blue-soft / blue-deep
                                                          # signals "household-wide" distinct
                                                          # from per-kid pills)
 KID_PILL_PALETTE = (
-    {'bg': '#E8EFDF', 'fg': '#506342'},                  # sage
-    {'bg': '#F4E1E1', 'fg': '#8A4848'},                  # rose
-    {'bg': '#F2E8D6', 'fg': '#7A6438'},                  # sand
-    {'bg': '#E5EBEF', 'fg': '#465B6A'},                  # mist
+    {'bg': '#E8EFDF', 'fg': '#506342'},                  # sage   (green family / SPORTS)
+    {'bg': '#F4E1E1', 'fg': '#8A4848'},                  # rose   (coral family / MEDICAL)
+    {'bg': '#F2E8D6', 'fg': '#7A6438'},                  # sand   (gold family / DANCE)
+    {'bg': '#E5EBEF', 'fg': '#465B6A'},                  # mist   (slate-blue family)
+    {'bg': '#EDE4F0', 'fg': '#6B4A78'},                  # plum   (mauve family / SOCIAL)
+    {'bg': '#DCE6EE', 'fg': '#2F5C87'},                  # denim  (blue family, deeper than mist)
 )
+# SIX kid tints tuned against cream #FDF8F3 at BOTH weights: the pill (11px soft
+# bg + darker fg text) and the week-strip 3px bar (fg only, saturated enough to
+# read as a colored rule on cream). All are brand-family tints — no cool grays;
+# the neutral gray #C9C2B5 is reserved for Family/Unknown bars. Assignment is by
+# registration order in the children table and stable across digests (see
+# _v2_kid_pill_colors). Documented in static/brand/BRAND.md "Email kid-color
+# tokens".
 
 # Italic-blue closer phrase libraries — the brand's signature headline
 # pattern is "coral regular + italic blue closer." Phrases are picked
@@ -5063,6 +5072,24 @@ class DigestSender:
                 # names as separate tokens for the spot-check AI. Supersedes the
                 # P-4 hidden separator; the P-4 plaintext ' & ' join stands.
                 _sep = ('<span style="color:#C9C2B5;padding:0 2px;"> · </span>')
+                # GRACEFUL MAX (item 2b): at most 2 kid chips per row. 3+ renders
+                # the first chip + a neutral "+N" chip (cream-deep bg, text-dim)
+                # so a school-wide row tagged to a big roster doesn't wrap into a
+                # wall of pills. Exactly 2 is unchanged (two chips, dot-separated).
+                # NEW VARIANT ONLY — prod keeps the P-6 all-pills render
+                # (byte-identical); the shared _v2_kid_pill is called by both
+                # paths, so this cap must be gated on _is_new_variant().
+                if len(parts) >= 3 and self._is_new_variant():
+                    _overflow = len(parts) - 1
+                    _plus_chip = (
+                        f'<span style="display:inline-block;background:#F8F0E6;'
+                        f'color:#4A4A52;'
+                        f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+                        f'font-size:11px;font-weight:600;letter-spacing:0;'
+                        f'padding:3px 11px;border-radius:100px;margin-right:6px;'
+                        f'vertical-align:{valign}px;">+{_overflow}</span>')
+                    return (self._v2_kid_pill(parts[0], valign=valign)
+                            + _sep + _plus_chip)
                 return _sep.join(self._v2_kid_pill(p, valign=valign) for p in parts)
             if len(parts) == 1:
                 name = parts[0]
@@ -5308,6 +5335,12 @@ class DigestSender:
           Open           — everything else
 
         Deterministic + case-insensitive. Fail-open to 'Open'."""
+        def _fit(label):
+            # GRACEFUL MAX (item 2c): a contextual label wider than 14 chars
+            # would blow the button width on mobile; fall back to the generic
+            # 'Open'. All current labels are <= 14, so this is a guard for any
+            # future label, not a live truncation.
+            return label if len(label) <= 14 else 'Open'
         try:
             t = (task_text or '').lower()
         except Exception:
@@ -5317,19 +5350,19 @@ class DigestSender:
         # RSVP / reply intents first — an RSVP task can also mention a form,
         # but the reply is the primary act.
         if re.search(r'\brsvp\b|\breply\b|\brespond\b|\bregrets\b', t):
-            return 'RSVP'
+            return _fit('RSVP')
         # Portal SET-UP (create/register an account) before portal USE.
         if (re.search(r'\b(set up|create|register|sign up|activate)\b', t)
                 and re.search(r'\b(portal|account|login|profile)\b', t)):
-            return 'Set up portal'
+            return _fit('Set up portal')
         # Portal message / use of an existing portal.
         if re.search(r'\bportal\b', t):
-            return 'Open portal'
+            return _fit('Open portal')
         # Form / paperwork submit intents.
         if re.search(r'\bforms?\b|permission slip|\bpaperwork\b'
                      r'|\bsubmit\b|\bfill (out|in)\b|\bcomplete .*form',
                      t):
-            return 'Open forms' if re.search(r'\bforms\b', t) else 'Open form'
+            return _fit('Open forms' if re.search(r'\bforms\b', t) else 'Open form')
         return 'Open'
 
     def _v2_contextual_button(self, task_text: str, href: str) -> str:
@@ -5445,11 +5478,25 @@ class DigestSender:
                     return self._WEEK_STRIP_NEUTRAL_BAR
                 return self._v2_kid_pill_colors(marker)['fg']
 
+            # EMPTY STRIP (item 4): a week with zero busy days across all 7 cells
+            # is all empty numerals + no legend — a strip that proves nothing and
+            # an orphan legend. Suppress it entirely; the quiet-state proof line
+            # ("We read N school emails since yesterday. Nothing needs you.")
+            # already carries the evidence-of-work job on those days. The two
+            # compose: quiet digest = proof line, no strip, no legend.
+            if not any(per_day[d] for d in days):
+                return ''
+
             cells = []
             for d in days:
-                markers = per_day[d][:3]     # cap 3 bars per cell
+                _all_markers = per_day[d]
+                _busy_count = len(_all_markers)
+                # GRACEFUL MAX (item 2a): at most 3 bars. 4+ busy kids on one
+                # day would stack into an unreadable slab, so a day with 4+
+                # renders a single neutral count numeral (text-mute) instead of
+                # bars — the legend still names who's involved.
                 is_today = (d == today)
-                is_busy = bool(markers)
+                is_busy = bool(_all_markers)
                 # Cell background + border per state.
                 if is_today:
                     cell_bg = '#FFFFFF'
@@ -5460,12 +5507,18 @@ class DigestSender:
                 else:
                     cell_bg = '#F3EDE3'      # cream-deep (empty day)
                     cell_border = 'border:1px solid #F3EDE3;'
-                bars = ''.join(
-                    f'<div style="height:3px;border-radius:2px;'
-                    f'background:{_bar_color(m)};margin-top:2px;">&nbsp;</div>'
-                    for m in markers)
+                if _busy_count >= 4:
+                    _bars_inner = (
+                        f'<div style="font-family:Nunito,sans-serif;font-size:10px;'
+                        f'font-weight:700;color:#8a8a94;line-height:9px;">'
+                        f'{_busy_count}</div>')
+                else:
+                    _bars_inner = ''.join(
+                        f'<div style="height:3px;border-radius:2px;'
+                        f'background:{_bar_color(m)};margin-top:2px;">&nbsp;</div>'
+                        for m in _all_markers[:3])
                 bars_block = (
-                    f'<div style="min-height:9px;margin-top:4px;">{bars}</div>')
+                    f'<div style="min-height:9px;margin-top:4px;">{_bars_inner}</div>')
                 cells.append(
                     f'<td style="width:14.28%;text-align:center;vertical-align:top;'
                     f'padding:0 2px;">'
@@ -5475,7 +5528,7 @@ class DigestSender:
                     f'font-weight:800;letter-spacing:1.2px;text-transform:uppercase;'
                     f'color:#8a8a94;">{d.strftime("%a")[:2]}</div>'
                     f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:19px;'
-                    f'line-height:1.25;color:#1a1a1f;">{d.day}</div>'
+                    f'line-height:1.25;letter-spacing:0;color:#1a1a1f;">{d.day}</div>'
                     f'{bars_block}'
                     f'</div></td>')
 
@@ -5510,10 +5563,13 @@ class DigestSender:
     def _v2_new_todo_title(self, task: str, pill_html: str) -> str:
         """On-your-list to-do row: serif 18px title LEFT + kid chip RIGHT on
         one baseline-aligned line (her todo__top). New variant only."""
+        # Georgia-first (item 6): the serif stack renders Georgia in Gmail, which
+        # is wider than Fraunces — the -0.1px tracking tuned for Fraunces makes
+        # Georgia cramped. letter-spacing:0 reads right in both.
         _title = (
             f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-            f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-            f'{_esc(task)}</div>'
+            f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:0;">'
+            f'{_esc(self._v2_new_title_cap(task))}</div>'
         )
         if not pill_html:
             return _title
@@ -5524,6 +5580,33 @@ class DigestSender:
             f'<td style="vertical-align:top;text-align:right;white-space:nowrap;">{pill_html}</td>'
             '</tr></table>'
         )
+
+    # --- Title render guarantee (item 5) ---
+    _NEW_TITLE_SOFT_CAP = 60
+
+    def _v2_new_title_cap(self, title: str) -> str:
+        """Soft 60-char cap on new-variant item + to-do titles at render time.
+
+        Reuses preheader_clean (the existing fact-preserving word-boundary
+        truncator): it cuts at a word boundary, appends NO ellipsis, retreats
+        over a dangling connector, and prefers the last WHOLE clause — so a
+        title never ends mid-fact and never drops below its first complete
+        clause. A title within the cap is returned unchanged (byte-identical to
+        pre-cap). Only the new variant calls this; the meta line is never capped
+        (it absorbs the overflow detail).
+
+        Fail-open: any error returns the title unchanged (never worse than the
+        uncapped render)."""
+        try:
+            t = (title or '').strip()
+            if not t or not self._is_new_variant():
+                return title
+            if len(t) <= self._NEW_TITLE_SOFT_CAP:
+                return t
+            capped = preheader_clean(t, self._NEW_TITLE_SOFT_CAP)
+            return capped or t
+        except Exception:
+            return title
 
     # Bare URL inside a task text — http(s) or a www. link.
     _RENDER_SANITY_URL_RE = re.compile(r'https?://\S+|\bwww\.\S+', re.IGNORECASE)
@@ -6276,7 +6359,8 @@ class DigestSender:
             return actions, events
 
     def _v2_render_sorted_rows(self, actions: list, events: list,
-                               row_sink: list = None) -> str:
+                               row_sink: list = None,
+                               compress_after: int = None) -> str:
         """Merge actions + events into a single date-sorted stream and
         render each row via the appropriate renderer. Fixes the bug
         where May 15 actions could appear above May 8 events because
@@ -6391,10 +6475,26 @@ class DigestSender:
                 grouped.setdefault(gid, []).append(entry)
         emitted_gids: set = set()
         out = []
+        _emit_counter = {'n': 0}
 
         def _emit(key, kind, it):
-            row_html = (self._v2_render_action_row(it) if kind == 'action'
-                        else self._v2_render_event_row(it))
+            # DENSITY TIERS (item 3): in the new variant's "Later" section the
+            # caller passes compress_after=5, so the first 5 rows keep full
+            # anatomy and rows 6+ (0-indexed >= 5) render COMPRESSED (no meta
+            # line, single mute "See email" link, tighter padding). The flag is
+            # read per-row by both renderers and cleared in finally so it never
+            # leaks into another section. No-op when compress_after is None.
+            _compress = (compress_after is not None
+                         and _emit_counter['n'] >= compress_after
+                         and self._is_new_variant())
+            _emit_counter['n'] += 1
+            if _compress:
+                self._v2_row_compressed = True
+            try:
+                row_html = (self._v2_render_action_row(it) if kind == 'action'
+                            else self._v2_render_event_row(it))
+            finally:
+                self._v2_row_compressed = False
             out.append(row_html)
             # Count-accuracy: record the EXACT row HTML so the subject's
             # "+ N more" can be derived from rows that actually survive into
@@ -10141,6 +10241,14 @@ class DigestSender:
         #   event row owns that affordance.)
         # Prod/old never enter this branch.
         affordance_wrap_margin = 10
+        # DENSITY TIERS (item 3): rows 6+ in the Later section render compressed
+        # (the emit loop set self._v2_row_compressed). Dated action rows in the
+        # compressed tier drop the meta line and reduce the acts to the single
+        # mute "See email" link. Undated On-your-list to-dos are never in the
+        # Later section, so they never compress. New variant only.
+        _act_compressed = (self._is_new_variant()
+                           and getattr(self, '_v2_row_compressed', False)
+                           and date_label != 'Ongoing')
         if self._is_new_variant():
             _is_undated = (date_label == 'Ongoing')
             # The See-email source link (also the button's URL fallback).
@@ -10189,11 +10297,17 @@ class DigestSender:
                     '</tr></table>')
             else:
                 quiet_links = []
-                if _hide_link:
-                    quiet_links.append(_hide_link)
-                if _tracked_src2:
-                    quiet_links.append(
-                        self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                # Compressed dated row (item 3): single mute "See email" only.
+                if _act_compressed:
+                    if _tracked_src2:
+                        quiet_links.append(
+                            self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                else:
+                    if _hide_link:
+                        quiet_links.append(_hide_link)
+                    if _tracked_src2:
+                        quiet_links.append(
+                            self._v2_new_quiet_link(_tracked_src2, 'See email'))
                 _new_sep = (
                     '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
                     'font-size:11px;margin:0 6px;">&middot;</span>')
@@ -10203,7 +10317,7 @@ class DigestSender:
                     'border="0" style="width:100%;border-collapse:collapse;"><tr>'
                     f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
                     '</tr></table>')
-            affordance_wrap_margin = 12
+            affordance_wrap_margin = 8 if _act_compressed else 12
 
         # ============ Row layout ============
         # Single-column always. Date renders as an eyebrow div above
@@ -10233,10 +10347,11 @@ class DigestSender:
             # eyebrow is suppressed so it isn't shown twice.
             _eyebrow_html = ('' if date_label == 'Ongoing'
                              else self._v2_new_item_top(date_label, _pill_html))
+            # letter-spacing:0 + 60-char soft cap (items 5 + 6).
             _title_html = (
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-                f'{_esc(task)}</div>')
+                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:0;">'
+                f'{_esc(self._v2_new_title_cap(task))}</div>')
             # Ongoing (On-your-list) rows keep the pill inline with the title
             # (right-aligned chip, no date line) — handled by the ledger render
             # below via _v2_new_todo_title, so restore the inline pill here.
@@ -10253,15 +10368,24 @@ class DigestSender:
         # rows keep the #E4DCD0 line, byte-identical.
         _row_border = ('#FDF8F3' if (self._is_new_variant()
                        and getattr(self, '_v2_in_band', False)) else '#E4DCD0')
+        # DENSITY TIERS (item 3): a compressed row drops the meta line (sublines,
+        # attached-action fold, why subtitle) and tightens padding 18px -> 14px.
+        if _act_compressed:
+            _meta_block = ''
+            _row_pad = '14px 0'
+        else:
+            _meta_block = (
+                f'{self._v2_sublines_html(action_dict)}'
+                f'{self._v2_attached_actions_html(action_dict)}'
+                f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}')
+            _row_pad = '18px 0'
         return (
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
-            f'<td style="padding:18px 0;border-bottom:1px solid {_row_border};'
+            f'<td style="padding:{_row_pad};border-bottom:1px solid {_row_border};'
             f'vertical-align:top;">'
             f'{_eyebrow_html}'
             f'{_title_html}'
-            f'{self._v2_sublines_html(action_dict)}'
-            f'{self._v2_attached_actions_html(action_dict)}'
-            f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}'
+            f'{_meta_block}'
             f'<div style="margin-top:{affordance_wrap_margin}px;">{affordances_html}</div></td></tr>'
         )
 
@@ -11046,7 +11170,28 @@ class DigestSender:
         # No Did-it pill on event rows (that keystone is to-do-only). Prod/old
         # never enter here.
         affordance_wrap_margin_ev = 10
-        if self._is_new_variant():
+        # DENSITY TIERS (item 3): rows 6+ in the Later section render compressed
+        # — the emit loop sets self._v2_row_compressed. Compressed event rows
+        # drop the meta line(s) and reduce the acts line to the single mute
+        # "See email" link (no + Calendar, no Hide). Only in the new variant.
+        _ev_compressed = (self._is_new_variant()
+                          and getattr(self, '_v2_row_compressed', False))
+        if self._is_new_variant() and _ev_compressed:
+            _tracked_src_ev_c = ''
+            if source_url:
+                _tracked_src_ev_c = signed_track_url(
+                    self.base_url, self.user_id, 'event', event_id,
+                    'see_email', source_url, source='digest',
+                ) if event_id else source_url
+            _see_c = (self._v2_new_quiet_link(_tracked_src_ev_c, 'See email')
+                      if _tracked_src_ev_c else '')
+            affordances_html = (
+                '<table role="presentation" cellpadding="0" cellspacing="0" '
+                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_see_c}</td>'
+                '</tr></table>')
+            affordance_wrap_margin_ev = 8
+        elif self._is_new_variant():
             _cal_link = ''
             if cal_url and not getattr(self, '_v2_hard_fit_mode', False):
                 _tracked_cal2 = signed_track_url(
@@ -11133,10 +11278,12 @@ class DigestSender:
                     f' &middot; {_esc(time_label)}</span>')
             else:
                 _new_time_html = ''
+            # letter-spacing:0 + 60-char soft cap (items 5 + 6). The time span is
+            # NOT part of the title cap — it's appended after (it's meta, item 5).
             _title_html_ev = (
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-                f'{_esc(title)}{_new_time_html}</div>')
+                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:0;">'
+                f'{_esc(self._v2_new_title_cap(title))}{_new_time_html}</div>')
             _eyebrow_html_ev = self._v2_new_item_top(date_label, _pill_html)
         else:
             _title_html_ev = (
@@ -11144,20 +11291,31 @@ class DigestSender:
                 f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
                 f'{_pill_html}{_esc(title)}{time_html}</div>')
             _eyebrow_html_ev = self._v2_date_eyebrow(date_label)
+        # DENSITY TIERS (item 3): a compressed row keeps date+chips top line +
+        # serif title + the single mute link, and drops every meta line
+        # (honoree / why / folds / attached / cluster) so rows 6+ read as a
+        # tight ledger. Padding tightens 18px -> 14px. New variant only.
+        if _ev_compressed:
+            _meta_block = ''
+            _row_pad = '14px 0'
+        else:
+            _meta_block = (
+                f'{honoree_subtitle_html}'
+                f'{why_subtitle_html}'
+                f'{folded_lines_html}'
+                f'{attached_brings_html}'
+                f'{attached_actions_html}'
+                f'{fold_sublines_html}'
+                f'{cluster_badge_html}'
+                f'{group_more_html}')
+            _row_pad = '18px 0'
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
-            f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
+            f'<td style="padding:{_row_pad};border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
             f'{_eyebrow_html_ev}'
             f'{_title_html_ev}'
-            f'{honoree_subtitle_html}'
-            f'{why_subtitle_html}'
-            f'{folded_lines_html}'
-            f'{attached_brings_html}'
-            f'{attached_actions_html}'
-            f'{fold_sublines_html}'
-            f'{cluster_badge_html}'
-            f'{group_more_html}'
+            f'{_meta_block}'
             f'<div style="margin-top:{affordance_wrap_margin_ev}px;">{affordances_html}</div></td></tr>'
         )
 
@@ -18709,13 +18867,22 @@ class DigestSender:
             # correct. The Looking Ahead render still happens (into _la_row_sink,
             # needed by the byte-budget enforcer) but emits no separate section.
             _new_later = self._is_new_variant()
+            # DENSITY TIERS (item 3): compress rows 6+ across the merged Later
+            # block. The this-week rows render first (compress_after=5), then the
+            # looking-ahead rows continue the count — compress_after for the
+            # second call is 5 minus however many this-week rows already
+            # rendered (0 once the block is already past the 5th row). New
+            # variant only; prod passes compress_after=None (no-op).
             _tw_row_sink.clear()
-            v3_after_rows = self._v2_render_sorted_rows(v3_after_a, v3_after_e,
-                                                        row_sink=_tw_row_sink)
+            v3_after_rows = self._v2_render_sorted_rows(
+                v3_after_a, v3_after_e, row_sink=_tw_row_sink,
+                compress_after=(5 if _new_later else None))
             if _new_later:
                 _la_row_sink.clear()
+                _la_compress_after = max(0, 5 - len(_tw_row_sink))
                 _v3_la_rows_early = self._v2_render_sorted_rows(
-                    v3_late_a, coming_up_capped, row_sink=_la_row_sink)
+                    v3_late_a, coming_up_capped, row_sink=_la_row_sink,
+                    compress_after=_la_compress_after)
                 if v3_after_rows or _v3_la_rows_early:
                     sections.append(self._v2_eyebrow('Later'))
                     if v3_after_rows:
@@ -19368,10 +19535,11 @@ class DigestSender:
         # dropped (it's now part of the instruction). Prod/old keep the exact
         # existing three-line footer, byte-identical.
         if self._is_new_variant():
+            # letter-spacing:0 on both serif lines (item 6, Georgia-first).
             footer_instruction_html = (
-                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:0;">\n'
                 '    Hide anything that isn\'t yours. See something wrong? Just reply and tell us.</td></tr>\n'
-                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:0;">\n'
                 '    We’ll learn from it.</td></tr>\n'
             )
         else:
@@ -19399,7 +19567,7 @@ class DigestSender:
             _tod = 'morning' if _hr < 12 else ('afternoon' if _hr < 17 else 'evening')
             footer_signoff_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
-                'font-weight:400;color:#1a1a1f;line-height:1.45;letter-spacing:-0.1px;'
+                'font-weight:400;color:#1a1a1f;line-height:1.45;letter-spacing:0;'
                 'padding-bottom:6px;">\n'
                 f'    You’re on top of it. Enjoy your {_tod}. '
                 '<span style="color:#8a8a94;font-weight:400;font-family:Nunito,sans-serif;font-size:13px;">&middot;</span> '

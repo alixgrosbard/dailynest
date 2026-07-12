@@ -69,6 +69,31 @@ All logo files live in `/static/brand/`.
 | SPORTS | `#E6F1ED` | `#2D6A4F` |
 | DANCE | `#F4EFDA` | `#8A6914` |
 
+### Email kid-color tokens
+
+The daily digest (refined layout) tags each item with a per-kid pill and draws a
+per-kid 3px bar in the week strip. Six distinguishable brand-family tints, tuned
+against the cream page background `#FDF8F3` at both the pill weight (soft bg +
+darker text) and the 3px bar weight (fg only, read as a colored rule). No cool
+grays — the neutral gray `#C9C2B5` is reserved for Family/Unknown bars.
+
+| # | Name | Pill BG | Text / bar (FG) |
+|---|---|---|---|
+| 1 | Sage (green) | `#E8EFDF` | `#506342` |
+| 2 | Rose (coral) | `#F4E1E1` | `#8A4848` |
+| 3 | Sand (gold) | `#F2E8D6` | `#7A6438` |
+| 4 | Mist (slate-blue) | `#E5EBEF` | `#465B6A` |
+| 5 | Plum (mauve) | `#EDE4F0` | `#6B4A78` |
+| 6 | Denim (blue) | `#DCE6EE` | `#2F5C87` |
+
+**Assignment rule:** by registration order in the `children` table (kid 1 → Sage,
+kid 2 → Rose, and so on), stable across every digest so the same kid always reads
+in the same color. Households with more than six kids wrap the palette. Family /
+Unknown / shared-household items use the soft-blue "household" pill (`#DCE7FB` /
+`#3565C7`) and the neutral gray bar (`#C9C2B5`), never a per-kid tint.
+
+Source of truth: `KID_PILL_PALETTE` in `digest_sender.py`.
+
 ### CSS variables
 
 Defined in `templates/base.html`:
