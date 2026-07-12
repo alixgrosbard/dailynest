@@ -24680,6 +24680,28 @@ def admin_send_digest(email):
 
     user_id = user['id']
     job_id = db.create_digest_job(user_id, trigger_source='admin')
+    # PROVENANCE (2026-07-12): every admin send records its full request args
+    # so an unattributed send to real customers (the 18:03 UTC 2026-07-11
+    # mystery duplicate to the Rousou household) takes one SQL query to trace
+    # instead of detective work. Callers may pass &by=<who> to self-identify.
+    try:
+        import json as _json
+        with db._connection() as _pc:
+            _pc.cursor().execute(
+                "INSERT INTO digest_quality_events "
+                "(user_id, user_email, kind, detail, severity) "
+                "VALUES (?, ?, 'admin_send', ?, 'info')",
+                (user_id, email, _json.dumps({
+                    'job_id': job_id,
+                    'by': (request.args.get('by') or 'unidentified'),
+                    'args': {k: v for k, v in request.args.items()
+                             if k != 'key'},
+                    'remote': request.headers.get('X-Forwarded-For',
+                                                  request.remote_addr or ''),
+                })[:2000]))
+            _pc.commit()
+    except Exception as _pv_e:
+        print(f"[admin-send] provenance record failed (non-fatal): {_pv_e}")
     # ?self=1 sends ONLY to the user's own inbox (not their co-parent/recipients),
     # for first-on-self testing without emailing anyone else.
     # ?to=<addr> renders THIS user's digest but delivers ONLY to <addr> — preview a
