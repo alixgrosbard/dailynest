@@ -5728,15 +5728,16 @@ def done_action(item_id):
     try:
         _done_uid2 = item.get('user_id')
         if _done_uid2:
-            # Same membership test as the digest's 'On your list' section
-            # (undated + parent_actionable==1) — the founder saw '10 open' in
-            # the email and '17 still open' here (2026-07-12) because this
-            # counted EVERY open row incl. dated ones and untagged noise the
-            # section deliberately excludes. One list, one number.
+            # Same membership test as the digest's 'On your list' section —
+            # the ONE shared helper (todo_promotion.on_your_list_member) used by
+            # the render filter and the durable re-load too. The founder saw
+            # '10 open' in the email and '17 still open' here (2026-07-12)
+            # because this counted EVERY open row incl. dated ones and untagged
+            # noise the section excludes. One list, one number.
+            from todo_promotion import on_your_list_member as _oyl_member
             open_count = len([
                 r for r in (db.get_open_action_items(_done_uid2) or [])
-                if not (r.get('deadline') or '').strip()
-                and str(r.get('parent_actionable')).strip() == '1'
+                if _oyl_member(r)
             ])
     except Exception as e:
         print(f"[done_action] open-count lookup failed (non-fatal): {e}")

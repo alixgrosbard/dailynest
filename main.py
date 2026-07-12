@@ -2168,15 +2168,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 _durable_open = db.get_open_action_items(user_id) or []
                 if _todo_surface_on and not _todo_list_on:
                     # Dated rows always resurface. Undated rows resurface ONLY
-                    # when the parser tagged them parent_actionable==1 — the
-                    # 'Ongoing' render section filters to the same set, but
-                    # this line predated parent_actionable (2026-06-30) and
-                    # dropped ALL undated rows, so a stored real to-do (an
-                    # RSVP scanned last week) could never reach the renderer.
+                    # when they pass the SHARED 'On your list' membership test
+                    # (todo_promotion.on_your_list_member: parent_actionable==1
+                    # + not admin-residue vetoed) — the exact set the render
+                    # filter and the /done open_count use, so all three agree.
+                    from todo_promotion import on_your_list_member as _oyl_member
                     _durable_open = [
                         r for r in _durable_open
                         if (r.get('deadline') or '').strip()
-                        or str(r.get('parent_actionable')).strip() == '1'
+                        or _oyl_member(r)
                     ]
                 parsed_data['action_items'] = _merge_durable_open_actions(
                     parsed_data.get('action_items', []),
@@ -2184,6 +2184,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 )
             except Exception as _dur_e:
                 print(f"[Digest] durable open-actions merge failed (non-fatal): {_dur_e}")
+
+            # TODO_HYGIENE (2026-07-12, founder-ordered items 7 + 9, ONE flag):
+            # after the undated to-dos are assembled, quiet the two founder-named
+            # noise classes on the 'On your list' surface. Both are recoverable
+            # hides (reason on the persisted row + drop from this run's list), so
+            # a wrongly-hidden row still lives in the timeline. Fully fail-open:
+            # any error leaves parsed_data untouched. Gate default OFF.
+            try:
+                from todo_hygiene import apply_todo_hygiene
+                apply_todo_hygiene(db, user_id, parsed_data)
+            except Exception as _hyg_e:
+                print(f"[todo-hygiene] pipeline pass skipped (non-fatal): {_hyg_e}")
 
         # Persist freshly-parsed events to pending_events so On Deck has
         # a stable event_id the picker URL can resolve. add_pending_event

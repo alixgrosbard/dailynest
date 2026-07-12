@@ -85,6 +85,34 @@ ambiguous to Alix rather than deciding.
    LUP semantics, and internal naming unchanged. Grep for user-visible
    'Dismiss' strings; do not touch code identifiers.
 
+## FOUNDER-ORDERED ADDITIONS (2026-07-12, from her first real 'On your list' review — these gate ANY ramp beyond the 3-account test)
+
+7. EXPIRE PAST-EVENT TO-DOS. "RSVP for Sophia's 7th Birthday Party" and
+   "Arrange for Aaron to take Jack to Benny's party" rendered after the
+   parties passed. Undated to-dos whose moment has passed must leave the
+   list: (a) if related_event_title links to a dated event, auto-hide
+   (recoverable, reason 'expired_rsvp') once that event's date passes —
+   this is the TODO_SOFT_DATES item 5, now founder-ordered; (b) fallback
+   for unlinked rows: an explicit date INSIDE the task text (or its source
+   event extraction) that is past -> same expiry. Never touch dated rows
+   (get_open_action_items already floors those).
+8. ADMIN-RESIDUE VETO. "Review and accept required policies", "Verify
+   parental consent for NBA 2K account access" — administrative
+   acknowledgments are pa=0 (deterministic veto patterns: accept/review
+   required policies, verify/give parental consent, accept terms,
+   acknowledge handbook UNLESS a deadline or money attaches). Founder:
+   "my worst nightmare is a parent seeing this list the first time and
+   it's too noisy" — bias harder toward quiet for the undated surface;
+   a wrongly-vetoed row still lives in the timeline.
+9. EVENT-DERIVABLE TO-DOS FOLD. "Pack themed outfit for Lucie for each
+   Ramapo Camp Theme Day" duplicates the theme-day EVENTS above it and
+   will get redundant fast. Rule: an undated prepare-for-X to-do whose X
+   already renders as one or more dated events for the same kid(s) is
+   suppressed (recoverable hide, reason 'derivable_from_events'); its
+   substance belongs on the event rows (V1.5 prep-notes). Also
+   investigate its Lucie-only attribution when both kids attend Ramapo —
+   check the source email before assuming a rule fix.
+
 ## Explicitly OUT of scope
 - The design refresh variant (separate brief, separate session).
 - Auto-clear-from-inbox (design it later; big win, needs its own spec).

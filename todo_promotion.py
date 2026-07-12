@@ -83,6 +83,94 @@ def todo_surface_enabled(user_email=None):
         return False
 
 
+# ===========================================================================
+# 'On your list' membership — ONE shared test, used everywhere the undated
+# to-do surface is assembled or counted (2026-07-12, founder-ordered item 8).
+#
+# Before this, three call sites open-coded the same rule ("undated AND
+# parent_actionable==1"): the digest render filter (digest_sender ~17650), the
+# durable re-load filter (main ~2176), and the /done page open_count
+# (web_server ~5736). The founder saw '10 open' in the email and '17 still open'
+# on the done page because those counts diverged. This helper is the single
+# source of truth so the section and every count agree — one list, one number.
+#
+# It also layers on the ADMIN-RESIDUE VETO: administrative acknowledgments
+# ("Review and accept required policies", "Verify parental consent") are noise
+# on the undated surface even when the tagger left them parent_actionable=1. A
+# wrongly-vetoed row still lives in the timeline (recoverable), so the founder's
+# "bias harder toward quiet" holds for this surface only.
+# ===========================================================================
+
+# Deterministic admin-residue patterns. Case-insensitive. A task matching ANY
+# of these is an administrative acknowledgment, NOT a real parent to-do — UNLESS
+# it also carries money (a $ amount / 'fee' / 'balance' / 'pay') or an explicit
+# deadline word ('by <date>' / 'due'), in which case it survives (a real
+# consequence attaches).
+_ADMIN_RESIDUE_PATTERNS = (
+    r'\b(?:accept|review)\b[^.]*\brequired\s+policies\b',
+    r'\breview\b[^.]*\baccept\b[^.]*\bpolic',
+    r'\b(?:verify|give|confirm)\b[^.]*\bparental\s+consent\b',
+    r'\baccept\b[^.]*\bthe\s+terms\b',
+    r'\baccept\s+terms\b',
+    r'\backnowledge\b[^.]*\b(?:handbook|policy|policies)\b',
+    r'\breview\b[^.]*\b(?:policies|terms|waiver\s+of\s+liability)\b',
+)
+_ADMIN_RESIDUE_RE = re.compile('|'.join(_ADMIN_RESIDUE_PATTERNS), re.IGNORECASE)
+
+# Money / consequence escapes: if any of these appear the task is a real
+# obligation and is NOT vetoed. '$' amount, the words fee/balance/pay, or an
+# explicit deadline ('by <something>' / 'due').
+_ADMIN_MONEY_RE = re.compile(
+    r'\$\s?\d|\bfee\b|\bbalance\b|\bpay\b|\bpayment\b|\bowe\b|\bcost\b',
+    re.IGNORECASE,
+)
+_ADMIN_DEADLINE_RE = re.compile(
+    r'\bby\s+(?:\w)|\bdue\b|\bdeadline\b|\bbefore\s+\w', re.IGNORECASE)
+
+
+def admin_residue_veto(task_text) -> bool:
+    """True when `task_text` is an administrative acknowledgment that should NOT
+    show on the undated 'On your list' surface (founder-ordered item 8). Purely
+    deterministic + fail-open (any error -> False = keep the row). A money amount
+    or an explicit deadline word overrides the veto: those carry a real
+    consequence, so the row survives even if it also mentions policies/terms."""
+    try:
+        t = (task_text or '').strip()
+        if not t:
+            return False
+        if not _ADMIN_RESIDUE_RE.search(t):
+            return False
+        # Escapes: a real consequence (money or a deadline) keeps the row.
+        if _ADMIN_MONEY_RE.search(t) or _ADMIN_DEADLINE_RE.search(t):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def on_your_list_member(row) -> bool:
+    """The SINGLE 'On your list' membership test. A stored/parsed action_item row
+    (dict) belongs on the undated to-do surface iff:
+      - it has NO deadline (undated; dated rows render in their dated sections), AND
+      - the parser tagged it parent_actionable == 1 (parent is the actor + a
+        concrete task; NULL/0 are not shown — fail toward quiet), AND
+      - it is not vetoed as admin residue (item 8).
+    Call this from the render filter, the durable re-load, and the done-page
+    count so all three agree. Fail-open on a malformed row -> False (excluded)."""
+    try:
+        if not isinstance(row, dict):
+            return False
+        if (row.get('deadline') or '').strip():
+            return False
+        if str(row.get('parent_actionable')).strip() != '1':
+            return False
+        if admin_residue_veto(row.get('task') or row.get('title') or ''):
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def _norm(s):
     return re.sub(r'\s+', ' ', (s or '').strip().lower())
 

@@ -17648,10 +17648,23 @@ class DigestSender:
             # fail toward today's behavior (preview force still honored)
             _todo_surface_on = getattr(self, '_force_todo_surface', False)
         if _todo_surface_on:
-            undated_actions = [
-                a for a in undated_actions
-                if str(a.get('parent_actionable')).strip() == '1'
-            ]
+            # ONE shared membership test (todo_promotion.on_your_list_member):
+            # undated + parent_actionable==1 + not admin-residue vetoed. Same
+            # function the durable re-load (main.py) and the /done open_count
+            # (web_server.py) call, so the section and every count agree.
+            from todo_promotion import on_your_list_member as _oyl_member
+            undated_actions = [a for a in undated_actions if _oyl_member(a)]
+            # TODO_HYGIENE belt-and-suspenders (item 7): drop any past-moment
+            # to-do that slipped through the pipeline pass (a linked event whose
+            # date passed, or an unambiguous past date in the task text). Render
+            # rows are in-memory here, so this is a filter, not a DB hide.
+            try:
+                from todo_hygiene import filter_expired_past_events
+                undated_actions = filter_expired_past_events(
+                    getattr(self, 'db', None),
+                    self.user_id, undated_actions)
+            except Exception as _hyg_e:
+                print(f"[todo-hygiene] render filter skipped (non-fatal): {_hyg_e}")
             # PRIORITY-SORT before the byte cap so the most important undated
             # to-dos (money / medical / registration / forms / RSVPs) LEAD and
             # the softer ones overflow to the timeline link instead of being
