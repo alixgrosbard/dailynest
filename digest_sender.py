@@ -17913,7 +17913,7 @@ class DigestSender:
             # to-do list), so an undated RSVP/form is never silently hidden.
             v3_undated_rows = self._v2_render_sorted_rows(undated_actions, [])
             if v3_undated_rows:
-                sections.append(self._v2_eyebrow('Ongoing'))
+                sections.append(self._v2_eyebrow('On your list'))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'
@@ -17976,7 +17976,7 @@ class DigestSender:
             if undated_actions:
                 _legacy_und_rows = self._v2_render_sorted_rows(undated_actions, [])
                 if _legacy_und_rows:
-                    sections.append(self._v2_eyebrow('Ongoing'))
+                    sections.append(self._v2_eyebrow('On your list'))
                     sections.append(
                         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                         f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'

@@ -154,7 +154,40 @@ wires and this brief styles).
 - Outlook degradation check on the button + band (bordered link + table bg
   are acceptable).
 
-## Founder decisions reserved (present at preview, do not decide)
-1. Button label: "Did it &#10003;" (default) vs "Done".
-2. Cutting Edit + "Who's got it" from rows (variant shows the cut).
-3. Section name "ON YOUR LIST" (variant shows it; "Ongoing" is the fallback).
+## FOUNDER DECISIONS — MADE 2026-07-11 evening (mockup review). Build these:
+1. Direction: OPTION A "calm ledger" (Nunito rows, #F8F0E6 band, blue-soft
+   pill). Option B (Fraunces rows, coral rule) is dead.
+2. Button label: "Did it" + U+2713. Founder-approved.
+3. Button size: SMALLER than the panel spec — padding 8px 16px, font 12.5px,
+   still >=40px effective touch target via line-height. Placement: bottom
+   line of the row, pill LEFT, quiet links (Hide · See email) RIGHT on the
+   same line (table cells). Single-column 560px on all clients — no
+   responsive repositioning.
+4. Edit + "Who's got it" chip: CUT from rows. Confirmed.
+5. Section name: "On your list". Confirmed.
+6. "Dismiss" -> "Hide": confirmed, sweep all customer surfaces.
+
+## Part 2 — THE NEW HOME (settings-first, replaces the dashboard)
+Founder direction 2026-07-11: "the dashboard is useless, forget it. Settings
+must be easy to navigate from a phone (that's where moms use this). The PDF
+uploader stays central." Approved mock: dn_refresh_mockups.html third screen.
+- Layout: greeting ("Morning, Alix." Fraunces + blue italic name) + "Your
+  digest arrives at 7:00 AM" subline; then card stack, thumb-first:
+  1. UPLOAD CARD (hero, solid blue, full-width): "Upload a school schedule /
+     PDF or photo. We'll pull every date out for you." -> existing PDF upload
+     flow.
+  2. YOUR FAMILY: kids as tappable pill chips ("Jack · 3rd grade") -> tapping
+     a chip opens the kid edit page (name, grade, school, class, keywords,
+     camp). "+ Add a kid" chip.
+  3. YOUR DIGEST: rows with chevrons — "Arrives at · 7:00 AM", "Who gets
+     it · You + Ben", "What we watch for · 5 categories", "Text
+     reminders · Off" (SMS opt-in row; wire to the existing settings opt-in
+     card, lights up when Twilio verification clears).
+  4. DAILYNEST & YOU: "What we've learned", "Your family timeline", "Add
+     another inbox", "Billing".
+- Closing line: "Everything else happens in your inbox, where it belongs."
+- Implementation: this is the /dashboard route's new render (keep the route,
+  swap the template) — do NOT delete dashboard_v3.html (rollback artifact
+  convention). Mobile-first CSS, 720px reading column on desktop.
+- The old dashboard's on-deck/recent-days content is NOT carried over; the
+  family timeline link covers history.

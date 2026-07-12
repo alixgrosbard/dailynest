@@ -52,7 +52,14 @@ PARENT_ACTIONABLE_RUBRIC = (
 # before any fleet ramp. Adding to the env var (TODO_SURFACE=1) ramps everyone;
 # an off-value (TODO_SURFACE=0) is the one-switch rollback that disables it even
 # for the allowlist.
-TODO_SURFACE_FOUNDER_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# 2026-07-11: founder opened the test to two friendlies ("no need to wait") —
+# with the env var UNSET/EMPTY, exactly these three see the On-your-list
+# section while the cleanup + design refresh land.
+TODO_SURFACE_FOUNDER_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+})
 
 
 def todo_surface_enabled(user_email=None):
