@@ -176,9 +176,22 @@ uploader stays central." Approved mock: dn_refresh_mockups.html third screen.
   1. UPLOAD CARD (hero, solid blue, full-width): "Upload a school schedule /
      PDF or photo. We'll pull every date out for you." -> existing PDF upload
      flow.
-  2. YOUR FAMILY: kids as tappable pill chips ("Jack · 3rd grade") -> tapping
-     a chip opens the kid edit page (name, grade, school, class, keywords,
-     camp). "+ Add a kid" chip.
+  2. YOUR FAMILY: NOT chips — full-width kid CARDS (founder correction
+     2026-07-11: "it's not obvious that's where you go to put camp and school
+     information," and that data is the most important thing to keep current;
+     schools change, camps aren't known until late spring). Each card shows
+     the data itself so the edit path is visible:
+       Jack · 3rd grade
+       Riverside School · Camp: Ramapo
+       [Update school or camp]   <- explicit text affordance, not just a chevron
+     A missing field renders as its own call to action in coral-soft:
+     "No camp yet — add it when you know". Tap anywhere on the card ->
+     kid edit page (name, grade, school, class, keywords, camp).
+     "+ Add a kid" stays as a final row.
+     SEASONAL FRESHNESS NUDGE (same card, time-triggered): mid-Aug to
+     mid-Sep the card leads with "New school year — still Riverside?"
+     [Yes / Update]; Apr-May it leads with "Summer plans set? Add a camp."
+     One-tap confirm writes a freshness timestamp so the nudge stops.
   3. YOUR DIGEST: rows with chevrons — "Arrives at · 7:00 AM", "Who gets
      it · You + Ben", "What we watch for · 5 categories", "Text
      reminders · Off" (SMS opt-in row; wire to the existing settings opt-in
