@@ -1100,7 +1100,7 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
                           class="dn-dismiss-form"
                           data-item-text="{{ item.item_text|e }}"
                           style="display: inline-block; margin: 0;">
-                        <button type="submit" class="dash3-ondeck-aff aff-secondary">Dismiss</button>
+                        <button type="submit" class="dash3-ondeck-aff aff-secondary">Hide</button>
                     </form>
                 </div>
             </div>
@@ -1170,21 +1170,21 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
 <div id="dn-dismiss-modal" style="display:none;position:fixed;inset:0;background:rgba(26,26,31,0.45);z-index:1000;align-items:center;justify-content:center;padding:24px;">
     <div role="dialog" aria-labelledby="dn-modal-title" style="background:#FFFFFF;max-width:420px;width:100%;border:1px solid #E4DCD0;border-radius:14px;padding:24px 26px;box-shadow:0 18px 60px rgba(0,0,0,0.18);">
         <h3 id="dn-modal-title" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:22px;color:#1A1A1F;margin:0 0 10px 0;letter-spacing:-0.3px;">
-            Dismiss this event?
+            Hide this event?
         </h3>
         <p style="font-family:Nunito,sans-serif;font-size:14px;line-height:1.55;color:#2A2A33;margin:0 0 4px 0;">
-            You can restore it from your dismissed items in settings.
+            You can restore it from your hidden items in settings.
         </p>
         <p id="dn-modal-itemtext" style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:13px;color:#8A8A94;margin:6px 0 18px 0;line-height:1.5;"></p>
         <div style="display:flex;gap:14px;align-items:center;justify-content:flex-end;">
             <button type="button" id="dn-modal-cancel" style="background:none;border:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:600;color:#8A8A94;cursor:pointer;padding:8px 4px;letter-spacing:0.3px;">Cancel</button>
-            <button type="button" id="dn-modal-confirm" style="background:#4A7AE5;color:#FFFFFF;border:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:10px 22px;border-radius:100px;cursor:pointer;letter-spacing:0.3px;">Dismiss</button>
+            <button type="button" id="dn-modal-confirm" style="background:#4A7AE5;color:#FFFFFF;border:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:10px 22px;border-radius:100px;cursor:pointer;letter-spacing:0.3px;">Hide</button>
         </div>
     </div>
 </div>
 
 <div id="dn-toast" role="status" aria-live="polite" style="display:none;position:fixed;bottom:32px;left:50%;transform:translateX(-50%);background:#1A1A1F;color:#FFFFFF;font-family:Nunito,sans-serif;font-size:13px;font-weight:600;letter-spacing:0.3px;padding:12px 22px;border-radius:100px;box-shadow:0 8px 24px rgba(0,0,0,0.18);z-index:1001;">
-    Dismissed.
+    Hidden.
 </div>
 
 <script>

@@ -164,12 +164,14 @@ def _load_positive_item_keys(
        — Fix-It edits that re-attributed, re-dated, or otherwise
        modified the item. (Phase B positive signal.)
     2. engagement_events WHERE event_type IN ('assigned',
-       'calendar_added', 'email_viewed', 'item_edited', 'restored') —
-       positive signals. Assign is wired at the on-deck handlers;
-       calendar_added is wired at /add. email_viewed and item_edited
-       are wired at /track for the email + dashboard Edit affordances
-       (added 2026-05-23). restored is wired at the Dismissed-items
-       restore page — undoing a dismiss is a strong keep-visible signal.
+       'calendar_added', 'email_viewed', 'item_edited', 'restored',
+       'marked_done') — positive signals. Assign is wired at the on-deck
+       handlers; calendar_added is wired at /add. email_viewed and
+       item_edited are wired at /track for the email + dashboard Edit
+       affordances (added 2026-05-23). restored is wired at the
+       Dismissed-items restore page — undoing a dismiss is a strong
+       keep-visible signal. marked_done is wired at /done (the design-refresh
+       Did-it button) — tapping done is the strongest keep signal there is.
 
     The UNION semantics: an item is positive if ANY of these signals
     fired. The aggregator uses positive_count to gate pattern
@@ -195,7 +197,7 @@ def _load_positive_item_keys(
             """SELECT DISTINCT item_kind, item_id FROM engagement_events
                WHERE user_id = ?
                  AND created_at >= ?
-                 AND event_type IN ('assigned', 'calendar_added', 'email_viewed', 'item_edited', 'restored')""",
+                 AND event_type IN ('assigned', 'calendar_added', 'email_viewed', 'item_edited', 'restored', 'marked_done')""",
             (user_id, cutoff),
         )
         for row in cur.fetchall():

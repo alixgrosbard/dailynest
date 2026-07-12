@@ -5007,11 +5007,15 @@ class DigestSender:
             return KID_PILL_FAMILY
         return KID_PILL_PALETTE[idx % len(KID_PILL_PALETTE)]
 
-    def _v2_kid_pill(self, kid_name: str) -> str:
+    def _v2_kid_pill(self, kid_name: str, valign: int = 1) -> str:
         """Render a kid attribution pill — sentence case, soft tinted bg
         from the editorial palette, no border. Reads as a name, not a
         category label (compare to the eyebrow style, which is uppercase
         + letter-spaced for category use).
+
+        `valign` is the vertical-align offset in px (default 1 = prod
+        byte-identical). The new-variant Nunito titles pass 2 so the pill
+        sits centered against the heavier sans baseline (brief item 4).
 
         Comma-separated values render as MULTIPLE pills, side by side
         with a 4px gap. Used for multi-kid same-school events (May 8
@@ -5032,7 +5036,7 @@ class DigestSender:
                 # names as separate tokens for the spot-check AI. Supersedes the
                 # P-4 hidden separator; the P-4 plaintext ' & ' join stands.
                 _sep = ('<span style="color:#C9C2B5;padding:0 2px;"> · </span>')
-                return _sep.join(self._v2_kid_pill(p) for p in parts)
+                return _sep.join(self._v2_kid_pill(p, valign=valign) for p in parts)
             if len(parts) == 1:
                 name = parts[0]
             else:
@@ -5046,7 +5050,7 @@ class DigestSender:
             f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:11px;font-weight:600;letter-spacing:0;'
             f'padding:3px 11px;border-radius:100px;margin-right:6px;'
-            f'vertical-align:1px;">{_esc(name)}</span>'
+            f'vertical-align:{valign}px;">{_esc(name)}</span>'
         )
 
     def _v2_eyebrow(self, label: str) -> str:
@@ -5083,6 +5087,14 @@ class DigestSender:
                      and not e.get('dismissed_at') and not e.get('hidden_at')]
             if not items:
                 return ''
+            # NEW VARIANT (brief item 10 cool-gray cleanup): swap the cool
+            # #8E8E93 / #AEAEB2 / #3A3A3C tones for the warm-gray ramp. Prod
+            # keeps the original hexes, byte-identical.
+            _new = self._is_new_variant()
+            _c_kidtag = '#8A8A94' if _new else '#8E8E93'
+            _c_link = '#8A8A94' if _new else '#AEAEB2'
+            _c_title = '#2A2A33' if _new else '#3A3A3C'
+            _c_intro = '#8A8A94' if _new else '#8E8E93'
             rows = []
             for e in items:
                 title = self._v2_sanitize_title(
@@ -5090,22 +5102,22 @@ class DigestSender:
                 kid = (e.get('child') or e.get('child_name') or '').strip()
                 kid_tag = ''
                 if kid and kid.lower() not in ('family', 'both', 'unknown'):
-                    kid_tag = (f' <span style="color:#8E8E93;font-size:12px;">· '
+                    kid_tag = (f' <span style="color:{_c_kidtag};font-size:12px;">· '
                                f'{_esc(kid)}</span>')
                 gid = e.get('source_email_id') or e.get('gmail_id') or ''
                 link = ''
                 if gid and getattr(self, 'user_id', None):
                     url = signed_email_url(self.base_url, self.user_id, gid)
-                    link = (f' &nbsp;<a href="{url}" style="color:#AEAEB2;font-size:11px;'
+                    link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
                             f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')
                 rows.append(
                     '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
-                    'Helvetica,Arial,sans-serif;font-size:14px;color:#3A3A3C;'
+                    f'Helvetica,Arial,sans-serif;font-size:14px;color:{_c_title};'
                     'line-height:1.5;padding:7px 0;border-bottom:1px solid #E4DCD0;">'
                     f'{_esc(title)}{kid_tag}{link}</div>')
             intro = (
                 '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
-                'Helvetica,Arial,sans-serif;font-size:13px;color:#8E8E93;'
+                f'Helvetica,Arial,sans-serif;font-size:13px;color:{_c_intro};'
                 'margin:0 0 8px 0;">We couldn\'t confirm a date for these from the '
                 'email, so we didn\'t guess one. Open the email to check.</div>')
             return self._v2_eyebrow('Date to confirm') + intro + ''.join(rows)
@@ -5137,6 +5149,98 @@ class DigestSender:
             f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:11px;font-weight:700;color:#E8726A;text-decoration:none;'
             f'letter-spacing:0.3px;margin-right:14px;">{label}</a>'
+        )
+
+    # ===================== DESIGN REFRESH (variant='new') =====================
+    # Everything below the "_is_new_variant" gate applies ONLY to the A/B
+    # 'new' render (set via /admin/send-digest?variant=new). variant='prod'
+    # never reaches these branches, so the prod digest is byte-identical.
+    # Founder-approved 2026-07-11 (Option A calm ledger). See
+    # docs/handoffs/DESIGN_REFRESH_BRIEF.md.
+
+    def _is_new_variant(self) -> bool:
+        """True only for the 'new' A/B render. Prod + old return False, so
+        every new-variant branch is a strict no-op for the shipping digest."""
+        return getattr(self, '_render_variant', 'prod') == 'new'
+
+    def _v2_did_it_pill(self, action_id: str) -> str:
+        """The keystone 'Did it' pill for undated to-do rows in the new
+        variant. Blue-soft tinted (NOT solid blue — brand law reserves solid
+        blue for a single CTA; twelve solid pills read like marketing). Label
+        is 'Did it' + U+2713 text glyph, never emoji. Founder-sized (decision
+        #3): padding 8px 16px, font 12.5px — a >=40px effective touch target
+        via line-height. Href is the existing /done/<id> route; the tap logs
+        the marked_done LUP positive signal server-side. Returns '' when there
+        is no action_id to build a link from."""
+        if not action_id:
+            return ''
+        href = f'{self.base_url}/done/{action_id}'
+        return (
+            f'<a href="{href}" style="display:inline-block;'
+            f'background:#DCE7FB;color:#3565C7;'
+            f'font-family:Nunito,sans-serif;font-size:12.5px;font-weight:800;'
+            f'line-height:20px;padding:8px 16px;border-radius:100px;'
+            f'text-decoration:none;letter-spacing:0.2px;">Did it &#10003;</a>'
+        )
+
+    def _v2_new_quiet_link(self, href: str, label: str) -> str:
+        """A single mute-tier row link for the new variant (brief item 2:
+        all survivors one tier, 11px / 600 / #8a8a94)."""
+        return (
+            f'<a href="{href}" style="font-family:Nunito,sans-serif;'
+            f'font-size:11px;font-weight:600;color:#8a8a94;'
+            f'text-decoration:none;letter-spacing:0.3px;">{label}</a>'
+        )
+
+    def _v2_on_your_list_eyebrow(self, open_count: int) -> str:
+        """The 'ON YOUR LIST' eyebrow for the new variant, carrying the open
+        count (brief item 3): 'ON YOUR LIST · 5 open' with the count in blue
+        700. The '· N fewer than yesterday' clause is deferred (needs a
+        persisted per-day count from digest_history that isn't stored yet).
+        Reduced bottom margin (10px) since it precedes the tinted band."""
+        _count_html = (
+            f'<span style="color:#8a8a94;font-weight:800;">&middot; </span>'
+            f'<span style="color:#4A7AE5;font-weight:700;letter-spacing:0;'
+            f'text-transform:none;">{open_count} open</span>'
+        ) if open_count and open_count > 0 else ''
+        return (
+            f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
+            f'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            f'text-transform:uppercase;margin:34px 0 10px 0;">On your list{_count_html}</div>'
+        )
+
+    def _v2_proof_line_html(self, email_count: int, has_items: bool) -> str:
+        """The 'quantify the silence' proof-of-work line (brief item 6), new
+        variant only. Renders under the hero on empty/quiet states — the days
+        a $240/yr product most looks like it did nothing. Copy is exact:
+          email_count > 0 : 'We read N school emails since yesterday. Nothing needs you.'
+          email_count <= 0: 'Nothing new since yesterday. Enjoy it.'
+        Returns '' when the digest has real dated items (the line is for quiet
+        states only) or when not the new variant. Nunito 13px text-dim."""
+        if not self._is_new_variant() or has_items:
+            return ''
+        n = int(email_count or 0)
+        if n > 0:
+            noun = 'email' if n == 1 else 'emails'
+            copy = (f'We read {n} school {noun} since yesterday. '
+                    f'Nothing needs you.')
+        else:
+            copy = 'Nothing new since yesterday. Enjoy it.'
+        return (
+            f'<p style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'font-weight:600;color:#8a8a94;line-height:1.5;margin:0 0 6px 0;">'
+            f'{_esc(copy)}</p>'
+        )
+
+    def _v2_band_wrap(self, inner_html: str) -> str:
+        """Wrap the On-your-list rows table in the brand section-band
+        (brief item 3): #F8F0E6 tinted panel, 14px radius. The rows inside
+        switch their hairlines to cream (#FDF8F3) so they read as gaps in the
+        band rather than lines on paper — handled in the row renderer via the
+        _v2_in_band flag. New variant only."""
+        return (
+            f'<div style="background:#F8F0E6;border-radius:14px;'
+            f'padding:6px 20px;">{inner_html}</div>'
         )
 
     # Bare URL inside a task text — http(s) or a www. link.
@@ -9740,6 +9844,53 @@ class DigestSender:
             )
         affordances_html = ''.join(affordance_parts)
 
+        # NEW VARIANT (design refresh, founder decision #3): replace the
+        # Edit/Dismiss/assignee cluster with a single bottom line — Did-it
+        # pill LEFT, quiet links (Hide, See email) RIGHT — laid out as table
+        # cells so the split holds on every client at 560px. Edit + the
+        # "Who's got it" chip are CUT from rows. The pill only appears on
+        # undated to-do rows (date_label == 'Ongoing'); dated action rows keep
+        # just the quiet links. Prod/old never enter this branch.
+        affordance_wrap_margin = 10
+        if self._is_new_variant():
+            quiet_links = []
+            if (action_id and self._dismiss_enabled()
+                    and self._dismiss_eligible(action_dict)
+                    and not getattr(self, '_v2_hard_fit_mode', False)):
+                try:
+                    _hide_url = signed_action_dismiss_url(
+                        self.base_url, self.user_id, action_id)
+                    if _hide_url:
+                        _tracked_hide = signed_track_url(
+                            self.base_url, self.user_id, 'action', action_id,
+                            'dismiss', _hide_url, source='digest',
+                        )
+                        quiet_links.append(
+                            self._v2_new_quiet_link(_tracked_hide, 'Hide'))
+                except Exception as e:
+                    print(f"[new variant] action Hide link failed for {action_id}: {e}")
+            if source_url:
+                _tracked_src2 = signed_track_url(
+                    self.base_url, self.user_id, 'action', action_id,
+                    'see_email', source_url, source='digest',
+                ) if action_id else source_url
+                quiet_links.append(
+                    self._v2_new_quiet_link(_tracked_src2, 'See email'))
+            _new_sep = (
+                '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                'font-size:11px;margin:0 6px;">&middot;</span>')
+            _links_html = _new_sep.join(quiet_links)
+            _is_undated = (date_label == 'Ongoing')
+            _pill_html_aff = (
+                self._v2_did_it_pill(action_id) if _is_undated else '')
+            affordances_html = (
+                '<table role="presentation" cellpadding="0" cellspacing="0" '
+                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                f'<td style="vertical-align:middle;text-align:left;">{_pill_html_aff}</td>'
+                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
+                '</tr></table>')
+            affordance_wrap_margin = 12
+
         # ============ Row layout ============
         # Single-column always. Date renders as an eyebrow div above
         # the title for every viewport — same layout on iOS Gmail /
@@ -9754,19 +9905,39 @@ class DigestSender:
         # CHANGE 2b (UNKNOWN_PILLLESS_ENFORCED) may rewrite `task` with a forced
         # org prefix; the returned title is `task` unchanged when 2b is OFF.
         _pill, task = self._v2_resolve_pill(action_dict, task)
-        _pill_html = self._v2_kid_pill(_pill) if _pill else ''
+        _pill_html = self._v2_kid_pill(_pill, valign=(2 if self._is_new_variant() else 1)) if _pill else ''
+        # NEW VARIANT: Nunito 700 title (Fraunces discipline — narrative stays
+        # serif, the standing ledger goes sans). Suppress the per-row 'Ongoing'
+        # date eyebrow (the word appears ~13x/screen); the band + section
+        # eyebrow already say the rows are undated.
+        if self._is_new_variant():
+            _eyebrow_html = ('' if date_label == 'Ongoing'
+                             else self._v2_date_eyebrow(date_label))
+            _title_html = (
+                f'<div style="font-family:Nunito,sans-serif;font-size:16px;'
+                f'line-height:1.45;color:#1a1a1f;font-weight:700;">'
+                f'{_pill_html}{_esc(task)}</div>')
+        else:
+            _eyebrow_html = self._v2_date_eyebrow(date_label)
+            _title_html = (
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+                f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+                f'{_pill_html}{_esc(task)}</div>')
+        # Band hairline: rows inside the On-your-list band use cream so they
+        # read as gaps in the tinted panel (brief item 3). Prod + non-band
+        # rows keep the #E4DCD0 line, byte-identical.
+        _row_border = ('#FDF8F3' if (self._is_new_variant()
+                       and getattr(self, '_v2_in_band', False)) else '#E4DCD0')
         return (
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
-            f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
+            f'<td style="padding:18px 0;border-bottom:1px solid {_row_border};'
             f'vertical-align:top;">'
-            f'{self._v2_date_eyebrow(date_label)}'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
-            f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-            f'{_pill_html}{_esc(task)}</div>'
+            f'{_eyebrow_html}'
+            f'{_title_html}'
             f'{self._v2_sublines_html(action_dict)}'
             f'{self._v2_attached_actions_html(action_dict)}'
             f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}'
-            f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
+            f'<div style="margin-top:{affordance_wrap_margin}px;">{affordances_html}</div></td></tr>'
         )
 
     # Standalone relative day-words the parser copies verbatim from email
@@ -9998,6 +10169,16 @@ class DigestSender:
                 return ''
             if not self._cap_priority_on():
                 return ''
+            # NEW VARIANT (brief item 9): the overflow link reads
+            # "+N more on your family timeline" (one link, /history).
+            if self._is_new_variant():
+                return (
+                    '<div style="font-family:Nunito,sans-serif;font-size:13px;'
+                    'font-weight:600;color:#8a8a94;margin:12px 0 4px 0;">'
+                    f'<a href="{self.base_url}/history" '
+                    'style="color:#4A7AE5;font-weight:700;text-decoration:none;">'
+                    f'+{count} more on your family timeline</a></div>'
+                )
             return (
                 '<div style="font-family:Nunito,sans-serif;font-size:13px;'
                 'font-weight:600;color:#8a8a94;margin:12px 0 4px 0;">'
@@ -10514,6 +10695,56 @@ class DigestSender:
             )
         affordances_html = ''.join(affordance_parts)
 
+        # NEW VARIANT (design refresh): event rows keep one quiet line —
+        # + Calendar, Hide, See email, all one mute tier. Edit + the "Who's
+        # got it" chip are CUT (founder decision #4). No Did-it pill on event
+        # rows (that keystone is to-do-only). Prod/old never enter here.
+        affordance_wrap_margin_ev = 10
+        if self._is_new_variant():
+            new_links = []
+            if cal_url and not getattr(self, '_v2_hard_fit_mode', False):
+                _tracked_cal2 = signed_track_url(
+                    self.base_url, self.user_id, 'event', event_id,
+                    'add_to_calendar', cal_url, source='digest',
+                    embed_dest=False,
+                ) if event_id else cal_url
+                new_links.append(
+                    self._v2_new_quiet_link(_tracked_cal2, '+ Calendar'))
+            if (event_id and self._dismiss_enabled()
+                    and self._dismiss_eligible(event_dict)
+                    and not getattr(self, '_v2_hard_fit_mode', False)):
+                try:
+                    _also = None
+                    if is_cluster:
+                        _members = event_dict.get('_cluster_member_event_ids') or []
+                        _also = [eid for eid in _members if eid and eid != event_id]
+                    _hide_url_ev = signed_dismiss_url(
+                        self.base_url, self.user_id, event_id,
+                        also_event_ids=_also)
+                    if _hide_url_ev:
+                        _tracked_hide_ev = signed_track_url(
+                            self.base_url, self.user_id, 'event', event_id,
+                            'dismiss', _hide_url_ev, source='digest',
+                        )
+                        new_links.append(
+                            self._v2_new_quiet_link(_tracked_hide_ev, 'Hide'))
+                except Exception as e:
+                    print(f"[new variant] event Hide link failed for {event_id}: {e}")
+            if source_url:
+                _tracked_src_ev = signed_track_url(
+                    self.base_url, self.user_id, 'event', event_id,
+                    'see_email', source_url, source='digest',
+                ) if event_id else source_url
+                new_links.append(
+                    self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
+            _new_sep_ev = (
+                '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                'font-size:11px;margin:0 6px;">&middot;</span>')
+            affordances_html = (
+                f'<span style="white-space:normal;">'
+                f'{_new_sep_ev.join(new_links)}</span>')
+            affordance_wrap_margin_ev = 12
+
         # ============ Row layout ============
         # Single-column always. Date renders as an eyebrow div above
         # the title for every viewport — iOS Gmail / Apple Mail /
@@ -10535,15 +10766,25 @@ class DigestSender:
         # CHANGE 2b (UNKNOWN_PILLLESS_ENFORCED) may rewrite `title` with a forced
         # org prefix; the returned title is `title` unchanged when 2b is OFF.
         _pill, title = self._v2_resolve_pill(event_dict, title)
-        _pill_html = self._v2_kid_pill(_pill) if _pill else ''
+        _pill_html = self._v2_kid_pill(_pill, valign=(2 if self._is_new_variant() else 1)) if _pill else ''
+        # NEW VARIANT: Fraunces discipline — event titles go Nunito 700 16px.
+        # Serif survives only in the hero + footer sign-off (brief item 4).
+        if self._is_new_variant():
+            _title_html_ev = (
+                f'<div style="font-family:Nunito,sans-serif;font-size:16px;'
+                f'line-height:1.45;color:#1a1a1f;font-weight:700;">'
+                f'{_pill_html}{_esc(title)}{time_html}</div>')
+        else:
+            _title_html_ev = (
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+                f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
+                f'{_pill_html}{_esc(title)}{time_html}</div>')
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
             f'<td style="padding:18px 0;border-bottom:1px solid #E4DCD0;'
             f'vertical-align:top;">'
             f'{self._v2_date_eyebrow(date_label)}'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
-            f'line-height:1.4;color:#1a1a1f;font-weight:400;letter-spacing:-0.1px;">'
-            f'{_pill_html}{_esc(title)}{time_html}</div>'
+            f'{_title_html_ev}'
             f'{honoree_subtitle_html}'
             f'{why_subtitle_html}'
             f'{folded_lines_html}'
@@ -10552,7 +10793,7 @@ class DigestSender:
             f'{fold_sublines_html}'
             f'{cluster_badge_html}'
             f'{group_more_html}'
-            f'<div style="margin-top:10px;">{affordances_html}</div></td></tr>'
+            f'<div style="margin-top:{affordance_wrap_margin_ev}px;">{affordances_html}</div></td></tr>'
         )
 
     def _v2_partition_low_confidence(self, *lists):
@@ -10691,6 +10932,36 @@ class DigestSender:
             or f'{self.base_url}/digest/hidden'
         )
         noun = 'item' if n == 1 else 'items'
+        # NEW VARIANT (brief item 8): name what was left out when we can, and
+        # replace the corporate "Review" verb with "Take a look ->". For a
+        # single hidden item with a nameable category/sender, lead with it
+        # ("Left out: a promo we didn't think belonged."); otherwise fall back
+        # to the count form. "Review" is banned in this variant.
+        if self._is_new_variant():
+            _lead = f"Left out: {n} {noun} we didn't think belonged."
+            if n == 1:
+                _only = None
+                for ev in events:
+                    if (ev.get('event_id') or ev.get('_event_id')) and (ev.get('title') or '').strip():
+                        _only = ev
+                        break
+                if _only is None:
+                    for ac in actions:
+                        if (ac.get('item_id') or ac.get('_action_id')) and (ac.get('task') or '').strip():
+                            _only = ac
+                            break
+                _named = self._v2_hidden_reason_phrase(_only) if _only else ''
+                if _named:
+                    _lead = f"Left out: {_named}."
+            return (
+                f'<div style="margin:28px 0 8px 0;">'
+                f'<p style="font-family:Nunito,sans-serif;font-size:13px;line-height:1.55;'
+                f'color:#8A8A94;margin:0;">'
+                f'{_esc(_lead)} '
+                f'<a href="{review_url}" style="color:#4A7AE5;text-decoration:none;'
+                f'font-weight:700;">Take a look &rarr;</a>'
+                f'</p></div>'
+            )
         return (
             f'<div style="margin:28px 0 8px 0;">'
             f'<p style="font-family:Nunito,sans-serif;font-size:13px;line-height:1.55;'
@@ -10700,6 +10971,28 @@ class DigestSender:
             f'font-weight:700;">Review →</a>'
             f'</p></div>'
         )
+
+    def _v2_hidden_reason_phrase(self, item: dict) -> str:
+        """Map a single hidden item's reason/sender to a short human phrase
+        for the named Hidden footer (brief item 8): 'a promo from the karate
+        studio' when we can name the sender, else a category phrase, else ''.
+        Conservative — returns '' (falls back to the count form) whenever we
+        can't confidently name it. New variant only."""
+        if not item:
+            return ''
+        reason = (item.get('hidden_reason') or '').strip().lower()
+        org = ''
+        try:
+            org = self._v2_extract_org_name(item.get('source_sender') or '') or ''
+        except Exception:
+            org = ''
+        _promo_reasons = ('marketing', 'promo', 'promotions',
+                          'marketing_sender', 'family_noise')
+        if any(r in reason for r in ('promo', 'marketing')):
+            return f"a promo from {org}" if org else "a promo"
+        if 'family_noise' in reason or 'general' in reason:
+            return f"general news from {org}" if org else "general school news"
+        return ''
 
     def _v2_render_time_dedup_one_off(self, items: list,
                                         date_field: str = 'date') -> list:
@@ -14820,6 +15113,14 @@ class DigestSender:
         # rules (2026-06-10: "Today is a big one -- ..."). Sanitize at the
         # render chokepoint so no dash variant ever reaches a customer.
         text = _soften_dashes(text)
+        # NEW VARIANT (brief item 4): the narrative paragraph goes Nunito
+        # 15px/500 — Fraunces survives only in the hero + footer sign-off.
+        if self._is_new_variant():
+            return (
+                f'<p style="font-family:Nunito,sans-serif;font-weight:500;'
+                f'font-size:15px;line-height:1.6;color:#4A4A52;margin:0 0 6px 0;">'
+                f'{_esc(text)}</p>'
+            )
         return (
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
             f'font-size:17px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;">'
@@ -17997,10 +18298,37 @@ class DigestSender:
             # through end of week. No more triple meaning. Per-row
             # eyebrows say "Mon, May 8" etc — distinct from section
             # header so no flag suppression needed; just date-sort.
+            # NEW VARIANT (brief item 5): This Week + Looking Ahead merge into
+            # ONE date-sorted "Later" section (one eyebrow, one overflow). The
+            # This Week block (day-after-tomorrow -> EOW) is already globally
+            # earlier than the Looking Ahead block (beyond EOW), so rendering
+            # them back to back under a single "Later" header is chronologically
+            # correct. The Looking Ahead render still happens (into _la_row_sink,
+            # needed by the byte-budget enforcer) but emits no separate section.
+            _new_later = self._is_new_variant()
             _tw_row_sink.clear()
             v3_after_rows = self._v2_render_sorted_rows(v3_after_a, v3_after_e,
                                                         row_sink=_tw_row_sink)
-            if v3_after_rows:
+            if _new_later:
+                _la_row_sink.clear()
+                _v3_la_rows_early = self._v2_render_sorted_rows(
+                    v3_late_a, coming_up_capped, row_sink=_la_row_sink)
+                if v3_after_rows or _v3_la_rows_early:
+                    sections.append(self._v2_eyebrow('Later'))
+                    if v3_after_rows:
+                        sections.append(
+                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                            f'style="width:100%;border-collapse:collapse;">{v3_after_rows}</table>'
+                        )
+                    if _v3_la_rows_early:
+                        sections.append(
+                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                            f'style="width:100%;border-collapse:collapse;">{_v3_la_rows_early}</table>'
+                        )
+                    sections.append(_overflow_link(
+                        rest_actions_overflow + rest_events_overflow
+                        + coming_up_overflow))
+            elif v3_after_rows:
                 sections.append(self._v2_eyebrow(self._v2_section_label('this_week')))
                 sections.append(
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
@@ -18016,28 +18344,46 @@ class DigestSender:
             # sign-ups). Previously rendered nowhere in v3; each row shows an
             # 'Ongoing' date label. Surfaced inside the email (no separate
             # to-do list), so an undated RSVP/form is never silently hidden.
+            # NEW VARIANT: this is the ledger — count-bearing eyebrow + tinted
+            # band + cream hairlines. Prod path is unchanged (plain eyebrow +
+            # table, byte-identical).
+            _new = self._is_new_variant()
+            if _new:
+                self._v2_in_band = True
             v3_undated_rows = self._v2_render_sorted_rows(undated_actions, [])
+            if _new:
+                self._v2_in_band = False
             if v3_undated_rows:
-                sections.append(self._v2_eyebrow('On your list'))
-                sections.append(
-                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                    f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'
-                )
+                if _new:
+                    sections.append(
+                        self._v2_on_your_list_eyebrow(len(undated_actions)))
+                    sections.append(self._v2_band_wrap(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'))
+                else:
+                    sections.append(self._v2_eyebrow('On your list'))
+                    sections.append(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'
+                    )
                 sections.append(_overflow_link(undated_overflow))
 
             # Looking ahead — events beyond this calendar week, INTERLEAVED with
             # far-future to-dos (v3_late_a) and sorted by date, so chronology
             # holds across the whole digest (no Jun-30 to-do above a Jun-8 item).
-            _la_row_sink.clear()
-            v3_la_rows = self._v2_render_sorted_rows(v3_late_a, coming_up_capped,
-                                                     row_sink=_la_row_sink)
-            if v3_la_rows:
-                sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
-                sections.append(
-                    f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                    f'style="width:100%;border-collapse:collapse;">{v3_la_rows}</table>'
-                )
-                sections.append(_overflow_link(coming_up_overflow))
+            # NEW VARIANT: already emitted inside the merged "Later" block above
+            # (and _la_row_sink already filled there); skip the separate section.
+            if not _new_later:
+                _la_row_sink.clear()
+                v3_la_rows = self._v2_render_sorted_rows(v3_late_a, coming_up_capped,
+                                                         row_sink=_la_row_sink)
+                if v3_la_rows:
+                    sections.append(self._v2_eyebrow(self._v2_section_label('looking_ahead')))
+                    sections.append(
+                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                        f'style="width:100%;border-collapse:collapse;">{v3_la_rows}</table>'
+                    )
+                    sections.append(_overflow_link(coming_up_overflow))
           except Exception as _v3_err:
             # v3 render raised — fall back to legacy for this send.
             # Restore section list to its pre-v3 state so the legacy
@@ -18077,15 +18423,28 @@ class DigestSender:
                 )
                 sections.append(_overflow_link(rest_overflow_count))
             # Ongoing — undated standing to-dos (mirror of the v3 'Ongoing'
-            # section) so the legacy fallback also surfaces them.
+            # section) so the legacy fallback also surfaces them. Same
+            # new-variant ledger treatment as the v3 path.
             if undated_actions:
+                _new_leg = self._is_new_variant()
+                if _new_leg:
+                    self._v2_in_band = True
                 _legacy_und_rows = self._v2_render_sorted_rows(undated_actions, [])
+                if _new_leg:
+                    self._v2_in_band = False
                 if _legacy_und_rows:
-                    sections.append(self._v2_eyebrow('On your list'))
-                    sections.append(
-                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                        f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'
-                    )
+                    if _new_leg:
+                        sections.append(
+                            self._v2_on_your_list_eyebrow(len(undated_actions)))
+                        sections.append(self._v2_band_wrap(
+                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                            f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'))
+                    else:
+                        sections.append(self._v2_eyebrow('On your list'))
+                        sections.append(
+                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                            f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'
+                        )
                     sections.append(_overflow_link(undated_overflow))
             # Looking ahead — events beyond this week, interleaved with far-future
             # to-dos (late_actions) and date-sorted, matching the v3 path.
@@ -18577,6 +18936,43 @@ class DigestSender:
         except Exception:
             pass
 
+        # NEW VARIANT proof line (brief item 6): renders under the hero on
+        # empty/quiet states only. "Quiet" = no dated schedule changes, no
+        # actions, no this-week or coming-up events. Undated to-dos still count
+        # as content (they populate On your list), so a list-only day is not
+        # "quiet". Fail-open: any error omits the line.
+        proof_line_html = ''
+        try:
+            _has_items = bool(schedule_changes or actions or this_week
+                              or coming_up)
+            proof_line_html = self._v2_proof_line_html(
+                email_count, has_items=_has_items)
+        except Exception as _pl_e:
+            print(f"[new variant] proof line skipped (non-fatal): {_pl_e}")
+
+        # NEW VARIANT footer rewrite (brief item 7): rows lose Edit, so the
+        # footer can't teach it. The instructional Fraunces line becomes the
+        # Hide sentence + the reply prompt folded in; the italic "We'll learn
+        # from it." sign-off is unchanged; the separate muted reply line is
+        # dropped (it's now part of the instruction). Prod/old keep the exact
+        # existing three-line footer, byte-identical.
+        if self._is_new_variant():
+            footer_instruction_html = (
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
+                '    Hide anything that isn\'t yours. See something wrong? Just reply and tell us.</td></tr>\n'
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
+                '    We’ll learn from it.</td></tr>\n'
+            )
+        else:
+            footer_instruction_html = (
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
+                '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
+                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
+                '    We’ll learn from it.</td></tr>\n'
+                '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
+                '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
+            )
+
         html_out = (
             '<!doctype html>\n<html lang="en"><head>\n'
             '<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n'
@@ -18629,13 +19025,14 @@ class DigestSender:
             f'{top_block_html}\n'
             f'{greeting_html}\n'
             f'{narrative_html}\n'
+            f'{proof_line_html}\n'
             f'{new_names_html}\n'
             f'{notable_announcements_html}\n'
             f'{schedule_changes_html}\n'
             # Pre-sections divider only renders when there ARE operational
             # sections to introduce. Saturday recap suppresses it (sections
             # are stripped) so we don't get a stray rule under the magazine.
-            + ('<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 0;">&nbsp;</div>\n' if sections_html else '') +
+            + ((f'<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:{28 if self._is_new_variant() else 36}px 0 0;">&nbsp;</div>\n') if sections_html else '') +
             f'{sections_html}\n'
             f'{sat_closing_html}\n'
             f'{memory_hook_html}\n'
@@ -18657,17 +19054,10 @@ class DigestSender:
             # Reframed 2026-05-06 from "Fix anything DailyNest got wrong"
             # to drop the apologetic framing — most routing imperfections
             # are about ambiguous emails, not parser errors.
-            '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
-            '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
-            '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
-            '    We’ll learn from it.</td></tr>\n'
-            # Reply-to-us feedback line (founder ask 2026-06-01) for anything
-            # Edit can't fix — a missing item, a wrong day, general feedback.
-            # Replies route to the Reply-To set in email_service (hi@dailynest.io).
-            # Muted Nunito so it sits with the utility footer, not competing with
-            # the Fraunces brand line above.
-            '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
-            '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
+            # Prod: instruction (Edit) + italic sign-off + muted reply line.
+            # New variant (item 7): Hide+reply instruction + italic sign-off,
+            # no separate reply line. Computed above.
+            f'{footer_instruction_html}'
             # Unsubscribe sits on its own quieter line below the primary
             # footer links — smaller, mute color — so it never wraps
             # awkwardly off the end of "Open Dashboard · Settings ·" on

@@ -5357,23 +5357,26 @@ DONE_SUCCESS_TEMPLATE = """
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Done! - DailyNest</title>
+    <title>Done - DailyNest</title>
     <style>
-        body { font-family: -apple-system, sans-serif; text-align: center; padding: 50px 20px; background-color: #FDF8F3; }
-        .container { background: white; max-width: 400px; margin: 0 auto; padding: 40px; border-radius: 12px; border: 1px solid #E4DCD0; }
-        h1 { color: #27AE60; font-size: 22px; }
-        p { color: #7C7C8A; font-size: 15px; line-height: 1.6; }
-        .task { font-weight: 600; color: #2A2A33; }
-        a.undo { display: inline-block; margin-top: 16px; color: #7C7C8A; font-size: 14px; text-decoration: underline; }
+        body { font-family: 'Nunito', -apple-system, sans-serif; text-align: center; padding: 60px 20px; background-color: #FDF8F3; margin: 0; }
+        .container { background: #FFFFFF; max-width: 400px; margin: 0 auto; padding: 44px 32px; border-radius: 14px; border: 1px solid #E4DCD0; }
+        .check { font-family: 'Fraunces', Georgia, serif; font-size: 40px; color: #4A7AE5; line-height: 1; margin-bottom: 10px; }
+        h1 { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 24px; color: #1a1a1f; margin: 0 0 14px 0; letter-spacing: -0.3px; }
+        p.line { font-family: 'Nunito', sans-serif; font-size: 14px; color: #4a4a52; line-height: 1.55; margin: 0 0 6px 0; }
+        p.remaining { font-family: 'Nunito', sans-serif; font-size: 13px; color: #8a8a94; line-height: 1.5; margin: 0 0 20px 0; }
+        a.undo { display: inline-block; font-family: 'Nunito', sans-serif; font-size: 12px; font-weight: 600; color: #8a8a94; text-decoration: underline; letter-spacing: 0.2px; }
     </style>
 </head>
 <body>
     <div class="container">
-        <div style="font-size: 64px;">&#x2705;</div>
-        <h1>Done!</h1>
-        <p class="task">{{ task }}</p>
-        <p>This won't show up in your next digest.</p>
-        <a class="undo" href="/undone/{{ item_id }}">Undo</a>
+        <div class="check">&#10003;</div>
+        <h1>Done.</h1>
+        <p class="line">One less thing. It won't show up tomorrow.</p>
+        {% if open_count is not none and open_count > 0 %}
+        <p class="remaining">{{ open_count }} still open, {% if open_count == 1 %}it'll{% else %}they'll{% endif %} be in tomorrow's digest.</p>
+        {% endif %}
+        <a class="undo" href="/undone/{{ item_id }}">Wait, undo that</a>
     </div>
 </body>
 </html>
@@ -5547,6 +5550,23 @@ def done_action(item_id):
 
     db.mark_action_done(item_id)
 
+    # Log the Did-it tap as a POSITIVE engagement signal so the LUP
+    # aggregator's no-positive gate sees it — same contract as the
+    # /add calendar_added signal. Best-effort: a logging failure must
+    # never break the user-facing mark-done flow.
+    try:
+        _done_uid = item.get('user_id')
+        if _done_uid:
+            db.log_engagement_event(
+                user_id=_done_uid,
+                item_kind='action',
+                item_id=item_id,
+                event_type='marked_done',
+                source='digest',
+            )
+    except Exception as e:
+        print(f"[done_action] log_engagement_event(marked_done) failed: {e}")
+
     # On Deck: if assigned, attribute on the kid timeline.
     try:
         user_id = item.get('user_id')
@@ -5576,7 +5596,21 @@ def done_action(item_id):
         # Attribution failure is non-fatal — the mark-done already happened.
         print(f"[OnDeck] Attribution failed (non-fatal): {e}")
 
-    return render_template_string(DONE_SUCCESS_TEMPLATE, task=item['task'], item_id=item_id)
+    # Count how many to-dos remain open so the landing page can say
+    # "N still open, they'll be in tomorrow's digest." Fail-open: if the
+    # count can't be computed, the template omits that line entirely.
+    open_count = None
+    try:
+        _done_uid2 = item.get('user_id')
+        if _done_uid2:
+            open_count = len(db.get_open_action_items(_done_uid2) or [])
+    except Exception as e:
+        print(f"[done_action] open-count lookup failed (non-fatal): {e}")
+
+    return render_template_string(
+        DONE_SUCCESS_TEMPLATE, task=item['task'], item_id=item_id,
+        open_count=open_count,
+    )
 
 
 @app.route('/undone/<item_id>')
@@ -5670,7 +5704,7 @@ DISMISS_CONFIRM_TEMPLATE = """
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dismissed — DailyNest</title>
+    <title>Hidden — DailyNest</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
                text-align: center; padding: 60px 20px; background-color: #FDF8F3; margin: 0; }
@@ -5699,8 +5733,8 @@ DISMISS_CONFIRM_TEMPLATE = """
 </head>
 <body>
     <div class="container">
-        <h1>Dismissed. <em>You won't see this again.</em></h1>
-        <p>We'll learn from this — similar items from the same sender will get less prominence.</p>
+        <h1>Hidden. <em>You won't see this again.</em></h1>
+        <p>We'll learn from this. Similar items from the same sender will get less prominence.</p>
         {% if item_text %}<div class="item">{{ item_text }}</div>{% endif %}
         <a class="cta" href="https://dailynest.io/dashboard">Open dashboard</a>
         <div><a class="undo" href="{{ undo_url }}">Undo</a></div>

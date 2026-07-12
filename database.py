@@ -9685,9 +9685,14 @@ class Database:
 
         Returns the row id on success, None on failure. Logging
         engagement is best-effort — a failure here MUST NOT block
-        the user-facing assignment / calendar-add flow."""
+        the user-facing assignment / calendar-add flow.
+
+        'marked_done' (added for the design-refresh Did-it button) is the
+        strongest positive signal in the set: a parent tapping Did it on a
+        to-do is explicit engagement, so the aggregator must count it exactly
+        like calendar_added."""
         if event_type not in ('assigned', 'calendar_added', 'email_viewed',
-                               'item_edited', 'restored'):
+                               'item_edited', 'restored', 'marked_done'):
             print(f"[log_engagement_event] unknown event_type={event_type!r}")
             return None
         with self._connection() as conn:

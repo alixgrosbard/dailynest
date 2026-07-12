@@ -376,17 +376,17 @@ function toggleWeeklyDay() {
     {% endif %}
 </div>
 
-<!-- Dismissed items — restore anything the user dismissed in the last 60
-     days. Backs the promise the dismiss modal makes ("restore it from your
-     dismissed items in settings"). -->
-<div class="section-label">Dismissed items</div>
+<!-- Hidden items: restore anything the user hid in the last 60 days. Backs
+     the promise the hide modal makes ("restore it from your hidden items in
+     settings"). -->
+<div class="section-label">Hidden items</div>
 <div class="card">
     <div class="card-header-row">
-        <h2 style="font-size: 17px;">Restore something you dismissed</h2>
+        <h2 style="font-size: 17px;">Restore something you hid</h2>
         <a href="{{ url_for('settings_dismissed') }}" class="btn btn-secondary" style="font-size: 13px; padding: 6px 14px;">View</a>
     </div>
     <p class="text-muted" style="padding: 4px 0; font-size: 14px; line-height: 1.5;">
-        Changed your mind about something you dismissed? Anything you dismiss stays here for 60 days, so you can put it back on your list.
+        Changed your mind about something you hid? Anything you hide stays here for 60 days, so you can put it back on your list.
     </p>
 </div>
 
