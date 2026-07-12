@@ -1586,6 +1586,29 @@ def _is_reauth_error(exc) -> bool:
         return False
 
 
+def _is_resend_duplicate_blocked(exc) -> bool:
+    """True iff exc is a Resend 409 blocked-duplicate (first send went through).
+
+    Matches email_service.ResendDuplicateBlockedError directly, and falls back
+    to string-matching so this works even if the import fails. Never raises.
+    """
+    try:
+        from email_service import ResendDuplicateBlockedError
+        if isinstance(exc, ResendDuplicateBlockedError):
+            return True
+    except Exception:
+        pass
+    return 'invalid_idempotent_request' in str(exc or '').lower()
+
+
+def _resend_409_fyi_enabled() -> bool:
+    """When ON, Resend 409 duplicate-blocks are reclassified as FYI: job marked
+    'duplicate_blocked', no scary alert. Recommended by 2026-07-10 postmortem
+    item (d). DEFAULT OFF. Read at call time — flip in Render env vars."""
+    v = (os.environ.get('RESEND_409_FYI_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _handle_reauth_pause(db, user_id, user, job_id, exc):
     """Pause a user whose Google tokens are dead: stamp reauth_required_at, mark
     the job 'skipped_reauth' (NOT failed, so the retry/alert loop stops), alert
@@ -3811,6 +3834,20 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as _rp_err:
                 print(f"[reauth-pause] handler failed (non-fatal), "
                       f"falling through to normal failure path: {_rp_err}")
+
+        # DUPLICATE-BLOCK RESCUE (2026-07-10 postmortem item d): a Resend 409
+        # invalid_idempotent_request means the first send went through — the retry
+        # was correctly blocked. Mark it as such and do NOT send a scary alert.
+        if _is_resend_duplicate_blocked(e) and _resend_409_fyi_enabled():
+            try:
+                db.complete_digest_job(
+                    job_id, status='duplicate_blocked',
+                    error=f"{type(e).__name__}: {e}"[:500])
+                print(f"[Digest] duplicate-blocked (FYI) for user {user_id}: "
+                      "Resend blocked a retry — first send went through")
+            except Exception:
+                pass
+            return
 
         import traceback
         error_msg = f"{type(e).__name__}: {e}"
