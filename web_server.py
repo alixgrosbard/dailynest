@@ -5728,7 +5728,16 @@ def done_action(item_id):
     try:
         _done_uid2 = item.get('user_id')
         if _done_uid2:
-            open_count = len(db.get_open_action_items(_done_uid2) or [])
+            # Same membership test as the digest's 'On your list' section
+            # (undated + parent_actionable==1) — the founder saw '10 open' in
+            # the email and '17 still open' here (2026-07-12) because this
+            # counted EVERY open row incl. dated ones and untagged noise the
+            # section deliberately excludes. One list, one number.
+            open_count = len([
+                r for r in (db.get_open_action_items(_done_uid2) or [])
+                if not (r.get('deadline') or '').strip()
+                and str(r.get('parent_actionable')).strip() == '1'
+            ])
     except Exception as e:
         print(f"[done_action] open-count lookup failed (non-fatal): {e}")
 
