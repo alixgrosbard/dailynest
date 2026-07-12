@@ -206,6 +206,15 @@ def test_vcard_serves_contact(client):
     assert 'TEL;TYPE=CELL:+18005551234' in body   # env from _env fixture
     assert body.startswith('BEGIN:VCARD')
     assert 'END:VCARD' in body
+    # Nest-mark photo embedded, folded to the 75-char vCard line limit.
+    assert 'PHOTO;TYPE=PNG;ENCODING=b:' in body
+    for line in body.split('\r\n'):
+        assert len(line) <= 75
+
+
+def test_backtest_endpoint_key_gated(client):
+    resp = client.get('/admin/sms/moment-backtest?user=x%40y.com')
+    assert resp.status_code == 404
 
 
 # ---- inbound webhook -----------------------------------------------------

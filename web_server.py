@@ -3441,6 +3441,32 @@ def settings_sms():
     return redirect(url_for('settings', sms_preview=1))
 
 
+_VCARD_PHOTO_B64 = None
+
+
+def _vcard_photo_lines():
+    """PHOTO property for the vCard: the coral nest mark on cream (240px,
+    static/brand/contact-photo-240.png), base64-embedded and folded to the
+    vCard 75-char line limit. Cached after first read; missing file just
+    means no photo (initials fallback), never an error."""
+    global _VCARD_PHOTO_B64
+    if _VCARD_PHOTO_B64 is None:
+        try:
+            import base64
+            path = os.path.join(app.static_folder, 'brand',
+                                'contact-photo-240.png')
+            with open(path, 'rb') as f:
+                _VCARD_PHOTO_B64 = base64.b64encode(f.read()).decode()
+        except Exception:
+            _VCARD_PHOTO_B64 = ''
+    if not _VCARD_PHOTO_B64:
+        return ''
+    prop = 'PHOTO;TYPE=PNG;ENCODING=b:' + _VCARD_PHOTO_B64
+    folded = [prop[:75]] + [' ' + prop[i:i + 74]
+                            for i in range(75, len(prop), 74)]
+    return '\r\n'.join(folded) + '\r\n'
+
+
 @app.route('/dailynest.vcf')
 def dailynest_vcard():
     """Contact card for the DailyNest toll-free number (SMS PRD section 5).
@@ -3456,6 +3482,7 @@ def dailynest_vcard():
         'ORG:DailyNest\r\n'
         f'TEL;TYPE=CELL:{number}\r\n'
         'URL:https://dailynest.io\r\n'
+        + _vcard_photo_lines() +
         'END:VCARD\r\n'
     )
     return Response(
@@ -28382,6 +28409,30 @@ def admin_sms_moment_preview():
                   'the actual send additionally requires the 19:30-20:29 '
                   'local window (in_window_now) and an unclaimed day.')
     return ev
+
+
+@app.route('/admin/sms/moment-backtest')
+def admin_sms_moment_backtest():
+    """Replay the right-moment qualifier over the past N days (default 14,
+    max 30) for one user: every evening's would-have-sent text or silence.
+    Read-only pilot validation on real digest history — sends nothing,
+    claims nothing. Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_moments
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'ok': False, 'error': 'missing_user',
+                'usage': ('/admin/sms/moment-backtest?key=...&user=<email>'
+                          '&days=14')}
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'ok': False, 'error': 'no_such_user'}
+    return sms_moments.backtest_user(db, user,
+                                     days=request.args.get('days', 14))
 
 
 @app.route('/sms/inbound', methods=['POST'])

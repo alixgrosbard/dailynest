@@ -297,6 +297,56 @@ def evaluate_user(db, user: dict, now: datetime = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Backtest — replay the qualifier over past days so the pilot's premise can
+# be reviewed on a month of real data before the first live send. Read-only.
+# Approximations (both stated in the response): the surfaced rule uses a
+# midnight cutoff instead of each historical digest's actual sent_at, and
+# items dismissed/hidden SINCE then are excluded (they can't be un-filtered
+# retroactively), so the replay slightly under-reports.
+# ---------------------------------------------------------------------------
+
+def backtest_user(db, user: dict, days: int = 14) -> dict:
+    """For each of the past `days` evenings: the text that WOULD have sent
+    (or silence). Sends nothing, claims nothing. Never raises."""
+    local_now = _local_now(user.get('timezone'))
+    if local_now is None:
+        return {'ok': False, 'error': 'invalid_timezone'}
+    try:
+        days = max(1, min(int(days or 14), 30))
+    except (TypeError, ValueError):
+        days = 14
+    evenings = []
+    for n in range(days, 0, -1):
+        evening = local_now - timedelta(days=n)
+        evening_str = evening.strftime('%Y-%m-%d')
+        target = (evening + timedelta(days=1)).strftime('%Y-%m-%d')
+        events = db.get_moment_candidate_events(user['id'], target)
+        actions = db.get_moment_candidate_actions(user['id'], target)
+        # Midnight-of-target cutoff stands in for "was in a digest by that
+        # evening" (created_at is UTC CURRENT_TIMESTAMP; string compare).
+        cutoff = f"{target} 00:00:00"
+        items = qualify_items(events, actions, cutoff)
+        evenings.append({
+            'evening': evening_str,
+            'covers': target,
+            'would_text': bool(items),
+            'body': build_moment_text(items) if items else '',
+            'items': items,
+        })
+    texted = [e for e in evenings if e['would_text']]
+    return {
+        'ok': True,
+        'days': days,
+        'nights_with_text': len(texted),
+        'silent_nights': days - len(texted),
+        'evenings': evenings,
+        'caveats': ('Surfaced rule approximated with a midnight cutoff; '
+                    'items dismissed or hidden since then are excluded, so '
+                    'this slightly under-reports what would have sent.'),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Pilot morning report — one email per local day (08:00-08:59 window) with
 # tonight's verdict: the exact text that will send, or why we'll be silent.
 # Founder-only, same flags, same idempotency table (purpose keeps the

@@ -473,6 +473,53 @@ def test_window_correct_on_dst_transition_day():
     assert sms_moments.in_send_window(spring_fwd) is True
 
 
+# ---- backtest ---------------------------------------------------------------
+
+def test_backtest_finds_past_would_have_texted_night(temp_db):
+    uid = _make_pilot_user(temp_db)
+    # An event 3 days ago (relative to real now) that was gear-qualifying.
+    from datetime import datetime as _dt, timedelta as _td
+    import pytz as _pytz
+    tz = _pytz.timezone('America/New_York')
+    past_target = (_dt.now(tz) - _td(days=3)).strftime('%Y-%m-%d')
+    temp_db.add_pending_event(event_id='past1', title='Spirit Day',
+                              start_time=past_target, child_name='Lucie',
+                              user_id=uid)
+    _backdate(temp_db, 'pending_events', 'event_id', 'past1')
+    result = sms_moments.backtest_user(temp_db, temp_db.get_user(uid),
+                                       days=14)
+    assert result['ok'] is True
+    assert result['days'] == 14
+    assert result['nights_with_text'] == 1
+    assert result['silent_nights'] == 13
+    hit = [e for e in result['evenings'] if e['would_text']][0]
+    assert hit['covers'] == past_target
+    assert 'Lucie' in hit['body']
+
+
+def test_backtest_all_silent_when_no_items(temp_db):
+    uid = _make_pilot_user(temp_db)
+    result = sms_moments.backtest_user(temp_db, temp_db.get_user(uid),
+                                       days=7)
+    assert result['nights_with_text'] == 0
+    assert result['silent_nights'] == 7
+
+
+def test_backtest_days_clamped(temp_db):
+    uid = _make_pilot_user(temp_db)
+    assert sms_moments.backtest_user(
+        temp_db, temp_db.get_user(uid), days=90)['days'] == 30
+    assert sms_moments.backtest_user(
+        temp_db, temp_db.get_user(uid), days='junk')['days'] == 14
+
+
+def test_backtest_invalid_timezone(temp_db):
+    uid = _make_pilot_user(temp_db, tz='Bad/Zone')
+    result = sms_moments.backtest_user(temp_db, temp_db.get_user(uid))
+    assert result['ok'] is False
+    assert result['error'] == 'invalid_timezone'
+
+
 # ---- morning report ---------------------------------------------------------
 
 MORNING = NY.localize(datetime(2026, 7, 9, 8, 30))
