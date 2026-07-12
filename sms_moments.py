@@ -221,11 +221,16 @@ def _clean(text: str) -> str:
 
 
 def _fit(body: str, limit: int) -> str:
-    """Word-boundary truncation. Only used when a title blows the budget."""
+    """Word-boundary truncation. Only used when a title blows the budget.
+    If the cut would land inside a parenthetical (the Magnus Health forms
+    list), cut before the parenthetical opens — an ellipsis mid-list reads
+    broken on a lock screen."""
     if len(body) <= limit:
         return body
     cut = body[:limit - 3]
-    if ' ' in cut:
+    if cut.count('(') > cut.count(')'):
+        cut = cut[:cut.rfind('(')].rstrip().rstrip(',')
+    elif ' ' in cut:
         cut = cut.rsplit(' ', 1)[0]
     return cut + '...'
 
@@ -262,18 +267,29 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     suffix = FIRST_TEXT_SUFFIX if first_ever else ''
     budget = SMS_CHAR_LIMIT - len(suffix)
     if len(items) == 1:
-        body = 'DailyNest: ' + _single_line(items[0])
-    else:
-        shorts = [_fit(_clean(i['text']), 45) for i in items[:2]]
+        return _fit('DailyNest: ' + _single_line(items[0]), budget) + suffix
+
+    # Multi-item: the skeleton (count + closing pointer) must ALWAYS
+    # survive intact — a truncated "Details in today's..." reads broken
+    # (2026-07-12 backtest review). Shrink the item snippets until the
+    # whole body fits instead of trimming from the end.
+    count_word = {2: 'Two', 3: 'Three', 4: 'Four'}.get(len(items),
+                                                       str(len(items)))
+
+    def _render(snip_len):
+        shorts = [_fit(_clean(i['text']), snip_len) for i in items[:2]]
         if len(items) == 2:
             listing = f"{shorts[0]}, and {shorts[1]}"
         else:
             listing = f"{shorts[0]}, {shorts[1]}, and more"
-        count_word = {2: 'Two', 3: 'Three', 4: 'Four'}.get(len(items),
-                                                           str(len(items)))
-        body = (f"DailyNest: {count_word} for tomorrow: {listing}. "
+        return (f"DailyNest: {count_word} for tomorrow: {listing}. "
                 f"Details in today's DailyNest.")
-    return _fit(body, budget) + suffix
+
+    for snip_len in (45, 38, 31, 24, 18):
+        body = _render(snip_len)
+        if len(body) <= budget:
+            return body + suffix
+    return _fit(_render(18), budget) + suffix
 
 
 # ---------------------------------------------------------------------------

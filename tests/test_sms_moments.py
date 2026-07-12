@@ -215,6 +215,43 @@ def test_copy_fits_160_with_long_title():
     assert body.endswith(' Reply STOP to opt out.')
 
 
+def test_copy_multi_item_closing_line_survives():
+    """Long multi-item nights shrink the snippets, never the skeleton —
+    'Details in today's...' truncated mid-sentence reads broken."""
+    items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+              'text': 'Pay $326.09 ECFS tuition balance for Jack Grosbard '
+                      'at ecfs.myschoolapp.com', 'key': 'a1'},
+             {'kind': 'form_due', 'priority': 0, 'kid': 'Lucie',
+              'text': "Contact Adelaide's Camp Vega Big Sister, Avery "
+                      "Jacobs, if she hasn't reached out", 'key': 'a2'},
+             {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+              'text': 'Review ECFS account statement carefully', 'key': 'a3'}]
+    body = sms_moments.build_moment_text(items)
+    assert len(body) <= 160
+    assert body.endswith("Details in today's DailyNest.")
+    # Same guarantee with the first-text suffix eating into the budget.
+    body_first = sms_moments.build_moment_text(items, first_ever=True)
+    assert len(body_first) <= 160
+    assert "Details in today's DailyNest." in body_first
+    assert body_first.endswith(' Reply STOP to opt out.')
+
+
+def test_copy_truncation_never_lands_inside_parenthetical():
+    """The Magnus Health case: a long parenthetical forms list must be cut
+    BEFORE the paren opens, not mid-list."""
+    items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+              'text': "Complete Jack's Magnus Health records for ECFS "
+                      "(Vital Health Record, Prescription Medication Form, "
+                      "Inhaler Prescription Form, Allergy/Diabetes/Seizure "
+                      "Action Plans, Consent to Treatment, OTC Medication "
+                      "Form)", 'key': 'a1'}]
+    body = sms_moments.build_moment_text(items)
+    assert len(body) <= 160
+    assert body.count('(') == body.count(')')   # no dangling paren
+    assert body.startswith("DailyNest: Due tomorrow: Complete Jack's "
+                           "Magnus Health records for ECFS...")
+
+
 def test_copy_strips_em_dashes_and_newlines():
     items = [{'kind': 'gear', 'priority': 1, 'kid': '',
               'text': 'Water — Day\nbring a towel', 'key': 'e1'}]
