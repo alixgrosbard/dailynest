@@ -177,24 +177,25 @@ def test_copy_schedule_shift():
         "DailyNest: Heads up for Mia tomorrow. Early pickup at noon.")
 
 
-def test_copy_two_items():
+def test_copy_two_items_leads_with_most_important():
+    """Multi-item nights say the lead item properly and count the rest —
+    never an enumerated fragment list (founder call, 2026-07-12)."""
     items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': "Sign Jack's aquarium slip", 'key': 'a1'},
              {'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
               'text': 'Team Day at camp', 'key': 'e1'}]
     body = sms_moments.build_moment_text(items)
-    assert body.startswith('DailyNest: Two for tomorrow: ')
-    assert "Sign Jack's aquarium slip" in body
-    assert 'Team Day at camp' in body
-    assert body.endswith("Details in today's DailyNest.")
+    assert body == ("DailyNest: Sign Jack's aquarium slip tonight. "
+                    "It's due tomorrow. Plus 1 more in today's DailyNest.")
 
 
-def test_copy_three_items_says_and_more():
+def test_copy_three_items_counts_the_rest():
     items = [{'kind': 'form_due', 'priority': 0, 'kid': '',
-              'text': f'Task {n}', 'key': f'a{n}'} for n in range(3)]
+              'text': f'Task number {n}', 'key': f'a{n}'} for n in range(3)]
     body = sms_moments.build_moment_text(items)
-    assert 'Three for tomorrow' in body
-    assert 'and more' in body
+    assert 'Task number 0 tonight' in body
+    assert body.endswith("Plus 2 more in today's DailyNest.")
+    assert 'Task number 1' not in body   # rest are counted, not named
 
 
 def test_copy_first_ever_appends_stop():
@@ -216,8 +217,8 @@ def test_copy_fits_160_with_long_title():
 
 
 def test_copy_multi_item_closing_line_survives():
-    """Long multi-item nights shrink the snippets, never the skeleton —
-    'Details in today's...' truncated mid-sentence reads broken."""
+    """The counting tail must ALWAYS arrive intact, lead truncates instead
+    (June 14 backtest night, re-designed 2026-07-12)."""
     items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': 'Pay $326.09 ECFS tuition balance for Jack Grosbard '
                       'at ecfs.myschoolapp.com', 'key': 'a1'},
@@ -228,11 +229,12 @@ def test_copy_multi_item_closing_line_survives():
               'text': 'Review ECFS account statement carefully', 'key': 'a3'}]
     body = sms_moments.build_moment_text(items)
     assert len(body) <= 160
-    assert body.endswith("Details in today's DailyNest.")
+    assert body.endswith("Plus 2 more in today's DailyNest.")
+    assert 'Pay $326.09' in body
     # Same guarantee with the first-text suffix eating into the budget.
     body_first = sms_moments.build_moment_text(items, first_ever=True)
     assert len(body_first) <= 160
-    assert "Details in today's DailyNest." in body_first
+    assert "more in today's DailyNest." in body_first
     assert body_first.endswith(' Reply STOP to opt out.')
 
 

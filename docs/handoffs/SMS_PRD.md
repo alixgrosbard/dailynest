@@ -218,7 +218,15 @@ Replies are one segment, no links, no emoji.
   treat "stop reminding me about soccer" as a capture (Twilio will have
   already eaten exact-match STOP; anything containing "stop" that reaches
   us gets the unparseable reply, not a capture).
-- MMS/images: politely decline: `I can only read plain texts for now.`
+- MMS/images: politely decline in the pilot: `I can only read plain texts
+  for now.` But NOTE: photo capture is a flagged FUTURE capability, not a
+  never (Alix, 2026-07-12, citing an Ollie screenshot: parent texts a
+  photo of the camp Spirit Week flyer -> each theme day lands on the
+  calendar + a night-before text for each). It composes naturally with
+  this product: the flyer photo becomes pending_events via the existing
+  parser, and the right-moment text (Phase 1) already handles the
+  night-before nudges. Spec it as its own phase after inbound text
+  capture is stable.
 
 ### 4.5 Compliance note (red-team flag, founder-accepted for pilot)
 
@@ -374,7 +382,9 @@ and zero STOPs from pilot/fleet users.
 
 Multi-turn conversation. Editing or cancelling reminders by text. Snooze.
 Natural-language recurring reminders ("every Friday"). Date ranges. MMS/
-image parsing. Replying to an outbound text to modify the underlying item.
+image parsing (in pilot phases only — flyer-photo capture is a flagged
+future phase, see 4.4). Replying to an outbound text to modify the
+underlying item.
 A second daily text of any kind. Links in texts. Emoji. Marketing or
 re-engagement texts. RCS. Short codes. International numbers.
 

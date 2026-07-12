@@ -269,27 +269,18 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     if len(items) == 1:
         return _fit('DailyNest: ' + _single_line(items[0]), budget) + suffix
 
-    # Multi-item: the skeleton (count + closing pointer) must ALWAYS
-    # survive intact — a truncated "Details in today's..." reads broken
-    # (2026-07-12 backtest review). Shrink the item snippets until the
-    # whole body fits instead of trimming from the end.
-    count_word = {2: 'Two', 3: 'Three', 4: 'Four'}.get(len(items),
-                                                       str(len(items)))
-
-    def _render(snip_len):
-        shorts = [_fit(_clean(i['text']), snip_len) for i in items[:2]]
-        if len(items) == 2:
-            listing = f"{shorts[0]}, and {shorts[1]}"
-        else:
-            listing = f"{shorts[0]}, {shorts[1]}, and more"
-        return (f"DailyNest: {count_word} for tomorrow: {listing}. "
-                f"Details in today's DailyNest.")
-
-    for snip_len in (45, 38, 31, 24, 18):
-        body = _render(snip_len)
-        if len(body) <= budget:
-            return body + suffix
-    return _fit(_render(18), budget) + suffix
+    # Multi-item nights: say the MOST IMPORTANT thing properly, count the
+    # rest ("Plus 2 more in today's DailyNest."). Enumerating truncated
+    # fragments read like a robot doing inventory (founder call,
+    # 2026-07-12, on the June 14 backtest render); the digest already
+    # carries the details — the surfaced rule guarantees it. Items are
+    # priority-sorted, so items[0] is the lead. The tail never truncates.
+    n_more = len(items) - 1
+    tail = (f" Plus {n_more} more in today's DailyNest." if n_more > 1
+            else " Plus 1 more in today's DailyNest.")
+    lead = _fit('DailyNest: ' + _single_line(items[0]),
+                budget - len(tail))
+    return lead + tail + suffix
 
 
 # ---------------------------------------------------------------------------
