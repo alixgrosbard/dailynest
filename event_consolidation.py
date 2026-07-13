@@ -830,6 +830,18 @@ def _row_has_parent_action(row):
         return False
 
 
+# Named theme days (founder decision A, 2026-07-13): these NEVER fold into
+# the week container, action or not. Mirrors subject_voice's theme vocabulary.
+_THEME_DAY_TITLE_RE = re.compile(
+    r'\b('
+    r'(?:favou?rite team|spirit|wacky|crazy hair|crazy hat|crazy sock|'
+    r'pajama|pj|twin|tie-?dye|colou?r war|colou?r|costume|dress-?up|'
+    r'super\s*hero|jersey|team|beach|water|neon|hawaiian|t-?shirt|'
+    r'pride|western|backwards|mismatch|holiday|theme|hat|green|blue|red|'
+    r'orange|purple|yellow|pink|rainbow|carnival|olympics|field)'
+    r')[\s-]*day\b', re.IGNORECASE)
+
+
 def fold_camp_recap_events(parsed_data):
     """Fold a camp weekly-recap's non-actionable dated events into ONE container.
 
@@ -875,6 +887,14 @@ def fold_camp_recap_events(parsed_data):
             group = [events[i] for i in idxs]
             action_idxs = [i for i in idxs if _row_has_parent_action(events[i])]
             noaction_idxs = [i for i in idxs if i not in set(action_idxs)]
+            # FOUNDER DECISION A (2026-07-13): a NAMED theme day always stands
+            # alone, parent action or not - a parent scanning for 'what's
+            # special Wednesday' shouldn't have to open the week card. Only
+            # non-theme filler (menus, generic notes, performances-of-others)
+            # still folds.
+            noaction_idxs = [i for i in noaction_idxs
+                             if not _THEME_DAY_TITLE_RE.search(
+                                 (events[i].get('title') or ''))]
             # Nothing to fold if fewer than 2 non-action rows — a single stray
             # recap row is not a wall worth a container.
             if len(noaction_idxs) < 2:

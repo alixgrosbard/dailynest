@@ -78,3 +78,24 @@ def test_old_guessing_instructions_removed():
 def test_abstention_still_emits_start():
     p = _capture_prompt()
     assert 'ALWAYS still emit the start event' in p
+
+
+def test_named_theme_days_never_fold_into_week_card():
+    """Founder decision A (2026-07-13): Water Day stands alone even with no
+    parent action; only non-theme filler folds."""
+    from event_consolidation import fold_camp_recap_events, _THEME_DAY_TITLE_RE
+    assert _THEME_DAY_TITLE_RE.search('Water Day')
+    assert _THEME_DAY_TITLE_RE.search('Green Day at Ramapo')
+    assert not _THEME_DAY_TITLE_RE.search('Lunch Menu for the week')
+    base = {'source_email_id': 'g1', '_camp_tier_source': True}
+    parsed = {'events': [
+        dict(base, title='Water Day', date='2026-07-15'),
+        dict(base, title='Wacky Day', date='2026-07-16'),
+        dict(base, title='Lunch Menu Update', date='2026-07-13'),
+        dict(base, title='Pool Maintenance Notice', date='2026-07-14'),
+        dict(base, title='Camp Photos Posted', date='2026-07-14'),
+    ]}
+    fold_camp_recap_events(parsed)
+    titles = [e.get('title') for e in parsed['events']]
+    assert 'Water Day' in titles
+    assert 'Wacky Day' in titles
