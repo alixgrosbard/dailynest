@@ -5732,6 +5732,28 @@ class DigestSender:
             if len(t) <= self._NEW_TITLE_SOFT_CAP:
                 return t
             capped = preheader_clean(t, self._NEW_TITLE_SOFT_CAP)
+            # DANGLING-TAIL TRIM (founder, 2026-07-13: 'Confirm school
+            # transfer to Riverside School is fully' - a word-boundary cut
+            # can still end mid-thought). Back up past auxiliary/function
+            # words until the title ends on something solid; never trim
+            # below the first three words.
+            if capped:
+                _tail_stop = {
+                    'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am',
+                    'has', 'have', 'had', 'will', 'would', 'should', 'could',
+                    'can', 'may', 'must', 'do', 'does', 'did', 'to', 'of',
+                    'for', 'and', 'or', 'nor', 'but', 'with', 'by', 'from',
+                    'in', 'on', 'at', 'as', 'if', 'the', 'a', 'an', 'your',
+                    'their', 'its', 'his', 'her', 'our', 'my', 'that',
+                    'this', 'these', 'those', 'fully', 'very', 'so', 'not',
+                    'no', 'any', 'all', 'been', 'via', 'per', 'into', 'onto',
+                    'about', 'before', 'after', 'until', 'still', 'also',
+                }
+                _words = capped.split()
+                while (len(_words) > 3
+                       and _words[-1].lower().strip(',;:') in _tail_stop):
+                    _words.pop()
+                capped = ' '.join(_words)
             return capped or t
         except Exception:
             return title

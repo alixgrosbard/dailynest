@@ -656,3 +656,24 @@ def test_new_variant_week_strip_numerals_zero_letter_spacing():
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     assert "font-size:19px;line-height:1.25;letter-spacing:0;" in strip
+
+
+def test_title_cap_never_ends_on_dangling_word():
+    """Founder 2026-07-13: 'Confirm school transfer to Riverside School is
+    fully' - the word-boundary cut ended mid-thought. The cap must back up
+    past auxiliaries/function words."""
+    s = _sender('new')
+    t = ("Confirm school transfer to Riverside School is fully processed "
+         "and review the enrollment paperwork in the portal")
+    capped = s._v2_new_title_cap(t)
+    assert len(capped) <= 60
+    assert not capped.lower().endswith((' is', ' fully', ' to', ' and', ' the'))
+    assert capped == 'Confirm school transfer to Riverside School'
+
+
+def test_title_cap_leaves_solid_endings_alone():
+    s = _sender('new')
+    t = 'Pay the Faubion Middle School band fee via Presto Assistant today ok'
+    capped = s._v2_new_title_cap(t)
+    assert len(capped) <= 60
+    assert not capped.lower().endswith((' via', ' the', ' to'))
