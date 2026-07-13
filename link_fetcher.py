@@ -705,11 +705,51 @@ def _derive_newsletter_from_site(sender, subject, known_roots, *,
                    if len(t) >= 2 and t not in ('the', 'your', 'our', 'for')]
     if not subj_tokens:
         return ('', [{'url': '', 'reason': 'derive_no_tokens', 'chars': 0}])
+    # FEED FIRST (2026-07-13): the camp's WordPress RSS feed is machine-
+    # intended, so WAFs that 202 datacenter page-fetches (ramapocamp.com
+    # blocks Render's egress outright) usually let /feed/ through — and the
+    # feed carries each newsletter's full content inline, no page fetch
+    # needed. Match the item whose <title> best matches the email subject.
+    feed_url = f'https://{root}/feed/'
+    ct_f, data_f, oc_f, final_f = _fetch_with_final_url(
+        feed_url, http_get=http_get, resolver=resolver, max_redirects=2)
+    if oc_f == 'fetched' and data_f and _registrable_domain(final_f) in known_roots:
+        try:
+            xml = data_f.decode('utf-8', errors='ignore')
+            best_item, best_sc = None, 0
+            for im in re.finditer(r'<item>(.*?)</item>', xml, re.S | re.I):
+                item = im.group(1)
+                tm = re.search(r'<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>',
+                               item, re.S | re.I)
+                title = (tm.group(1) if tm else '').lower()
+                sc = sum(1 for t in subj_tokens if t in title)
+                if sc > best_sc:
+                    best_item, best_sc = item, sc
+            if best_item is not None and best_sc >= max(2, len(subj_tokens) - 1):
+                cm = (re.search(r'<content:encoded>(?:<!\[CDATA\[)?(.*?)'
+                                r'(?:\]\]>)?</content:encoded>', best_item, re.S | re.I)
+                      or re.search(r'<description>(?:<!\[CDATA\[)?(.*?)'
+                                   r'(?:\]\]>)?</description>', best_item, re.S | re.I))
+                if cm:
+                    text = re.sub(r'<[^>]+>', ' ', cm.group(1))
+                    text = re.sub(r'\s+', ' ', text).strip()
+                    if len(text) >= 150:
+                        appended = (f"\n\n--- LINKED CAMP CONTENT "
+                                    f"({NEWSLETTER_LINK_REASON}) ---\n\n{text}")
+                        return (appended,
+                                [{'url': final_f,
+                                  'reason': 'feed_' + NEWSLETTER_LINK_REASON,
+                                  'chars': len(text)}])
+        except Exception:
+            pass
     home = f'https://{root}/'
     ct, data, oc, final = _fetch_with_final_url(
         home, http_get=http_get, resolver=resolver, max_redirects=2)
     if oc != 'fetched' or not data:
-        return ('', [{'url': home, 'reason': f'derive_home_{oc}', 'chars': 0}])
+        return ('', [{'url': home, 'reason': f'derive_home_{oc}',
+                      'chars': 0},
+                     {'url': feed_url, 'reason': f'derive_feed_{oc_f}',
+                      'chars': 0}])
     try:
         home_html = data.decode('utf-8', errors='ignore')
     except Exception:
