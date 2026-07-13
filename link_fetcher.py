@@ -760,6 +760,26 @@ def _derive_via_relay(root, subj_tokens, *, http_get=None):
                               'chars': len(text)}])
         outcomes.append({'url': f'https://{root}/feed/',
                          'reason': 'relay_feed_no_match', 'chars': 0})
+    # Slug probe: WordPress convention puts the post at /{year}-{slug}/ or
+    # /{slug}/. The LOCATION is guessed; the CONTENT is verified (>=150 chars
+    # AND the subject's tokens present in the page text) before use.
+    from datetime import date as _dt_date
+    _slug = '-'.join(subj_tokens)
+    for _cand in (f'https://{root}/{_dt_date.today().year}-{_slug}/',
+                  f'https://{root}/{_slug}/'):
+        _pt = _relay_fetch_text(_cand, http_get=http_get)
+        _pt = re.sub(r'\s+', ' ', _pt or '').strip()
+        if (len(_pt) >= 150
+                and sum(1 for t in subj_tokens if t in _pt.lower())
+                    >= max(2, len(subj_tokens) - 1)):
+            appended = (f"\n\n--- LINKED CAMP CONTENT "
+                        f"({NEWSLETTER_LINK_REASON}) ---\n\n{_pt}")
+            return (appended,
+                    [{'url': _cand,
+                      'reason': 'relay_slug_' + NEWSLETTER_LINK_REASON,
+                      'chars': len(_pt)}])
+    outcomes.append({'url': f'https://{root}/(slug-probe)',
+                     'reason': 'relay_slug_no_match', 'chars': 0})
     home_text = _relay_fetch_text(f'https://{root}/', http_get=http_get)
     if not home_text:
         return ('', [{'url': f'https://{root}/', 'reason': 'relay_home_fail',
