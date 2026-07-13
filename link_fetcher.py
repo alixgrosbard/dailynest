@@ -722,7 +722,11 @@ def _relay_http_get(url):
         'Accept': 'text/plain, text/markdown',
         'X-Return-Format': 'markdown',
     })
-    resp = urllib.request.urlopen(req, timeout=FETCH_TIMEOUT * 2)
+    # Image-heavy camp pages take the relay 20-40s to render; a short timeout
+    # cuts the streamed markdown mid-page (observed: 327/534-char partials of
+    # a full newsletter). 60s, relay path only - it runs in background scans
+    # and rescans, never in a send path.
+    resp = urllib.request.urlopen(req, timeout=60)
     return (getattr(resp, 'status', 200), dict(resp.headers), resp)
 
 
