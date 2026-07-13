@@ -691,6 +691,74 @@ def follow_enrolled_newsletter_link(html, sender='', subject='', *,
     return ('\n'.join(pieces), outcomes)
 
 
+def _newsletter_fetch_relay_enabled() -> bool:
+    """Fetch relay for WAF-walled camp sites (founder-approved 2026-07-13).
+    Defaults to ON whenever NEWSLETTER_LINK_FOLLOW is on, because the founder
+    explicitly approved the relay in conversation; NEWSLETTER_FETCH_RELAY=0/off
+    is the dedicated kill switch. The relay (r.jina.ai) fetches PUBLIC camp
+    pages from clean addresses and returns their text; it sees only the camp
+    URL, never customer data."""
+    try:
+        v = (os.environ.get('NEWSLETTER_FETCH_RELAY') or '').strip().lower()
+        if v in ('0', 'false', 'no', 'off'):
+            return False
+        return _newsletter_link_follow_enabled()
+    except Exception:
+        return False
+
+
+_RELAY_PREFIX = 'https://r.jina.ai/'
+
+
+def _relay_fetch_text(url, *, http_get=None, max_bytes=None):
+    """Fetch `url` through the public read-relay and return its TEXT (the
+    relay renders pages to markdown-ish text, links preserved as [t](u)).
+    Returns '' on any failure. The target URL is validated same-org by the
+    CALLER before relaying; this transport only ever talks to the relay."""
+    getter = http_get or _urllib_http_get
+    try:
+        status, headers, body = getter(_RELAY_PREFIX + url)
+        if status != 200 or body is None:
+            return ''
+        data, _over = read_capped(body, max_bytes or MAX_BYTES)
+        return (data or b'').decode('utf-8', errors='ignore')
+    except Exception:
+        return ''
+
+
+def _derive_via_relay(root, subj_tokens, *, http_get=None):
+    """WAF fallback: relay the camp homepage, pick the link whose markdown
+    anchor/URL best matches the subject tokens, relay THAT page, return its
+    text. Both targets are same-org by construction (root-constrained)."""
+    outcomes = []
+    home_text = _relay_fetch_text(f'https://{root}/', http_get=http_get)
+    if not home_text:
+        return ('', [{'url': f'https://{root}/', 'reason': 'relay_home_fail',
+                      'chars': 0}])
+    best, best_sc = None, 0
+    for m in re.finditer(r'\[([^\]]{0,120})\]\((https?://[^)\s]+)\)', home_text):
+        anchor_t, href = m.group(1), m.group(2)
+        if _registrable_domain(href) != root:
+            continue
+        hay = (anchor_t + ' ' + href).lower()
+        sc = sum(1 for t in subj_tokens if t in hay)
+        if sc > best_sc:
+            best, best_sc = href, sc
+    if not best or best_sc < max(2, len(subj_tokens) - 1):
+        return ('', [{'url': f'https://{root}/', 'reason': 'relay_no_match',
+                      'chars': 0}])
+    page_text = _relay_fetch_text(best, http_get=http_get)
+    page_text = re.sub(r'\s+', ' ', page_text or '').strip()
+    if len(page_text) < 150:
+        return ('', [{'url': best, 'reason': 'relay_page_thin',
+                      'chars': len(page_text)}])
+    appended = (f"\n\n--- LINKED CAMP CONTENT ({NEWSLETTER_LINK_REASON}) ---"
+                f"\n\n{page_text}")
+    return (appended, [{'url': best,
+                        'reason': 'relay_' + NEWSLETTER_LINK_REASON,
+                        'chars': len(page_text)}])
+
+
 def _derive_newsletter_from_site(sender, subject, known_roots, *,
                                  http_get, resolver=socket.gethostbyname):
     """Fetch the enrolled camp's homepage and follow the one link whose anchor
@@ -746,10 +814,13 @@ def _derive_newsletter_from_site(sender, subject, known_roots, *,
     ct, data, oc, final = _fetch_with_final_url(
         home, http_get=http_get, resolver=resolver, max_redirects=2)
     if oc != 'fetched' or not data:
-        return ('', [{'url': home, 'reason': f'derive_home_{oc}',
-                      'chars': 0},
-                     {'url': feed_url, 'reason': f'derive_feed_{oc_f}',
-                      'chars': 0}])
+        _fail = [{'url': home, 'reason': f'derive_home_{oc}', 'chars': 0},
+                 {'url': feed_url, 'reason': f'derive_feed_{oc_f}', 'chars': 0}]
+        if _newsletter_fetch_relay_enabled():
+            _r_app, _r_out = _derive_via_relay(root, subj_tokens,
+                                               http_get=http_get)
+            return (_r_app, _fail + _r_out)
+        return ('', _fail)
     try:
         home_html = data.decode('utf-8', errors='ignore')
     except Exception:

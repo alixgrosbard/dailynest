@@ -340,3 +340,36 @@ def test_reparse_path_wires_the_follow():
     src = inspect.getsource(main.reparse_emails_for_user)
     assert 'augment_body_with_newsletter_link' in src
     assert '_newsletter_link_follow_enabled' in src
+
+
+# --- Relay fallback (founder-approved 2026-07-13) ---
+
+def test_relay_kill_switch(monkeypatch):
+    import link_fetcher as lf
+    monkeypatch.setenv('NEWSLETTER_LINK_FOLLOW', '1')
+    monkeypatch.setenv('NEWSLETTER_FETCH_RELAY', '0')
+    assert lf._newsletter_fetch_relay_enabled() is False
+    monkeypatch.delenv('NEWSLETTER_FETCH_RELAY', raising=False)
+    assert lf._newsletter_fetch_relay_enabled() is True
+    monkeypatch.setenv('NEWSLETTER_LINK_FOLLOW', '0')
+    assert lf._newsletter_fetch_relay_enabled() is False
+
+
+def test_relay_derive_matches_and_reads(monkeypatch):
+    import link_fetcher as lf
+    calls = []
+    def fake_get(url):
+        calls.append(url)
+        if url.endswith('ramapocamp.com/'):
+            body = b'Welcome! [2026 Week 3 Newsletter](https://ramapocamp.com/2026-week-3-newsletter/) [Contact](https://ramapocamp.com/contact/)'
+        else:
+            body = (b'Week 3 at Ramapo! Water Day - Wednesday, July 15. '
+                    b'Wacky Day - Thursday, July 16. Wear your zaniest outfit! '
+                    b'Aladdin performances July 21 and July 23 at 7pm.')
+        import io
+        return (200, {}, io.BytesIO(body))
+    appended, outcomes = lf._derive_via_relay(
+        'ramapocamp.com', ['week', '3', 'newsletter'], http_get=fake_get)
+    assert 'Water Day' in appended and 'Wacky Day' in appended
+    assert all(u.startswith('https://r.jina.ai/') for u in calls)
+    assert outcomes[-1]['reason'].startswith('relay_')
