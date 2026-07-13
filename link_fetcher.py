@@ -859,8 +859,12 @@ def _derive_newsletter_from_site(sender, subject, known_roots, *,
     root = _registrable_domain((sender or '').lower())
     if not root or root not in known_roots:
         return ('', [{'url': '', 'reason': 'derive_no_root', 'chars': 0}])
+    # Keep single-digit tokens: 'Week 3 Newsletter' must slug to
+    # week-3-newsletter, not week-newsletter (2026-07-13: the dropped '3'
+    # probed a nonexistent page and rendered the camp WAF's challenge screen).
     subj_tokens = [t for t in re.split(r'[^a-z0-9]+', (subject or '').lower())
-                   if len(t) >= 2 and t not in ('the', 'your', 'our', 'for')]
+                   if (len(t) >= 2 or t.isdigit())
+                   and t not in ('the', 'your', 'our', 'for', 'a', 'an')]
     if not subj_tokens:
         return ('', [{'url': '', 'reason': 'derive_no_tokens', 'chars': 0}])
     # FEED FIRST (2026-07-13): the camp's WordPress RSS feed is machine-
