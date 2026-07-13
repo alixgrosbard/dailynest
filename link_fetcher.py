@@ -667,7 +667,79 @@ def follow_enrolled_newsletter_link(html, sender='', subject='', *,
                              'chars': len(text)})
         except Exception:
             outcomes.append({'url': href, 'reason': 'error', 'chars': 0})
+    # SITE-DERIVE FALLBACK (2026-07-13): Constant Contact's rs6.net click
+    # tracker answers 202-with-no-Location to datacenter fetchers regardless
+    # of headers, so the tracker hop is a dead end from Render (blair's
+    # Ramapo Week 3: every tn.jsp link -> http_202). When the email's own
+    # links produced nothing substantial, go straight to the camp's OWN
+    # website (its domain is how enrollment was proven), find the link whose
+    # anchor text/URL matches the email subject, and read THAT page. Same-org
+    # by construction; one extra fetch; fail-open.
+    _got_substantive = any(
+        o.get('reason') == NEWSLETTER_LINK_REASON and o.get('chars', 0) >= 150
+        for o in outcomes)
+    if not _got_substantive:
+        try:
+            _derived, _d_outcomes = _derive_newsletter_from_site(
+                sender, subject, known_roots,
+                http_get=http_get, resolver=resolver)
+            outcomes.extend(_d_outcomes)
+            if _derived:
+                pieces.append(_derived)
+        except Exception:
+            outcomes.append({'url': '', 'reason': 'derive_error', 'chars': 0})
     return ('\n'.join(pieces), outcomes)
+
+
+def _derive_newsletter_from_site(sender, subject, known_roots, *,
+                                 http_get, resolver=socket.gethostbyname):
+    """Fetch the enrolled camp's homepage and follow the one link whose anchor
+    text or URL best matches the email subject's tokens (e.g. subject 'Week 3
+    Newsletter' -> href '/2026-week-3-newsletter/'). Returns (appended_text,
+    outcomes). Only same-org pages are ever fetched, so the location is derived
+    but the CONTENT is verified: we read exactly what the camp published."""
+    root = _registrable_domain((sender or '').lower())
+    if not root or root not in known_roots:
+        return ('', [{'url': '', 'reason': 'derive_no_root', 'chars': 0}])
+    subj_tokens = [t for t in re.split(r'[^a-z0-9]+', (subject or '').lower())
+                   if len(t) >= 2 and t not in ('the', 'your', 'our', 'for')]
+    if not subj_tokens:
+        return ('', [{'url': '', 'reason': 'derive_no_tokens', 'chars': 0}])
+    home = f'https://{root}/'
+    ct, data, oc, final = _fetch_with_final_url(
+        home, http_get=http_get, resolver=resolver, max_redirects=2)
+    if oc != 'fetched' or not data:
+        return ('', [{'url': home, 'reason': f'derive_home_{oc}', 'chars': 0}])
+    try:
+        home_html = data.decode('utf-8', errors='ignore')
+    except Exception:
+        return ('', [{'url': home, 'reason': 'derive_decode', 'chars': 0}])
+    best, best_score = None, 0
+    for m in re.finditer(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+                         home_html, re.I | re.S):
+        href, anchor = m.group(1), re.sub(r'<[^>]+>', ' ', m.group(2))
+        hay = (href + ' ' + anchor).lower()
+        score = sum(1 for t in subj_tokens if t in hay)
+        if score > best_score:
+            best, best_score = href, score
+    if not best or best_score < max(2, len(subj_tokens) - 1):
+        return ('', [{'url': home, 'reason': 'derive_no_match', 'chars': 0}])
+    target = urljoin(home, best)
+    if _registrable_domain(target) not in known_roots:
+        return ('', [{'url': target, 'reason': 'derive_cross_org', 'chars': 0}])
+    ct2, data2, oc2, final2 = _fetch_with_final_url(
+        target, http_get=http_get, resolver=resolver, max_redirects=2)
+    if oc2 != 'fetched' or not data2:
+        return ('', [{'url': target, 'reason': f'derive_{oc2}', 'chars': 0}])
+    if _registrable_domain(final2) not in known_roots:
+        return ('', [{'url': final2, 'reason': 'derive_cross_org', 'chars': 0}])
+    text = (extract_from_blob(data2, ct2, final2) or '').strip()
+    if not text:
+        return ('', [{'url': final2, 'reason': 'derive_empty', 'chars': 0}])
+    appended = (f"\n\n--- LINKED CAMP CONTENT ({NEWSLETTER_LINK_REASON}) ---"
+                f"\n\n{text}")
+    return (appended, [{'url': final2, 'reason': 'derived_' + NEWSLETTER_LINK_REASON,
+                        'chars': len(text)}])
 
 
 def _fetch_with_final_url(url, *, http_get, resolver=socket.gethostbyname,
