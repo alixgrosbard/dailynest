@@ -314,3 +314,26 @@ def test_membership_fail_open_on_garbage():
     assert on_your_list_member(None) is False
     assert on_your_list_member('not a dict') is False
     assert on_your_list_member({}) is False
+
+
+# FYI-lead veto (founder, 2026-07-13: 'Note that Camp Central and Central
+# Synagogue Nursery School cannot apply any lotions...' rendered as a to-do).
+def test_note_that_lead_is_vetoed():
+    from todo_promotion import admin_residue_veto
+    assert admin_residue_veto(
+        'Note that Camp Central and Central Synagogue Nursery School cannot '
+        'apply any lotions or sunscreen') is True
+    assert admin_residue_veto('Please note that pickup moves to 2pm') is True
+    assert admin_residue_veto('FYI camp photos are posted weekly') is True
+
+
+def test_note_that_with_money_or_deadline_survives():
+    from todo_promotion import admin_residue_veto
+    assert admin_residue_veto(
+        'Note that the $80 balance is due Friday') is False
+
+
+def test_normal_tasks_unaffected_by_fyi_lead():
+    from todo_promotion import admin_residue_veto
+    assert admin_residue_veto('Send a note to the teacher about pickup') is False
+    assert admin_residue_veto('RSVP to the party') is False

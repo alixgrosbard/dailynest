@@ -107,6 +107,14 @@ def todo_surface_enabled(user_email=None):
 # deadline word ('by <date>' / 'due'), in which case it survives (a real
 # consequence attaches).
 _ADMIN_RESIDUE_PATTERNS = (
+    # FYI-LEAD (founder, 2026-07-13: jpkafenbaum's list carried "Note that
+    # Camp Central and Central Synagogue Nursery School cannot apply any
+    # lotions..." as a to-do). A task that OPENS by telling the parent to
+    # take note of something is information, not an action — the AI tagger
+    # sometimes marks these pa=1 anyway. Money/deadline escapes below still
+    # apply ("Note that the $80 balance is due Friday" survives).
+    r'^(?:please\s+)?note\s+that\b',
+    r'^(?:fyi|please\s+note|be\s+aware|keep\s+in\s+mind|reminder\s+that)\b',
     r'\b(?:accept|review)\b[^.]*\brequired\s+policies\b',
     r'\breview\b[^.]*\baccept\b[^.]*\bpolic',
     r'\b(?:verify|give|confirm)\b[^.]*\bparental\s+consent\b',
