@@ -1549,6 +1549,45 @@ def _false_quiet_actions_check_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _horizon_action_poss_fix_enabled() -> bool:
+    """HORIZON_ACTION_POSS_FIX (default OFF). Fixes the 'Next up' countdown
+    narrative in _v2_hero_horizon: when the soonest item is an action whose
+    title starts with an imperative verb, drop the possessive prefix so
+    'Jonah's Review Hannah Senesh TADS invoice' becomes 'Review Hannah Senesh
+    TADS invoice' -- which reads naturally rather than as garbled text.
+
+    Root defect: _v2_hero_horizon always prepends a possessive ("Jonah's ")
+    regardless of whether the action title is a noun phrase (good: 'Jonah's
+    Soccer practice') or an imperative sentence (bad: 'Jonah's Review the
+    invoice'). Spotted 2026-07-12 spot-check (joshgold).
+
+    When ON: action items whose raw_title starts with a known imperative verb
+    pattern have their possessive set to '' in the 'Next up' narrative. The
+    underlying item still shows with its kid pill in the digest body, so
+    attribution is not lost. Fail-open: flag off = byte-identical. Read at
+    call time."""
+    v = (os.environ.get('HORIZON_ACTION_POSS_FIX') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# Imperative verb prefixes that make a possessive + verb title unreadable in
+# the 'Next up' horizon narrative ("Jonah's Review..." vs "Jonah's Recital...").
+# Conservative list: only high-confidence action verbs.
+_HORIZON_IMPERATIVE_RE = re.compile(
+    r'^(?:review|complete|confirm|submit|pay|sign|register|schedule|print|'
+    r'call|email|return|fill\s+out?|send|buy|get|pick\s+up|drop\s+off|rsvp|'
+    r'update|check|bring|note\s+that|remind|upload|download|'
+    r'order|purchase|book|renew|apply|approve|authorize|donate)\b',
+    re.IGNORECASE,
+)
+
+
+def _horizon_imperative_start(title: str) -> bool:
+    """True when `title` begins with a common action-item imperative verb,
+    meaning a possessive prefix would read as garbled text."""
+    return bool(_HORIZON_IMPERATIVE_RE.match((title or '').strip()))
+
+
 def _idempotency_key_full_payload_enabled() -> bool:
     """When ON, the Resend idempotency key seed includes hashes of subject_to_send
     and text_to_send in addition to html_to_send. Without this, a non-deterministic
@@ -15344,6 +15383,16 @@ class DigestSender:
             core = _sv_hz._short_thing(raw_title) or 'something'
             poss = self._v2_horizon_kid_possessive(
                 item.get('child') or item.get('child_name'))
+            # HORIZON_ACTION_POSS_FIX (default OFF): an action item whose
+            # title starts with an imperative verb ("Review the invoice",
+            # "Complete and bring...") reads as garbled when the possessive
+            # is prepended: "Jonah's Review..." vs "Jonah's Soccer practice".
+            # Drop the possessive for such tasks; attribution survives in
+            # the digest body's kid pill.
+            if (_horizon_action_poss_fix_enabled() and poss
+                    and 'deadline' in item
+                    and _horizon_imperative_start(raw_title)):
+                poss = ''
             if 0 < delta <= 6:
                 hero = f"Clear until {d.strftime('%A')}"
                 narrative = (f"Next up: {poss}{core}. "
