@@ -710,12 +710,27 @@ def _newsletter_fetch_relay_enabled() -> bool:
 _RELAY_PREFIX = 'https://r.jina.ai/'
 
 
+def _relay_http_get(url):
+    """Relay-specific transport: ask r.jina.ai for markdown explicitly. The
+    browser-ish Accept header the main fetcher sends (added for the rs6.net
+    hop) makes the relay return an HTML shell instead of the page's markdown
+    (observed 2026-07-13: 327-char stub for a full newsletter)."""
+    import urllib.request
+    req = urllib.request.Request(url, headers={
+        'User-Agent': 'DailyNest-CampReader/1.0',
+        'Accept': 'text/plain, text/markdown',
+        'X-Return-Format': 'markdown',
+    })
+    resp = urllib.request.urlopen(req, timeout=FETCH_TIMEOUT * 2)
+    return (getattr(resp, 'status', 200), dict(resp.headers), resp)
+
+
 def _relay_fetch_text(url, *, http_get=None, max_bytes=None):
     """Fetch `url` through the public read-relay and return its TEXT (the
     relay renders pages to markdown-ish text, links preserved as [t](u)).
     Returns '' on any failure. The target URL is validated same-org by the
     CALLER before relaying; this transport only ever talks to the relay."""
-    getter = http_get or _urllib_http_get
+    getter = http_get or _relay_http_get
     try:
         status, headers, body = getter(_RELAY_PREFIX + url)
         if status != 200 or body is None:
