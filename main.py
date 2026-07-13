@@ -4167,6 +4167,7 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                                     user_id) or set()
                         except Exception:
                             pass
+                        _nl_outcomes = []
                         email['body'] = _lf_rp.augment_body_with_newsletter_link(
                             email.get('body') or '',
                             email.get('sender') or '',
@@ -4174,7 +4175,11 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                             raw_html=email.get('raw_html') or '',
                             children=known_children,
                             detected_camp_domains=_rp_domains,
+                            outcomes_sink=_nl_outcomes,
                         )
+                        if _nl_outcomes:
+                            counts.setdefault('newsletter_follow', []).extend(
+                                f"{gid[:8]}:{r}:{c}" for r, c in _nl_outcomes)
                 except Exception as _nl_rp_e:
                     print(f"[reparse] newsletter link-follow skipped "
                           f"(non-fatal): {_nl_rp_e}")

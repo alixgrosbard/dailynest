@@ -717,7 +717,7 @@ def augment_body_with_newsletter_link(body, sender='', subject='', *,
                                       raw_html=None, children=None,
                                       detected_camp_domains=None,
                                       http_get=None, resolver=socket.gethostbyname,
-                                      enabled=None):
+                                      enabled=None, outcomes_sink=None):
     """Flag-gated wrapper: if enabled AND the enrolled/shell/same-org policy
     passes, follow the linked newsletter page and append its text to `body` so
     the existing parser extracts the theme days. Fail-open: returns the ORIGINAL
@@ -738,6 +738,12 @@ def augment_body_with_newsletter_link(body, sender='', subject='', *,
         if outcomes:
             print(f"[NewsletterLinkFollow] sender={(sender or '')[:40]!r} "
                   f"outcomes={[(o['reason'], o['chars']) for o in outcomes]}")
+        if outcomes_sink is not None:
+            try:
+                outcomes_sink.extend(
+                    (o.get('reason'), o.get('chars')) for o in (outcomes or []))
+            except Exception:
+                pass
         return body + appended if appended else body
     except Exception as e:
         print(f"[NewsletterLinkFollow] fail-open ({type(e).__name__}): {e}")
