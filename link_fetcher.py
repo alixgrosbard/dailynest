@@ -798,6 +798,7 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
     for _cand in (f'https://{root}/{_dt_date.today().year}-{_slug}/',
                   f'https://{root}/{_slug}/'):
         _pt = _relay_fetch_text(_cand, http_get=relay_get)
+        _pt_raw_dbg = _pt  # first 180 chars surface in the failure outcome
         # Strip URL-bearing lines BEFORE verifying: the relay's rate-limit
         # stub echoes the requested URL, whose slug contains the subject
         # tokens (2026-07-13: a 534-char stub passed as 'verified content').
@@ -814,7 +815,8 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
                       'reason': 'relay_slug_' + NEWSLETTER_LINK_REASON,
                       'chars': len(_pt)}])
     outcomes.append({'url': f'https://{root}/(slug-probe)',
-                     'reason': 'relay_slug_no_match',
+                     'reason': 'relay_slug_no_match:'
+                     + re.sub(r'[^ -~]', '', (_pt_raw_dbg or ''))[:180],
                      'chars': len(_pt or '')})
     home_text = _relay_fetch_text(f'https://{root}/', http_get=relay_get)
     if not home_text:
