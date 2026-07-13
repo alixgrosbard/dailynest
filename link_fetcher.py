@@ -731,6 +731,35 @@ def _derive_via_relay(root, subj_tokens, *, http_get=None):
     anchor/URL best matches the subject tokens, relay THAT page, return its
     text. Both targets are same-org by construction (root-constrained)."""
     outcomes = []
+    # Feed first, via relay: exact post titles + full content inline.
+    feed_xml = _relay_fetch_text(f'https://{root}/feed/', http_get=http_get)
+    if feed_xml and '<item' in feed_xml:
+        best_item, best_sc = None, 0
+        for im in re.finditer(r'<item>(.*?)</item>', feed_xml, re.S | re.I):
+            item = im.group(1)
+            tm = re.search(r'<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>',
+                           item, re.S | re.I)
+            title = (tm.group(1) if tm else '').lower()
+            sc = sum(1 for t in subj_tokens if t in title)
+            if sc > best_sc:
+                best_item, best_sc = item, sc
+        if best_item is not None and best_sc >= max(2, len(subj_tokens) - 1):
+            cm = (re.search(r'<content:encoded>(?:<!\[CDATA\[)?(.*?)'
+                            r'(?:\]\]>)?</content:encoded>', best_item, re.S | re.I)
+                  or re.search(r'<description>(?:<!\[CDATA\[)?(.*?)'
+                               r'(?:\]\]>)?</description>', best_item, re.S | re.I))
+            if cm:
+                text = re.sub(r'<[^>]+>', ' ', cm.group(1))
+                text = re.sub(r'\s+', ' ', text).strip()
+                if len(text) >= 150:
+                    appended = (f"\n\n--- LINKED CAMP CONTENT "
+                                f"({NEWSLETTER_LINK_REASON}) ---\n\n{text}")
+                    return (appended,
+                            [{'url': f'https://{root}/feed/',
+                              'reason': 'relay_feed_' + NEWSLETTER_LINK_REASON,
+                              'chars': len(text)}])
+        outcomes.append({'url': f'https://{root}/feed/',
+                         'reason': 'relay_feed_no_match', 'chars': 0})
     home_text = _relay_fetch_text(f'https://{root}/', http_get=http_get)
     if not home_text:
         return ('', [{'url': f'https://{root}/', 'reason': 'relay_home_fail',
