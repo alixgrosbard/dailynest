@@ -16,6 +16,7 @@ import re
 import io
 import os
 import socket
+import time
 import ipaddress
 import html as _htmllib
 from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode, urljoin
@@ -721,6 +722,10 @@ def _relay_http_get(url):
         'User-Agent': 'DailyNest-CampReader/1.0',
         'Accept': 'text/plain, text/markdown',
         'X-Return-Format': 'markdown',
+        # Wait for the FULL render: without this the relay answers instantly
+        # with whatever rendered so far - warm cache = full page, cold hit =
+        # a ~340-char head (the root of tonight's flaky rebuilds).
+        'X-Timeout': '45',
     }
     _jina_key = (os.environ.get('JINA_API_KEY') or '').strip()
     if _jina_key:
@@ -742,11 +747,18 @@ def _relay_fetch_text(url, *, http_get=None, max_bytes=None):
     CALLER before relaying; this transport only ever talks to the relay."""
     getter = http_get or _relay_http_get
     try:
-        status, headers, body = getter(_RELAY_PREFIX + url)
-        if status != 200 or body is None:
-            return ''
-        data, _over = read_capped(body, max_bytes or MAX_BYTES)
-        return (data or b'').decode('utf-8', errors='ignore')
+        for _attempt in (1, 2):
+            status, headers, body = getter(_RELAY_PREFIX + url)
+            if status != 200 or body is None:
+                return ''
+            data, _over = read_capped(body, max_bytes or MAX_BYTES)
+            text = (data or b'').decode('utf-8', errors='ignore')
+            # Thin response = the relay's partial render; one retry usually
+            # hits its now-complete cache.
+            if len(text) >= 800 or _attempt == 2:
+                return text
+            time.sleep(4)
+        return text
     except Exception:
         return ''
 
