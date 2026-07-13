@@ -755,6 +755,11 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
     anchor/URL best matches the subject tokens, relay THAT page, return its
     text. Both targets are same-org by construction (root-constrained)."""
     outcomes = []
+    # Key-presence indicator: tells the rescan trace whether the relay is
+    # authenticated (the shared unauthenticated quota returns useless stubs).
+    outcomes.append({'url': '', 'reason': 'relay_key_'
+                     + ('yes' if (os.environ.get('JINA_API_KEY') or '').strip()
+                        else 'no'), 'chars': 0})
     # Feed first, via relay: exact post titles + full content inline.
     feed_xml = _relay_fetch_text(f'https://{root}/feed/', http_get=relay_get)
     if feed_xml and '<item' in feed_xml:
@@ -811,8 +816,9 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
                      'reason': 'relay_slug_no_match', 'chars': 0})
     home_text = _relay_fetch_text(f'https://{root}/', http_get=relay_get)
     if not home_text:
-        return ('', [{'url': f'https://{root}/', 'reason': 'relay_home_fail',
-                      'chars': 0}])
+        outcomes.append({'url': f'https://{root}/', 'reason': 'relay_home_fail',
+                         'chars': 0})
+        return ('', outcomes)
     best, best_sc = None, 0
     for m in re.finditer(r'\[([^\]]{0,120})\]\((https?://[^)\s]+)\)', home_text):
         anchor_t, href = m.group(1), m.group(2)
@@ -823,8 +829,9 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
         if sc > best_sc:
             best, best_sc = href, sc
     if not best or best_sc < max(2, len(subj_tokens) - 1):
-        return ('', [{'url': f'https://{root}/', 'reason': 'relay_no_match',
-                      'chars': 0}])
+        outcomes.append({'url': f'https://{root}/', 'reason': 'relay_no_match',
+                         'chars': 0})
+        return ('', outcomes)
     page_text = _relay_fetch_text(best, http_get=relay_get)
     page_text = re.sub(r'\s+', ' ', page_text or '').strip()
     if len(page_text) < 150:
