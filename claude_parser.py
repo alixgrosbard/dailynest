@@ -797,6 +797,13 @@ def recover_party_invite_events(all_results: Dict, emails: List[Dict],
 
 _CAMP_GUIDE_MARKER = '--- LINKED CAMP CONTENT'
 
+# Sub-marker for content pulled by the enrolled-camp NEWSLETTER link-follow
+# (link_fetcher.follow_enrolled_newsletter_link). A prefix-superset of
+# _CAMP_GUIDE_MARKER, so the camp-guide recovery consumes it unchanged; its
+# presence lets us stamp `_extracted_via='newsletter_link'` on what we mint from
+# a followed newsletter page.
+_NEWSLETTER_LINK_MARKER = '--- LINKED CAMP CONTENT (newsletter_link) ---'
+
 _GUIDE_EXTRACT_PROMPT = (
     "You are reading a camp's parent guide for a family whose child is ALREADY "
     "enrolled. Extract EVERY entry that has a SPECIFIC CALENDAR DATE and is a "
@@ -1188,6 +1195,10 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
         if not content:
             continue
         gid = email.get('id')
+        # Did this email's guide content come from the enrolled-camp newsletter
+        # link-follow? If so, everything we mint/keep from it is tagged
+        # `_extracted_via='newsletter_link'` with newsletter source metadata.
+        _via_newsletter = _NEWSLETTER_LINK_MARKER in (body or '')
         kid, _m = _camp_match_kids(known_children or [], sender, subject, body,
                                    detected_camp_domains=detected_camp_domains)
         child = kid or 'Family'
@@ -1302,6 +1313,24 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
             }
             events.append(ev)
             added.append(ev)
+
+        # Tag everything sourced from this email's followed NEWSLETTER page so
+        # provenance is visible downstream (audit + rendering) and distinct from
+        # an attachment/guide-linked mint. Marks both the newly-minted events
+        # (in `added`) and the general parser's own validated survivors from
+        # this guide email. Source metadata references the newsletter follow.
+        if _via_newsletter:
+            for e in events:
+                if (e.get('source_email_id') or e.get('gmail_id')) != gid:
+                    continue
+                if e.get('_recovered_from') != 'camp_guide':
+                    continue
+                e['_extracted_via'] = 'newsletter_link'
+                e.setdefault('source_subject', subject)
+                e.setdefault('source_sender', sender)
+                e['description'] = (
+                    (e.get('description') or '').strip()
+                    + ' [via camp newsletter link]').strip()
     return added
 
 

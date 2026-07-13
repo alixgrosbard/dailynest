@@ -9,3 +9,4 @@ you today."
 - Delete the exposed Resend API key after the connector works.
 - Empty the Mac Trash (56GB).
 - Set RENDER_CONTRACT=shadow in Render: turns on the pre-send email checker (logs problems before customers see them; your morning report shows the count).
+- Set NEWSLETTER_LINK_FOLLOW=1 in Render: lets DailyNest read enrolled camps' link-only weekly newsletters (the Ramapo Water Day fix).

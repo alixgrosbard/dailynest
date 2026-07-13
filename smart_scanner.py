@@ -354,6 +354,36 @@ class SmartScanner:
         except Exception as e:
             print(f"[SmartScanner] camp-tier propagation skipped (non-fatal): {e}")
 
+        # Enrolled-camp newsletter link-follow (flag NEWSLETTER_LINK_FOLLOW,
+        # default OFF). A camp that the family is ENROLLED at emails a weekly
+        # "View Newsletter Here" SHELL (Ramapo Week-3: a Constant Contact
+        # rs6.net redirect, zero dates in the body). Follow that link — but only
+        # when enrolled + shell + same-org — and append the fetched page text to
+        # the body so the parser mints the theme days like any camp guide. Runs
+        # here because enrollment context (children + detected camps) is in
+        # scope. Fail-open: any error leaves the body untouched.
+        if self.user_id and self.db:
+            try:
+                import link_fetcher
+                if link_fetcher._newsletter_link_follow_enabled():
+                    _nl_children = self.db.get_user_children(self.user_id) or []
+                    _nl_domains = getattr(self, '_detected_camp_domains', None) or set()
+                    for em in kid_emails:
+                        try:
+                            em['body'] = link_fetcher.augment_body_with_newsletter_link(
+                                em.get('body') or '',
+                                em.get('sender') or '',
+                                em.get('subject') or '',
+                                raw_html=em.get('raw_html') or '',
+                                children=_nl_children,
+                                detected_camp_domains=_nl_domains,
+                            )
+                        except Exception as _nl_e:
+                            print(f"[NewsletterLinkFollow] skipped for "
+                                  f"{em.get('id')}: {_nl_e}")
+            except Exception as e:
+                print(f"[SmartScanner] newsletter link-follow pass failed (non-fatal): {e}")
+
         # S1b: re-attempt emails whose PDF failed to extract on an earlier scan,
         # even if they've since aged out of the 24h window. A school newsletter's
         # substance is its PDF; without this a one-day fetch outage would lose it

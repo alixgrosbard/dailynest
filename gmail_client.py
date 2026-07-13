@@ -224,26 +224,29 @@ class GmailClient:
                 else:
                     body = image_text
 
+            # RAW text/html part (un-converted anchors). Needed by the camp
+            # link-reader AND the enrolled-newsletter link-follow (both select
+            # links from real <a href>, which the html2text `body` flattens to
+            # markdown the anchor regex can't see). Extracted once here and also
+            # returned on the dict so the enrollment-aware smart_scanner seam can
+            # reuse it without a second decode. Fail-open to ''.
+            try:
+                raw_html = self._extract_raw_html(payload)
+            except Exception:
+                raw_html = ''
+
             # B-37/38: camp link-reader. When a camp email links its guide
             # (rather than attaching it), fetch + read that linked content so
             # the parser sees the dates. Flag-gated (CAMP_LINK_FETCH_ENABLED)
             # and fail-open — returns the body unchanged on any error.
             try:
                 import link_fetcher
-                if link_fetcher._camp_link_fetch_enabled():
-                    # Select links from the RAW HTML. `body` above came through
-                    # html2text, which flattens <a href> anchors to markdown
-                    # [text](url) that the reader's anchor regex can't see — so
-                    # camp guides found 0 links and extracted 0 theme days. Use
-                    # the raw HTML for link selection; append the fetched guide
-                    # content to the text body. Fail-open.
-                    raw_html = self._extract_raw_html(payload)
-                    if raw_html:
-                        _appended, _oc = link_fetcher.fetch_linked_camp_content(
-                            raw_html, sender, subject,
-                            http_get=link_fetcher._urllib_http_get)
-                        if _appended:
-                            body = (body or '') + _appended
+                if link_fetcher._camp_link_fetch_enabled() and raw_html:
+                    _appended, _oc = link_fetcher.fetch_linked_camp_content(
+                        raw_html, sender, subject,
+                        http_get=link_fetcher._urllib_http_get)
+                    if _appended:
+                        body = (body or '') + _appended
             except Exception as _camp_e:
                 print(f"[CampLinkReader] augment skipped (non-fatal): {_camp_e}")
 
@@ -254,6 +257,9 @@ class GmailClient:
                 'sender': sender,
                 'date': date,
                 'body': body,
+                # Raw HTML for the enrolled-newsletter link-follow seam
+                # (smart_scanner). Empty for text-only messages.
+                'raw_html': raw_html,
                 'snippet': message.get('snippet', ''),
                 'has_pdf': bool(pdf_text),
                 'has_ics': bool(ics_text),

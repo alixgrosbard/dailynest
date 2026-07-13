@@ -478,6 +478,272 @@ def fetch_linked_camp_content(html, sender='', subject='', *,
     return ('\n'.join(pieces), outcomes)
 
 
+# ============ enrolled-camp NEWSLETTER link-follow (gated) ============
+#
+# The camp-link reader above (fetch_linked_camp_content) fires for ANY email
+# that merely *looks* like camp — which minted a bogus event off a TOURED
+# (not-enrolled) camp's website calendar on 2026-07-12 (the Timber Lake case).
+# This path is the reconciled policy: follow a linked page to seed EXTRACTION
+# only when the sending camp is ENROLLED for the family, the email itself is a
+# content-poor SHELL (no dated events in its own text), and the fetched page is
+# SAME-ORG. Anything else -> no fetch. Reuses the same fetch/classify/select
+# machinery; only the GATE is new. Marks its appended block with a distinct
+# reason so the parser can stamp `_extracted_via='newsletter_link'`.
+
+# Anchor text / URL tokens that mark a "read the newsletter/schedule" shell CTA.
+_SHELL_LINK_TOKENS = ('newsletter', 'update', 'schedule', 'week')
+
+# Marker sub-reason the parser keys on to tag newsletter-followed events.
+NEWSLETTER_LINK_REASON = 'newsletter_link'
+
+
+def _registrable_domain(host_or_sender: str) -> str:
+    """Registrable domain (last two labels) from a bare host OR an email
+    sender header. 'news@mail.ramapocamp.com' / 'https://ramapocamp.com/x'
+    -> 'ramapocamp.com'. '' when none. Matches the '.'.join(split('.')[-2:])
+    idiom used across attribution_rules / _looks_like_camp."""
+    s = (host_or_sender or '').lower().strip()
+    m = re.search(r'@([a-z0-9.\-]+)', s)
+    if m:
+        host = m.group(1)
+    else:
+        try:
+            p = urlparse(s if '://' in s else 'https://' + s)
+            host = p.hostname or ''
+        except Exception:
+            host = ''
+    host = host.rstrip('.>')
+    if not host:
+        return ''
+    return '.'.join(host.split('.')[-2:])
+
+
+def _norm_camp_text(s: str) -> str:
+    return re.sub(r'[^a-z0-9]+', '', (s or '').casefold())
+
+
+def _sender_is_enrolled(sender: str, children=None,
+                        detected_camp_domains=None) -> bool:
+    """Policy gate (a): the sending camp is ENROLLED for this family. True when
+    the sender's registrable domain matches an active detected_camps domain, OR
+    when a child's `children.camp` text matches the sender (substring both ways
+    on a normalized casefold, and a distinctive camp-name token appearing in the
+    sender string). Never fires for a camp the family only toured."""
+    sender_l = (sender or '').lower()
+    root = _registrable_domain(sender_l)
+    # Detected-camp domain (inbox-derived: this IS the family's camp).
+    if root and detected_camp_domains:
+        det = {_registrable_domain(d) or (d or '').lower() for d in detected_camp_domains}
+        if root in det:
+            return True
+    # Registered children.camp text vs the sender.
+    n_sender = _norm_camp_text(sender_l)
+    for ch in (children or []):
+        camp = str((ch or {}).get('camp') or '').strip()
+        if not camp:
+            continue
+        n_camp = _norm_camp_text(camp)
+        if not n_camp:
+            continue
+        # Substring both ways on the normalized strings (handles 'Camp Ramapo'
+        # vs sender 'ramapocamp.com' / display 'Ramapo Country Day Camp').
+        if n_camp and (n_camp in n_sender or n_sender in n_camp):
+            return True
+        # Distinctive token from the camp name present in the raw sender.
+        for tok in re.split(r'[^a-z0-9]+', camp.lower()):
+            if len(tok) >= 4 and tok not in _CAMP_GENERIC_NAME_TOKENS \
+                    and tok in sender_l:
+                return True
+    return False
+
+
+# Boilerplate camp-name words that must NOT carry an enrollment match on their
+# own (mirror of claude_parser._CAMP_GENERIC_TOKENS; duplicated here to keep
+# link_fetcher import-light).
+_CAMP_GENERIC_NAME_TOKENS = frozenset({
+    'camp', 'camps', 'day', 'country', 'summer', 'kids', 'club', 'school',
+    'center', 'centre', 'academy', 'sports', 'program', 'programs', 'care',
+    'daycare', 'overnight', 'sleepaway',
+})
+
+
+def _has_dated_events(text: str) -> bool:
+    """True when the email's OWN text already yields at least one concrete date
+    — i.e. it is NOT a content-poor shell. Uses the shared date_reader so this
+    matches what the parser can actually extract. Fail-open to 'has dates'
+    (skip the follow) on any error, so we never fetch on an unclear signal."""
+    if not text or not text.strip():
+        return False
+    try:
+        import date_reader
+        return bool(date_reader.find_dates(text))
+    except Exception:
+        return True
+
+
+def _email_is_shell(body_text: str, html: str) -> bool:
+    """Policy gate (b): the email is a content-poor SHELL — its own extractable
+    text yields NO dated events AND it carries a prominent link whose URL or
+    anchor text says newsletter/update/schedule/week."""
+    if _has_dated_events(body_text):
+        return False
+    for href, inner in _ANCHOR_RE.findall(html or ''):
+        alt = ' '.join(_ALT_RE.findall(inner))
+        txt = re.sub(r'<[^>]+>', ' ', inner)
+        ctx = (txt + ' ' + alt + ' ' + href).lower()
+        if any(tok in ctx for tok in _SHELL_LINK_TOKENS):
+            return True
+    return False
+
+
+def follow_enrolled_newsletter_link(html, sender='', subject='', *,
+                                    children=None, detected_camp_domains=None,
+                                    http_get, resolver=socket.gethostbyname,
+                                    max_links=8, max_redirects=2):
+    """Follow a linked newsletter/schedule page to seed EXTRACTION, but ONLY
+    under the full reconciled policy:
+      (a) the sending camp is ENROLLED for this family;
+      (b) the email is a content-poor SHELL (no dated events in its own text +
+          a prominent newsletter/update/schedule/week link);
+      (c) the fetched page is SAME-ORG (final URL registrable domain == the
+          sender's registrable domain), following at most `max_redirects` hops
+          to unwrap trackers (rs6.net / cc.rs6.net).
+
+    Returns (appended_text, outcomes). appended_text is '' when any gate fails.
+    Fails open — any error skips the follow and never raises. The appended block
+    is marked `--- LINKED CAMP CONTENT (newsletter_link) ---` so it flows through
+    the parser's existing (pairing-guarded) camp-guide recovery AND the parser
+    can stamp `_extracted_via='newsletter_link'` on what it mints."""
+    body_text = _html_to_text(html or '')
+    # (a) enrolled — hard gate; a toured/non-enrolled camp never fetches.
+    if not _sender_is_enrolled(sender, children, detected_camp_domains):
+        return ('', [{'url': '', 'reason': 'not_enrolled', 'chars': 0}])
+    # camp-language gate stays (belt-and-suspenders with enrolled).
+    if not _looks_like_camp(sender, subject, body_text):
+        return ('', [{'url': '', 'reason': 'not_camp', 'chars': 0}])
+    # (b) shell — rich emails already extract; don't fetch.
+    if not _email_is_shell(body_text, html or ''):
+        return ('', [{'url': '', 'reason': 'not_shell', 'chars': 0}])
+
+    sender_root = _registrable_domain(sender)
+    known_roots = {sender_root} if sender_root else set()
+    for d in (detected_camp_domains or []):
+        r = _registrable_domain(d)
+        if r:
+            known_roots.add(r)
+
+    outcomes = []
+    pieces = []
+    seen_sig = set()
+    for href in select_candidate_links(html, sender, subject, max_links=max_links):
+        try:
+            kind, fetch_url, reason = classify_link(href)
+            if kind == 'skip':
+                outcomes.append({'url': href, 'reason': reason, 'chars': 0})
+                continue
+            ct, data, fetch_outcome, final_url = _fetch_with_final_url(
+                fetch_url, http_get=http_get, resolver=resolver,
+                max_redirects=max_redirects)
+            if fetch_outcome != 'fetched' or not data:
+                outcomes.append({'url': fetch_url, 'reason': fetch_outcome, 'chars': 0})
+                continue
+            # (c) same-org — the final (post-redirect) page must be the camp's.
+            final_root = _registrable_domain(final_url)
+            if final_root not in known_roots:
+                outcomes.append({'url': final_url, 'reason': 'cross_org', 'chars': 0})
+                continue
+            text = (extract_from_blob(data, ct, final_url) or '').strip()
+            if not text:
+                outcomes.append({'url': final_url, 'reason': 'empty_extract', 'chars': 0})
+                continue
+            sig = text[:200]
+            if sig in seen_sig:
+                outcomes.append({'url': final_url, 'reason': 'duplicate', 'chars': 0})
+                continue
+            seen_sig.add(sig)
+            pieces.append(
+                f"\n\n--- LINKED CAMP CONTENT ({NEWSLETTER_LINK_REASON}) ---\n\n{text}")
+            outcomes.append({'url': final_url, 'reason': NEWSLETTER_LINK_REASON,
+                             'chars': len(text)})
+        except Exception:
+            outcomes.append({'url': href, 'reason': 'error', 'chars': 0})
+    return ('\n'.join(pieces), outcomes)
+
+
+def _fetch_with_final_url(url, *, http_get, resolver=socket.gethostbyname,
+                          max_redirects=2):
+    """Like fetch_content but also returns the FINAL (post-redirect) URL so the
+    caller can enforce the same-org gate on where we actually landed. SSRF-
+    validates every hop, caps bytes, caps redirects (default 2 to unwrap a
+    tracker like rs6.net -> camp site). Returns (ct|None, bytes|None, outcome,
+    final_url)."""
+    current = url
+    for _hop in range(max_redirects + 1):
+        if not is_safe_url(current, resolver=resolver):
+            return (None, None, 'ssrf_rejected', current)
+        try:
+            status, headers, body = http_get(current)
+        except Exception:
+            return (None, None, 'fetch_error', current)
+        if status in (301, 302, 303, 307, 308):
+            loc = _header(headers, 'Location')
+            if not loc:
+                return (None, None, 'redirect_no_location', current)
+            current = urljoin(current, loc)
+            continue
+        if status != 200:
+            return (None, None, f'http_{status}', current)
+        ct = _header(headers, 'Content-Type') or ''
+        try:
+            data, over = read_capped(body, MAX_BYTES)
+        except Exception:
+            return (None, None, 'read_error', current)
+        if over:
+            return (None, None, 'oversize', current)
+        return (ct, data, 'fetched', current)
+    return (None, None, 'redirect_limit', current)
+
+
+def _newsletter_link_follow_enabled() -> bool:
+    """OFF by default. Enrolled-camp newsletter link-follow (2026-07-13, the
+    Ramapo Week-3 shell that Blair's inbox got every Sunday with zero dates in
+    the body). Enable with NEWSLETTER_LINK_FOLLOW=1/true/yes/on. Read at call
+    time so a Render flip takes effect on the next scan (no redeploy)."""
+    v = os.environ.get('NEWSLETTER_LINK_FOLLOW', '')
+    return v.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def augment_body_with_newsletter_link(body, sender='', subject='', *,
+                                      raw_html=None, children=None,
+                                      detected_camp_domains=None,
+                                      http_get=None, resolver=socket.gethostbyname,
+                                      enabled=None):
+    """Flag-gated wrapper: if enabled AND the enrolled/shell/same-org policy
+    passes, follow the linked newsletter page and append its text to `body` so
+    the existing parser extracts the theme days. Fail-open: returns the ORIGINAL
+    body on anything unexpected — never raises, never drops the email. The flag
+    (NEWSLETTER_LINK_FOLLOW) is read at call time. `raw_html` is the pre-
+    html2text HTML for link/anchor selection; falls back to `body`."""
+    if enabled is None:
+        enabled = _newsletter_link_follow_enabled()
+    if not enabled or not body:
+        return body
+    try:
+        getter = http_get or _urllib_http_get
+        html = raw_html or body
+        appended, outcomes = follow_enrolled_newsletter_link(
+            html, sender, subject, children=children,
+            detected_camp_domains=detected_camp_domains,
+            http_get=getter, resolver=resolver, max_redirects=2)
+        if outcomes:
+            print(f"[NewsletterLinkFollow] sender={(sender or '')[:40]!r} "
+                  f"outcomes={[(o['reason'], o['chars']) for o in outcomes]}")
+        return body + appended if appended else body
+    except Exception as e:
+        print(f"[NewsletterLinkFollow] fail-open ({type(e).__name__}): {e}")
+        return body
+
+
 # ===================== production transport + wiring ==================
 
 def _camp_link_fetch_enabled() -> bool:
