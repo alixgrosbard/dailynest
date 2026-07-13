@@ -192,6 +192,34 @@ def render_contract_lines(db):
 
 
 # ---------------------------------------------------------------------------
+# DATE CONFLICTS (event_reconcile.py, last 24h)
+# ---------------------------------------------------------------------------
+
+def date_conflict_lines(db):
+    """One-line summary of "freshest source wins" date reconciliations in the
+    last 24h — same-event rows that disagreed on date. 'superseded' = a fresher
+    source won and the staler row was recoverably hidden; 'flagged' = a
+    same-source multi-mint we only alarmed on (never auto-picked). A clean day
+    reads '0 conflicts'. Fails open to an 'unavailable' note; never blocks."""
+    if not hasattr(db, 'date_conflict_events_last_24h'):
+        return ['DATE CONFLICTS', '  Unavailable (no telemetry method).']
+    try:
+        stats = db.date_conflict_events_last_24h() or {}
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] date-conflict read failed (fail-open): {e}")
+        return ['DATE CONFLICTS', '  Unavailable.']
+    count = int(stats.get('count', 0) or 0)
+    if count == 0:
+        return ['DATE CONFLICTS', '  0 conflicts in the last 24h.']
+    recency = int(stats.get('recency', 0) or 0)
+    flag = int(stats.get('flag_only', 0) or 0)
+    detail = (f"  {count} date conflict(s) in the last 24h: "
+              f"{recency} superseded by a fresher source, "
+              f"{flag} same-source multi-mint(s) flagged for review.")
+    return ['DATE CONFLICTS', detail]
+
+
+# ---------------------------------------------------------------------------
 # WAITING ON YOU (docs/qa/NEEDS_FOUNDER.md)
 # ---------------------------------------------------------------------------
 
@@ -273,6 +301,9 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- RENDER CONTRACT (pre-send lint, last 24h shadow findings) ---
     contract_lines = render_contract_lines(db)
 
+    # --- DATE CONFLICTS (freshest-source-wins reconciles, last 24h) ---
+    conflict_lines = date_conflict_lines(db)
+
     # --- HANDLED OVERNIGHT ---
     handled_lines = handled_overnight_lines(notion_client, today=today)
 
@@ -296,6 +327,7 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         blocks += [health, ""]
     blocks += found_lines + [""]
     blocks += contract_lines + [""]
+    blocks += conflict_lines + [""]
     blocks += handled_lines + [""]
     blocks += waiting_lines + [""]
     blocks.append("Full detail lives in the Production Log and "

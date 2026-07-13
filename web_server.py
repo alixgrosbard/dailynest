@@ -17769,6 +17769,131 @@ def admin_reattribute_all_users():
     })
 
 
+@app.route('/admin/date-reconcile')
+def admin_date_reconcile():
+    """"Freshest source wins" date-conflict sweep. Finds same-event
+    pending_events persisted with DIFFERENT upcoming dates from DIFFERENT source
+    emails and (on execute) recoverably hides the staler-source loser(s) —
+    reason 'superseded_by_fresher', surfaced in the "we hid" footer. Same-source
+    multi-mints are only flagged. Never deletes, never touches dismissed rows.
+
+    Usage:
+      ?key=...&user=<email>|all              dry-run (default): the conflict groups
+      ?key=...&user=<email>|all&execute=1    apply the hides + log quality events
+
+    HOUSE RULE: a dry run that would hide > 120 rows returns a report and REFUSES
+    to execute in the same call — re-run scoped or in batches after review.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'must pass ?user=<email> or ?user=all'}, 400
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+
+    from event_reconcile import reconcile_conflicting_dates
+    import sqlite3 as _sqlite3
+    db = Database()
+
+    # Resolve the target user set.
+    targets = []  # list of (user_id, email)
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if user_arg.lower() == 'all':
+            cur.execute("SELECT id, email FROM users WHERE is_active = 1")
+            targets = [(r['id'], r['email']) for r in cur.fetchall()]
+        else:
+            cur.execute(
+                "SELECT id, email FROM users WHERE lower(email) = ?",
+                (user_arg.lower(),))
+            targets = [(r['id'], r['email']) for r in cur.fetchall()]
+
+    if not targets:
+        return {'error': f'no active user matched user={user_arg!r}'}, 404
+
+    # First pass is always dry so we can apply the >120-row house rule before
+    # touching anything, even when execute=1 was requested.
+    per_user = []
+    total_would_hide = 0
+    total_flagged = 0
+    for uid, email in targets:
+        try:
+            res = reconcile_conflicting_dates(db, uid, execute=False)
+        except Exception as e:
+            print(f"[date-reconcile] dry user={uid[:8]} failed: {e}")
+            continue
+        n_hide = sum(len(g.get('losers') or []) for g in res.get('groups', []))
+        n_flag = len(res.get('flagged_only') or [])
+        total_would_hide += n_hide
+        total_flagged += n_flag
+        if n_hide or n_flag:
+            per_user.append({
+                'user_id': uid,
+                'email': email,
+                'would_hide': n_hide,
+                'flagged_only': n_flag,
+                'groups': res.get('groups', []),
+                'flagged': res.get('flagged_only', []),
+            })
+
+    from flask import jsonify
+
+    if execute and total_would_hide > 120:
+        return jsonify({
+            'mode': 'refused',
+            'reason': ('house rule: dry run would hide %d rows (> 120). '
+                       'Review then re-run scoped or in batches.'
+                       % total_would_hide),
+            'users_scanned': len(targets),
+            'total_would_hide': total_would_hide,
+            'total_flagged': total_flagged,
+            'per_user': per_user,
+        })
+
+    if not execute:
+        return jsonify({
+            'mode': 'dry-run',
+            'users_scanned': len(targets),
+            'total_would_hide': total_would_hide,
+            'total_flagged': total_flagged,
+            'per_user': per_user,
+        })
+
+    # Execute pass.
+    total_hidden = 0
+    total_flagged_exec = 0
+    exec_per_user = []
+    for uid, email in targets:
+        try:
+            res = reconcile_conflicting_dates(db, uid, execute=True)
+        except Exception as e:
+            print(f"[date-reconcile] execute user={uid[:8]} failed: {e}")
+            continue
+        n_hidden = len(res.get('hidden_event_ids') or [])
+        n_flag = len(res.get('flagged_only') or [])
+        total_hidden += n_hidden
+        total_flagged_exec += n_flag
+        if n_hidden or n_flag:
+            exec_per_user.append({
+                'user_id': uid,
+                'email': email,
+                'hidden': n_hidden,
+                'flagged_only': n_flag,
+            })
+
+    return jsonify({
+        'mode': 'execute',
+        'users_scanned': len(targets),
+        'total_hidden': total_hidden,
+        'total_flagged': total_flagged_exec,
+        'per_user': exec_per_user,
+    })
+
+
 @app.route('/admin/collapse-overextraction')
 def admin_collapse_overextraction():
     """Retroactive cleanup for the same-source over-extraction "wall": one

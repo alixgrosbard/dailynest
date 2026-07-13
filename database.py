@@ -13257,6 +13257,39 @@ class Database:
             print(f"[render-contract] 24h count skipped (non-fatal): {e}")
         return out
 
+    def date_conflict_events_last_24h(self) -> Dict:
+        """Count DATE RECONCILE conflicts (kind='date_conflict') logged in the
+        last 24 hours, for the founder's morning report. Returns
+        {'count': int, 'recency': int, 'flag_only': int} — 'count' is total
+        conflict groups, split by how they were decided ('recency' = a fresher
+        source superseded a staler one; 'flag_only' = same-source multi-mint we
+        only alarmed on). Fail-soft: any error returns a zeroed dict. Read-only
+        telemetry."""
+        out = {'count': 0, 'recency': 0, 'flag_only': 0}
+        try:
+            import json as _json
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT detail FROM digest_quality_events "
+                    "WHERE kind = 'date_conflict' "
+                    "AND created_at >= datetime('now', '-24 hours')"
+                ).fetchall()
+            out['count'] = len(rows)
+            for (detail,) in rows:
+                decided = ''
+                if detail:
+                    try:
+                        decided = (_json.loads(detail) or {}).get('decided_by', '')
+                    except (ValueError, TypeError):
+                        decided = ''
+                if decided == 'flag_only':
+                    out['flag_only'] += 1
+                else:
+                    out['recency'] += 1
+        except Exception as e:                        # noqa: BLE001 — fail-soft
+            print(f"[date-conflict] 24h count skipped (non-fatal): {e}")
+        return out
+
     def record_qa_findings(self, run_date: str, findings: List[Dict]) -> int:
         """Persist a batch of daily Digest Spot-Check QA findings (digest_qa.py).
 

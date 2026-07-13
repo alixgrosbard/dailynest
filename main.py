@@ -3170,6 +3170,35 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[canonical] activity_type re-normalize skipped (non-fatal): {_e}")
 
+                # (B2.9) Date reconcile — "freshest source wins". When the same
+                # event is persisted twice with DIFFERENT upcoming dates from
+                # DIFFERENT source emails (blairfrosenberg's 'Water Day (Week 3)'
+                # minted 7/16 from a stale season guide AND 7/15 from a fresh
+                # camper-info email), the newest source wins and the staler-source
+                # row is RECOVERABLY hidden (reason 'superseded_by_fresher').
+                # Same-source multi-mints are only flagged, never auto-picked.
+                # Default-OFF env flag DATE_RECONCILE, read at call time. Runs on
+                # the persisted rows for THIS user only; hidden losers are also
+                # dropped from this render's in-memory lists by event_id.
+                try:
+                    _dr_on = os.environ.get('DATE_RECONCILE', '').strip().lower() in ('1', 'true', 'yes', 'on')
+                    if _dr_on:
+                        from event_reconcile import reconcile_conflicting_dates
+                        _dr = reconcile_conflicting_dates(db, user_id, execute=True)
+                        _dr_hidden = set(_dr.get('hidden_event_ids') or [])
+                        if _dr_hidden:
+                            for _key in ('events', 'coming_up'):
+                                _lst = parsed_data.get(_key)
+                                if isinstance(_lst, list) and _lst:
+                                    parsed_data[_key] = [
+                                        _it for _it in _lst
+                                        if not (isinstance(_it, dict)
+                                                and _it.get('event_id') in _dr_hidden)]
+                            print(f"[canonical] date-reconcile hid {len(_dr_hidden)} "
+                                  f"superseded row(s) for {user.get('email')}")
+                except Exception as _e:
+                    print(f"[canonical] date-reconcile skipped (non-fatal): {_e}")
+
                 # (B3) Family-noise guard — cut the parent's-own-life /
                 # cultural-institution / promo rows that land as "Family" (no
                 # kid) and bloat busy inboxes past Gmail's clip. Hard-keep
