@@ -717,11 +717,15 @@ def _relay_http_get(url):
     hop) makes the relay return an HTML shell instead of the page's markdown
     (observed 2026-07-13: 327-char stub for a full newsletter)."""
     import urllib.request
-    req = urllib.request.Request(url, headers={
+    _headers = {
         'User-Agent': 'DailyNest-CampReader/1.0',
         'Accept': 'text/plain, text/markdown',
         'X-Return-Format': 'markdown',
-    })
+    }
+    _jina_key = (os.environ.get('JINA_API_KEY') or '').strip()
+    if _jina_key:
+        _headers['Authorization'] = f'Bearer {_jina_key}'
+    req = urllib.request.Request(url, headers=_headers)
     # Image-heavy camp pages take the relay 20-40s to render; a short timeout
     # cuts the streamed markdown mid-page (observed: 327/534-char partials of
     # a full newsletter). 60s, relay path only - it runs in background scans
@@ -788,8 +792,13 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
     for _cand in (f'https://{root}/{_dt_date.today().year}-{_slug}/',
                   f'https://{root}/{_slug}/'):
         _pt = _relay_fetch_text(_cand, http_get=relay_get)
-        _pt = re.sub(r'\s+', ' ', _pt or '').strip()
-        if (len(_pt) >= 150
+        # Strip URL-bearing lines BEFORE verifying: the relay's rate-limit
+        # stub echoes the requested URL, whose slug contains the subject
+        # tokens (2026-07-13: a 534-char stub passed as 'verified content').
+        _pt_lines = [ln for ln in (_pt or '').split('\n')
+                     if 'http' not in ln.lower()]
+        _pt = re.sub(r'\s+', ' ', ' '.join(_pt_lines)).strip()
+        if (len(_pt) >= 800
                 and sum(1 for t in subj_tokens if t in _pt.lower())
                     >= max(2, len(subj_tokens) - 1)):
             appended = (f"\n\n--- LINKED CAMP CONTENT "
