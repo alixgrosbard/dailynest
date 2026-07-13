@@ -369,7 +369,7 @@ def test_relay_derive_matches_and_reads(monkeypatch):
         import io
         return (200, {}, io.BytesIO(body))
     appended, outcomes = lf._derive_via_relay(
-        'ramapocamp.com', ['week', '3', 'newsletter'], http_get=fake_get)
+        'ramapocamp.com', ['week', '3', 'newsletter'], relay_get=fake_get)
     assert 'Water Day' in appended and 'Wacky Day' in appended
     assert all(u.startswith('https://r.jina.ai/') for u in calls)
     assert outcomes[-1]['reason'].startswith('relay_')

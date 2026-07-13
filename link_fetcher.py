@@ -596,7 +596,7 @@ def _email_is_shell(body_text: str, html: str) -> bool:
     return False
 
 
-def follow_enrolled_newsletter_link(html, sender='', subject='', *,
+def follow_enrolled_newsletter_link(html, sender='', subject='', relay_get=None, *,
                                     children=None, detected_camp_domains=None,
                                     http_get, resolver=socket.gethostbyname,
                                     max_links=8, max_redirects=2):
@@ -682,7 +682,8 @@ def follow_enrolled_newsletter_link(html, sender='', subject='', *,
         try:
             _derived, _d_outcomes = _derive_newsletter_from_site(
                 sender, subject, known_roots,
-                http_get=http_get, resolver=resolver)
+                http_get=http_get, resolver=resolver,
+                relay_get=relay_get)
             outcomes.extend(_d_outcomes)
             if _derived:
                 pieces.append(_derived)
@@ -741,13 +742,13 @@ def _relay_fetch_text(url, *, http_get=None, max_bytes=None):
         return ''
 
 
-def _derive_via_relay(root, subj_tokens, *, http_get=None):
+def _derive_via_relay(root, subj_tokens, *, relay_get=None):
     """WAF fallback: relay the camp homepage, pick the link whose markdown
     anchor/URL best matches the subject tokens, relay THAT page, return its
     text. Both targets are same-org by construction (root-constrained)."""
     outcomes = []
     # Feed first, via relay: exact post titles + full content inline.
-    feed_xml = _relay_fetch_text(f'https://{root}/feed/', http_get=http_get)
+    feed_xml = _relay_fetch_text(f'https://{root}/feed/', http_get=relay_get)
     if feed_xml and '<item' in feed_xml:
         best_item, best_sc = None, 0
         for im in re.finditer(r'<item>(.*?)</item>', feed_xml, re.S | re.I):
@@ -782,7 +783,7 @@ def _derive_via_relay(root, subj_tokens, *, http_get=None):
     _slug = '-'.join(subj_tokens)
     for _cand in (f'https://{root}/{_dt_date.today().year}-{_slug}/',
                   f'https://{root}/{_slug}/'):
-        _pt = _relay_fetch_text(_cand, http_get=http_get)
+        _pt = _relay_fetch_text(_cand, http_get=relay_get)
         _pt = re.sub(r'\s+', ' ', _pt or '').strip()
         if (len(_pt) >= 150
                 and sum(1 for t in subj_tokens if t in _pt.lower())
@@ -795,7 +796,7 @@ def _derive_via_relay(root, subj_tokens, *, http_get=None):
                       'chars': len(_pt)}])
     outcomes.append({'url': f'https://{root}/(slug-probe)',
                      'reason': 'relay_slug_no_match', 'chars': 0})
-    home_text = _relay_fetch_text(f'https://{root}/', http_get=http_get)
+    home_text = _relay_fetch_text(f'https://{root}/', http_get=relay_get)
     if not home_text:
         return ('', [{'url': f'https://{root}/', 'reason': 'relay_home_fail',
                       'chars': 0}])
@@ -811,7 +812,7 @@ def _derive_via_relay(root, subj_tokens, *, http_get=None):
     if not best or best_sc < max(2, len(subj_tokens) - 1):
         return ('', [{'url': f'https://{root}/', 'reason': 'relay_no_match',
                       'chars': 0}])
-    page_text = _relay_fetch_text(best, http_get=http_get)
+    page_text = _relay_fetch_text(best, http_get=relay_get)
     page_text = re.sub(r'\s+', ' ', page_text or '').strip()
     if len(page_text) < 150:
         return ('', [{'url': best, 'reason': 'relay_page_thin',
@@ -824,7 +825,8 @@ def _derive_via_relay(root, subj_tokens, *, http_get=None):
 
 
 def _derive_newsletter_from_site(sender, subject, known_roots, *,
-                                 http_get, resolver=socket.gethostbyname):
+                                 http_get, resolver=socket.gethostbyname,
+                                 relay_get=None):
     """Fetch the enrolled camp's homepage and follow the one link whose anchor
     text or URL best matches the email subject's tokens (e.g. subject 'Week 3
     Newsletter' -> href '/2026-week-3-newsletter/'). Returns (appended_text,
@@ -882,7 +884,7 @@ def _derive_newsletter_from_site(sender, subject, known_roots, *,
                  {'url': feed_url, 'reason': f'derive_feed_{oc_f}', 'chars': 0}]
         if _newsletter_fetch_relay_enabled():
             _r_app, _r_out = _derive_via_relay(root, subj_tokens,
-                                               http_get=http_get)
+                                               relay_get=relay_get)
             return (_r_app, _fail + _r_out)
         return ('', _fail)
     try:
