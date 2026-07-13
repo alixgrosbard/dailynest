@@ -1530,6 +1530,25 @@ def _summary_truncation_guard_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _false_quiet_actions_check_enabled() -> bool:
+    """FALSE_QUIET_ACTIONS_CHECK (default OFF). Extends the _false_quiet guard in
+    _v2_narrative_html to also fire when the digest contains action items but no
+    events.
+
+    Root defect: the existing guard checked `bool(this_week or coming_up)` (events
+    only). A digest with only action items (deadlines today/tomorrow but no
+    dated events this week) had `this_week=[]` and `coming_up=[]`, so the guard
+    never fired — and an AI summary claiming 'nothing new coming through today'
+    or 'All quiet today' shipped above those action items, directly contradicting
+    the body. Spotted 2026-07-12 spot-check (beckykatzdavis, laurajill.altman).
+
+    When ON: the guard also checks `bool(actions)` so any live action item
+    suppresses a quiet-claiming AI summary. Fail-open: flag off = byte-identical
+    to current behavior. Read at call time."""
+    v = (os.environ.get('FALSE_QUIET_ACTIONS_CHECK') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _idempotency_key_full_payload_enabled() -> bool:
     """When ON, the Resend idempotency key seed includes hashes of subject_to_send
     and text_to_send in addition to html_to_send. Without this, a non-deterministic
@@ -15591,11 +15610,18 @@ class DigestSender:
             # radar-framing fallback ("Here's what's still on the radar this
             # week") instead.
             import re as _re_nar
+            # FALSE_QUIET_ACTIONS_CHECK (default OFF): also suppress a
+            # quiet-claiming AI summary when the digest has action items but
+            # no events (this_week/coming_up both empty). Without this, a
+            # 'nothing new today' opener ships above today/tomorrow actions.
+            _fq_has_content = bool(this_week or coming_up) or (
+                _false_quiet_actions_check_enabled() and bool(actions)
+            )
             _false_quiet = (
                 bool(_re_nar.search(
                     r'(?i)(quiet|nothing (new|came|much|else)|no (new|updates)'
                     r'|came through|slow day)', first_sentence))
-                and bool(this_week or coming_up)
+                and _fq_has_content
             )
             # Evening stale-today guard (2026-06-10): the 9:15 PM digest hero
             # said "Today is a big one -- make sure you're at 79th St." about
