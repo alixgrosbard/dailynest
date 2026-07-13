@@ -4151,6 +4151,33 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
             # the replacement email. A failed fetch then leaves the existing row
             # untouched and re-runnable instead of losing the item entirely.
             email = gmail_client._get_email_details(gid)
+            # NEWSLETTER LINK-FOLLOW on the REPARSE path (2026-07-13): the
+            # organic scan applies this in smart_scanner, but reparse re-fetches
+            # raw — without this, a deep-rescan of an enrolled camp's link-shell
+            # weekly parses zero events (blair's Ramapo Week 3 rescan). Same
+            # gate, same fail-open: original body on any error.
+            if email:
+                try:
+                    import link_fetcher as _lf_rp
+                    if _lf_rp._newsletter_link_follow_enabled():
+                        _rp_domains = set()
+                        try:
+                            if hasattr(db, 'get_detected_camp_domains'):
+                                _rp_domains = db.get_detected_camp_domains(
+                                    user_id) or set()
+                        except Exception:
+                            pass
+                        email['body'] = _lf_rp.augment_body_with_newsletter_link(
+                            email.get('body') or '',
+                            email.get('sender') or '',
+                            email.get('subject') or '',
+                            raw_html=email.get('raw_html') or '',
+                            children=known_children,
+                            detected_camp_domains=_rp_domains,
+                        )
+                except Exception as _nl_rp_e:
+                    print(f"[reparse] newsletter link-follow skipped "
+                          f"(non-fatal): {_nl_rp_e}")
             if not email:
                 # Deleted message / transient Gmail error. Old rows are still
                 # intact (we hadn't deleted yet) — surface it so the operator
