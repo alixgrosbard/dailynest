@@ -725,13 +725,14 @@ def _relay_http_get(url):
     _jina_key = (os.environ.get('JINA_API_KEY') or '').strip()
     if _jina_key:
         _headers['Authorization'] = f'Bearer {_jina_key}'
-    req = urllib.request.Request(url, headers=_headers)
-    # Image-heavy camp pages take the relay 20-40s to render; a short timeout
-    # cuts the streamed markdown mid-page (observed: 327/534-char partials of
-    # a full newsletter). 60s, relay path only - it runs in background scans
-    # and rescans, never in a send path.
-    resp = urllib.request.urlopen(req, timeout=60)
-    return (getattr(resp, 'status', 200), dict(resp.headers), resp)
+    # requests, not urllib (2026-07-13): the relay STREAMS its render of
+    # image-heavy pages over 20-40s; urllib's single socket timeout cut the
+    # body mid-stream (327/534-char partials). requests reads the full body
+    # with separate connect/read timeouts and handles chunked encoding.
+    import io
+    import requests as _rq
+    r = _rq.get(url, headers=_headers, timeout=(10, 90))
+    return (r.status_code, dict(r.headers), io.BytesIO(r.content))
 
 
 def _relay_fetch_text(url, *, http_get=None, max_bytes=None):
@@ -813,7 +814,8 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
                       'reason': 'relay_slug_' + NEWSLETTER_LINK_REASON,
                       'chars': len(_pt)}])
     outcomes.append({'url': f'https://{root}/(slug-probe)',
-                     'reason': 'relay_slug_no_match', 'chars': 0})
+                     'reason': 'relay_slug_no_match',
+                     'chars': len(_pt or '')})
     home_text = _relay_fetch_text(f'https://{root}/', http_get=relay_get)
     if not home_text:
         outcomes.append({'url': f'https://{root}/', 'reason': 'relay_home_fail',
