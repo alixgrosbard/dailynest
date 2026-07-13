@@ -778,8 +778,19 @@ def _urllib_http_get(url):
             return None
 
     opener = urllib.request.build_opener(_NoRedirect)
+    # Browser-like headers (2026-07-13): Constant Contact's rs6.net click
+    # tracker answers 202-with-no-Location to unknown agents instead of the
+    # 302 it gives browsers, which broke the enrolled-newsletter unwrap
+    # (blair's Ramapo Week 3). We identify as a mainstream browser for the
+    # redirect hop; the fetched content still passes the same-org gate.
     req = urllib.request.Request(
-        url, headers={'User-Agent': 'DailyNest-CampReader/1.0'})
+        url, headers={
+            'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                           'AppleWebKit/537.36 (KHTML, like Gecko) '
+                           'Chrome/126.0 Safari/537.36'),
+            'Accept': ('text/html,application/xhtml+xml,application/xml;'
+                       'q=0.9,*/*;q=0.8'),
+        })
     try:
         resp = opener.open(req, timeout=FETCH_TIMEOUT)
         return (getattr(resp, 'status', 200), dict(resp.headers), resp)
