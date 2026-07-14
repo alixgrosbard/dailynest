@@ -181,7 +181,7 @@
     /* CAPTURE CARDS (v3) */
     .lp-capture-grid {
         display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px;
-        text-align: left; align-items: start;
+        text-align: left; align-items: stretch;
     }
     .lp-capture-card {
         background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
@@ -643,24 +643,23 @@
 
 <!-- WHAT MAKES DAILYNEST DIFFERENT -->
 <section class="lp-block">
+    {%- if not landing_v3 %}
     <div style="text-align:center; max-width: 720px; margin: 0 auto 56px;">
         <div class="lp-section-eyebrow">What makes DailyNest different</div>
-        {%- if landing_v3 %}
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share <em>the load.</em></h2>
-        {%- else %}
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share the load. <em>Remember the moments.</em></h2>
-        {%- endif %}
     </div>
+    {%- endif %}
 
     <!-- Sub-beat 1: Share the load (On Deck) -->
     {%- if landing_v3 %}
-    {#- Founder call 2026-07-14: no mock event-card graphic here — it showed
-        nothing useful. Copy carries the section alone, centered. #}
-    <div class="lp-feature-content" style="max-width: 640px; margin: 0 auto; text-align: center;">
-        <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
-        <h3 class="lp-subbeat-h3">Two parents, <em>one briefing.</em></h3>
-        <p class="lp-section-body">DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
-        <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
+    {#- Founder calls 2026-07-14: no mock event-card graphic (showed nothing
+        useful), and ONE header cluster, not a wrapper + sub-beat stack —
+        styled like the capture section's header so it centers identically. #}
+    <div style="text-align:center; max-width: 720px; margin: 0 auto;">
+        <div class="lp-section-eyebrow">Share the load</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, <em>one briefing.</em></h2>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
+        <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
     </div>
     {%- else %}
     <div class="lp-feature-split">
