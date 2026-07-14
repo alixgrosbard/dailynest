@@ -264,10 +264,10 @@
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
         <a href="{{ url_for('settings_recipients') }}" class="home4-row">
-            <span class="home4-row-label">Who gets it</span>
+            <span class="home4-row-label">Recipients</span>
             <span class="home4-row-value">
                 {%- if recipient_count == 0 -%}
-                    Just you
+                    Just you &middot; add someone
                 {%- elif recipient_count == 1 -%}
                     You + 1 other
                 {%- else -%}
@@ -316,7 +316,7 @@
         {% if household_member_count == 1 and user_role == 'primary' %}
         <button type="button" class="home4-row nav"
                 onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
-            <span class="home4-row-label">Add another inbox</span>
+            <span class="home4-row-label">Scan a second parent's inbox</span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </button>
         {% endif %}

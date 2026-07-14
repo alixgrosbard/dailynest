@@ -127,7 +127,7 @@ def test_solo_primary_shows_add_another_inbox(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db)
     html = _render_dashboard(app, uid)
-    assert 'Add another inbox' in html
+    assert 'Scan a second parent\'s inbox' in html
 
 
 def test_partner_hides_billing(app, temp_db, monkeypatch):
@@ -158,7 +158,7 @@ def test_paired_household_hides_add_another_inbox(app, temp_db, monkeypatch):
     hh_id = primary_user['household_id']
     temp_db.update_user(partner, household_id=hh_id, role='partner')
     html = _render_dashboard(app, primary)
-    assert 'Add another inbox' not in html
+    assert 'Scan a second parent\'s inbox' not in html
 
 
 # ---------------- digest summary rows ----------------
