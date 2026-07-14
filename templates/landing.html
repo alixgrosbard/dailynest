@@ -645,7 +645,11 @@
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 56px;">
         <div class="lp-section-eyebrow">What makes DailyNest different</div>
+        {%- if landing_v3 %}
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share <em>the load.</em></h2>
+        {%- else %}
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share the load. <em>Remember the moments.</em></h2>
+        {%- endif %}
     </div>
 
     <!-- Sub-beat 1: Share the load (On Deck) -->
