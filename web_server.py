@@ -22144,6 +22144,67 @@ def admin_unhide_item():
             'note': ('' if ok else 'refused — row is dismissed, or already visible')}
 
 
+@app.route('/admin/hide-item')
+def admin_hide_item():
+    """Generic single-row hide — the mirror of /admin/unhide-item. Recoverably
+    hides ONE event or action (sets hidden_at/hidden_reason) so a noise row the
+    founder spots on a live list can be pulled without a one-shot fix endpoint.
+
+    Recoverable-direction: mark_event_hidden/mark_action_hidden REFUSE a
+    dismissed row and a user-kept (user_unhidden) row, so this can never
+    override an explicit user choice. Reason defaults to 'admin_manual'.
+
+    Usage:
+      /admin/hide-item?key=...&user=<email>&kind=event|action&id=<row id>            -> dry (shows the row)
+      /admin/hide-item?key=...&user=<email>&kind=action&id=<row id>&execute=1        -> hide
+      /admin/hide-item?key=...&user=<email>&kind=action&id=<row id>&reason=duplicate_todo&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    user_email = (request.args.get('user') or '').strip().lower()
+    kind = (request.args.get('kind') or '').strip().lower()
+    item_id = (request.args.get('id') or '').strip()
+    reason = (request.args.get('reason') or 'admin_manual').strip() or 'admin_manual'
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not user_email or kind not in ('event', 'action') or not item_id:
+        return {'error': 'need user=<email>, kind=event|action, id=<row id>'}, 400
+    db = Database()
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user for {user_email}'}, 404
+    uid = user['id']
+    import sqlite3 as _sq
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        if kind == 'event':
+            cur.execute("SELECT event_id AS id, title AS label, start_time AS when_, "
+                        "child_name, hidden_at, hidden_reason, dismissed_at "
+                        "FROM pending_events WHERE user_id=? AND event_id=?",
+                        (uid, item_id))
+        else:
+            cur.execute("SELECT item_id AS id, task AS label, deadline AS when_, "
+                        "child_name, hidden_at, hidden_reason, dismissed_at "
+                        "FROM action_items WHERE user_id=? AND item_id=?",
+                        (uid, item_id))
+        row = cur.fetchone()
+    if not row:
+        return {'error': f'no {kind} row {item_id} for {user_email}'}, 404
+    row_d = dict(row)
+    if not execute:
+        return {'dry_run': True, 'user': user_email, 'kind': kind,
+                'reason': reason, 'row': row_d,
+                'note': 'add &execute=1 to hide'}
+    ok = (db.mark_event_hidden(uid, item_id, reason) if kind == 'event'
+          else db.mark_action_hidden(uid, item_id, reason))
+    return {'dry_run': False, 'user': user_email, 'kind': kind,
+            'reason': reason, 'row': row_d, 'hidden': bool(ok),
+            'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found')}
+
+
 @app.route('/admin/detected-camps-cleanup')
 def admin_detected_camps_cleanup():
     """FIX 4 (2026-07-08) + PERSON-NAME HYGIENE (2026-07-10). detected_camps was

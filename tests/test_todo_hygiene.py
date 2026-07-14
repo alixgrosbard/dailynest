@@ -337,3 +337,156 @@ def test_normal_tasks_unaffected_by_fyi_lead():
     from todo_promotion import admin_residue_veto
     assert admin_residue_veto('Send a note to the teacher about pickup') is False
     assert admin_residue_veto('RSVP to the party') is False
+
+
+# ===========================================================================
+# Item 2 (2026-07-14) — navigational-instruction veto (in todo_promotion)
+# ===========================================================================
+@pytest.mark.parametrize('task', [
+    'Check Ramapo Camp Portal for new message from camp office',
+    'Check the parent portal for new messages',
+    'Log in to your account for the latest announcement',
+    'Log in to the app for a new update',
+    'Visit the website for camp news',
+    'Please check the inbox for new messages',
+])
+def test_nav_instruction_veto_fires(task):
+    from todo_promotion import admin_residue_veto
+    assert admin_residue_veto(task) is True
+
+
+@pytest.mark.parametrize('task', [
+    # concrete deliverables override the veto — real tasks
+    'Check SchoolDoc account to update health forms',
+    'Log in to portal to sign the waiver',
+    'Log in to the parent portal to pay the $55 deposit',
+    'Visit the website to register for the fall session',
+    'Check the portal and submit the medical form',
+    # not a nav instruction at all
+    'RSVP to the class party',
+    'Return the permission slip',
+    'Check the weather before the field trip',
+])
+def test_nav_instruction_veto_survives(task):
+    from todo_promotion import admin_residue_veto
+    assert admin_residue_veto(task) is False
+
+
+def test_membership_excludes_nav_instruction():
+    row = {'deadline': '', 'parent_actionable': '1',
+           'task': 'Check Ramapo Camp Portal for new message from camp office'}
+    assert on_your_list_member(row) is False
+
+
+def test_membership_keeps_nav_instruction_with_deliverable():
+    row = {'deadline': '', 'parent_actionable': '1',
+           'task': 'Check SchoolDoc account to update health forms'}
+    assert on_your_list_member(row) is True
+
+
+# ===========================================================================
+# Item 1 (2026-07-14) — undated near-duplicate collapse
+# ===========================================================================
+def test_dup_collapse_folds_founder_pair(monkeypatch):
+    _on(monkeypatch)
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Jack',
+         'task': 'Complete required pre-camp forms for Future Stars'},
+        {'item_id': 'a2', 'child_name': 'Jack',
+         'task': 'Submit required camper forms for Future Stars Southampton',
+         'deadline': ''},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 1
+    # The richer (longer, more distinctive tokens) row wins.
+    assert out[0]['item_id'] == 'a2'
+
+
+def test_dup_collapse_flag_off_is_noop(monkeypatch):
+    monkeypatch.delenv('TODO_HYGIENE_ENABLED', raising=False)
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Jack',
+         'task': 'Complete required pre-camp forms for Future Stars'},
+        {'item_id': 'a2', 'child_name': 'Jack',
+         'task': 'Submit required camper forms for Future Stars Southampton'},
+    ]
+    assert th.collapse_undated_dups(rows) == rows
+
+
+def test_dup_collapse_generic_overlap_does_not_fold(monkeypatch):
+    _on(monkeypatch)
+    # Both share only GENERIC tokens (submit/required/form) — no distinctive
+    # program name in common -> NOT the same task, both stay.
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Jack',
+         'task': 'Submit the required medical form'},
+        {'item_id': 'a2', 'child_name': 'Jack',
+         'task': 'Submit the required transportation form'},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 2
+
+
+def test_dup_collapse_different_kids_do_not_fold(monkeypatch):
+    _on(monkeypatch)
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Jack',
+         'task': 'Submit forms for Future Stars Southampton'},
+        {'item_id': 'a2', 'child_name': 'Lucie',
+         'task': 'Submit forms for Future Stars Southampton'},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 2
+
+
+def test_dup_collapse_unattributed_twins_fold(monkeypatch):
+    _on(monkeypatch)
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Family',
+         'task': 'Check Ramapo Camp portal for a new message'},
+        {'item_id': 'a2', 'child_name': '',
+         'task': 'Check the Ramapo Camp portal for new messages'},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 1
+
+
+def test_dup_collapse_three_way_cluster(monkeypatch):
+    _on(monkeypatch)
+    # The blairfrosenberg 'Check Ramapo Camp portal' x N case collapses to one.
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Ari',
+         'task': 'Check Ramapo Camp portal for new message'},
+        {'item_id': 'a2', 'child_name': 'Ari',
+         'task': 'Check the Ramapo Camp portal for a new message from camp'},
+        {'item_id': 'a3', 'child_name': 'Ari',
+         'task': 'Please check Ramapo Camp portal for new messages'},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 1
+
+
+def test_dup_collapse_does_not_touch_unrelated(monkeypatch):
+    _on(monkeypatch)
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Jack',
+         'task': 'Submit forms for Future Stars Southampton'},
+        {'item_id': 'a2', 'child_name': 'Jack',
+         'task': 'Buy cleats for the soccer tournament'},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 2
+
+
+def test_dup_collapse_richer_wins_by_context(monkeypatch):
+    _on(monkeypatch)
+    rows = [
+        {'item_id': 'a1', 'child_name': 'Jack',
+         'task': 'Future Stars Southampton forms'},
+        {'item_id': 'a2', 'child_name': 'Jack',
+         'task': 'Future Stars Southampton forms',
+         'context': 'Due before the first day of camp on July 7'},
+    ]
+    out = th.collapse_undated_dups(rows)
+    assert len(out) == 1
+    assert out[0]['item_id'] == 'a2'

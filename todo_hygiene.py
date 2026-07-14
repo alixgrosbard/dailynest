@@ -283,6 +283,158 @@ def apply_event_derivable_fold(db, user_id, rows):
 
 
 # ---------------------------------------------------------------------------
+# Undated near-duplicate collapse (render-time fold, item 1 of the 2026-07-14
+# cleanup). Among a user's OPEN undated actionable to-dos, a near-duplicate
+# pair ("Submit required camper forms for Future Stars Southampton" /
+# "Complete required pre-camp forms for Future Stars", same kid, same task) is
+# folded to the RICHEST twin. The suppressed twins are NOT deleted or hidden in
+# the DB — they're dropped from the render list only (same philosophy as the
+# event-derivable fold + the expiry render-filter's in-memory drop), so no data
+# loss and the Done page still works.
+#
+# Grouping rule (reuses the repo's Stage-2 add_action_item idiom): same kid (or
+# both unattributed), >=40% token overlap after stopword strip, AND a shared
+# DISTINCTIVE token (a program/camp word, i.e. a non-generic token) so two
+# unrelated tasks that happen to share only filler ('submit the form' /
+# 'submit the payment') never collapse.
+# ---------------------------------------------------------------------------
+
+# Generic to-do verbs/nouns that carry no distinctiveness — a shared token must
+# be OUTSIDE this set for two rows to be considered the same task. (Stopwords
+# above are dropped before tokenizing; this is the second, task-vocabulary
+# layer.) Conservative: only words that recur across unrelated to-dos.
+_GENERIC_TODO_TOKENS = {
+    'form', 'forms', 'required', 'complete', 'submit', 'fill', 'pre', 'camp',
+    'camper', 'sign', 'signup', 'register', 'registration', 'pay', 'payment',
+    'return', 'send', 'bring', 'update', 'new', 'account', 'portal', 'info',
+    'information', 'please', 'need', 'needed', 'check', 'review', 'confirm',
+    'week', 'weeks', 'child', 'kid', 'school',
+}
+
+
+def _kid_key(row):
+    """Normalized kid attribution for a to-do row, or '' when unattributed.
+    Rows loaded from action_items carry the kid in child_name; parsed rows in
+    child. Family/unknown collapses to '' so two unattributed twins can group."""
+    raw = (row.get('child') or row.get('child_name') or '').strip().lower()
+    if raw in ('', 'family', 'unknown'):
+        return ''
+    return raw
+
+
+def _richness(row):
+    """Comparable richness of a to-do row — higher wins within a duplicate
+    group. A deadline/context sentence and a longer meaningful title beat a
+    bare one; newest breaks a tie (handled by the caller via row order)."""
+    task = (row.get('task') or row.get('title') or '')
+    has_deadline = 1 if (row.get('deadline') or '').strip() else 0
+    has_context = 1 if (row.get('context') or row.get('detail')
+                        or row.get('note') or '').strip() else 0
+    return (has_deadline + has_context, len(_norm_tokens(task)), len(task))
+
+
+def _created_at(row):
+    """Sortable created_at; '' sorts oldest so the newest row wins a tie."""
+    return (row.get('created_at') or '')
+
+
+def _rows_are_near_dup(a, b):
+    """True when two undated to-do rows are the SAME task: same kid (or both
+    unattributed), >=40% token overlap of the smaller set, AND at least one
+    shared DISTINCTIVE (non-generic) token. Deterministic; never raises."""
+    try:
+        if _kid_key(a) != _kid_key(b):
+            return False
+        ta = _norm_tokens(a.get('task') or a.get('title') or '')
+        tb = _norm_tokens(b.get('task') or b.get('title') or '')
+        if not ta or not tb:
+            return False
+        shared = ta & tb
+        if not shared:
+            return False
+        if len(shared) < max(2, min(len(ta), len(tb)) * 0.4):
+            return False
+        # A shared token must be distinctive (a program/camp name), not just
+        # generic to-do vocabulary — otherwise 'submit the form' and 'submit the
+        # payment' would collapse.
+        if not (shared - _GENERIC_TODO_TOKENS):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def apply_undated_dup_collapse(rows):
+    """Item 1. Given the in-memory undated to-do `rows`, fold near-duplicate
+    twins to the richest member of each group and return the survivors (render
+    order preserved). Pure in-memory drop — no DB hide, no delete. Each fold is
+    logged to stdout with both titles. Fail-open: on any error returns `rows`
+    unchanged."""
+    try:
+        if not rows or len(rows) < 2:
+            return rows
+        n = len(rows)
+        # Union-find over near-dup edges so a 3+ way variant cluster (the
+        # 'Check Ramapo Camp portal' x4 case) collapses to one survivor.
+        parent = list(range(n))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        def union(i, j):
+            ri, rj = find(i), find(j)
+            if ri != rj:
+                parent[rj] = ri
+
+        for i in range(n):
+            for j in range(i + 1, n):
+                if _rows_are_near_dup(rows[i], rows[j]):
+                    union(i, j)
+
+        groups = {}
+        for i in range(n):
+            groups.setdefault(find(i), []).append(i)
+
+        keep = set()
+        for members in groups.values():
+            if len(members) == 1:
+                keep.add(members[0])
+                continue
+            # Winner = richest; tie -> newest (highest created_at); final tie ->
+            # lowest index (stable).
+            winner = max(
+                members,
+                key=lambda i: (_richness(rows[i]), _created_at(rows[i]), -i))
+            keep.add(winner)
+            for i in members:
+                if i == winner:
+                    continue
+                wt = (rows[winner].get('task') or rows[winner].get('title') or '')
+                lt = (rows[i].get('task') or rows[i].get('title') or '')
+                print(f"[todo-hygiene] undated dup-collapse: folded {lt!r} "
+                      f"into {wt!r}")
+        return [rows[i] for i in range(n) if i in keep]
+    except Exception as e:
+        print(f"[todo-hygiene] undated dup-collapse skipped (non-fatal): {e}")
+        return rows
+
+
+def collapse_undated_dups(rows):
+    """Gate-checked render entry point for the undated near-duplicate collapse.
+    Read at call time (TODO_HYGIENE_ENABLED). Fail-open: gate-off or any error
+    returns `rows` unchanged (byte-identical to today)."""
+    if not _enabled():
+        return rows
+    try:
+        return apply_undated_dup_collapse(rows)
+    except Exception:
+        return rows
+
+
+# ---------------------------------------------------------------------------
 # Shared hide primitive + orchestration.
 # ---------------------------------------------------------------------------
 def _recover_hide(db, user_id, row, reason):

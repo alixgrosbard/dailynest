@@ -18377,6 +18377,15 @@ class DigestSender:
                     self.user_id, undated_actions)
             except Exception as _hyg_e:
                 print(f"[todo-hygiene] render filter skipped (non-fatal): {_hyg_e}")
+            # Undated near-duplicate collapse (2026-07-14 item 1): fold twins of
+            # the same task (same kid, high token overlap, shared distinctive
+            # token) to the richest row. In-memory drop only — no DB hide, so the
+            # Done page still counts the folded twins. Gate-checked inside.
+            try:
+                from todo_hygiene import collapse_undated_dups
+                undated_actions = collapse_undated_dups(undated_actions)
+            except Exception as _dup_e:
+                print(f"[todo-hygiene] dup-collapse skipped (non-fatal): {_dup_e}")
             # PRIORITY-SORT before the byte cap so the most important undated
             # to-dos (money / medical / registration / forms / RSVPs) LEAD and
             # the softer ones overflow to the timeline link instead of being

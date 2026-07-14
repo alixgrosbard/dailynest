@@ -125,6 +125,36 @@ _ADMIN_RESIDUE_PATTERNS = (
 )
 _ADMIN_RESIDUE_RE = re.compile('|'.join(_ADMIN_RESIDUE_PATTERNS), re.IGNORECASE)
 
+# NAVIGATIONAL-INSTRUCTION VETO (2026-07-14 item 2). "Check Ramapo Camp Portal
+# for new message from camp office" is a 'go read something somewhere'
+# instruction — log in to a portal/account/app/inbox to READ a message/update/
+# announcement — not a concrete task. High-precision shapes only:
+#   (a) check|log in to|visit <=40 chars> <portal|account|website|app|inbox>
+#       ... <message|update|announcement|news>
+#   (b) 'check X for new message(s)' (the founder's exact anchor)
+# A DELIVERABLE/DEADLINE guard (below) overrides this: if the title also names
+# a concrete thing to produce (form, waiver, pay, sign, submit, upload, bring,
+# RSVP, register, deadline, due, $), it's a real task and survives.
+_NAV_INSTRUCTION_PATTERNS = (
+    r'^(?:please\s+)?(?:check|log\s?in\s+to|visit)\s+.{0,40}?'
+    r'\b(?:portal|account|website|app|inbox)\b.*?'
+    r'\b(?:message|messages|update|updates|announcement|announcements|news)\b',
+    r'\bcheck\b.*?\bfor\s+(?:a\s+)?new\s+messages?\b',
+)
+_NAV_INSTRUCTION_RE = re.compile(
+    '|'.join(_NAV_INSTRUCTION_PATTERNS), re.IGNORECASE)
+
+# Concrete deliverable/deadline tokens — their presence means the parent has a
+# real thing to DO, so the navigational veto must NOT fire (precision guard).
+# 'Check SchoolDoc account to update health forms' and 'Log in to portal to
+# sign the waiver' both survive because of this.
+_NAV_DELIVERABLE_RE = re.compile(
+    r'\b(?:form|forms|waiver|pay|payment|register|registration|sign|submit|'
+    r'upload|bring|rsvp|deadline|due|complete|fill\s+out|permission\s+slip|'
+    r'health\s+forms?)\b|\$',
+    re.IGNORECASE,
+)
+
 # Money / consequence escapes: if any of these appear the task is a real
 # obligation and is NOT vetoed. '$' amount, the words fee/balance/pay, or an
 # explicit deadline ('by <something>' / 'due').
@@ -137,15 +167,22 @@ _ADMIN_DEADLINE_RE = re.compile(
 
 
 def admin_residue_veto(task_text) -> bool:
-    """True when `task_text` is an administrative acknowledgment that should NOT
-    show on the undated 'On your list' surface (founder-ordered item 8). Purely
-    deterministic + fail-open (any error -> False = keep the row). A money amount
-    or an explicit deadline word overrides the veto: those carry a real
-    consequence, so the row survives even if it also mentions policies/terms."""
+    """True when `task_text` is noise on the undated 'On your list' surface —
+    an administrative acknowledgment (item 8) OR a navigational 'go read
+    something somewhere' instruction (item 2, 2026-07-14). Purely deterministic
+    + fail-open (any error -> False = keep the row). A money amount or an
+    explicit deadline word overrides the acknowledgment veto; a concrete
+    deliverable/deadline token overrides the navigational veto: those carry a
+    real task, so the row survives even if it also mentions policies or a
+    portal."""
     try:
         t = (task_text or '').strip()
         if not t:
             return False
+        # Navigational-instruction veto (item 2): 'go read something somewhere'.
+        # Fires only when NO concrete deliverable/deadline token is present.
+        if _NAV_INSTRUCTION_RE.search(t) and not _NAV_DELIVERABLE_RE.search(t):
+            return True
         if not _ADMIN_RESIDUE_RE.search(t):
             return False
         # Escapes: a real consequence (money or a deadline) keeps the row.
