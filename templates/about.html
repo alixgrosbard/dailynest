@@ -2,11 +2,22 @@
 
 {% block title %}About - DailyNest{% endblock %}
 
+{% block meta_description %}DailyNest was built by a parent who kept missing things buried in an overflowing inbox. It connects to your Gmail, uses AI to find what matters about your kids, and sends one clean daily briefing.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/about{% endblock %}
+
+{% block og_title %}About DailyNest{% endblock %}
+{% block og_description %}Built by a parent who kept missing permission slips, early dismissals, and picture days. DailyNest turns a scattered inbox into one clean daily briefing.{% endblock %}
+{% block og_url %}https://dailynest.io/about{% endblock %}
+
+{% block twitter_title %}About DailyNest{% endblock %}
+{% block twitter_description %}Built by a parent who kept missing permission slips, early dismissals, and picture days. DailyNest turns a scattered inbox into one clean daily briefing.{% endblock %}
+
 {% block full_width %}
 {% if not session.user_id %}
 <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line);">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="/" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Back to home</a>
+    <a href="/" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">Back to home</a>
 </div>
 {% endif %}
 {% endblock %}
@@ -31,18 +42,18 @@
 
     <h2 style="margin-top: 32px;">What we believe</h2>
 
-    <p>Your email is private. We scan it to find what matters, extract the details, and delete the content. We never store your emails, never share your data, and never sell anything to anyone. You can disconnect DailyNest at any time from your Google Account settings. Read our <a href="/privacy" style="color: #4A7AE5;">Privacy Policy</a> for the full details.</p>
+    <p>Your email is private. We scan it to find what matters, extract the details, and delete the content. We never store your emails, never share your data, and never sell anything to anyone. You can disconnect DailyNest at any time from your Google Account settings. Read our <a href="/privacy" style="color: var(--blue);">Privacy Policy</a> for the full details.</p>
 
     <h2 style="margin-top: 32px;">Get in touch</h2>
 
-    <p>Questions, feedback, or just want to say hi: <a href="mailto:hi@dailynest.io" style="color: #4A7AE5;">hi@dailynest.io</a></p>
+    <p>Questions, feedback, or just want to say hi: <a href="mailto:hi@dailynest.io" style="color: var(--blue);">hi@dailynest.io</a></p>
 
     </div>
 </div>
 
 {% if not session.user_id %}
 <footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: var(--text-mute);">
-    <span style="font-weight: 700; color: var(--text-mute);">DailyNest</span>
+    <span style="font-weight: 800;"><span style="color: var(--blue);">Daily</span><span style="color: var(--coral);">Nest</span></span>
     <span style="margin: 0 6px;">&middot;</span>
     <a href="/" style="color: var(--text-mute); text-decoration: none;">Home</a>
     <span style="margin: 0 6px;">&middot;</span>

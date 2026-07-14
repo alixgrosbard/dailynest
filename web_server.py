@@ -13,7 +13,7 @@ from pathlib import Path
 from datetime import datetime
 
 import yaml
-from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response
+from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
 
 from database import Database
 import referral_codes
@@ -8327,10 +8327,38 @@ def admin_encryption_evidence():
     return Response(page, mimetype='text/html')
 
 
+_SITEMAP_STATIC_URLS = [
+    ('/', '1.0', 'weekly'),
+    ('/about', '0.7', 'monthly'),
+    ('/faq', '0.7', 'monthly'),
+    ('/blog', '0.8', 'weekly'),
+    ('/for-busy-parents', '0.8', 'monthly'),
+    ('/sample-digest', '0.7', 'monthly'),
+    ('/privacy', '0.4', 'yearly'),
+    ('/terms', '0.4', 'yearly'),
+]
+
+
 @app.route('/sitemap.xml')
 def sitemap():
-    """Serve sitemap for search engines."""
-    return app.send_static_file('sitemap.xml'), 200, {'Content-Type': 'application/xml'}
+    """Serve sitemap for search engines. Generated dynamically so blog posts
+    stay in sync with blog_posts.py (no static file to keep updated)."""
+    base = 'https://dailynest.io'
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    for loc, priority, changefreq in _SITEMAP_STATIC_URLS:
+        lines.append(f'  <url><loc>{base}{loc}</loc><priority>{priority}</priority>'
+                     f'<changefreq>{changefreq}</changefreq></url>')
+    try:
+        for post in get_all_posts():
+            slug = post.get('slug')
+            if slug:
+                lines.append(f'  <url><loc>{base}/blog/{slug}</loc>'
+                             f'<priority>0.7</priority><changefreq>monthly</changefreq></url>')
+    except Exception:
+        pass
+    lines.append('</urlset>')
+    return Response('\n'.join(lines), mimetype='application/xml')
 
 
 @app.route('/robots.txt')
@@ -27692,13 +27720,19 @@ def for_busy_parents():
 
 @app.route('/v2')
 def v2_preview():
-    """Design mockup for feedback — not a working page."""
+    """Design mockup for feedback — not a working page. Admin-gated (fail-closed)."""
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or request.args.get('key', '') != expected_key:
+        abort(404)
     return app.send_static_file('design-final-1.html')
 
 
 @app.route('/v2b')
 def v2b_preview():
-    """Alt headline version for comparison."""
+    """Alt headline version for comparison. Admin-gated (fail-closed)."""
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or request.args.get('key', '') != expected_key:
+        abort(404)
     return app.send_static_file('design-final-2.html')
 
 
@@ -27724,7 +27758,7 @@ def blog_post(slug):
     """Individual blog post page."""
     post = get_post_by_slug(slug)
     if not post:
-        return redirect(url_for('blog_index'))
+        abort(404)
     reading_time = get_reading_time(post['content'])
     dt = datetime.strptime(post['date'], '%Y-%m-%d')
     post['date_formatted'] = dt.strftime('%B %-d, %Y')

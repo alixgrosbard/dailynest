@@ -46,8 +46,8 @@
     <div class="blog-nav-links" id="blog-nav-menu" style="display: flex; align-items: center; gap: 20px;">
         <a href="/about" style="font-size: 14px; font-weight: 500; color: var(--text-mute); text-decoration: none;">About</a>
         <a href="/faq" style="font-size: 14px; font-weight: 500; color: var(--text-mute); text-decoration: none;">FAQ</a>
-        <a href="/blog" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Blog</a>
-        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 700; color: #fff; background: #4A7AE5; padding: 8px 18px; border-radius: 10px; text-decoration: none;">Get Started</a>
+        <a href="/blog" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">Blog</a>
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 700; color: #fff; background: var(--blue); padding: 8px 18px; border-radius: 10px; text-decoration: none;">Get Started</a>
     </div>
 </div>
 {% endif %}
@@ -71,7 +71,7 @@
 
 {% if not session.user_id %}
 <footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: var(--text-mute);">
-    <span style="font-weight: 700; color: var(--text-mute);">DailyNest</span>
+    <span style="font-weight: 800;"><span style="color: var(--blue);">Daily</span><span style="color: var(--coral);">Nest</span></span>
     <span style="margin: 0 6px;">&middot;</span>
     <a href="/" style="color: var(--text-mute); text-decoration: none;">Home</a>
     <span style="margin: 0 6px;">&middot;</span>

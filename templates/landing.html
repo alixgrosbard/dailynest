@@ -26,6 +26,7 @@
                padding: 20px 56px; max-width: 1180px; margin: 0 auto; position: relative; }
     .lp-lockup { display: inline-flex; align-items: center; line-height: 1; text-decoration: none; }
     .lp-lockup svg { height: 36px; width: auto; display: block; }
+    .lp-lockup img { height: 36px; width: auto; display: block; }
     .lp-nav-links { display: flex; gap: 28px; font-size: 14px; font-weight: 600; color: var(--text); align-items: center; }
     .lp-nav-links a { color: var(--text); text-decoration: none; }
     .lp-nav-links a:hover { color: var(--ink); }
@@ -363,20 +364,8 @@
 
 <!-- NAV -->
 <div class="lp-nav">
-    <a class="lp-lockup" href="/" aria-label="DailyNest">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 86" aria-hidden="true">
-            <g transform="translate(8, 10) scale(0.9)">
-                <path d="M6 52 Q8 22 32 14 Q50 8 60 24" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                <path d="M13 52 Q15 30 34 23 Q48 18 55 30" fill="none" stroke="#4A7AE5" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
-                <path d="M20 50 Q23 38 35 33 Q44 30 49 37" fill="none" stroke="#E8726A" stroke-width="3" stroke-linecap="round"/>
-                <path d="M4 52 Q32 66 64 52" fill="none" stroke="#4A7AE5" stroke-width="4.5" stroke-linecap="round"/>
-                <ellipse cx="28" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.85"/>
-                <ellipse cx="42" cy="46" rx="6" ry="7" fill="#E8726A" opacity="0.65"/>
-            </g>
-            <text x="78" y="60" font-family="'Nunito', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="38" font-weight="800" letter-spacing="-1">
-                <tspan fill="#4A7AE5">Daily</tspan><tspan fill="#E8726A" dx="-2">Nest</tspan>
-            </text>
-        </svg>
+    <a class="lp-lockup" href="/">
+        <img src="/static/brand/logo-horizontal.svg" alt="DailyNest">
     </a>
     <button class="lp-hamburger" id="lp-hamburger" aria-label="Menu">
         <span></span><span></span><span></span>
@@ -763,6 +752,8 @@
     </a>
     <div class="lp-footer-links">
         <a href="{{ url_for('about') }}">About</a> ·
+        <a href="{{ url_for('for_busy_parents') }}">For busy parents</a> ·
+        <a href="{{ url_for('sample_digest') }}">Sample digest</a> ·
         <a href="{{ url_for('faq') }}">FAQ</a> ·
         <a href="{{ url_for('blog_index') }}">Blog</a> ·
         <a href="{{ url_for('privacy') }}">Privacy</a> ·
@@ -773,6 +764,18 @@
 
 <script>
 (function() {
+    // Meta Pixel: fire InitiateCheckout when a visitor clicks a "Start your
+    // free trial" CTA (mirrors the fbq style in base.html). Fail-safe: guarded
+    // on fbq being defined so it never breaks the click if the pixel is blocked.
+    var trialCtas = document.querySelectorAll('a.lp-cta-btn, a#lp-card-cta');
+    for (var i = 0; i < trialCtas.length; i++) {
+        trialCtas[i].addEventListener('click', function() {
+            if (typeof fbq === 'function') {
+                fbq('track', 'InitiateCheckout');
+            }
+        });
+    }
+
     var hamburger = document.getElementById('lp-hamburger');
     var menu = document.getElementById('lp-nav-menu');
     if (hamburger && menu) {

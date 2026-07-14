@@ -2,11 +2,45 @@
 
 {% block title %}FAQ - DailyNest{% endblock %}
 
+{% block meta_description %}Answers to common questions about DailyNest: how it scans your Gmail for school and kid-related emails, how your data is kept safe, co-parent access, the 14-day free trial, and when your daily digest arrives.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/faq{% endblock %}
+
+{% block og_title %}Frequently Asked Questions | DailyNest{% endblock %}
+{% block og_description %}How DailyNest scans your Gmail, keeps your data safe, handles multiple kids and co-parents, and what to expect from the 14-day free trial.{% endblock %}
+{% block og_url %}https://dailynest.io/faq{% endblock %}
+
+{% block twitter_title %}Frequently Asked Questions | DailyNest{% endblock %}
+{% block twitter_description %}How DailyNest scans your Gmail, keeps your data safe, handles multiple kids and co-parents, and what to expect from the 14-day free trial.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {"@type": "Question", "name": "Who built DailyNest?", "acceptedAnswer": {"@type": "Answer", "text": "DailyNest was built by a working parent who was tired of missing permission slips, picture days, and early dismissals buried in an overflowing inbox. The product was born from a real need: one parent's frustration turned into a tool that helps families stay on top of everything."}},
+    {"@type": "Question", "name": "Is my email safe?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. DailyNest scans your email to find kid-related messages, extracts the important details (dates, events, action items), and then discards the email content. We never store the body of your emails. Your OAuth tokens are encrypted at rest, and we only access the minimum data needed to generate your digest."}},
+    {"@type": "Question", "name": "What do you do with my data?", "acceptedAnswer": {"@type": "Answer", "text": "We store your account information (name, email, digest preferences) and the extracted items from your emails (event titles, dates, action items). We do not store full email content. Email data is processed by AI to extract structured information, then the raw content is discarded. We never sell, share, or use your data for advertising."}},
+    {"@type": "Question", "name": "Can I disconnect DailyNest anytime?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. You can pause or delete your account from the Settings page at any time. You can also revoke DailyNest's access to your Google account directly from your Google Account settings. When you revoke access, we can no longer read your email or add events to your calendar."}},
+    {"@type": "Question", "name": "Why do you need Gmail access?", "acceptedAnswer": {"@type": "Answer", "text": "DailyNest needs to read your Gmail to find school newsletters, activity updates, medical appointments, and other kid-related emails. We need send access to deliver your daily digest to your inbox. We need Calendar access so you can add events with one click. These are the only things we use these permissions for."}},
+    {"@type": "Question", "name": "Does it work with Outlook or Yahoo?", "acceptedAnswer": {"@type": "Answer", "text": "Currently DailyNest only works with Gmail (Google Workspace accounts included). We plan to add support for other email providers in the future."}},
+    {"@type": "Question", "name": "What if I have kids at different schools?", "acceptedAnswer": {"@type": "Answer", "text": "DailyNest handles this automatically. Our AI detects your children's names, schools, and activities from your email content. Your digest is organized by child, so you can see each kid's events, to-dos, and schedule changes grouped together."}},
+    {"@type": "Question", "name": "Can my co-parent get the digest too?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. During setup (or anytime in Settings), you can add additional recipients. Your co-parent, a caregiver, or a grandparent can all receive the same daily digest. Everyone stays on the same page."}},
+    {"@type": "Question", "name": "What types of emails does it catch?", "acceptedAnswer": {"@type": "Answer", "text": "DailyNest detects emails from schools, sports teams, dance studios, medical offices, tutoring services, camps, PTA/PTO organizations, and more. It recognizes platforms like ParentSquare, ClassDojo, Remind, Brightwheel, TeamSnap, and dozens of others. It also catches direct emails from teachers and activity providers."}},
+    {"@type": "Question", "name": "What if it misses an email or gets something wrong?", "acceptedAnswer": {"@type": "Answer", "text": "Every item in your digest has a \"View source email\" link so you can verify the original. If something is wrong, each item also has a \"Report issue\" link. You can also add specific senders to watch from your Settings page to make sure nothing slips through."}},
+    {"@type": "Question", "name": "Do I need a credit card for the free trial?", "acceptedAnswer": {"@type": "Answer", "text": "Yes, we collect payment info upfront, but you won't be charged until your 14-day trial ends. You can cancel anytime before then from your Settings page and you'll never be charged."}},
+    {"@type": "Question", "name": "When does the digest arrive?", "acceptedAnswer": {"@type": "Answer", "text": "You choose. During setup, you pick the time that works best for you. Most parents set it for 7am (before the school run) or 7pm (after bedtime). You can change it anytime from your Settings page."}}
+  ]
+}
+</script>
+{% endblock %}
+
 {% block full_width %}
 {% if not session.user_id %}
 <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line);">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="/" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Back to home</a>
+    <a href="/" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">Back to home</a>
 </div>
 {% endif %}
 {% endblock %}
@@ -27,7 +61,7 @@
     <p>We store your account information (name, email, digest preferences) and the extracted items from your emails (event titles, dates, action items). We do not store full email content. Email data is processed by AI to extract structured information, then the raw content is discarded. We never sell, share, or use your data for advertising.</p>
 
     <h2 style="margin-top: 32px;">Can I disconnect DailyNest anytime?</h2>
-    <p>Yes. You can pause or delete your account from the Settings page at any time. You can also revoke DailyNest's access to your Google account directly from your <a href="https://myaccount.google.com/permissions" style="color: #4A7AE5;">Google Account settings</a>. When you revoke access, we can no longer read your email or add events to your calendar.</p>
+    <p>Yes. You can pause or delete your account from the Settings page at any time. You can also revoke DailyNest's access to your Google account directly from your <a href="https://myaccount.google.com/permissions" style="color: var(--blue);">Google Account settings</a>. When you revoke access, we can no longer read your email or add events to your calendar.</p>
 
     <h2 style="margin-top: 32px;">Why do you need Gmail access?</h2>
     <p>DailyNest needs to read your Gmail to find school newsletters, activity updates, medical appointments, and other kid-related emails. We need send access to deliver your daily digest to your inbox. We need Calendar access so you can add events with one click. These are the only things we use these permissions for.</p>
@@ -58,7 +92,7 @@
 
 {% if not session.user_id %}
 <footer style="text-align: center; padding: 32px 20px 24px; font-size: 12px; color: var(--text-mute);">
-    <span style="font-weight: 700; color: var(--text-mute);">DailyNest</span>
+    <span style="font-weight: 800;"><span style="color: var(--blue);">Daily</span><span style="color: var(--coral);">Nest</span></span>
     <span style="margin: 0 6px;">&middot;</span>
     <a href="/" style="color: var(--text-mute); text-decoration: none;">Home</a>
     <span style="margin: 0 6px;">&middot;</span>

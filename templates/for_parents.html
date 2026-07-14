@@ -44,14 +44,16 @@
         background: var(--cream);
     }
     .fbp-hero h1 {
-        font-size: 40px;
-        font-weight: 800;
-        line-height: 1.15;
-        color: #4A7AE5;
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 48px;
+        font-weight: 400;
+        line-height: 1.05;
+        color: var(--coral);
         max-width: 660px;
         margin: 0 auto 24px;
-        letter-spacing: -1px;
+        letter-spacing: -1.4px;
     }
+    .fbp-hero h1 em { font-style: italic; color: var(--blue); font-weight: 400; }
     .fbp-hero .subhead {
         font-size: 17px;
         line-height: 1.65;
@@ -68,12 +70,14 @@
         background: #fff;
     }
     .fbp-section h2 {
-        font-size: 28px;
-        font-weight: 800;
-        color: #4A7AE5;
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 32px;
+        font-weight: 400;
+        color: var(--ink);
         margin-bottom: 24px;
-        letter-spacing: -0.5px;
+        letter-spacing: -0.6px;
     }
+    .fbp-section h2 em { font-style: italic; color: var(--blue); font-weight: 400; }
     .fbp-section p {
         font-size: 15px;
         line-height: 1.7;
@@ -143,7 +147,7 @@
         margin-bottom: 16px;
     }
     .ba-card.before h3 { color: #991B1B; }
-    .ba-card.after h3 { color: #4A7AE5; }
+    .ba-card.after h3 { color: var(--blue); }
     .ba-card p {
         font-size: 14px;
         line-height: 1.6;
@@ -169,7 +173,7 @@
         height: 40px;
         min-width: 40px;
         border-radius: 50%;
-        background: #4A7AE5;
+        background: var(--blue);
         color: #fff;
         font-size: 16px;
         font-weight: 700;
@@ -190,7 +194,7 @@
     /* CTA */
     .fbp-cta {
         padding: 80px 48px;
-        background: #4A7AE5;
+        background: var(--blue);
         text-align: center;
     }
     .fbp-cta h2 {
@@ -209,7 +213,7 @@
         display: inline-block;
         font-size: 16px;
         font-weight: 700;
-        color: #4A7AE5;
+        color: var(--blue);
         background: #E8726A;
         padding: 16px 40px;
         border-radius: 12px;
@@ -256,10 +260,10 @@
 <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line);">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
     <div style="display: flex; align-items: center; gap: 20px;">
-        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">About</a>
-        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">FAQ</a>
-        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Blog</a>
-        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">Sign in</a>
+        <a href="{{ url_for('about') }}" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">About</a>
+        <a href="{{ url_for('faq') }}" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">FAQ</a>
+        <a href="{{ url_for('blog_index') }}" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">Blog</a>
+        <a href="{{ url_for('auth_login') }}" style="font-size: 14px; font-weight: 500; color: var(--blue); text-decoration: none;">Sign in</a>
     </div>
 </div>
 
