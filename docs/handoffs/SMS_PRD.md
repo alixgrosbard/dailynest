@@ -21,7 +21,7 @@ Two halves of one loop, writing to the same surface (the digest):
 
 - OUTBOUND: when tomorrow has something that only works if the parent acts
   tonight (theme-day gear, permission slip due at drop-off, early pickup),
-  DailyNest sends ONE text around 19:30 local. On nights with nothing to
+  DailyNest sends ONE text around 20:00 local. On nights with nothing to
   prep, it sends nothing. Silence is the feature.
 - INBOUND: the parent texts a thought ("tomorrow remind me to bring Jack's
   library books") and it appears in the next digest as a normal reminder.
@@ -53,9 +53,10 @@ ramps: gate function keeps its signature, constant kept for one-flip rollback.
 
 ### 3.1 Trigger rule
 
-Send at most ONE text per user per local calendar day, in the 19:30-20:29
-user-local window, if and only if tomorrow (user-local) has at least one
-qualifying prep-style item.
+Send at most ONE text per user per local calendar day, in the 20:00-20:29
+user-local window (texts land 8:00-8:15 in practice; moved from 19:30
+per the 2026-07-14 persona panel + founder call), if and only if
+tomorrow (user-local) has at least one qualifying prep-style item.
 
 A qualifying item must pass ALL of:
 
@@ -114,7 +115,7 @@ kid (matches the digest's blank-not-Family rule).
   into every `send_sms` call (`user_tz=` param). Never rely on the
   America/New_York default arg. Assert timezone is non-null for pilot users;
   skip with a logged reason if missing. Note `_in_quiet_hours` fails open
-  toward "awake" on a bad tz string; the 19:30-20:29 window check must
+  toward "awake" on a bad tz string; the 20:00-20:29 window check must
   therefore ALSO be computed from a validated tz, not fall through.
 - IDEMPOTENCY: new table `sms_moments` (id, user_id, local_date TEXT
   YYYY-MM-DD in user tz, purpose TEXT e.g. 'right_moment', item_keys TEXT,
@@ -125,7 +126,7 @@ kid (matches the digest's blank-not-Family rule).
 - SCHEDULING: a 15-minute APScheduler interval job in web_server
   `_start_scheduler`, wrapped in `_threaded` like every other interval job.
   Each tick: for each pilot-gated user, compute user-local time; if in
-  19:30-20:29 window and no sms_moments claim for today, evaluate + send.
+  20:00-20:29 window and no sms_moments claim for today, evaluate + send.
   The digest catch-up path and rescue paths MUST NOT touch SMS. No SMS from
   any code path other than this tick and the admin test/dry-run endpoints.
 - CAPS: hard cap one outbound moment text per user per local day (the
@@ -133,13 +134,13 @@ kid (matches the digest's blank-not-Family rule).
   more than 5 users, abort the tick and log loudly (pilot is 1 user; 5+
   means a gate broke).
 - QUIET HOURS: unchanged, 21:00-07:59 user-local, force=True remains
-  admin-test-only. The 19:30-20:29 window sits safely inside allowed hours.
+  admin-test-only. The 20:00-20:29 window sits safely inside allowed hours.
 - ADMIN DRY-RUN (build first, before the scheduler job): GET
   `/admin/sms/moment-preview?key=...&user=<email>` returns: tomorrow's
   qualifying items with the qualification reason for each, the exact text
   that would send, the window/idempotency/gate states, and why it would or
   would not send right now. This endpoint is how Phase 1 is verified daily
-  during the pilot week without waiting for 19:30.
+  during the pilot week without waiting for 20:00.
 - OBSERVABILITY: every send also writes sms_log (existing). Add a
   Recurrence-check-able failure signal: a `sms_moments` row claimed but not
   stamped sent within 10 minutes indicates a crashed send.

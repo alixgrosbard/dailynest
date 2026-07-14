@@ -686,7 +686,7 @@ def _start_scheduler():
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
         # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
-        # 19:30-20:29 user-local window gating, pilot allowlist, and the
+        # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
         # Dark until BOTH SMS_ENABLED and SMS_MOMENTS_ENABLED are set.
         # This tick is the ONLY caller — digest catch-up/rescue paths must
@@ -708,7 +708,7 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Right-moment SMS tick started (every 15 min, "
-              "sends only 19:30-20:29 user-local, dark until flags set)")
+              "sends only 20:00-20:29 user-local, dark until flags set)")
 
         # ============ NIGHTLY pending_events BACKFILL ============
         # Heals child_history → pending_events orphans created during
@@ -29026,7 +29026,7 @@ def admin_sms_moment_preview():
     """Read-only dry-run of tonight's right-moment text for one user: which
     of tomorrow's items qualify (and why), the exact text that would send,
     and every gate's state. This is how the Phase 1 pilot week is verified
-    each morning without waiting for 19:30. Claims nothing, sends nothing.
+    each morning without waiting for 8pm. Claims nothing, sends nothing.
     Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -29044,7 +29044,7 @@ def admin_sms_moment_preview():
     ev = sms_moments.evaluate_user(db, user)
     ev['ok'] = True
     ev['note'] = ('Read-only preview. would_send reflects gates + items; '
-                  'the actual send additionally requires the 19:30-20:29 '
+                  'the actual send additionally requires the 20:00-20:29 '
                   'local window (in_window_now) and an unclaimed day.')
     return ev
 

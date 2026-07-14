@@ -6,7 +6,7 @@ Covers the SMS PRD 3.1-3.3 contract:
   - prep-style qualifiers (precision: negatives must NOT match)
   - already-surfaced rule (no sent digest = no text; post-digest items skip)
   - copy shapes incl. first-text STOP suffix + 160-char fit
-  - 19:30-20:29 window in the USER's tz; invalid tz = skip, never a default
+  - 20:00-20:29 window in the USER's tz; invalid tz = skip, never a default
   - idempotency claim (one per user per local day; second tick no-ops)
   - gates (flags, pilot allowlist, phone, opt-in)
   - tick circuit breaker
@@ -27,8 +27,8 @@ NY = pytz.timezone('America/New_York')
 LA = pytz.timezone('America/Los_Angeles')
 
 # A fixed evening in the send window, NY time. Tomorrow = 2026-07-10.
-NOW_IN_WINDOW = NY.localize(datetime(2026, 7, 9, 19, 45))
-NOW_BEFORE_WINDOW = NY.localize(datetime(2026, 7, 9, 19, 29))
+NOW_IN_WINDOW = NY.localize(datetime(2026, 7, 9, 20, 10))
+NOW_BEFORE_WINDOW = NY.localize(datetime(2026, 7, 9, 19, 59))
 NOW_AFTER_WINDOW = NY.localize(datetime(2026, 7, 9, 20, 30))
 TOMORROW = '2026-07-10'
 
@@ -271,7 +271,7 @@ def test_copy_empty_items_is_empty():
 def test_window_boundaries():
     assert sms_moments.in_send_window(NOW_IN_WINDOW) is True
     assert sms_moments.in_send_window(
-        NY.localize(datetime(2026, 7, 9, 19, 30))) is True
+        NY.localize(datetime(2026, 7, 9, 20, 0))) is True
     assert sms_moments.in_send_window(
         NY.localize(datetime(2026, 7, 9, 20, 29))) is True
     assert sms_moments.in_send_window(NOW_BEFORE_WINDOW) is False
@@ -285,9 +285,9 @@ def test_local_now_invalid_tz_is_none():
 
 
 def test_local_now_converts_between_zones():
-    # 19:45 NY is 16:45 LA — an LA user is NOT in their window yet.
+    # 20:10 NY is 17:10 LA — an LA user is NOT in their window yet.
     la_local = sms_moments._local_now('America/Los_Angeles', NOW_IN_WINDOW)
-    assert la_local.hour == 16
+    assert la_local.hour == 17
     assert sms_moments.in_send_window(la_local) is False
 
 
@@ -584,7 +584,7 @@ def test_tick_is_idempotent_same_evening(temp_db, monkeypatch):
     sends = _capture_sends(monkeypatch)
     sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
     second = sms_moments.run_moment_tick(
-        temp_db, NY.localize(datetime(2026, 7, 9, 20, 0)))
+        temp_db, NY.localize(datetime(2026, 7, 9, 20, 20)))
     assert len(sends) == 1                     # no double text
     assert (PILOT_EMAIL, 'already_claimed_today') in second['skipped']
 
@@ -623,13 +623,13 @@ def test_tick_circuit_breaker(temp_db, monkeypatch):
 
 
 def test_window_correct_on_dst_transition_day():
-    # US DST fall-back day 2026-11-01: 19:45 wall clock is still 19:45
+    # US DST fall-back day 2026-11-01: 20:10 wall clock is still 20:10
     # local — the window check uses wall-clock minutes, which is exactly
     # what "before bedtime" means regardless of UTC offset.
-    fall_back_evening = NY.localize(datetime(2026, 11, 1, 19, 45))
+    fall_back_evening = NY.localize(datetime(2026, 11, 1, 20, 10))
     assert sms_moments.in_send_window(fall_back_evening) is True
     spring_fwd = pytz.timezone('America/New_York').localize(
-        datetime(2026, 3, 8, 19, 45))
+        datetime(2026, 3, 8, 20, 10))
     assert sms_moments.in_send_window(spring_fwd) is True
 
 

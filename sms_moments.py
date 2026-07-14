@@ -1,7 +1,8 @@
 """
 Right-moment SMS — Phase 1 of the SMS product (docs/handoffs/SMS_PRD.md).
 
-ONE text per user per local day, in the 19:30-20:29 user-local window, only
+ONE text per user per local day, in the 20:00-20:29 user-local window
+(texts land 8:00-8:15 in practice), only
 when tomorrow has a prep-style item the parent has ALREADY SEEN in a sent
 digest. On nights with nothing to prep: silence. Founder-only pilot.
 
@@ -42,8 +43,13 @@ import sms_service
 SMS_PILOT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 PURPOSE = 'right_moment'
-WINDOW_START_MIN = 19 * 60 + 30    # 19:30 inclusive
-WINDOW_END_MIN = 20 * 60 + 29      # 20:29 inclusive
+# Send window: texts land 20:00-20:15 in practice (first 15-min tick in
+# the window sends; the tail is slack for a delayed tick, never a second
+# send). Moved from 19:30 on 2026-07-14: the persona panel put the
+# act-moment after bedtime, hands free at the backpack launchpad, and
+# Alix set the target at 8:00-8:15.
+WINDOW_START_MIN = 20 * 60          # 20:00 inclusive
+WINDOW_END_MIN = 20 * 60 + 29       # 20:29 inclusive (slack, pre-quiet-hours)
 TICK_MAX_SENDS = 5                 # circuit breaker; pilot is 1 user
 SMS_CHAR_LIMIT = 160
 FIRST_TEXT_SUFFIX = ' Reply STOP to opt out.'
@@ -439,7 +445,7 @@ def _morning_report_html(ev: dict) -> str:
             f"{' (' + i['kid'] + ')' if i['kid'] else ''}</li>"
             for i in ev['items'])
         return (
-            f"<p><strong>Tonight's text (19:30):</strong></p>"
+            f"<p><strong>Tonight's text (around 8pm):</strong></p>"
             f"<p style=\"font-size:16px;background:#f6f6f6;padding:12px;"
             f"border-radius:8px;\">{ev['body']}</p>"
             f"<p>Qualifying items for {ev.get('tomorrow', 'tomorrow')}:</p>"
