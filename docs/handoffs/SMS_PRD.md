@@ -297,6 +297,26 @@ re-review: likely update the verification's use-case summary and volume,
 and consider whether conversational volume needs its own verification. Do
 not silently scale past the pilot.
 
+## 4.9 Phase 3 timing model for evening-digest users (debate ruling, 2026-07-14)
+
+Two-advocate debate (same-8pm vs 7am-morning-of) resolved on the shared
+crux: whether the user opens her evening digest before 20:00. Ruling:
+
+- Evening-digest users get the SAME 20:00-20:29 text as everyone else
+  (asymmetry: a redundant ping is a mild tax; a 7am-only text on a
+  wash-it/buy-it/sign-it night can only announce the failure).
+- Refinement at fleet rollout: SUPPRESS the night's text when that
+  user's digest was already opened before the send window
+  (digest_history.opened_at) — no double-ping for readers, backstop
+  preserved for unread nights.
+- PRECONDITION: validate open-signal fidelity first (Apple MPP prefetch
+  inflates opens). If opens are unreliable, ship same-8pm-for-all and
+  accept the double-touch.
+- Separately recorded future candidate (not a loser of the debate): a
+  7am "is it by the door?" VERIFICATION text — different job (catches
+  overnight forgetting), possibly for all users, out of scope until
+  after Phase 3.
+
 ## 5. Save-the-contact requirement (Alix, 2026-07-09)
 
 Goal: when someone opts in, it must be trivially easy to store the number
