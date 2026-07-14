@@ -53,7 +53,7 @@ class TestLandingV3Flag:
         body = resp.get_data(as_text=True)
         assert resp.status_code == 200
         assert 'Everything for your kids.' in body
-        assert 'it lands in the plan' in body
+        assert 'it lands in the briefing' in body
         assert "Who's got it?" not in body
 
     def test_kill_switch_restores_old_page(self, client, app, monkeypatch):
@@ -79,21 +79,42 @@ class TestLandingV3Flag:
         assert 'Everything for your kids.' in body
         assert 'Every kid email. <em>One daily briefing.</em>' not in body
         # Capture section present
-        assert 'it lands in the plan' in body
+        assert 'it lands in the briefing' in body
         assert 'The inbox, read for you' in body
         assert 'Upload the packet' in body
         assert 'Text it to us' in body
-        assert 'Coming soon' in body
-        # Privacy FAQ present
+        # Texting card pill is now "In Beta", not "Coming soon"
+        assert 'In Beta' in body
+        assert 'Coming soon' not in body
+        # Privacy FAQ present, and the quotation marks were removed (round 2)
         assert 'Wait, you read my email?' in body
+        assert '"Wait, you read my email?"' not in body
         # Share-the-load rewrite removed the "Who's got it?" claim
         assert "Who's got it?" not in body
         # New pricing bullets
         assert 'Nothing slips' in body
         assert 'One missed camp deposit' in body
-        # Texting card highlights the ask-a-question capability
+        # Texting card rewrite: answers from the family's own plan, texts you first.
+        # "Snap the flyer" (a competitor lift) must be gone everywhere.
         assert 'soccer practice this weekend' in body
-        assert 'answers what you ask' in body
+        assert 'texts you first' in body
+        assert 'answers from your family' in body
+        assert 'answers what you ask' not in body
+        assert 'Snap the flyer' not in body
+        # De-Sense pass: none of the echoed competitor phrasings survive in v3.
+        assert 'Nothing to type' not in body
+        assert 'lands in the plan' not in body
+        assert 'it lands in the briefing' in body
+        # New hero lede + pricing heading copy.
+        assert "You don't type a thing" in body
+        assert 'One membership.' in body
+        assert 'One plan.' not in body
+        # Round-2 section reorder: capture ("However it arrives") lands BEFORE
+        # the share-the-load beat ("Two parents, one briefing"), and the demoted
+        # timeline eyebrow ("Remember the moments") lands AFTER pricing.
+        assert body.index('However it arrives') < body.index('Two parents,')
+        assert body.index('Two parents,') < body.index('One membership.')
+        assert body.index('One membership.') < body.rindex('Remember the moments')
 
     def test_remember_route_kill_switch_redirects_home(self, client, app, monkeypatch):
         monkeypatch.setenv('LANDING_V3_ENABLED', '0')
@@ -110,7 +131,7 @@ class TestLandingV3Flag:
         assert "the family's memory" in body
         assert 'Everything for your kids.' not in body
         # Rest of the v3 page identical: capture section + privacy FAQ
-        assert 'it lands in the plan' in body
+        assert 'it lands in the briefing' in body
         assert 'Wait, you read my email?' in body
         # Its own canonical, ad-ready
         assert 'https://dailynest.io/remember' in body
@@ -169,7 +190,7 @@ class TestRememberHeadlineVariant:
         assert self.E_HEADLINE in body
         assert self.D_HEADLINE not in body
         # Same page otherwise: capture section present
-        assert 'it lands in the plan' in body
+        assert 'it lands in the briefing' in body
         # Own canonical + title
         assert 'https://dailynest.io/remember' in body
         assert "You don't have to be the family's memory. DailyNest" in body

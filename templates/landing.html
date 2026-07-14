@@ -181,7 +181,7 @@
     /* CAPTURE CARDS (v3) */
     .lp-capture-grid {
         display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px;
-        text-align: left;
+        text-align: left; align-items: start;
     }
     .lp-capture-card {
         background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
@@ -432,7 +432,7 @@
         {%- else %}
         <h1>Everything for your kids. <em>Finally in one place.</em></h1>
         {%- endif %}
-        <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week. Nothing to type. Nothing to remember. We do that part now.</p>
+        <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week. You don't type a thing. You don't keep it all in your head. We do that part now.</p>
         {%- else %}
         <h1>Every kid email. <em>One daily briefing.</em></h1>
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
@@ -595,6 +595,49 @@
         </div>
     </div>
 </section>
+{% if landing_v3 %}
+<hr class="lp-divider">
+
+<!-- CAPTURE (v3) — promoted directly after How it works -->
+<section class="lp-block center">
+    <div class="lp-section-eyebrow">However it arrives</div>
+    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">However it arrives, <em>it lands in the briefing.</em></h2>
+
+    <div class="lp-capture-grid">
+        <div class="lp-capture-card">
+            <div class="lp-capture-icon blue">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="2" stroke="var(--blue)" stroke-width="1.6"/>
+                    <path d="M4 7l8 5 8-5" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <h3>The inbox, read for you</h3>
+            <p>School, camp, sports, dance. We scan automatically, both parents' inboxes on the household plan. This is the part where you do nothing.</p>
+        </div>
+        <div class="lp-capture-card">
+            <div class="lp-capture-icon coral">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5z" stroke="var(--coral)" stroke-width="1.6" stroke-linejoin="round"/>
+                    <path d="M14 3v5h5" stroke="var(--coral)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M12 17v-6M9 14l3-3 3 3" stroke="var(--coral)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <h3>Upload the packet</h3>
+            <p>The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and every date lands in your briefing.</p>
+        </div>
+        <div class="lp-capture-card">
+            <div class="lp-capture-icon blue">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <h3>Text it to us <span class="lp-soon-pill">In Beta</span></h3>
+            <p>A photo of the flyer on the school door. The date the coach mentions at pickup. Text it to your DailyNest number and it lands on the right kid's schedule. Ask a question, 'What time is Jack's soccer practice this weekend?', and it answers from your family's own plan. And the night before something needs you, it texts you first.</p>
+        </div>
+        <!-- v3: "Forward anything" card goes HERE once the forward-in feature ships. Held for now. -->
+    </div>
+</section>
+{% endif %}
 
 <hr class="lp-divider">
 
@@ -612,7 +655,7 @@
     <div class="lp-feature-content" style="max-width: 640px; margin: 0 auto; text-align: center;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
         <h3 class="lp-subbeat-h3">Two parents, <em>one briefing.</em></h3>
-        <p class="lp-section-body">DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same plan. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
+        <p class="lp-section-body">DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
         <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
     </div>
     {%- else %}
@@ -657,7 +700,9 @@
     </div>
     {%- endif %}
 
-    <!-- Sub-beat 2: Remember the moments (Timeline) -->
+    <!-- Sub-beat 2: Remember the moments (Timeline) — v3 DEMOTES this to its own
+         compact section after pricing (see below). Old page keeps it inline here. -->
+    {%- if not landing_v3 %}
     <div class="lp-feature-split reversed" style="margin-top: 88px;">
         <div class="lp-feature-content">
             <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
@@ -707,8 +752,12 @@
             </div>
         </div>
     </div>
+    {%- endif %}
 </section>
 
+{#- FAQ markup captured once, emitted in different positions per branch:
+    old page renders it here (before pricing); v3 renders it after pricing + timeline. #}
+{%- set faq_block %}
 <hr class="lp-divider">
 
 <!-- FAQ -->
@@ -721,7 +770,7 @@
         {%- if landing_v3 %}
         <div class="lp-faq-row">
             <div>
-                <div class="lp-faq-q">"Wait, you read my email?"</div>
+                <div class="lp-faq-q">Wait, you read my email?</div>
                 <div class="lp-faq-a">
                     <p>Only the school and activity senders, never your personal mail. We read a kid email, pull out the date or the to-do, and drop the rest. We don't store the email body and we don't sell anything. You can see everything we found and everything we hid, and undo any of it. Revoke access in one click, anytime.</p>
                 </div>
@@ -744,49 +793,9 @@
         <p style="text-align:center; margin-top: 32px; font-size: 14px;"><a href="{{ url_for('faq') }}">See all frequently asked questions &rarr;</a></p>
     </div>
 </section>
-{% if landing_v3 %}
-<hr class="lp-divider">
+{%- endset %}
 
-<!-- CAPTURE (v3) -->
-<section class="lp-block center">
-    <div class="lp-section-eyebrow">However it arrives</div>
-    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">However it arrives, <em>it lands in the plan.</em></h2>
-
-    <div class="lp-capture-grid">
-        <div class="lp-capture-card">
-            <div class="lp-capture-icon blue">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <rect x="3" y="5" width="18" height="14" rx="2" stroke="var(--blue)" stroke-width="1.6"/>
-                    <path d="M4 7l8 5 8-5" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </div>
-            <h3>The inbox, read for you</h3>
-            <p>School, camp, sports, dance. We scan automatically, both parents' inboxes on the household plan. This is the part where you do nothing.</p>
-        </div>
-        <div class="lp-capture-card">
-            <div class="lp-capture-icon coral">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5z" stroke="var(--coral)" stroke-width="1.6" stroke-linejoin="round"/>
-                    <path d="M14 3v5h5" stroke="var(--coral)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M12 17v-6M9 14l3-3 3 3" stroke="var(--coral)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </div>
-            <h3>Upload the packet</h3>
-            <p>The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and every date lands in your briefing.</p>
-        </div>
-        <div class="lp-capture-card">
-            <div class="lp-capture-icon blue">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </div>
-            <h3>Text it to us <span class="lp-soon-pill">Coming soon</span></h3>
-            <p>Snap the flyer at pickup, text it, done. Or just ask: 'What time is Jack's soccer practice this weekend?' One number that nudges you the night before, takes what you send, and answers what you ask.</p>
-        </div>
-        <!-- v3: "Forward anything" card goes HERE once the forward-in feature ships. Held for now. -->
-    </div>
-</section>
-{% endif %}
+{%- if not landing_v3 %}{{ faq_block }}{% endif %}
 <hr class="lp-divider">
 
 <!-- PRICING -->
@@ -796,7 +805,11 @@
     <h2 class="lp-section-h2">One plan. <em>Free until June 9.</em></h2>
     {% else %}
     <div class="lp-section-eyebrow">What you'll get</div>
+    {%- if landing_v3 %}
+    <h2 class="lp-section-h2">One membership. <em>Everything covered.</em></h2>
+    {%- else %}
     <h2 class="lp-section-h2">One plan. <em>Nothing missed.</em></h2>
+    {%- endif %}
     {% endif %}
 
     <div class="lp-pricing-card">
@@ -853,6 +866,68 @@
         <div class="micro">{% if hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
     </div>
 </section>
+{%- if landing_v3 %}
+<hr class="lp-divider">
+
+<!-- REMEMBER THE MOMENTS (v3) — timeline sub-beat demoted to its own compact
+     section after pricing, before the FAQ. Old page keeps it inline in the
+     "What makes DailyNest different" section above. -->
+<section class="lp-block">
+    <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
+        <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A timeline of <em>their year.</em></h2>
+    </div>
+    <div class="lp-feature-split reversed">
+        <div class="lp-feature-content">
+            <p class="lp-section-body">Tap your kid's name in any briefing. You'll land on a timeline of their year. Field trips. Lost teeth. Camp drop-offs. Spirit days.</p>
+            <p class="lp-section-body">By the end of the year, every "what week was that thing" is sorted by month, waiting for you.</p>
+        </div>
+        <div class="lp-tl-vis">
+            <div class="lp-tl-head">
+                <div class="lp-tl-eyebrow">Lily · 4th grade</div>
+                <h3 class="lp-tl-title">Lily's <em>year so far.</em></h3>
+            </div>
+            <div class="lp-tl-track">
+                <div class="lp-tl-month">May 2026</div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot"></div>
+                    <div>
+                        <div class="lp-tl-date">May 2</div>
+                        <div class="lp-tl-event">Sophia's birthday party</div>
+                    </div>
+                </div>
+                <div class="lp-tl-month">April 2026</div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot coral"></div>
+                    <div>
+                        <div class="lp-tl-date">Apr 28</div>
+                        <div class="lp-tl-event">Lost her first tooth</div>
+                        <p class="lp-tl-attr">One for the timeline.</p>
+                    </div>
+                </div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot coral"></div>
+                    <div>
+                        <div class="lp-tl-date">Apr 22</div>
+                        <div class="lp-tl-event">Cast as Charlie in the spring play</div>
+                        <p class="lp-tl-attr">Alex picked her up from auditions.</p>
+                    </div>
+                </div>
+                <div class="lp-tl-month">March 2026</div>
+                <div class="lp-tl-moment">
+                    <div class="lp-tl-dot"></div>
+                    <div>
+                        <div class="lp-tl-date">Mar 14</div>
+                        <div class="lp-tl-event">100th day of school. Dressed as a 100-year-old.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+{{ faq_block }}
+{%- endif %}
 
 <hr class="lp-divider">
 
