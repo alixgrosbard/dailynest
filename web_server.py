@@ -1135,17 +1135,17 @@ def index():
 
 
 def _landing_v3_active():
-    """Whether the reworked v3 homepage should render. Dark behind a
-    call-time env flag (LANDING_V3_ENABLED, default OFF) plus a preview
-    query param (?landing_v3=1) that forces it on regardless of the flag.
-    Read at request time so a Render env-var flip takes effect without a
-    redeploy (same idiom as MEMBERSHIP_ORG_FILTER_ENABLED). When neither
-    is set the homepage renders byte-identical to today."""
+    """Whether the reworked v3 homepage should render. SHIPPED ON by
+    default (founder go, 2026-07-14). LANDING_V3_ENABLED is now a KILL
+    SWITCH: set it to 0/false/no/off in Render to restore the old page
+    fleet-wide (read at request time, no redeploy needed — same inverted
+    idiom as NEWSLETTER_FETCH_RELAY). The ?landing_v3=1 preview param
+    still forces the new page on regardless."""
     preview = (request.args.get('landing_v3') or '').strip().lower()
     if preview in ('1', 'true', 'yes', 'on'):
         return True
     v = (os.environ.get('LANDING_V3_ENABLED') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    return v not in ('0', 'false', 'no', 'off')
 
 
 @app.route('/remember')

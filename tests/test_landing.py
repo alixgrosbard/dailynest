@@ -13,7 +13,10 @@ class TestLandingTierToggle:
         assert 'Scan one inbox' in body
         assert "Scan both parents' inboxes" in body
 
-    def test_household_features_present_but_hidden_initially(self, client, app):
+    def test_household_features_present_but_hidden_initially(self, client, app, monkeypatch):
+        # Old-page bullet markup — pinned to the kill-switch path now that
+        # landing v3 (different bullet set) is the default.
+        monkeypatch.setenv('LANDING_V3_ENABLED', '0')
         resp = client.get('/')
         body = resp.get_data(as_text=True)
         # 3 household-only features exist in the markup as hidden <li>s
@@ -39,12 +42,22 @@ class TestLandingTierToggle:
 
 
 class TestLandingV3Flag:
-    """The reworked homepage is dark behind LANDING_V3_ENABLED (env, default
-    OFF) plus a ?landing_v3=1 preview param. OFF path must be byte-identical
-    to today's page."""
+    """The reworked homepage SHIPPED default-ON (founder go, 2026-07-14).
+    LANDING_V3_ENABLED is now a kill switch: 0/false/no/off restores the old
+    page fleet-wide; unset means the new page. ?landing_v3=1 always forces
+    the new page."""
 
-    def test_flag_off_renders_old_page(self, client, app, monkeypatch):
+    def test_default_serves_new_page(self, client, app, monkeypatch):
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        assert 'Everything for your kids.' in body
+        assert 'it lands in the plan' in body
+        assert "Who's got it?" not in body
+
+    def test_kill_switch_restores_old_page(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '0')
         resp = client.get('/')
         body = resp.get_data(as_text=True)
         assert resp.status_code == 200
@@ -82,8 +95,8 @@ class TestLandingV3Flag:
         assert 'soccer practice this weekend' in body
         assert 'answers what you ask' in body
 
-    def test_remember_route_flag_off_redirects_home(self, client, app, monkeypatch):
-        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+    def test_remember_route_kill_switch_redirects_home(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '0')
         resp = client.get('/remember')
         assert resp.status_code == 302
         assert resp.headers['Location'].rstrip('/') in ('', 'http://localhost', '/')
@@ -135,11 +148,17 @@ class TestRememberHeadlineVariant:
     D_HEADLINE = 'Everything for your kids. <em>Finally in one place.</em>'
     E_HEADLINE = "You don't have to be <em>the family's memory.</em>"
 
-    def test_remember_flag_off_redirects_home(self, client, app, monkeypatch):
-        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+    def test_remember_kill_switch_redirects_home(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '0')
         resp = client.get('/remember')
         assert resp.status_code == 302
         assert resp.headers['Location'].endswith('/')
+
+    def test_remember_default_serves_e_headline(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/remember')
+        assert resp.status_code == 200
+        assert self.E_HEADLINE in resp.get_data(as_text=True)
 
     def test_remember_preview_serves_e_headline(self, client, app, monkeypatch):
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
