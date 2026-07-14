@@ -607,31 +607,13 @@
 
     <!-- Sub-beat 1: Share the load (On Deck) -->
     {%- if landing_v3 %}
-    <div class="lp-feature-split">
-        <div class="lp-feature-content">
-            <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
-            <h3 class="lp-subbeat-h3">Two parents, <em>one briefing.</em></h3>
-            <p class="lp-section-body">Two parents, one briefing. DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same plan. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
-            <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
-        </div>
-        <div class="lp-ondeck-vis">
-            <div class="lp-ov-card">
-                <div class="lp-ov-row">
-                    <span class="lp-ov-time">SAT · 2 PM</span>
-                    <span class="lp-ov-pill">Lily</span>
-                </div>
-                <div class="lp-ov-title">Sophia's birthday party @ Bouncerland</div>
-            </div>
-            <div class="lp-ov-arrow">
-                <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                    <path d="M7 1v12M2 8l5 5 5-5" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </div>
-            <div class="lp-ov-result">
-                <div class="lp-ov-result-eyebrow">Both parents' briefing</div>
-                <p class="lp-ov-result-text"><em>Today, Lily has Sophia's party at 2.</em></p>
-            </div>
-        </div>
+    {#- Founder call 2026-07-14: no mock event-card graphic here — it showed
+        nothing useful. Copy carries the section alone, centered. #}
+    <div class="lp-feature-content" style="max-width: 640px; margin: 0 auto; text-align: center;">
+        <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
+        <h3 class="lp-subbeat-h3">Two parents, <em>one briefing.</em></h3>
+        <p class="lp-section-body">DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same plan. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
+        <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
     </div>
     {%- else %}
     <div class="lp-feature-split">
