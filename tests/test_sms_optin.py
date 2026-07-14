@@ -143,6 +143,77 @@ def test_post_bad_number_does_not_save(app, temp_db):
     assert not user['sms_opted_in_at']
 
 
+# ---- opt-in confirmation text ----------------------------------------------
+
+def _capture_sends(monkeypatch):
+    sent = []
+
+    def _fake(to, body, db=None, user_tz='America/New_York', force=False):
+        sent.append({'to': to, 'body': body, 'force': force})
+        return {'sent': True}
+
+    monkeypatch.setattr(sms_service, 'send_sms', _fake)
+    return sent
+
+
+def test_new_optin_sends_confirmation(app, temp_db, monkeypatch):
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    sent = _capture_sends(monkeypatch)
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(205) 390-7434', 'sms_consent': '1'}):
+        session['user_id'] = uid
+        settings_sms()
+    assert len(sent) == 1
+    assert sent[0]['to'] == '+12053907434'
+    assert sent[0]['body'] == sms_service.OPT_IN_CONFIRMATION_BODY
+    assert len(sent[0]['body']) <= 160
+    # Immediate response to the user's own action bypasses quiet hours.
+    assert sent[0]['force'] is True
+
+
+def test_resave_same_optin_does_not_retext(app, temp_db, monkeypatch):
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    temp_db.set_user_sms_optin(uid, '+12053907434')
+    sent = _capture_sends(monkeypatch)
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(205) 390-7434', 'sms_consent': '1'}):
+        session['user_id'] = uid
+        settings_sms()
+    assert sent == []
+
+
+def test_changed_number_sends_confirmation_to_new_phone(app, temp_db,
+                                                        monkeypatch):
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    temp_db.set_user_sms_optin(uid, '+12053907434')
+    sent = _capture_sends(monkeypatch)
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(917) 555-0100', 'sms_consent': '1'}):
+        session['user_id'] = uid
+        settings_sms()
+    assert len(sent) == 1
+    assert sent[0]['to'] == '+19175550100'
+
+
+def test_optout_does_not_text(app, temp_db, monkeypatch):
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    temp_db.set_user_sms_optin(uid, '+12053907434')
+    sent = _capture_sends(monkeypatch)
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(205) 390-7434'}):   # box unchecked
+        session['user_id'] = uid
+        settings_sms()
+    assert sent == []
+
+
 # ---- verification JSON body shape ----------------------------------------
 
 def test_verification_json_shape():

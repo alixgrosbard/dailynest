@@ -34,6 +34,14 @@ TWILIO_PRICING_TOLLFREE_MONTHLY = '~$2/mo'
 QUIET_START_HOUR = 21   # 21:00 (9pm) inclusive
 QUIET_END_HOUR = 8      # up to 07:59; 08:00 is allowed
 
+# Sent once when a user opts in via the web form (CTIA best practice:
+# confirm the opt-in on the phone itself, with program name, frequency
+# disclosure, rates, HELP/STOP). Kept to one segment.
+OPT_IN_CONFIRMATION_BODY = (
+    "DailyNest: You're in. We'll text the night before when tomorrow "
+    "needs something. Most nights, nothing. Msg & data rates may apply. "
+    "Reply STOP to opt out.")
+
 
 # ---------------------------------------------------------------------------
 # Flag + credential helpers (all read at call time)

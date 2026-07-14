@@ -3561,7 +3561,22 @@ def settings_sms():
               'error')
         return redirect(url_for('settings', sms_preview=1))
 
+    # Confirmation text goes out only on a NEW opt-in (fresh consent or a
+    # changed number) — re-saving the same state must not re-text.
+    prior = db.get_user(user_id) or {}
+    newly_opted = not (prior.get('sms_opted_in_at')
+                       and (prior.get('phone') or '') == phone)
+
     db.set_user_sms_optin(user_id, phone)
+
+    if newly_opted:
+        # CTIA best practice: confirm the opt-in on the phone itself.
+        # force=True is deliberate here: this is a direct response to the
+        # user's own action seconds ago — arriving next morning would read
+        # as broken. The nightly moment texts still honor quiet hours.
+        sms_service.send_sms(phone, sms_service.OPT_IN_CONFIRMATION_BODY,
+                             db=db, force=True)
+
     flash("You're set — we'll text you time-sensitive reminders.", 'success')
     return redirect(url_for('settings', sms_preview=1))
 
