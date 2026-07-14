@@ -1,0 +1,42 @@
+{# Shared home_v4 visual language for the settings pages linked from the
+   settings-first home. Include this at the TOP of a settings template's
+   content block; it emits the '<- Home' back link (only when HOME_V4 is on)
+   and a scoped <style> block that restyles the page's card stack + header to
+   match home_v4.html — white cards, var(--line) borders, 16px radius, a
+   greeting-less compact header. Functionality is untouched: this is CSS +
+   one link. When HOME_V4 is off, only the (hidden) back link differs and the
+   styles fall back to base.html defaults. #}
+{% if home_v4_on %}
+<a href="{{ url_for('dashboard') }}"
+   style="display:inline-flex; align-items:center; gap:6px; color:var(--text-dim); text-decoration:none; font-family:Nunito,sans-serif; font-weight:700; font-size:14px; margin:4px 0 18px;">&larr; Home</a>
+<style>
+    /* home_v4 card language, scoped to the settings pages. Mirrors
+       home4-card + home4-greeting from home_v4.html. */
+    .container .page-header h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400;
+        font-size: 28px;
+        line-height: 1.2;
+        color: var(--ink);
+    }
+    .container .page-header h1 em { font-style: italic; color: var(--blue); }
+    .container .page-header p {
+        font-family: Nunito, sans-serif;
+        font-size: 15px;
+        color: var(--text-dim);
+    }
+    .container .card {
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+    }
+    .container .section-label {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 2.4px;
+        text-transform: uppercase;
+        color: var(--coral);
+    }
+</style>
+{% endif %}

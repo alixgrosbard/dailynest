@@ -50,6 +50,22 @@ class TestPredicate:
         ):
             assert is_conditional_fineprint_task(t) is True, t
 
+    def test_catalog_enrollment_option_variants(self):
+        # Course-catalog OPTIONS — conditional enrollment phrasing minted one
+        # row per class in a brochure. Extended guard (2026-07, alixgrosbard
+        # YMCA catalog: source 19ea4e7d4afc0ddb -> 51 rows). Must match.
+        for t in (
+            'If enrolling in YMCA Swim, bring goggles and a towel',
+            'If enrolling in the after-school chess club, pay by Friday',
+            'If your child is taking the pottery class, bring a smock',
+            'If your child selects basketball, cleats required',
+            'If you choose to sign up for the coding elective, laptop needed',
+            'If you sign up for the art class, supplies are extra',
+            'For beginner swim classes, arrive 10 minutes early',
+            'For after-school classes, register online by Sept 1',
+        ):
+            assert is_conditional_fineprint_task(t) is True, t
+
     def test_real_obligations_survive(self):
         # Affirmative imperatives — NOT conditional. Must NOT match.
         for t in (
@@ -60,6 +76,10 @@ class TestPredicate:
             'Stop by the front office to pick up the packet',
             'Update your contact information in Magnus Health',
             'Remove your child from the carpool list before Monday',
+            # Near-miss "For <event>, <imperative>" phrasings that must NOT
+            # trip the new "For ... classes" catalog rule (no "classes" token).
+            'For the field trip, sign the permission slip',
+            'For picture day, wear the school uniform',
         ):
             assert is_conditional_fineprint_task(t) is False, t
 

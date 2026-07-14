@@ -302,6 +302,16 @@ _FINEPRINT_CONDITIONAL_RES = (
         re.IGNORECASE),
     # "Should you need/wish/want ..." — formal conditional inversion.
     re.compile(r'^\s*should\s+you\b', re.IGNORECASE),
+    # Catalog / course-brochure OPTIONS. A single after-school catalog email
+    # spawns one row per class option, each titled with the enrollment
+    # condition ("If enrolling in YMCA Swim ...", "If your child takes art ...",
+    # "For beginner classes ..."). These are choices in a menu, not
+    # commitments — the kid isn't in all of them. Anchored at the start.
+    # (Founder anchor 2026-07: source_email_id 19ea4e7d4afc0ddb minted 51 rows.)
+    re.compile(r'^\s*if\s+enrolling\b', re.IGNORECASE),
+    re.compile(r'^\s*if\s+your\s+child\b', re.IGNORECASE),
+    re.compile(r'^\s*if\s+you\s+(?:choose|sign\s*up)\b', re.IGNORECASE),
+    re.compile(r'^\s*for\s+.{0,30}?\bclasses\b', re.IGNORECASE),
 )
 
 

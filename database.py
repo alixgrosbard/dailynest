@@ -142,6 +142,72 @@ def _events_are_similar(a: str, b: str, raw_a: str = '', raw_b: str = '') -> boo
     return overlap >= max(2, shorter * 0.6)
 
 
+# Bracketed raw-dump prefix: a calendar-feed / raw-export title that leads
+# with a bracketed source tag, e.g. "[Rising Ballers-Game Lab] Mon 3:45pm -
+# Jack Grosbard". These are parser dumps, not memories — they don't belong on
+# the timeline. Anchored at start so a legit title merely containing brackets
+# mid-string ("Field Day [rain date]") is NOT matched.
+_RAW_DUMP_TITLE_RE = re.compile(r'^\s*\[[^\]]+\]')
+
+
+def _title_is_raw_dump(title: Optional[str]) -> bool:
+    """True when a title leads with a bracketed raw-dump prefix (calendar
+    export junk). Used by the history hygiene purge and could gate the write
+    path later. Conservative: only start-of-title bracket tags match."""
+    if not title:
+        return False
+    return bool(_RAW_DUMP_TITLE_RE.match(str(title)))
+
+
+# Catalog-option phrasing: a course-brochure title that leads with an
+# enrollment CONDITION ("If enrolling in YMCA Swim ...", "If your child ...",
+# "For beginner classes ..."). One after-school catalog email mints one row per
+# option; these are menu choices, not commitments. Mirrors the extended
+# conditional-fineprint guard in family_filters (the write-path cover for new
+# parses); kept here as a standalone so the retro purge has no import
+# dependency and can run even if family_filters changes.
+_CATALOG_OPTION_TITLE_RE = re.compile(
+    r'^\s*(?:if\s+enrolling\b'
+    r'|if\s+your\s+child\b'
+    r'|if\s+you\s+(?:choose|sign\s*up)\b'
+    r'|for\s+.{0,30}?\bclasses\b)',
+    re.IGNORECASE,
+)
+
+
+def _title_is_catalog_option(title: Optional[str]) -> bool:
+    """True when a title leads with catalog/enrollment CONDITIONAL phrasing —
+    an option in a brochure, not a commitment. Used by the catalog-explosion
+    purge (item f). Anchored at start; a normal imperative never matches."""
+    if not title:
+        return False
+    return bool(_CATALOG_OPTION_TITLE_RE.match(str(title)))
+
+
+def _history_action_too_far_future(item_type: Optional[str],
+                                   item_date: Optional[str],
+                                   now: datetime = None,
+                                   months: int = 10) -> bool:
+    """True when an ACTION-type history row is dated more than `months` out.
+    A to-do dated 2027 is a parse error, not a memory. Only fires for
+    item_type='action' with a parseable YYYY-MM-DD date in the far future;
+    events (a legit "Camp June 2027") are never flagged. Undated / unparseable
+    rows return False (fail-open — never delete on ambiguity)."""
+    if (item_type or '').strip().lower() != 'action':
+        return False
+    d = (item_date or '').strip()[:10]
+    if not d:
+        return False
+    try:
+        dt = datetime.strptime(d, '%Y-%m-%d')
+    except ValueError:
+        return False
+    now = now or datetime.now()
+    # ~30.4 days/month; 10 months ≈ 304 days. Compare against a hard cutoff.
+    cutoff = now + timedelta(days=int(months * 30.44))
+    return dt > cutoff
+
+
 def _refuse_honoree_mismatch_updates(updates: dict, existing_title: str,
                                      existing_desc: str, event_id: str = '') -> dict:
     """Honoree-mismatch guard for add_pending_event's two "richer wins" update
@@ -1405,6 +1471,18 @@ class Database:
                 pass
             try:
                 cursor.execute("ALTER TABLE child_history ADD COLUMN memory_type TEXT DEFAULT 'durable'")
+            except sqlite3.OperationalError:
+                pass
+
+            # source_sender on child_history: lets the retro marketing purge
+            # (admin/history-hygiene) check is_marketing_sender directly on a
+            # history row instead of joining back to pending_events. Populated
+            # going forward by save_history_items. Rows written before this
+            # migration have NULL — the purge falls back to a pending_events
+            # join by (user_id, source_email_id) for those, and the title
+            # junk-regex catches raw-dump rows regardless of sender.
+            try:
+                cursor.execute("ALTER TABLE child_history ADD COLUMN source_sender TEXT")
             except sqlite3.OperationalError:
                 pass
 
@@ -9342,6 +9420,34 @@ class Database:
                 print(f"[get_candidate_patterns] failed: {e}")
                 return []
 
+    def get_observed_patterns(self, user_id: str, limit: int = 50) -> List[Dict]:
+        """Return learned_patterns rows for the user in the 'observed' state
+        (revoked_at IS NULL), newest-first by first_observed_at. Observed
+        patterns filter nothing — they're what the aggregator is watching but
+        hasn't promoted. Used by the /settings/learning watching-level empty
+        state so a user with only observed patterns sees the truth ("we're
+        watching N patterns") instead of "nothing yet".
+
+        Returns: list of dicts (may be empty).
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """SELECT * FROM learned_patterns
+                       WHERE user_id = ?
+                         AND state = 'observed'
+                         AND revoked_at IS NULL
+                       ORDER BY first_observed_at DESC
+                       LIMIT ?""",
+                    (user_id, limit),
+                )
+                return [dict(r) for r in cursor.fetchall()]
+            except Exception as e:
+                print(f"[get_observed_patterns] failed: {e}")
+                return []
+
     def get_pattern(self, pattern_id: int) -> Optional[Dict]:
         """Look up a single learned_patterns row by id. Returns None
         if not found. Used by the Settings revoke endpoint and debug
@@ -10348,6 +10454,7 @@ class Database:
                 'detail': event.get('description', ''),
                 'item_date': event.get('date', ''),
                 'source_email_id': event.get('gmail_id', ''),
+                'source_sender': event.get('source_sender', ''),
                 'memory_type': mtype,
             })
 
@@ -10361,6 +10468,7 @@ class Database:
                 'detail': item.get('details', ''),
                 'item_date': item.get('deadline', ''),
                 'source_email_id': item.get('gmail_id', ''),
+                'source_sender': item.get('source_sender', ''),
                 'memory_type': 'transactional',
             })
 
@@ -10374,6 +10482,7 @@ class Database:
                 'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else '',
                 'item_date': change.get('date', ''),
                 'source_email_id': change.get('gmail_id', ''),
+                'source_sender': change.get('source_sender', ''),
                 'memory_type': 'durable',
             })
 
@@ -10386,6 +10495,7 @@ class Database:
                 'detail': '',
                 'item_date': item.get('date_needed', ''),
                 'source_email_id': item.get('gmail_id', ''),
+                'source_sender': item.get('source_sender', ''),
                 'memory_type': 'transactional',
             })
 
@@ -10416,6 +10526,42 @@ class Database:
                 _expanded.append(item)
         items_to_insert = _expanded
 
+        # Write-path hygiene guards. Both fail OPEN: any error keeps the item
+        # (never drops a real memory on a guard bug).
+        #   (e) Hide mirroring: don't write a timeline twin for an item whose
+        #       source sender is a marketing/bulk sender. The digest already
+        #       hides these (family_noise/marketing_content); this stops the
+        #       same content leaking onto the permanent timeline via the raw
+        #       parser output that save_history_items reads.
+        #   (d) Far-future sanity: an action-type row dated >10 months out is a
+        #       parse error, not a to-do. Refuse it and log one line.
+        try:
+            from attribution_rules import is_marketing_sender as _is_mkt
+        except Exception:
+            _is_mkt = None
+        _kept = []
+        for item in items_to_insert:
+            sender = item.get('source_sender') or ''
+            try:
+                if _is_mkt is not None and sender and _is_mkt(sender):
+                    print(f"[History] Skipped marketing-sender twin "
+                          f"(user {user_id}, sender {sender!r}, "
+                          f"title {(item.get('title') or '')[:60]!r})")
+                    continue
+            except Exception:
+                pass  # fail open — keep the item
+            try:
+                if _history_action_too_far_future(item.get('item_type'),
+                                                  item.get('item_date')):
+                    print(f"[History] Skipped far-future action "
+                          f"(user {user_id}, date {item.get('item_date')!r}, "
+                          f"title {(item.get('title') or '')[:60]!r})")
+                    continue
+            except Exception:
+                pass  # fail open
+            _kept.append(item)
+        items_to_insert = _kept
+
         if not items_to_insert:
             return
 
@@ -10425,6 +10571,24 @@ class Database:
             for item in items_to_insert:
                 if not item['title']:
                     continue
+                # Exact dedup on (user_id, source_email_id, title): skip
+                # if we've already written this exact item from this exact
+                # source email. Catches the resurfaced-undated-to-do case
+                # where the SAME action item (item_date '') is re-appended
+                # on every digest run — the fuzzy pass below keys on
+                # item_date and can miss undated repeats. Only applies when
+                # source_email_id is present, so unrelated undated items
+                # (blank source) never collapse into one.
+                src_id = item.get('source_email_id') or ''
+                if src_id:
+                    cursor.execute(
+                        """SELECT 1 FROM child_history
+                           WHERE user_id = ? AND source_email_id = ?
+                             AND title = ? LIMIT 1""",
+                        (user_id, src_id, item['title'])
+                    )
+                    if cursor.fetchone():
+                        continue
                 # Fuzzy dedup: skip if there's already a row for the
                 # same user + kid + date with a similar title (60%+ word
                 # overlap, ignoring stopwords). Catches the common case
@@ -10452,8 +10616,8 @@ class Database:
                 cursor.execute(
                     """INSERT INTO child_history
                        (id, user_id, child_name, item_type, title, detail,
-                        item_date, source_email_id, memory_type)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        item_date, source_email_id, source_sender, memory_type)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(uuid.uuid4()),
                         user_id,
@@ -10463,6 +10627,7 @@ class Database:
                         item['detail'],
                         item['item_date'],
                         item['source_email_id'],
+                        item.get('source_sender') or '',
                         item['memory_type'],
                     )
                 )
@@ -10471,11 +10636,330 @@ class Database:
             if inserted:
                 print(f"[History] Saved {inserted} new items for user {user_id}")
 
+    def dedupe_child_history(self, user_id: str = None,
+                             execute: bool = False) -> Dict:
+        """Retro cleanup of duplicate child_history rows.
+
+        Groups rows by (user_id, source_email_id, normalized title) and, for
+        any group with more than one row, keeps the OLDEST (by created_at, then
+        id as a stable tiebreak) and DELETES the rest. Only groups with a
+        non-empty source_email_id are considered — a blank source can't prove
+        two rows came from the same email, so those are never collapsed.
+
+        This is safe: the surviving row is the original, and every deleted row
+        is an exact duplicate re-appended on a later digest run (the bug fixed
+        by the write-side (user_id, source_email_id, title) guard in
+        save_history_items).
+
+        user_id: scope to one user, or None for all users.
+        execute: False (default) = dry run, count only, delete nothing.
+
+        Returns a summary dict: groups scanned, duplicate rows found, rows
+        deleted (0 on a dry run), and a small sample of what would be removed.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            query = (
+                "SELECT id, user_id, source_email_id, title, created_at "
+                "FROM child_history "
+                "WHERE source_email_id IS NOT NULL AND source_email_id != ''"
+            )
+            params: list = []
+            if user_id:
+                query += " AND user_id = ?"
+                params.append(user_id)
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+
+        # Group in Python so we can normalize titles with the shared helper.
+        groups: Dict[tuple, list] = {}
+        for r in rows:
+            key = (r['user_id'], r['source_email_id'],
+                   _normalize_event_title(r['title'] or ''))
+            groups.setdefault(key, []).append(r)
+
+        to_delete = []
+        sample = []
+        for key, members in groups.items():
+            if len(members) < 2:
+                continue
+            # Oldest survives: created_at ascending, id ascending as tiebreak.
+            ordered = sorted(
+                members,
+                key=lambda x: ((x['created_at'] or ''), (x['id'] or '')),
+            )
+            keep = ordered[0]
+            for dup in ordered[1:]:
+                to_delete.append(dup['id'])
+                if len(sample) < 25:
+                    sample.append({
+                        'user_id': dup['user_id'],
+                        'title': dup['title'],
+                        'source_email_id': dup['source_email_id'],
+                        'deleted_id': dup['id'],
+                        'kept_id': keep['id'],
+                    })
+
+        deleted = 0
+        if execute and to_delete:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                # Chunk the IN clause to stay under SQLite's variable limit.
+                for i in range(0, len(to_delete), 500):
+                    chunk = to_delete[i:i + 500]
+                    placeholders = ','.join('?' * len(chunk))
+                    cursor.execute(
+                        f"DELETE FROM child_history WHERE id IN ({placeholders})",
+                        chunk,
+                    )
+                    deleted += cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else len(chunk)
+                conn.commit()
+
+        return {
+            'scope': user_id or 'ALL',
+            'executed': bool(execute),
+            'groups_scanned': len(groups),
+            'duplicate_rows_found': len(to_delete),
+            'rows_deleted': deleted,
+            'sample': sample,
+        }
+
+    def hygiene_child_history(self, user_id: str = None,
+                              execute: bool = False) -> Dict:
+        """Retro hygiene sweep over child_history — the deeper rot beyond exact
+        duplicates. Three delete classes, dry-run by default, counts reported
+        per class. All are safe: child_history is our own derived table; the
+        source emails still exist and re-parse cleanly.
+
+        (b) cross_kid_family_twin — same (user, source_email_id, normalized
+            title, item_date) exists as BOTH a child_name='Family' row and a
+            specific-kid row. Keep the kid row, delete the Family twin.
+        (c) marketing_junk — rows whose source sender is a marketing/bulk
+            sender (attribution_rules.is_marketing_sender), OR whose title is a
+            bracketed raw-dump prefix ('[Rising Ballers...] ...'). The sender
+            is read from child_history.source_sender when present, else
+            recovered by joining pending_events on (user_id, source_email_id).
+        (d) far_future_action — item_type='action' rows dated >10 months out
+            (a to-do dated 2027 is a parse error, not a memory).
+
+        user_id: scope to one user, or None for all.
+        execute: False (default) = dry run.
+        Returns per-class counts + samples.
+        """
+        try:
+            from attribution_rules import is_marketing_sender as _is_mkt
+        except Exception:
+            _is_mkt = None
+
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            q = ("SELECT id, user_id, child_name, item_type, title, "
+                 "item_date, source_email_id, source_sender "
+                 "FROM child_history")
+            params: list = []
+            if user_id:
+                q += " WHERE user_id = ?"
+                params.append(user_id)
+            cursor.execute(q, params)
+            rows = [dict(r) for r in cursor.fetchall()]
+
+            # Sender recovery: for rows with a blank source_sender, pull the
+            # sender off the matching pending_events row (events carry it;
+            # action_items don't, so a blank stays blank and only the title
+            # junk-regex can flag those). Done INSIDE the connection scope and
+            # stashed on each row as '_resolved_sender' so the later marketing
+            # loop needs no live cursor.
+            sender_cache: Dict[tuple, str] = {}
+            for r in rows:
+                s = (r.get('source_sender') or '').strip()
+                if s:
+                    r['_resolved_sender'] = s
+                    continue
+                src_id = r.get('source_email_id') or ''
+                if not src_id:
+                    r['_resolved_sender'] = ''
+                    continue
+                key = (r['user_id'], src_id)
+                if key not in sender_cache:
+                    cursor.execute(
+                        """SELECT source_sender FROM pending_events
+                           WHERE user_id = ? AND source_email_id = ?
+                             AND source_sender IS NOT NULL AND source_sender != ''
+                           LIMIT 1""",
+                        (r['user_id'], src_id),
+                    )
+                    got = cursor.fetchone()
+                    sender_cache[key] = (got['source_sender'] if got else '') or ''
+                r['_resolved_sender'] = sender_cache[key]
+
+        def _sender_for(row):
+            return row.get('_resolved_sender') or ''
+
+        # ---- (b) cross-kid Family/kid twins ----
+        # Group by (user, source_email_id, norm title, item_date); a group with
+        # a Family row AND >=1 specific-kid row -> delete the Family row(s).
+        fam_groups: Dict[tuple, list] = {}
+        for r in rows:
+            if not (r.get('source_email_id') or ''):
+                continue
+            key = (r['user_id'], r['source_email_id'],
+                   _normalize_event_title(r.get('title') or ''),
+                   (r.get('item_date') or ''))
+            fam_groups.setdefault(key, []).append(r)
+
+        cross_kid_ids = set()
+        cross_kid_sample = []
+        _GENERIC = {'family', 'both', 'unknown', ''}
+        for key, members in fam_groups.items():
+            fam = [m for m in members
+                   if (m.get('child_name') or '').strip().lower() in _GENERIC]
+            kid = [m for m in members
+                   if (m.get('child_name') or '').strip().lower() not in _GENERIC]
+            if fam and kid:
+                for m in fam:
+                    cross_kid_ids.add(m['id'])
+                    if len(cross_kid_sample) < 25:
+                        cross_kid_sample.append({
+                            'title': m.get('title'),
+                            'dropped_child': m.get('child_name'),
+                            'kept_child': kid[0].get('child_name'),
+                        })
+
+        # ---- (c) marketing / raw-dump junk ----
+        marketing_ids = set()
+        junk_title_ids = set()
+        marketing_sample = []
+        junk_sample = []
+        for r in rows:
+            title = r.get('title') or ''
+            if _title_is_raw_dump(title):
+                junk_title_ids.add(r['id'])
+                if len(junk_sample) < 25:
+                    junk_sample.append({'title': title,
+                                        'child': r.get('child_name')})
+                continue
+            if _is_mkt is not None:
+                sender = _sender_for(r)
+                try:
+                    if sender and _is_mkt(sender):
+                        marketing_ids.add(r['id'])
+                        if len(marketing_sample) < 25:
+                            marketing_sample.append({'title': title,
+                                                     'sender': sender})
+                except Exception:
+                    pass  # fail open — keep the row
+
+        # ---- (d) far-future actions ----
+        far_future_ids = set()
+        far_future_sample = []
+        for r in rows:
+            if _history_action_too_far_future(r.get('item_type'),
+                                              r.get('item_date')):
+                far_future_ids.add(r['id'])
+                if len(far_future_sample) < 25:
+                    far_future_sample.append({'title': r.get('title'),
+                                              'item_date': r.get('item_date')})
+
+        # ---- (f) catalog explosion ----
+        # A single course-catalog email that spawned >15 history rows for one
+        # user is a brochure minted as if the kid attends every option. Within
+        # such a source: rows titled with enrollment-CONDITIONAL phrasing are
+        # OPTIONS -> delete. The rest are listed (NOT deleted) under
+        # catalog_ambiguous for founder review. Threshold 15 mirrors the
+        # team-lead spec (founder anchor: source 19ea4e7d4afc0ddb -> 51 rows).
+        by_source: Dict[str, list] = {}
+        for r in rows:
+            src = r.get('source_email_id') or ''
+            if not src:
+                continue
+            by_source.setdefault(src, []).append(r)
+
+        catalog_option_ids = set()
+        catalog_option_sample = []
+        catalog_ambiguous = []
+        for src, members in by_source.items():
+            if len(members) <= 15:
+                continue
+            for m in members:
+                if _title_is_catalog_option(m.get('title')):
+                    catalog_option_ids.add(m['id'])
+                    if len(catalog_option_sample) < 25:
+                        catalog_option_sample.append({
+                            'title': m.get('title'),
+                            'source_email_id': src,
+                            'child': m.get('child_name'),
+                        })
+                else:
+                    # Kept — surfaced for review, not deleted.
+                    if len(catalog_ambiguous) < 100:
+                        catalog_ambiguous.append({
+                            'title': m.get('title'),
+                            'source_email_id': src,
+                            'child': m.get('child_name'),
+                            'item_date': m.get('item_date'),
+                        })
+
+        all_ids = (cross_kid_ids | marketing_ids | junk_title_ids
+                   | far_future_ids | catalog_option_ids)
+
+        deleted = 0
+        if execute and all_ids:
+            id_list = list(all_ids)
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for i in range(0, len(id_list), 500):
+                    chunk = id_list[i:i + 500]
+                    placeholders = ','.join('?' * len(chunk))
+                    cursor.execute(
+                        f"DELETE FROM child_history WHERE id IN ({placeholders})",
+                        chunk,
+                    )
+                    deleted += cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else len(chunk)
+                conn.commit()
+
+        return {
+            'scope': user_id or 'ALL',
+            'executed': bool(execute),
+            'rows_scanned': len(rows),
+            'cross_kid_family_twin': {
+                'count': len(cross_kid_ids), 'sample': cross_kid_sample},
+            'marketing_sender': {
+                'count': len(marketing_ids), 'sample': marketing_sample},
+            'raw_dump_title': {
+                'count': len(junk_title_ids), 'sample': junk_sample},
+            'far_future_action': {
+                'count': len(far_future_ids), 'sample': far_future_sample},
+            'catalog_explosion': {
+                'count': len(catalog_option_ids),
+                'sample': catalog_option_sample},
+            'catalog_ambiguous': {
+                'count': len(catalog_ambiguous),
+                'rows': catalog_ambiguous},
+            'total_to_delete': len(all_ids),
+            'rows_deleted': deleted,
+        }
+
     def get_child_history(self, user_id: str, child_name: str = None,
-                          search: str = None, limit: int = 50, offset: int = 0) -> List[Dict]:
+                          search: str = None, limit: int = 50, offset: int = 0,
+                          exclude_undated_actions: bool = False,
+                          timeline_order: bool = False) -> List[Dict]:
         """Return child history items, newest first.
 
         Filters by child_name and/or search term (LIKE match on title and detail).
+
+        exclude_undated_actions: when True, drop item_type='action' rows that
+        have no item_date. These are administrative to-dos (e.g. "complete the
+        camper form") that carry no date and don't belong on the family
+        timeline as 'moments'. Rows stay in the DB — this is a render-only
+        filter used by the /history page.
+
+        timeline_order: when True, order the result as a STORY — most-recent
+        PAST first (descending), then future items after (ascending). Default
+        (False) keeps the legacy flat "newest date first" order, which put
+        far-future rows (a to-do dated 2027) at the top of the page. Undated
+        rows sort as past (they fall back to created_at, always <= now).
         """
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
@@ -10487,12 +10971,37 @@ class Database:
                 query += " AND child_name = ?"
                 params.append(child_name)
 
+            if exclude_undated_actions:
+                # Undated administrative to-dos are not timeline moments.
+                query += " AND NOT (item_type = 'action' AND " \
+                         "(item_date IS NULL OR item_date = ''))"
+
             if search:
                 query += " AND (title LIKE ? OR detail LIKE ?)"
                 like = f"%{search}%"
                 params.extend([like, like])
 
-            query += " ORDER BY COALESCE(item_date, created_at) DESC LIMIT ? OFFSET ?"
+            if timeline_order:
+                # Story order: PAST (incl. today + undated) first, most-recent
+                # first; then FUTURE ascending. `is_future` = 1 when item_date
+                # is strictly after today. Sort arms:
+                #   1. is_future ASC  -> the past group leads the page.
+                #   2. future dates ASC (soonest-upcoming first). Past rows get
+                #      NULL here (CASE with no ELSE), which sorts first and is
+                #      then broken by arm 3.
+                #   3. COALESCE(item_date, created_at) DESC -> within the past
+                #      group, most-recent first; harmless for future rows
+                #      (already ordered by arm 2).
+                is_future = ("(item_date IS NOT NULL AND item_date != '' AND "
+                             "date(substr(item_date,1,10)) > date('now'))")
+                query += (
+                    f" ORDER BY {is_future} ASC,"
+                    f" CASE WHEN {is_future} THEN COALESCE(item_date, created_at) END ASC,"
+                    f" COALESCE(item_date, created_at) DESC"
+                    f" LIMIT ? OFFSET ?"
+                )
+            else:
+                query += " ORDER BY COALESCE(item_date, created_at) DESC LIMIT ? OFFSET ?"
             params.extend([limit, offset])
 
             cursor.execute(query, params)
@@ -10869,18 +11378,26 @@ class Database:
     # === End memory product wiring helpers ================================
 
     def get_history_stats(self, user_id: str) -> Dict:
-        """Return counts per child and per item type for the history timeline."""
+        """Return counts per child and per item type for the history timeline.
+
+        Excludes undated administrative to-dos (item_type='action' with no
+        item_date) so the counts match what the /history page actually renders
+        (see get_child_history exclude_undated_actions). Those rows stay in the
+        DB; they're just not counted as timeline moments.
+        """
+        # Shared filter so the counts line up 1:1 with the rendered list.
+        undated_action = "NOT (item_type = 'action' AND (item_date IS NULL OR item_date = ''))"
         with self._connection() as conn:
             cursor = conn.cursor()
 
             cursor.execute(
-                "SELECT child_name, COUNT(*) as cnt FROM child_history WHERE user_id = ? GROUP BY child_name ORDER BY cnt DESC",
+                f"SELECT child_name, COUNT(*) as cnt FROM child_history WHERE user_id = ? AND {undated_action} GROUP BY child_name ORDER BY cnt DESC",
                 (user_id,)
             )
             by_child = {row[0]: row[1] for row in cursor.fetchall()}
 
             cursor.execute(
-                "SELECT item_type, COUNT(*) as cnt FROM child_history WHERE user_id = ? GROUP BY item_type ORDER BY cnt DESC",
+                f"SELECT item_type, COUNT(*) as cnt FROM child_history WHERE user_id = ? AND {undated_action} GROUP BY item_type ORDER BY cnt DESC",
                 (user_id,)
             )
             by_type = {row[0]: row[1] for row in cursor.fetchall()}

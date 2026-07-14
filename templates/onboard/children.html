@@ -45,9 +45,6 @@
             {% if require_kid_fields %}<small class="text-muted">School tells us which senders matter.</small>{% endif %}
         </div>
 
-        {% with programs = [], scope = 'onboard' %}{% include '_program_rows.html' %}{% endwith %}
-        {% if summer_camp_nudge %}<small class="text-muted" style="display:block; margin:-8px 0 16px;">Add camps now and we'll catch their emails from day one.</small>{% endif %}
-
         <div class="form-group">
             <label for="grade">Grade{% if require_kid_fields %} <span class="req-mark">required</span>{% endif %}</label>
             <select id="grade" name="grade"{% if require_kid_fields %} required{% endif %}>
@@ -59,16 +56,20 @@
             {% if require_kid_fields %}<small class="text-muted">We use the grade to filter out other grades' noise.</small>{% else %}<small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>{% endif %}
         </div>
 
+        <div class="form-group">
+            <label for="class_identifier">Teacher</label>
+            <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., Mrs. Lee">
+        </div>
+
+        {% with programs = [], scope = 'onboard' %}{% include '_program_rows.html' %}{% endwith %}
+        {% if summer_camp_nudge %}<small class="text-muted" style="display:block; margin:-8px 0 16px;">Add camps now and we'll catch their emails from day one.</small>{% endif %}
+
         <details style="margin: 8px 0 16px; padding: 0; border: none;">
             <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: var(--blue); padding: 6px 0; user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 6px;">
                 <span style="display: inline-block; transition: transform 0.15s;">&#9656;</span>
-                Add teacher, activities, allergies
+                Add activities, allergies
             </summary>
             <div style="margin-top: 12px; padding-top: 4px;">
-                <div class="form-group">
-                    <label for="class_identifier">Teacher</label>
-                    <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., Mrs. Lee">
-                </div>
                 <div class="form-group">
                     <label for="activities">Activities</label>
                     <input type="text" id="activities" name="activities" placeholder="e.g., ballet, soccer, piano">

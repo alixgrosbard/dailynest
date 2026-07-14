@@ -4,6 +4,7 @@
 {% block container_class %}container-wide{% endblock %}
 
 {% block content %}
+{% include '_home_v4_settings.html' %}
 <div class="page-header" style="padding-top: 8px;">
     <h1>What DailyNest has <em>learned.</em></h1>
     <p>Patterns from your Dismiss, Edit, and Assign clicks. You can stop any of these at any time.</p>
@@ -95,12 +96,31 @@
 
 {# === Empty state === #}
 {% if not active_patterns and not candidate_patterns and not recent_filtered %}
+{% if observed_count and observed_count > 0 %}
+{# Watching-level truth: observed patterns exist but none are filtering yet.
+   Display only — these pills are read-only, no revoke (observed patterns
+   aren't acting on anything). #}
+<div class="card">
+    <h3 style="margin-top: 0;">What we're watching</h3>
+    <p class="text-muted" style="font-size: 14px; margin-bottom: 0;">
+        We're watching {{ observed_count }} pattern{{ 's' if observed_count != 1 else '' }} from your Hide and Did-it choices. Nothing is filtered yet - patterns only act after they prove themselves.
+    </p>
+    {% if observed_labels %}
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;">
+        {% for label in observed_labels %}
+        <span style="display: inline-block; background: var(--cream-deep, #F0E7DB); color: var(--text-dim); font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 13px; padding: 4px 12px; border-radius: 100px;">{{ label }}</span>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+{% else %}
 <div class="card">
     <h3 style="margin-top: 0;">Nothing yet.</h3>
     <p class="text-muted" style="font-size: 14px; margin-bottom: 0;">
         DailyNest is still learning what you skip. As you click <strong>Hide</strong> on items that don't belong in your digest, patterns will show up here. You can stop or undo any of them.
     </p>
 </div>
+{% endif %}
 {% endif %}
 
 

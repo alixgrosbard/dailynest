@@ -4,6 +4,7 @@
 {% block container_class %}container-wide{% endblock %}
 
 {% block content %}
+{% include '_home_v4_settings.html' %}
 <div class="page-header" style="padding-top: 8px;">
     <h1>Manage children</h1>
     <p>Add or remove children so DailyNest can organize emails by child.</p>
@@ -163,11 +164,11 @@
                 </select>
                 <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
             </div>
-            {% with programs = child.programs, scope = child.id %}{% include '_program_rows.html' %}{% endwith %}
             <div class="form-group">
                 <label for="class-{{ child.id }}">Teacher</label>
                 <input type="text" id="class-{{ child.id }}" name="class_identifier" placeholder="e.g., Mrs. Lee" value="{{ child.class_identifier or '' }}">
             </div>
+            {% with programs = child.programs, scope = child.id %}{% include '_program_rows.html' %}{% endwith %}
             <div class="form-group">
                 <label for="activities-{{ child.id }}">Activities</label>
                 <input type="text" id="activities-{{ child.id }}" name="activities" placeholder="e.g., ballet, soccer, piano" value="{{ child.activities|join(', ') if child.activities else '' }}">
@@ -230,11 +231,11 @@
             </select>
             <small class="text-muted">Helps DailyNest filter out events meant for other grades.</small>
         </div>
-        {% with programs = [], scope = 'add' %}{% include '_program_rows.html' %}{% endwith %}
         <div class="form-group">
             <label for="class_identifier">Teacher</label>
             <input type="text" id="class_identifier" name="class_identifier" placeholder="e.g., Mrs. Lee">
         </div>
+        {% with programs = [], scope = 'add' %}{% include '_program_rows.html' %}{% endwith %}
         <div class="form-group">
             <label for="activities">Activities</label>
             <input type="text" id="activities" name="activities" placeholder="e.g., ballet, soccer, piano">

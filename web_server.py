@@ -1564,6 +1564,20 @@ def _home_v4_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+@app.context_processor
+def _inject_home_v4():
+    """Expose home_v4_on to every template. On = the HOME_V4 env flag is set
+    OR ?home_v4=1 forces a founder preview (same gate as the /dashboard route).
+    The settings pages read this to add the settings-first card styling + a
+    '<- Home' back link so they match home_v4's visual language. Guarded so a
+    request outside an app context (rare) never raises."""
+    try:
+        forced = request.args.get('home_v4') in ('1', 'true', 'yes', 'on')
+    except Exception:
+        forced = False
+    return {'home_v4_on': _home_v4_enabled() or forced}
+
+
 def _in_summer_months(now=None) -> bool:
     """True May–Aug (months 5–8) — when the camp-onboarding nudge is relevant."""
     now = now or datetime.now()
@@ -3975,11 +3989,34 @@ def settings_learning():
     for p in candidate:
         p['_evidence'] = _lup_format_evidence(p, mode='candidate')
 
+    # Watching-level empty state: a user can have only 'observed' patterns
+    # (nothing filtered, nothing yet a candidate) and the page would read
+    # "nothing yet" — untrue. Surface the observed count + up to 5 readable
+    # names as quiet read-only pills so the page tells the watching truth.
+    # Display only — no LUP math or state changes here.
+    observed_count = 0
+    observed_labels = []
+    if not active and not candidate:
+        observed = db.get_observed_patterns(user_id) or []
+        observed_count = len(observed)
+        seen = set()
+        for p in observed:
+            label = (p.get('display_label') or p.get('feature_value') or '').strip()
+            key = label.lower()
+            if not label or key in seen:
+                continue
+            seen.add(key)
+            observed_labels.append(label)
+            if len(observed_labels) >= 5:
+                break
+
     return render_template(
         'settings_learning.html',
         active_patterns=active,
         candidate_patterns=candidate,
         recent_filtered=recent_filtered,
+        observed_count=observed_count,
+        observed_labels=observed_labels,
     )
 
 
@@ -8635,6 +8672,70 @@ def admin_durable_judgment_mass_unhide():
         scope_uid = u['id']
     res = db.mass_unhide_topic_rematch(execute=execute, user_id=scope_uid)
     res['email'] = email or 'ALL'
+    return jsonify(res), 200
+
+
+@app.route('/admin/history-dedupe')
+def admin_history_dedupe():
+    """Retro cleanup of duplicate child_history rows.
+
+    The family timeline was polluted by the SAME resurfaced undated to-dos
+    being re-appended on every digest run (fixed going forward by the write
+    dedupe in save_history_items). This endpoint keeps the OLDEST row per
+    (user, source_email_id, normalized title) and deletes the exact-duplicate
+    copies. Deletion is safe here: the original survives, only duplicates go.
+
+    Usage:
+      /admin/history-dedupe?key=...                    -> dry run (all users)
+      /admin/history-dedupe?key=...&user=<email>       -> dry run, one user
+      /admin/history-dedupe?key=...&user=all&execute=1 -> delete, all users
+    Dry run is the default. Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    user_arg = (request.args.get('user') or '').strip().lower()
+    db = Database()
+    scope_uid = None
+    if user_arg and user_arg != 'all':
+        u = db.get_user_by_email(user_arg)
+        if not u:
+            return {'error': f'no user for {user_arg}'}, 404
+        scope_uid = u['id']
+    res = db.dedupe_child_history(user_id=scope_uid, execute=execute)
+    return jsonify(res), 200
+
+
+@app.route('/admin/history-hygiene')
+def admin_history_hygiene():
+    """Deeper retro hygiene over child_history (beyond exact duplicates):
+    cross-kid Family/kid twins, marketing/raw-dump junk, and far-future
+    action to-dos. child_history is our own derived table — the source emails
+    still exist and re-parse cleanly, so deletion is safe.
+
+    Usage:
+      /admin/history-hygiene?key=...                    -> dry run (all users)
+      /admin/history-hygiene?key=...&user=<email>       -> dry run, one user
+      /admin/history-hygiene?key=...&user=all&execute=1 -> delete, all users
+    Dry run is the default; the response reports counts per class. Fail-closed
+    on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    user_arg = (request.args.get('user') or '').strip().lower()
+    db = Database()
+    scope_uid = None
+    if user_arg and user_arg != 'all':
+        u = db.get_user_by_email(user_arg)
+        if not u:
+            return {'error': f'no user for {user_arg}'}, 404
+        scope_uid = u['id']
+    res = db.hygiene_child_history(user_id=scope_uid, execute=execute)
     return jsonify(res), 200
 
 
@@ -28238,7 +28339,15 @@ def api_history():
     if search == '':
         search = None
 
-    items = db.get_child_history(user_id, child_name=child, search=search, limit=per_page + 1, offset=offset)
+    # exclude_undated_actions: the family timeline shows moments, not undated
+    # administrative to-dos ("complete the camper form"). Those rows stay in
+    # the DB (per-kid views + digest still use them); this is a render filter.
+    # timeline_order: read as a story — recent past first, future after — so a
+    # far-future row (a to-do dated 2027) never leads the page.
+    items = db.get_child_history(user_id, child_name=child, search=search,
+                                 limit=per_page + 1, offset=offset,
+                                 exclude_undated_actions=True,
+                                 timeline_order=True)
 
     has_more = len(items) > per_page
     items = items[:per_page]

@@ -70,9 +70,31 @@
     .danger-zone h2 {
         color: var(--danger);
     }
+    /* home_v4 card language, scoped to this settings page's header + cards. */
+    {% if home_v4_on %}
+    .settings-header h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400;
+    }
+    .card {
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+    }
+    .section-label {
+        font-family: Nunito, sans-serif;
+        font-weight: 800;
+        letter-spacing: 2.4px;
+        color: var(--coral);
+    }
+    {% endif %}
 </style>
 
+{% include '_home_v4_settings.html' %}
+
+{% if not home_v4_on %}
 <a href="{{ url_for('dashboard') }}" style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); text-decoration: none; font-size: 14px; font-weight: 500; padding-top: 8px; margin-bottom: 8px;">&larr; Back to Dashboard</a>
+{% endif %}
 
 <div class="settings-header">
     <img src="/static/logo-new.svg" alt="">
