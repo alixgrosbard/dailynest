@@ -9,6 +9,59 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "skylight-calendar-alternative-read-your-email",
+        "title": "The Skylight Calendar Is Beautiful. It Still Can't Read Your Email.",
+        "date": "2026-07-14",
+        "meta_description": "Looking for a Skylight Calendar alternative, or wondering if Sidekick will finally tame your inbox? An honest look at what Skylight does well, where it stops, and what fills the gap.",
+        "content": """
+<p>My friend Kate mounted a Skylight Calendar in her kitchen last spring, and honestly, I was jealous. It looks great. Big glowing touchscreen by the fridge, everyone's activities color-coded, her twins can see their own chore stars from the breakfast table. When her mother-in-law visits, she glances at the wall and knows soccer's at 9 on Saturday. It's the shared family brain a lot of us have wanted for years.</p>
+
+<p>So I asked her the question I actually cared about: how do the events get on there?</p>
+
+<p>She laughed. "That's the part nobody tells you about."</p>
+
+<h2>The half of the problem Skylight solves</h2>
+
+<p>Let me be fair to Skylight first, because it's genuinely good at what it does. It's a wall-mounted touchscreen calendar built for families. Everyone sees the same schedule. Kids get chore charts with star rewards. When it's idle, it turns into a photo frame with your family pictures. It syncs with Google Calendar, Apple Calendar, Cozi, and the rest, so whatever's already digital shows up on the wall.</p>
+
+<p>That's a real thing worth having. If what you want is a shared screen in the kitchen so the whole household is looking at the same week, Skylight delivers that, and it looks lovely doing it. Some families will want one, and honestly some families will want both a Skylight and what I'm about to describe. This isn't a takedown.</p>
+
+<p>But notice what that shared calendar assumes. It assumes the events are already in a calendar. Skylight shows you your schedule beautifully. It does not build your schedule for you. And for a parent of school-aged kids, building the schedule is the entire job.</p>
+
+<h2>Where the dates actually live</h2>
+
+<p>Think about where you find out about a half day. Or picture retakes. Or the permission slip due Friday, the $12 for the museum trip, the spring concert that got moved to a Tuesday. None of that arrives in calendar format. It arrives as an email. Buried in a river of other emails, from the school office, two teachers, the PTA, the after-school program, the soccer league, and a room parent using her personal Gmail.</p>
+
+<p>A beautiful calendar on the wall doesn't help with any of that, because the information hasn't made it to the calendar yet. Somebody still has to read all those emails, figure out which ones contain an actual date or a task, and type it in. That somebody is you. At 10pm. On your phone. Which is exactly the moment things fall through.</p>
+
+<p>The screen on the wall is the easy half. Getting the buried dates out of your inbox and onto that screen is the hard half, and that's the half you're still doing by hand.</p>
+
+<h2>But doesn't Sidekick handle that?</h2>
+
+<p>This is the fair question, because Skylight added an AI assistant called Sidekick, and it's the closest they get to the email problem. Sidekick does help. You can forward a school email, a sports schedule, or an invite to it, and it'll pull out the date, time, and location and drop the event on your calendar. It reads photos of flyers too, and screenshots, and PDFs, and even voice notes. That's a genuinely useful feature, and if you've been typing every event in manually, it's a real upgrade.</p>
+
+<p>But read that description again carefully, because the key word is <strong>forward</strong>. Sidekick works on the emails you personally hand it, one at a time. It does not connect to your inbox and read it for you. It has no idea the museum-trip email exists until you notice it, decide it matters, and forward it over. Which means you're still doing the thing that's actually hard: scanning forty-odd emails a week and catching the twelve that matter. The email you never open is the email that never reaches Sidekick. And Sidekick lives behind the Skylight Plus subscription, so it's a paid feature on top of paid hardware.</p>
+
+<p>So Sidekick shortens the typing. It doesn't do the reading. And the reading is where permission slips die.</p>
+
+<h2>The other half</h2>
+
+<p>The thing I eventually landed on works from the opposite end. Instead of a screen you mount and feed by hand, it starts inside the email you already read all day.</p>
+
+<p>DailyNest connects to your Gmail, scans for the school and kid emails automatically, and sends you one clean briefing every morning with the events and action items already pulled out. No forwarding. No mounting anything. No remembering to hand it each email, because it's already reading the inbox. The half day next Thursday, the form due Friday, the concert that moved, all extracted and waiting for you over coffee. On the household plan it reads both parents' inboxes, so the email that landed in your husband's account doesn't vanish just because it didn't come to you. It shows you exactly what it did and lets you undo anything it got wrong. It's $20 a month billed annually, with a 14-day free trial, and there's no hardware to buy.</p>
+
+<p>I don't think of it as competing with Kate's Skylight, really. Her wall screen answers "what does our week look like." The digest answers "what did I miss in my inbox this morning." Those are two different questions, and most of us have been trying to answer the second one with a tool built for the first.</p>
+
+<h2>So which do you actually need?</h2>
+
+<p>If your dates are already in a shared calendar and you want everyone in the house to see them on a pretty screen, Skylight is a lovely answer, and Sidekick will save you some typing. Buy it and enjoy it.</p>
+
+<p>But if your real problem is that the dates never make it to any calendar, because they're stuck in emails you don't have time to read, then a nicer screen isn't the fix. You need something that reads the email so you don't have to. That's the half Skylight leaves for you, and the half DailyNest was built for.</p>
+
+<p>You can start a free trial at <a href="https://dailynest.io">dailynest.io</a>. No wall mounting required. Kate's twins still love their star charts, for the record. I just wanted to stop finding out about the field trip the morning of.</p>
+"""
+    },
+    {
         "slug": "missed-permission-slip",
         "title": "I Missed Another Permission Slip and I'm Done Pretending I Have It Together",
         "date": "2026-03-25",
