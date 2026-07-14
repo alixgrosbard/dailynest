@@ -247,7 +247,33 @@ update the card copy per section 6.2.
   night-before nudges. Spec it as its own phase after inbound text
   capture is stable.
 
-### 4.5 Compliance note (red-team flag, founder-accepted for pilot)
+### 4.5 Phase 2b — questions by text (Alix, 2026-07-14)
+
+"Where is Jack's soccer practice this weekend?" The inbound parser's
+first job becomes intent: REMINDER (save it) vs QUESTION (answer it) vs
+noise. Q&A pipeline, reusing Phase 2 plumbing end to end:
+
+1. Match the question to the user's stored items (kid name + activity
+   words + date window over pending_events/action_items).
+2. If the item's stored fields answer it (date/time questions), answer
+   directly.
+3. Otherwise fetch the SOURCE EMAIL (source_email_id via the user's
+   Gmail token — the data is already ours to read) and let Claude answer
+   the question FROM THAT EMAIL ONLY.
+4. One-segment reply citing the source: `Field 4 at Riverside Park, per
+   Saturday's coach email.`
+5. NEVER GUESS (the wrong-field-with-a-7-year-old rule): no matching
+   item or no answer in the email -> honest miss: `I don't see that in
+   your school email. It may be in today's DailyNest, or worth asking
+   the coach.` An honest miss costs nothing; a confident wrong answer
+   costs the channel.
+
+Guards: questions about the user's own household data only; one Claude
+call per question (fine at pilot scale, revisit before fleet); same
+rate cap pool as captures; unanswerable-twice-in-a-row gets the HELP
+hint, not a third attempt.
+
+### 4.6 Compliance note (red-team flag, founder-accepted for pilot)
 
 The toll-free verification is for transactional account notifications
 (ACCOUNT_NOTIFICATIONS, MessageVolume 10). Two-way capture at founder-only
