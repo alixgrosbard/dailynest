@@ -203,12 +203,24 @@ never invite texting-in before the parser is live). Copy revised
 case) — teach BOTH halves by concrete example. Two segments is fine for
 a one-time welcome; the one-segment discipline is for nightly texts:
 
-`DailyNest: You're in. We'll text the night before when tomorrow needs
-something, like a jersey for theme day. Most nights, nothing. You can
-also text us reminders: try "library books Friday" and it'll be in
-Friday's digest. Msg & data rates may apply. Reply STOP to opt out.`
+Locked 2026-07-14 (Alix). "Most nights, nothing" is OUT permanently —
+her call: once school starts there will be more nights with texts, so
+don't promise scarcity. Two staged variants; each ships with its phase
+(never invite an inbound behavior before its parser is live):
 
-(274 chars = 2 segments, verified.)
+Phase 2 welcome (reminders live, questions not yet):
+`DailyNest: You're in. We'll text you the night before your kid needs
+something. You can also text us reminders: try "return library books
+Friday" and it'll be in Friday's digest. Msg & data rates may apply.
+Reply STOP to opt out.`
+(229 chars = 2 segments.)
+
+Phase 2b welcome (questions live too — swap in the same deploy as 2b):
+`DailyNest: You're in. We'll text you the night before your kid needs
+something. You can also text us reminders ("return library books
+Friday") or questions ("what time is soccer practice?"). Msg & data
+rates may apply. Reply STOP to opt out.`
+(241 chars = 2 segments.)
 
 Also in that deploy: flip the settings-card visibility gate
 (web_server.settings, user_in_pilot check) per its inline comment, and
