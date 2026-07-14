@@ -3467,12 +3467,19 @@ def settings():
         except Exception:
             pass
 
-    # SMS opt-in section ships dark: rendered only when SMS_ENABLED is on OR
-    # the founder/carrier-reviewer passes ?sms_preview=1 (so the compliant
-    # opt-in page can be shown/screenshotted before the flag flips fleet-wide).
+    # SMS opt-in card visibility. During the pilot, SMS_ENABLED being on
+    # must NOT light the card fleet-wide: sends are gated to the pilot
+    # allowlist, so a non-pilot customer who opted in would get a welcome
+    # text promising nudges that never come (caught 2026-07-13, the day
+    # after the flag flipped). Card shows when the FEATURE could actually
+    # serve this user: flag on AND user in pilot. ?sms_preview=1 still
+    # forces it (founder QA + the carrier-reviewer screenshot page). At
+    # Phase 3 (fleet opt-in rollout), swap user_in_pilot for True.
     import sms_service
+    import sms_moments
     show_sms_section = (
-        sms_service.sms_enabled()
+        (sms_service.sms_enabled()
+         and sms_moments.user_in_pilot(user.get('email')))
         or request.args.get('sms_preview') in ('1', 'true', 'yes', 'on')
     )
 

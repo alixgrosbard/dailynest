@@ -195,6 +195,18 @@ Parent texts a freeform reminder to the toll-free number. Pipeline:
 
 Replies are one segment, no links, no emoji.
 
+Ship WITH Phase 2 (same deploy): swap the opt-in confirmation text from
+the outbound-only Phase 1 copy to the two-way version, so the welcome
+message teaches both directions the day inbound exists (Alix, 2026-07-13;
+never invite texting-in before the parser is live):
+
+`DailyNest: You're in. We'll text when tomorrow needs something. Text us
+a reminder anytime. Msg & data rates may apply. Reply STOP to opt out.`
+
+Also in that deploy: flip the settings-card visibility gate
+(web_server.settings, user_in_pilot check) per its inline comment, and
+update the card copy per section 6.2.
+
 ### 4.3 The midnight/timing rules
 
 - "Tomorrow" is computed in the user's timezone at receipt time. A text at
