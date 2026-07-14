@@ -36,3 +36,138 @@ class TestLandingTierToggle:
         body = resp.get_data(as_text=True)
         # The $20 amount appears in the initial server-rendered price-span
         assert '>$20<' in body
+
+
+class TestLandingV3Flag:
+    """The reworked homepage is dark behind LANDING_V3_ENABLED (env, default
+    OFF) plus a ?landing_v3=1 preview param. OFF path must be byte-identical
+    to today's page."""
+
+    def test_flag_off_renders_old_page(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        # Old headline present, new headline absent
+        assert 'Every kid email.' in body
+        assert 'Everything for your kids.' not in body
+        # Old share-the-load section untouched
+        assert "Who's got it?" in body
+        # New v3-only surfaces absent
+        assert 'it lands in the plan' not in body
+        assert 'Wait, you read my email?' not in body
+
+    def test_preview_param_renders_new_page(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/?landing_v3=1')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        # New headline present, old headline absent
+        assert 'Everything for your kids.' in body
+        assert 'Every kid email. <em>One daily briefing.</em>' not in body
+        # Capture section present
+        assert 'it lands in the plan' in body
+        assert 'The inbox, read for you' in body
+        assert 'Upload the packet' in body
+        assert 'Text it to us' in body
+        assert 'Coming soon' in body
+        # Privacy FAQ present
+        assert 'Wait, you read my email?' in body
+        # Share-the-load rewrite removed the "Who's got it?" claim
+        assert "Who's got it?" not in body
+        # New pricing bullets
+        assert 'Nothing slips' in body
+        assert 'One missed camp deposit' in body
+        # Texting card highlights the ask-a-question capability
+        assert 'soccer practice this weekend' in body
+        assert 'answers what you ask' in body
+
+    def test_remember_route_flag_off_redirects_home(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/remember')
+        assert resp.status_code == 302
+        assert resp.headers['Location'].rstrip('/') in ('', 'http://localhost', '/')
+
+    def test_remember_route_preview_serves_e_headline(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/remember?landing_v3=1')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        # E headline present, D headline absent
+        assert "the family's memory" in body
+        assert 'Everything for your kids.' not in body
+        # Rest of the v3 page identical: capture section + privacy FAQ
+        assert 'it lands in the plan' in body
+        assert 'Wait, you read my email?' in body
+        # Its own canonical, ad-ready
+        assert 'https://dailynest.io/remember' in body
+
+    def test_main_route_serves_d_headline_not_e(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/?landing_v3=1')
+        body = resp.get_data(as_text=True)
+        assert 'Everything for your kids.' in body
+        assert "the family's memory" not in body
+
+    def test_env_flag_on_renders_new_page(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '1')
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert 'Everything for your kids.' in body
+        assert "Who's got it?" not in body
+
+    def test_funnel_button_copy_updated(self, client, app):
+        """The onboarding schedule step's button is NOT flag-gated (it ships
+        in the base template). 'Continue to payment' is gone; the trial CTA and
+        the $0-until-day-15 reassurance are present."""
+        from jinja2 import Environment, FileSystemLoader
+        src = open('templates/onboard/schedule.html').read()
+        assert 'Continue to payment' not in src
+        assert 'Start my free trial' in src
+        assert '$0 until day 15' in src
+
+
+class TestRememberHeadlineVariant:
+    """/remember serves the same v3 page with the E headline. Same dark gating
+    as /: 302 to / when v3 is off, E-headline page when on. Own canonical +
+    title so it's ad-landing ready."""
+
+    D_HEADLINE = 'Everything for your kids. <em>Finally in one place.</em>'
+    E_HEADLINE = "You don't have to be <em>the family's memory.</em>"
+
+    def test_remember_flag_off_redirects_home(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/remember')
+        assert resp.status_code == 302
+        assert resp.headers['Location'].endswith('/')
+
+    def test_remember_preview_serves_e_headline(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/remember?landing_v3=1')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        # E headline present, D headline absent
+        assert self.E_HEADLINE in body
+        assert self.D_HEADLINE not in body
+        # Same page otherwise: capture section present
+        assert 'it lands in the plan' in body
+        # Own canonical + title
+        assert 'https://dailynest.io/remember' in body
+        assert "You don't have to be the family's memory. DailyNest" in body
+
+    def test_remember_env_flag_serves_e_headline(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '1')
+        resp = client.get('/remember')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        assert self.E_HEADLINE in body
+        assert self.D_HEADLINE not in body
+
+    def test_slash_preview_serves_d_headline_not_e(self, client, app, monkeypatch):
+        """/ with the flag on stays headline D. The amendment must not bleed
+        the E headline onto the homepage."""
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/?landing_v3=1')
+        body = resp.get_data(as_text=True)
+        assert self.D_HEADLINE in body
+        assert self.E_HEADLINE not in body

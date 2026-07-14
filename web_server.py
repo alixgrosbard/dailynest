@@ -1131,7 +1131,50 @@ def index():
                 session.clear()
         except Exception:
             session.clear()
-    return render_template('landing.html')
+    return render_template('landing.html', landing_v3=_landing_v3_active())
+
+
+def _landing_v3_active():
+    """Whether the reworked v3 homepage should render. Dark behind a
+    call-time env flag (LANDING_V3_ENABLED, default OFF) plus a preview
+    query param (?landing_v3=1) that forces it on regardless of the flag.
+    Read at request time so a Render env-var flip takes effect without a
+    redeploy (same idiom as MEMBERSHIP_ORG_FILTER_ENABLED). When neither
+    is set the homepage renders byte-identical to today."""
+    preview = (request.args.get('landing_v3') or '').strip().lower()
+    if preview in ('1', 'true', 'yes', 'on'):
+        return True
+    v = (os.environ.get('LANDING_V3_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+@app.route('/remember')
+def landing_remember():
+    """Ad-landing variant of the v3 homepage. Byte-identical to the v3 `/`
+    page except the hero headline (E: 'You don't have to be the family's
+    memory.'). Threaded through the same template via headline_variant, not
+    a forked file. Follows the same dark gating as `/`: when v3 is not active
+    (LANDING_V3_ENABLED off AND no ?landing_v3=1) this route 302-redirects to
+    `/` so nothing new is exposed until the flag flips. Its own canonical
+    (https://dailynest.io/remember) + title keep it ad-ready without creating
+    duplicate-content ambiguity."""
+    if 'user_id' in session:
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    if not _landing_v3_active():
+        return redirect(url_for('index'))
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    _capture_attribution(landing_path='/remember')
+    return render_template('landing.html', landing_v3=True, headline_variant='remember')
 
 
 @app.route('/launch')

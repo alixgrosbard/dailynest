@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 
-{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
 {% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
 
-{% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'launch' %}/launch{% endif %}{% endblock %}
+{% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
 {% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
-{% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'launch' %}/launch{% endif %}{% endblock %}
+{% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
 {% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
@@ -176,6 +176,40 @@
                       line-height: 1.2; margin: 0 0 8px; color: var(--ink); letter-spacing: -0.3px; }
     .lp-how-step p { font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.55;
                      color: var(--text-dim); margin: 0; font-weight: 500; }
+
+{%- if landing_v3 %}
+    /* CAPTURE CARDS (v3) */
+    .lp-capture-grid {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px;
+        text-align: left;
+    }
+    .lp-capture-card {
+        background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
+        padding: 28px 24px; display: flex; flex-direction: column;
+    }
+    .lp-capture-icon {
+        width: 44px; height: 44px; border-radius: 12px; margin-bottom: 18px;
+        display: flex; align-items: center; justify-content: center;
+    }
+    .lp-capture-icon.blue { background: var(--blue-soft); }
+    .lp-capture-icon.coral { background: var(--coral-soft); }
+    .lp-capture-icon svg { width: 22px; height: 22px; display: block; }
+    .lp-capture-card h3 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 700; font-size: 20px;
+        line-height: 1.2; margin: 0 0 10px; color: var(--ink); letter-spacing: -0.3px;
+        display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    }
+    .lp-capture-card p {
+        font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.6;
+        color: var(--text-dim); margin: 0; font-weight: 500;
+    }
+    .lp-soon-pill {
+        display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
+        font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
+        letter-spacing: 1.2px; text-transform: uppercase;
+        padding: 3px 9px; border-radius: 100px;
+    }
+{%- endif %}
 
     /* FEATURE SPLIT (sub-beats) */
     .lp-feature-split {
@@ -359,6 +393,9 @@
         .lp-nav-links a { font-size: 15px; }
         .lp-nav-cta { text-align: center; }
         .lp-cta-btn { display: block; text-align: center; width: 100%; }
+        {%- if landing_v3 %}
+        .lp-capture-grid { grid-template-columns: 1fr; }
+        {%- endif %}
     }
 </style>
 
@@ -389,7 +426,14 @@
         {% elif hero_variant == 'picture-day' %}
         <h1>Never forget <em>picture day</em> again.</h1>
         <p class="lede">Permission slips. Field trips. Spirit days. Snack signups. DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.</p>
-        {% else %}
+        {%- elif landing_v3 %}
+        {%- if headline_variant == 'remember' %}
+        <h1>You don't have to be <em>the family's memory.</em></h1>
+        {%- else %}
+        <h1>Everything for your kids. <em>Finally in one place.</em></h1>
+        {%- endif %}
+        <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week. Nothing to type. Nothing to remember. We do that part now.</p>
+        {%- else %}
         <h1>Every kid email. <em>One daily briefing.</em></h1>
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
         {% endif %}
@@ -562,6 +606,34 @@
     </div>
 
     <!-- Sub-beat 1: Share the load (On Deck) -->
+    {%- if landing_v3 %}
+    <div class="lp-feature-split">
+        <div class="lp-feature-content">
+            <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
+            <h3 class="lp-subbeat-h3">Two parents, <em>one briefing.</em></h3>
+            <p class="lp-section-body">Two parents, one briefing. DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same plan. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
+            <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
+        </div>
+        <div class="lp-ondeck-vis">
+            <div class="lp-ov-card">
+                <div class="lp-ov-row">
+                    <span class="lp-ov-time">SAT · 2 PM</span>
+                    <span class="lp-ov-pill">Lily</span>
+                </div>
+                <div class="lp-ov-title">Sophia's birthday party @ Bouncerland</div>
+            </div>
+            <div class="lp-ov-arrow">
+                <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <path d="M7 1v12M2 8l5 5 5-5" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <div class="lp-ov-result">
+                <div class="lp-ov-result-eyebrow">Both parents' briefing</div>
+                <p class="lp-ov-result-text"><em>Today, Lily has Sophia's party at 2.</em></p>
+            </div>
+        </div>
+    </div>
+    {%- else %}
     <div class="lp-feature-split">
         <div class="lp-feature-content">
             <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
@@ -601,6 +673,7 @@
             </div>
         </div>
     </div>
+    {%- endif %}
 
     <!-- Sub-beat 2: Remember the moments (Timeline) -->
     <div class="lp-feature-split reversed" style="margin-top: 88px;">
@@ -663,6 +736,17 @@
             <div class="lp-section-eyebrow">Parents usually ask</div>
             <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A few <em>questions.</em></h2>
         </div>
+        {%- if landing_v3 %}
+        <div class="lp-faq-row">
+            <div>
+                <div class="lp-faq-q">"Wait, you read my email?"</div>
+                <div class="lp-faq-a">
+                    <p>Only the school and activity senders, never your personal mail. We read a kid email, pull out the date or the to-do, and drop the rest. We don't store the email body and we don't sell anything. You can see everything we found and everything we hid, and undo any of it. Revoke access in one click, anytime.</p>
+                </div>
+            </div>
+            <div class="lp-faq-x">×</div>
+        </div>
+        {%- endif %}
 
         <div class="lp-faq-row">
             <div>
@@ -678,7 +762,49 @@
         <p style="text-align:center; margin-top: 32px; font-size: 14px;"><a href="{{ url_for('faq') }}">See all frequently asked questions &rarr;</a></p>
     </div>
 </section>
+{% if landing_v3 %}
+<hr class="lp-divider">
 
+<!-- CAPTURE (v3) -->
+<section class="lp-block center">
+    <div class="lp-section-eyebrow">However it arrives</div>
+    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">However it arrives, <em>it lands in the plan.</em></h2>
+
+    <div class="lp-capture-grid">
+        <div class="lp-capture-card">
+            <div class="lp-capture-icon blue">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="2" stroke="var(--blue)" stroke-width="1.6"/>
+                    <path d="M4 7l8 5 8-5" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <h3>The inbox, read for you</h3>
+            <p>School, camp, sports, dance. We scan automatically, both parents' inboxes on the household plan. This is the part where you do nothing.</p>
+        </div>
+        <div class="lp-capture-card">
+            <div class="lp-capture-icon coral">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5z" stroke="var(--coral)" stroke-width="1.6" stroke-linejoin="round"/>
+                    <path d="M14 3v5h5" stroke="var(--coral)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M12 17v-6M9 14l3-3 3 3" stroke="var(--coral)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <h3>Upload the packet</h3>
+            <p>The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and every date lands in your briefing.</p>
+        </div>
+        <div class="lp-capture-card">
+            <div class="lp-capture-icon blue">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+            </div>
+            <h3>Text it to us <span class="lp-soon-pill">Coming soon</span></h3>
+            <p>Snap the flyer at pickup, text it, done. Or just ask: 'What time is Jack's soccer practice this weekend?' One number that nudges you the night before, takes what you send, and answers what you ask.</p>
+        </div>
+        <!-- v3: "Forward anything" card goes HERE once the forward-in feature ships. Held for now. -->
+    </div>
+</section>
+{% endif %}
 <hr class="lp-divider">
 
 <!-- PRICING -->
@@ -707,7 +833,25 @@
             <span class="lp-per" id="lp-price-per">/month</span>
         </div>
         <div class="lp-cadence" id="lp-price-cadence">$240/year, billed annually. Save 17% vs. monthly.</div>
+        {%- if landing_v3 %}
+        <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
+        {%- endif %}
         <div class="lp-rule"></div>
+        {%- if landing_v3 %}
+        <ul>
+            {% if hero_variant != 'mothers-day' %}
+            <li class="lp-feature-household" style="display:none;">Both parents read the same briefing, built from both inboxes</li>
+            <li class="lp-feature-individual">Read it with your coffee, share it with whoever helps run your week</li>
+            {% else %}
+            <li>Read it with your coffee, share it with whoever helps run your week</li>
+            {% endif %}
+            <li>Nothing slips: permission slips, camp deadlines, picture day, early dismissals</li>
+            <li>See exactly what we found and what we hid, and undo anything</li>
+            <li>Every kid, every school, sorted so you read it in 90 seconds</li>
+            <li>One-tap add to your calendar</li>
+            <li>Sitters and grandparents included at no extra cost</li>
+        </ul>
+        {%- else %}
         <ul>
             <li>Daily briefing, sorted by kid</li>
             <li>Week Ahead preview</li>
@@ -722,6 +866,7 @@
             <li class="lp-feature-household" style="display:none;">One household digest, no extra cost when your partner joins later</li>
             {% endif %}
         </ul>
+        {%- endif %}
         <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 14-day free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
     </div>
@@ -816,6 +961,13 @@
         for (var i = 0; i < hhFeatures.length; i++) {
             hhFeatures[i].style.display = (state.tier === 'household') ? '' : 'none';
         }
+        {%- if landing_v3 %}
+        // Show individual-only bullets when individual tier is selected (v3)
+        var indFeatures = document.querySelectorAll('.lp-feature-individual');
+        for (var j = 0; j < indFeatures.length; j++) {
+            indFeatures[j].style.display = (state.tier === 'household') ? 'none' : '';
+        }
+        {%- endif %}
 
         // CTA href
         if (cardCta) {
