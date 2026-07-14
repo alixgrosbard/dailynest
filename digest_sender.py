@@ -1917,6 +1917,35 @@ def _content_quality_fixes_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _title_dedup_enabled() -> bool:
+    """Render-time title-dedup: collapse an exact word-level doubling of a
+    title ('Spirit Day Opening Ceremonies Spirit Day Opening Ceremonies' ->
+    'Spirit Day Opening Ceremonies'). DEFAULT OFF, read at call time so a
+    Render env-var flip takes effect on the next render with no redeploy.
+    ON only when TITLE_DEDUP is a truthy string ('1'/'true'/'yes'/'on')."""
+    v = (os.environ.get('TITLE_DEDUP') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _dedup_doubled_title(title: str) -> str:
+    """If a title is an exact word-level doubling of itself, keep only the
+    first half. This catches the class where the parser emits the same event
+    title twice in one field ('Spirit Day Opening Ceremonies Spirit Day
+    Opening Ceremonies'). Conservative: only collapses when (a) at least 4
+    words, (b) even word count, and (c) first half equals second half
+    exactly. Fail-open: returns the original on any exception."""
+    if not title:
+        return title
+    words = title.split()
+    n = len(words)
+    if n < 4 or n % 2 != 0:
+        return title
+    half = n // 2
+    if words[:half] == words[half:]:
+        return ' '.join(words[:half])
+    return title
+
+
 def _generic_title_org_enabled() -> bool:
     """CLASS 4 (2026-07-10) — force the sender/subject org name into a GENERIC
     title (a bare 'Lesson cancelled') EVEN when a kid pill exists, so the row
@@ -10703,6 +10732,16 @@ class DigestSender:
                     t = t2
         except Exception:
             pass  # fail-open: a sanitize failure must never drop a title
+
+        # TITLE DEDUP (TITLE_DEDUP, default OFF): collapse an exact word-level
+        # doubling ('Spirit Day Opening Ceremonies Spirit Day Opening Ceremonies'
+        # -> 'Spirit Day Opening Ceremonies'). Class: parser emits same title
+        # text twice in the title field. Fail-open.
+        if _title_dedup_enabled():
+            try:
+                t = _dedup_doubled_title(t)
+            except Exception:
+                pass
 
         t = re.sub(r'\s{2,}', ' ', t).strip()
         t = re.sub(r'^[\s,;:.\-–]+', '', t)
