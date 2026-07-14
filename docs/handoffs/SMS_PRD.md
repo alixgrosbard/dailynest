@@ -198,10 +198,17 @@ Replies are one segment, no links, no emoji.
 Ship WITH Phase 2 (same deploy): swap the opt-in confirmation text from
 the outbound-only Phase 1 copy to the two-way version, so the welcome
 message teaches both directions the day inbound exists (Alix, 2026-07-13;
-never invite texting-in before the parser is live):
+never invite texting-in before the parser is live). Copy revised
+2026-07-14 (Alix: "text us a reminder anytime" doesn't explain the use
+case) — teach BOTH halves by concrete example. Two segments is fine for
+a one-time welcome; the one-segment discipline is for nightly texts:
 
-`DailyNest: You're in. We'll text when tomorrow needs something. Text us
-a reminder anytime. Msg & data rates may apply. Reply STOP to opt out.`
+`DailyNest: You're in. We'll text the night before when tomorrow needs
+something, like a jersey for theme day. Most nights, nothing. You can
+also text us reminders: try "library books Friday" and it'll be in
+Friday's digest. Msg & data rates may apply. Reply STOP to opt out.`
+
+(274 chars = 2 segments, verified.)
 
 Also in that deploy: flip the settings-card visibility gate
 (web_server.settings, user_in_pilot check) per its inline comment, and
