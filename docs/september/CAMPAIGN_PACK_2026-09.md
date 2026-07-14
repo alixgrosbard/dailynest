@@ -1,35 +1,40 @@
 # DailyNest: September Recruitment & Ad Pack (v1)
 
+**SUPERSEDED (2026-07-14): the master calendar now lives in `BTS_MASTER_PLAN_2026.md` (this folder), which merges this pack with the Growth Agent's counter-campaign plan.** This pack remains the source for the referral email copy, the landing page spec, and the Meta ad brief creative, all referenced by the master plan. Date correction: this pack's Sep 3 anchor is the NYC PRIVATE school first day (founder-confirmed). NYC public schools start Sep 10, and California districts start in mid-August; the master plan's three-wave table is the authority on dates.
+
 **Status: DRAFTS FOR ALIX'S EDIT. Nothing here is scheduled or sent. Every piece below is a starting point, not a final.**
 
-Context: ~50 customers (37 paying), 79% trial-to-paid, 96% weekly openers, no referral engine yet, zero July signups. This pack covers the September push: a back-to-school landing page, a referral loop to existing customers, ten customer calls, and a small paid test. It is built around the one week of the year our audience feels the pain hardest: the first two weeks of school.
+Context: ~50 customers (37 paying), 79% trial-to-paid, 96% weekly openers, no referral engine yet, zero July signups. This pack covers the September push: a back-to-school landing page, a referral loop to existing customers, an Instagram batch, and a small paid test. It is built around the one week of the year our audience feels the pain hardest: the first two weeks of school.
+
+**Founder note (2026-07-11):** wherever this splash gets built out (landing page, referral email, ad copy, social), remind people about the household/sharing-inbox feature (inviting a partner so DailyNest scans both parents' inboxes). September is exactly the moment two-parent households feel the "I thought you had it" pain hardest, so this pairs naturally with Concept C (The Two-Parent Handoff) below and with the referral flow itself. Don't let it get lost as a footnote.
+
+**Founder decision (2026-07-12):** the ten customer calls are CUT. Alix is not doing them. The call-script section was removed from this pack; see git history if it's ever revived. In its place: an Instagram batch (10–15 posts, designed by Alix's on-call contractor from a concepts doc with exact text), see `docs/september/INSTAGRAM_BATCH_2026-09.md`.
 
 ---
 
 ## TIMELINE (dated backward from Sept 3, first day of school)
 
-Owner is either **Alix** (founder judgment, sends, spend approval, the calls) or **Agents** (drafting, building, data pulls, QA). The quality gate below is a hard dependency: no paid spend and no lapsed-user re-engagement goes out until it passes.
+Owner is either **Alix** (founder judgment, sends, spend approval) or **Agents** (drafting, building, data pulls, QA). The quality gate below is a hard dependency: no paid spend and no lapsed-user re-engagement goes out until it passes.
 
 **QUALITY GATE (blocks all outbound):** camp-confidence audit green + editor shadow week clean = quality gate passed. Until both are true, we do not spend a dollar on ads or email a single lapsed user. A recruitment push that lands people on a digest that misattributes their kid or drops a form is worse than no push. This gate is the founder's call to flip.
 
 | Date | Item | Owner | Depends on |
 |---|---|---|---|
+| **ASAP (Jul)** | Instagram concepts doc drafted (10–15 posts, exact text) + contractor brief | Agents draft, Alix approves | None |
+| **ASAP (Jul)** | Contractor designs the Instagram batch from the concepts doc | Alix's contractor | Concepts doc approved |
 | **Aug 11** | Kick off camp-confidence audit + start editor shadow week | Agents | None |
 | **Aug 13** | Draft `/back-to-school` landing variant, in review | Agents | None |
 | **Aug 15** | Back-to-school landing page live | Alix approves, Agents build | Landing draft done |
 | **Aug 15** | Referral flow spec'd + built behind a flag (link + code + redeem) | Agents | None |
 | **Aug 18** | Quality gate checkpoint: is audit trending green? | Alix | Aug 11 work |
 | **Aug 20** | Referral email drafted + QA'd, held for gate | Agents | Referral flow built |
-| **Aug 22** | Text the 10 customers to book calls | Alix | None |
-| **Aug 25** | **QUALITY GATE must be green.** If not, slip the paid + lapsed items, keep the calls | Alix | Audit + shadow week |
+| **Aug 25** | **QUALITY GATE must be green.** If not, slip the paid + lapsed items | Alix | Audit + shadow week |
 | **Aug 25** | Referral email sends to the 37 paying customers | Alix | Gate green |
 | **Aug 25** | Meta test goes live ($/day per the ad brief) | Alix approves spend | Gate green + landing live |
-| **Aug 25–Sep 2** | Run the 10 customer calls (2–3 per day) | Alix | Calls booked |
 | **Aug 26–28** | Re-engage the 10 lapsed users (personal note, not a blast) | Alix | Gate green |
 | **Sep 1** | Price test goes live on NEW signups only ($288–360); existing grandfathered | Alix approves, Agents build | Gate green |
 | **Sep 3** | **First day of school.** Everything is already running | None | None |
 | **Sep 10** | Read the Meta test, cut losers, decide on scaling | Alix + Agents | 2 weeks of data |
-| **Sep 12** | Synthesize the 10 calls into the real promise + next-quarter positioning | Agents draft, Alix decides | Calls done |
 
 ---
 
@@ -80,35 +85,7 @@ The `referrals` table already exists (`referrals(id, referrer_user_id, referred_
 
 ---
 
-# 2. THE CUSTOMER-CALL SCRIPT
-
-**DRAFT FOR ALIX'S EDIT.** Ten calls, ~20 minutes each, Aug 25–Sep 2. Goal: hear the real promise in their words (what they'd miss if it vanished), learn their tolerance for our misses vs. their appetite for more features, get warm referrals, and understand what September actually does to their week. Talk less than them. The best answers come after a silence you resist filling.
-
-### The ask-for-the-call text (send Aug 22)
-
-> Hi [name], it's Alix from DailyNest. I'm doing a few 20-min calls with the parents who've stuck with us, to make it better for the fall. Any chance you've got 20 minutes next week? I'd really value your take.
-
-### The 8 questions, in order
-
-1. **Warm-up / grounding.** Walk me through this morning. When did you read your digest, and what did you do right after? *(Gets them concrete and honest before the leading questions start.)*
-
-2. **The real promise (subtraction test).** If DailyNest disappeared tomorrow, what's the first thing you'd be afraid of missing? *(This is the headline. Whatever they say first is the promise. Write it down verbatim.)*
-
-3. **The real promise, made specific.** Can you tell me about an actual thing it caught that you would have missed? What would've happened? *(Turns the abstract fear into a story we can quote.)*
-
-4. **Quality tolerance.** When it's gotten something wrong (tagged the wrong kid, wrong date, missed something), how much did that bother you? Did it make you trust it less, or just fix it and move on? *(Tells us how much the misattribution problem actually costs us in retention terms.)*
-
-5. **Features vs. quality.** If I could only do one this fall (make it more accurate at what it already does, or add something new), which do you want? What's the new thing, if you have one? *(Directly resolves the roadmap tension. Listen for whether "new" is real demand or politeness.)*
-
-6. **September specifically.** What do the first two weeks of school do to your inbox and your week? What's the moment you dread? *(Feeds the landing page and ad copy. This is our whole seasonal thesis. Pressure-test it against real mouths.)*
-
-7. **Who else (the referral ask).** Who's the most overwhelmed parent you know, someone at your kid's school who'd get this immediately? *(Name, not category.)* Would you be comfortable if I set you up to send them a free month? *(The direct ask. If yes, follow up same day with their referral link.)*
-
-8. **Open floor.** What's the one thing you'd change about DailyNest, if you could snap your fingers? *(Always ends on their agenda, not ours. Catches what the script missed.)*
-
----
-
-# 3. THE SEPTEMBER LANDING VARIANT (`/back-to-school`)
+# 2. THE SEPTEMBER LANDING VARIANT (`/back-to-school`)
 
 **DRAFT FOR ALIX'S EDIT.** A hero variant for a `/back-to-school` route, in the same shell as `templates/landing.html`. Anchored on the first-two-weeks-of-school email avalanche: forms, supply lists, pickup changes, all at once, all from senders you've never had to track before.
 
@@ -146,12 +123,12 @@ Microcopy under it (existing `.lp-trust` treatment):
 - **Route + variant.** Add `hero_variant == 'back-to-school'` to `templates/landing.html`, matching how `mothers-day` and `picture-day` variants already branch. Wire a `/back-to-school` route in `web_server.py` that renders `landing.html` with that variant, mirroring the existing variant routes. Set `canonical_url`, `og_*`, and `twitter_*` blocks for the new path.
 - **Typography.** Headline uses **Fraunces** 400 (the `.lp-hero h1` rule: coral `#E8726A` upright, `<em>` renders blue italic `#4A7AE5` via the existing `.lp-hero h1 em` rule). Subhead and proof body use **Nunito** 500. Do not introduce new font weights.
 - **Tokens.** Reference CSS variables only: `--coral`, `--blue`, `--cream`, `--ink`, `--text-dim`, `--line`. No hardcoded hex. Page background stays `--cream` (`#FDF8F3`). Proof cards, if carded, use `--paper` bg + `--line` border + 12–16px radius per BRAND.md.
-- **Reuse.** The phone mock, testimonials band, pricing card, and FAQ can all carry over unchanged. Only the hero copy and the three proof points are September-specific. If price testing (section 4 of the roadmap / part 4 below) is live, the pricing card on THIS page reflects the new-signup price, coordinate with whoever ships the price test so the number matches.
+- **Reuse.** The phone mock, testimonials band, pricing card, and FAQ can all carry over unchanged. Only the hero copy and the three proof points are September-specific. If price testing (part 3 below) is live, the pricing card on THIS page reflects the new-signup price, coordinate with whoever ships the price test so the number matches.
 - **Voice pass.** No em-dashes in final copy (swapped for commas/periods/colons in this pass). No exclamation stacks. Contractions on. Calm-capable-friend tone.
 
 ---
 
-# 4. THE AD TEST BRIEF (Meta, Aug 25 – Sep 10)
+# 3. THE AD TEST BRIEF (Meta, Aug 25 – Sep 10)
 
 **DRAFT FOR ALIX'S EDIT.** A small, honest test. The point is to learn cost-per-trial and which message resonates, not to blitz. Three concepts, one metric each, minimal budget. All traffic lands on `/back-to-school`.
 
