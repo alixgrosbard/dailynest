@@ -241,9 +241,49 @@ def _fit(body: str, limit: int) -> str:
     return cut + '...'
 
 
+def _kid_phrase(kid: str) -> str:
+    """child_name can be a raw comma-joined list ("Jack,Lucie") — never
+    let that leak into a sentence (pilot night one, 2026-07-14). Two kids
+    read as 'Jack and Lucie'; three or more as 'the kids'."""
+    names = [n.strip() for n in (kid or '').split(',') if n.strip()]
+    if not names:
+        return ''
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return 'the kids'
+
+
+# Camp/school admin suffixes that mean nothing at 8pm ("Water Day
+# (Week 3)"). Trailing parenthetical only, conservative patterns.
+_ADMIN_PARENS = re.compile(
+    r'\s*\((?:theme day\s*)?(?:week|session|day)\s*\d+[^)]*\)\s*$',
+    re.IGNORECASE)
+
+
+def _strip_admin_parens(title: str) -> str:
+    return _ADMIN_PARENS.sub('', title or '').strip()
+
+
+# When the theme itself names the gear, say the gear (PRD 3.2 locked
+# example: "Pack Sam's swimsuit and towel tonight."). First match wins;
+# deterministic, no guessing beyond the theme's own meaning.
+_GEAR_SUGGESTIONS = (
+    (re.compile(r'water day|splash day|swim', re.I),
+     'Pack swimsuits and towels'),
+    (re.compile(r'pajama|pyjama', re.I), 'Lay out pajamas'),
+    (re.compile(r'jersey|team day', re.I), 'Lay out the team jersey'),
+    (re.compile(r'costume|dress as', re.I), 'Get the costume ready'),
+    (re.compile(r'hat day', re.I), 'Pick out a hat'),
+    (re.compile(r'silly sock', re.I), 'Pick out silly socks'),
+)
+
+
 def _single_line(item: dict) -> str:
     """The message body (no prefix) for one qualifying item."""
     kind, text, kid = item['kind'], _clean(item['text']), item['kid']
+    kids = _kid_phrase(kid)
     if kind == 'form_due':
         # Short imperative tasks read best with the 'tonight' framing.
         # Long tasks (own clauses, dates, parentheticals) garble when
@@ -254,12 +294,19 @@ def _single_line(item: dict) -> str:
             return f"{text} tonight. It's due tomorrow."
         return f"Due tomorrow: {text}."
     if kind == 'gear':
-        if kid:
-            return f"Lay out what {kid} needs tonight. {text} tomorrow."
-        return f"Lay out what's needed tonight. {text} tomorrow."
+        title = _strip_admin_parens(text)
+        for pattern, suggestion in _GEAR_SUGGESTIONS:
+            if pattern.search(title):
+                who = f" for {kids}" if kids else ''
+                return f"{suggestion}{who} tonight. {title} tomorrow."
+        if kids:
+            verb = 'needs' if (',' not in kid and kids != 'the kids') \
+                else 'need'
+            return f"Lay out what {kids} {verb} tonight. {title} tomorrow."
+        return f"Lay out what's needed tonight. {title} tomorrow."
     # schedule_shift
-    if kid:
-        return f"Heads up for {kid} tomorrow. {text}."
+    if kids:
+        return f"Heads up for {kids} tomorrow. {text}."
     return f"Heads up for tomorrow. {text}."
 
 

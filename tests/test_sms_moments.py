@@ -159,15 +159,67 @@ def test_copy_gear_with_kid():
     items = [{'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
               'text': 'Favorite Team Day at camp', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Lay out what Lucie needs tonight. "
+        "DailyNest: Lay out the team jersey for Lucie tonight. "
         "Favorite Team Day at camp tomorrow.")
 
 
 def test_copy_gear_without_kid():
     items = [{'kind': 'gear', 'priority': 1, 'kid': '',
-              'text': 'Water Day', 'key': 'e1'}]
+              'text': 'Field Day gear check', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Lay out what's needed tonight. Water Day tomorrow.")
+        "DailyNest: Lay out what's needed tonight. "
+        "Field Day gear check tomorrow.")
+
+
+def test_copy_pilot_night_one_regression():
+    """The exact 2026-07-14 live text that Alix rejected:
+    'Lay out what Jack,Lucie needs tonight. Water Day (Week 3) tomorrow.'
+    Raw comma list, wrong verb, admin parenthetical, no gear suggestion."""
+    items = [{'kind': 'gear', 'priority': 1, 'kid': 'Jack,Lucie',
+              'text': 'Water Day (Week 3)', 'key': 'e1'}]
+    assert sms_moments.build_moment_text(items) == (
+        "DailyNest: Pack swimsuits and towels for Jack and Lucie "
+        "tonight. Water Day tomorrow.")
+
+
+def test_copy_gear_suggestions():
+    cases = [
+        ('Pajama Day', 'Lay out pajamas'),
+        ('Favorite Team Day', 'Lay out the team jersey'),
+        ('Crazy Hat Day', 'Pick out a hat'),
+    ]
+    for title, expected in cases:
+        items = [{'kind': 'gear', 'priority': 1, 'kid': 'Mia',
+                  'text': title, 'key': 'e1'}]
+        body = sms_moments.build_moment_text(items)
+        assert body.startswith(f"DailyNest: {expected} for Mia tonight."), \
+            body
+
+
+def test_copy_two_kids_verb_agreement():
+    items = [{'kind': 'gear', 'priority': 1, 'kid': 'Jack,Lucie',
+              'text': 'Rainbow Spirit Day', 'key': 'e1'}]
+    body = sms_moments.build_moment_text(items)
+    assert 'Jack and Lucie need tonight' in body
+    assert 'Jack,Lucie' not in body
+
+
+def test_copy_three_kids_says_the_kids():
+    items = [{'kind': 'schedule_shift', 'priority': 2,
+              'kid': 'Jack,Lucie,Mia', 'text': 'Early dismissal',
+              'key': 'e1'}]
+    assert sms_moments.build_moment_text(items) == (
+        "DailyNest: Heads up for the kids tomorrow. Early dismissal.")
+
+
+def test_strip_admin_parens_conservative():
+    assert sms_moments._strip_admin_parens(
+        'Water Day (Week 3)') == 'Water Day'
+    assert sms_moments._strip_admin_parens(
+        'Favorite Team Day (Theme Day Week 2)') == 'Favorite Team Day'
+    # A meaningful parenthetical survives.
+    assert sms_moments._strip_admin_parens(
+        'Spirit Day (wear blue)') == 'Spirit Day (wear blue)'
 
 
 def test_copy_schedule_shift():
