@@ -220,6 +220,61 @@ def date_conflict_lines(db):
 
 
 # ---------------------------------------------------------------------------
+# BACKUP HEALTH (backup_service.py, off-site DB backup to R2)
+# ---------------------------------------------------------------------------
+
+_BACKUP_STALE_HOURS = 26
+
+
+def _backup_enabled():
+    return (os.environ.get('BACKUP_ENABLED', '') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def backup_health_lines(db, now=None):
+    """One line on the latest off-site DB backup: its age + size, or a
+    'BACKUP MISSING/FAILED' alarm when the newest SUCCESS is older than 26h.
+    Only emitted when BACKUP_ENABLED is on (returns [] when off — no noise
+    while the feature is dark). Fails open to an 'unavailable' note; never
+    blocks the report."""
+    if not _backup_enabled():
+        return []
+    now = now or datetime.utcnow()
+    try:
+        from backup_service import latest_backup_event
+        event = latest_backup_event(db)
+    except Exception as e:                              # noqa: BLE001 — fail-open
+        print(f"[morning-report] backup read failed (fail-open): {e}")
+        return ['BACKUP', '  Unavailable.']
+
+    if not event or not (event.get('summary') or {}).get('ok'):
+        return ['BACKUP', '  BACKUP MISSING/FAILED — no successful backup on '
+                'record. Check /admin/backup/status.']
+
+    created_at = event.get('created_at')
+    ts = None
+    if created_at:
+        for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S',
+                    '%Y-%m-%d %H:%M:%S.%f'):
+            try:
+                ts = datetime.strptime(str(created_at)[:26], fmt)
+                break
+            except ValueError:
+                continue
+    if ts is None:
+        return ['BACKUP', '  Latest backup succeeded (timestamp unreadable).']
+
+    age_h = (now - ts).total_seconds() / 3600.0
+    mb = (event['summary'].get('bytes') or 0) / (1024 * 1024)
+    if age_h > _BACKUP_STALE_HOURS:
+        return ['BACKUP',
+                f'  BACKUP MISSING/FAILED — newest success is {age_h:.1f}h old '
+                f'(> {_BACKUP_STALE_HOURS}h). Check /admin/backup/status.']
+    return ['BACKUP',
+            f'  Latest backup {age_h:.1f}h ago, {mb:.1f} MB. Healthy.']
+
+
+# ---------------------------------------------------------------------------
 # WAITING ON YOU (docs/qa/NEEDS_FOUNDER.md)
 # ---------------------------------------------------------------------------
 
@@ -304,6 +359,13 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- DATE CONFLICTS (freshest-source-wins reconciles, last 24h) ---
     conflict_lines = date_conflict_lines(db)
 
+    # --- BACKUP HEALTH (off-site DB backup; silent when BACKUP_ENABLED off) ---
+    try:
+        backup_lines = backup_health_lines(db)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] backup section failed (fail-open): {e}")
+        backup_lines = []
+
     # --- HANDLED OVERNIGHT ---
     handled_lines = handled_overnight_lines(notion_client, today=today)
 
@@ -328,6 +390,8 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     blocks += found_lines + [""]
     blocks += contract_lines + [""]
     blocks += conflict_lines + [""]
+    if backup_lines:
+        blocks += backup_lines + [""]
     blocks += handled_lines + [""]
     blocks += waiting_lines + [""]
     blocks.append("Full detail lives in the Production Log and "

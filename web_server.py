@@ -892,6 +892,45 @@ def _start_scheduler():
         )
         print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
 
+        # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
+        # service because it's the only place with disk access to the SQLite
+        # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
+        # the quietest window). Gated on backup_enabled() (BACKUP_ENABLED,
+        # default OFF, read at call time) INSIDE the job, so a Render env flip
+        # needs no redeploy; skips silently when off. Threaded like every other
+        # job so a hung snapshot/upload can never hold APScheduler's
+        # max_instances=1 slot (the scheduler-resilience pattern above).
+        def _db_backup_tick():
+            try:
+                from backup_service import (
+                    backup_enabled, run_backup, record_backup_event)
+                if not backup_enabled():
+                    print("[Scheduler] db backup skipped (BACKUP_ENABLED off)")
+                    return
+                summary = run_backup()
+                try:
+                    record_backup_event(Database(), summary)
+                except Exception as _re:                # noqa: BLE001
+                    print(f"[Scheduler] db backup event log failed: {_re}")
+                if summary.get('ok'):
+                    print(f"[Scheduler] db backup ok: {summary.get('key')} "
+                          f"({summary.get('bytes')} bytes, "
+                          f"{summary.get('duration_s')}s)")
+                else:
+                    print(f"[Scheduler] db backup FAILED: "
+                          f"{summary.get('error')}")
+            except Exception as _e:                     # noqa: BLE001
+                print(f"[Scheduler] db backup tick crashed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_db_backup_tick, 'db_backup'),
+            trigger=CronTrigger(hour=7, minute=30, timezone=pytz.utc),
+            id='db_backup',
+            name='Off-site encrypted DB backup to R2',
+            replace_existing=True,
+        )
+        print("[Scheduler] DB backup started (daily 07:30 UTC; gated on BACKUP_ENABLED)")
+
         # Boot-lane queue resilience (2026-06-13): re-run the diagnostic /
         # preview-probe / render-probe / extract-trial queues on a recurring
         # interval so a queued probe still runs on the next tick even when the
@@ -2926,6 +2965,250 @@ def dashboard():
         recipient_count = len(recipients)
         categories_count = len(db.get_user_content_categories(state_owner_uid))
 
+        # ---- PROOF STRIP (rolling 7-day window) -------------------------
+        # Four cheap COUNT(*)s, all scoped to state_owner_uid so a paired
+        # household never double-counts. Same idiom as the v3 stats block
+        # above. emails_read == 0 flips the first-run state in the template
+        # (no numbers, one warm line instead).
+        from datetime import datetime as _pdt, timedelta as _ptd
+        proof_since = (_pdt.now() - _ptd(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+        proof = {'emails_read': 0, 'surfaced': 0, 'hidden': 0, 'cleared': 0}
+        try:
+            with db._connection() as conn:
+                pc = conn.cursor()
+                pc.execute(
+                    "SELECT COUNT(*) FROM processed_emails "
+                    "WHERE user_id = ? AND processed_at >= ?",
+                    (state_owner_uid, proof_since),
+                )
+                proof['emails_read'] = pc.fetchone()[0]
+                # Surfaced = live events + live actions created in the window
+                # (not hidden, not dismissed).
+                pc.execute(
+                    "SELECT "
+                    "(SELECT COUNT(*) FROM pending_events "
+                    "  WHERE user_id = ? AND created_at >= ? "
+                    "    AND hidden_at IS NULL AND dismissed_at IS NULL) + "
+                    "(SELECT COUNT(*) FROM action_items "
+                    "  WHERE user_id = ? AND created_at >= ? "
+                    "    AND hidden_at IS NULL AND dismissed_at IS NULL)",
+                    (state_owner_uid, proof_since, state_owner_uid, proof_since),
+                )
+                proof['surfaced'] = pc.fetchone()[0]
+                # Hidden = hidden_at set in the window AND not dismissed.
+                pc.execute(
+                    "SELECT "
+                    "(SELECT COUNT(*) FROM pending_events "
+                    "  WHERE user_id = ? AND hidden_at IS NOT NULL "
+                    "    AND hidden_at >= ? AND dismissed_at IS NULL) + "
+                    "(SELECT COUNT(*) FROM action_items "
+                    "  WHERE user_id = ? AND hidden_at IS NOT NULL "
+                    "    AND hidden_at >= ? AND dismissed_at IS NULL)",
+                    (state_owner_uid, proof_since, state_owner_uid, proof_since),
+                )
+                proof['hidden'] = pc.fetchone()[0]
+                # Cleared = dismissed in the window.
+                pc.execute(
+                    "SELECT "
+                    "(SELECT COUNT(*) FROM pending_events "
+                    "  WHERE user_id = ? AND dismissed_at IS NOT NULL "
+                    "    AND dismissed_at >= ?) + "
+                    "(SELECT COUNT(*) FROM action_items "
+                    "  WHERE user_id = ? AND dismissed_at IS NOT NULL "
+                    "    AND dismissed_at >= ?)",
+                    (state_owner_uid, proof_since, state_owner_uid, proof_since),
+                )
+                proof['cleared'] = pc.fetchone()[0]
+        except Exception as e:
+            print(f"[home_v4] proof strip counts failed: {e}")
+        proof_first_run = (proof['emails_read'] == 0)
+
+        # ---- TEN-SECOND STATUS LINE (no AI call) ------------------------
+        # Derived from data already in hand: the next dated pending events
+        # and the count of open action items. One cheap query for each,
+        # scoped to state_owner_uid. Shapes:
+        #   "Clear until Wednesday. Water Day for both kids."  (next event)
+        #   "Nothing needs you today. Your next digest arrives at 7:00 AM."
+        status_line = ''
+        try:
+            _now = datetime.now()
+            _now_iso = _now.isoformat()
+            with db._connection() as conn:
+                sc = conn.cursor()
+                sc.execute(
+                    "SELECT title, start_time, child_name, all_day "
+                    "FROM pending_events "
+                    "WHERE user_id = ? AND start_time >= ? "
+                    "  AND hidden_at IS NULL AND dismissed_at IS NULL "
+                    "ORDER BY start_time ASC LIMIT 5",
+                    (state_owner_uid, _now_iso),
+                )
+                _next_events = [dict(zip(
+                    ('title', 'start_time', 'child_name', 'all_day'), r
+                )) for r in sc.fetchall()]
+                sc.execute(
+                    "SELECT COUNT(*) FROM action_items "
+                    "WHERE user_id = ? AND hidden_at IS NULL "
+                    "  AND dismissed_at IS NULL AND done = 0",
+                    (state_owner_uid,),
+                )
+                _open_actions = sc.fetchone()[0]
+
+            _digest_time = format_time_filter(user.get('digest_time'))
+            if _next_events:
+                _first = _next_events[0]
+                _first_dt = None
+                try:
+                    _first_dt = datetime.fromisoformat(
+                        (_first['start_time'] or '')[:19]
+                    )
+                except Exception:
+                    _first_dt = None
+                # Kids sharing the very next event -> "for both kids" phrasing.
+                if _first_dt:
+                    _same_day = [
+                        e for e in _next_events
+                        if (e['start_time'] or '')[:10] == (_first['start_time'] or '')[:10]
+                    ]
+                    # Kids sharing the day. child_name may be comma-joined for a
+                    # multi-kid event (e.g. "Jack,Lucie"), so split before
+                    # counting distinct kids.
+                    _kids_on_day = set()
+                    for e in _same_day:
+                        for _part in (e['child_name'] or '').split(','):
+                            _part = _part.strip()
+                            if _part and _part.lower() not in ('family', 'unknown', 'both'):
+                                _kids_on_day.add(_part)
+                    _delta_days = (_first_dt.date() - _now.date()).days
+                    if _delta_days <= 0:
+                        _when = 'today'
+                    elif _delta_days == 1:
+                        _when = 'tomorrow'
+                    elif _delta_days < 7:
+                        _when = _first_dt.strftime('%A')
+                    else:
+                        _when = _first_dt.strftime('%A, %b %-d')
+                    _title = (_first['title'] or '').strip()
+                    if _delta_days <= 1:
+                        _lead = f"{_title} {_when}." if _title else f"Something's on {_when}."
+                    else:
+                        _lead = f"Clear until {_when}."
+                        if _title:
+                            _registered = len([
+                                c for c in children
+                                if (c.get('name') or '').strip()
+                            ])
+                            _lead += f" {_title}"
+                            if _registered >= 2 and len(_kids_on_day) >= 2:
+                                _lead += " for both kids."
+                            else:
+                                _lead += "."
+                    status_line = _lead
+                else:
+                    status_line = (
+                        f"Nothing needs you today. "
+                        f"Your next digest arrives at {_digest_time}."
+                    )
+            else:
+                status_line = (
+                    f"Nothing needs you today. "
+                    f"Your next digest arrives at {_digest_time}."
+                )
+            if _open_actions and _next_events:
+                _plural = 's' if _open_actions != 1 else ''
+                status_line += (
+                    f" {_open_actions} form{_plural} whenever you can."
+                )
+        except Exception as e:
+            print(f"[home_v4] status line derivation failed: {e}")
+            status_line = ''
+
+        # ---- KID CARDS: palette + milestone chip -----------------------
+        # Attach the kid's registration-order palette color (matching the
+        # digest email pills) + an OPTIONAL milestone countdown chip. The
+        # chip renders ONLY when a structured, confirmed future event whose
+        # title matches a first/last-day-of-camp/school pattern exists. We
+        # never derive a date from a free-text camp name. Blank beats wrong.
+        import re as _re
+        _milestone_re = _re.compile(
+            r'\b(first|last)\s+day\b', _re.IGNORECASE
+        )
+        # Map first-name -> nearest matching structured milestone (days out).
+        _milestones_by_kid = {}
+        try:
+            _today = datetime.now()
+            with db._connection() as conn:
+                mc = conn.cursor()
+                mc.execute(
+                    "SELECT title, start_time, child_name FROM pending_events "
+                    "WHERE user_id = ? AND start_time >= ? "
+                    "  AND hidden_at IS NULL AND dismissed_at IS NULL "
+                    "ORDER BY start_time ASC",
+                    (state_owner_uid, _today.isoformat()),
+                )
+                for _t, _st, _cn in mc.fetchall():
+                    if not _t or not _milestone_re.search(_t):
+                        continue
+                    _kn = (_cn or '').strip().split()[0].lower() if (_cn or '').strip() else ''
+                    if not _kn or _kn in _milestones_by_kid:
+                        continue
+                    try:
+                        _md = datetime.fromisoformat((_st or '')[:19])
+                    except Exception:
+                        continue
+                    _days = (_md.date() - _today.date()).days
+                    if _days < 0:
+                        continue
+                    _milestones_by_kid[_kn] = {
+                        'label': _t.strip(),
+                        'days': _days,
+                    }
+        except Exception as e:
+            print(f"[home_v4] milestone chip lookup failed: {e}")
+
+        # Registration-order palette (mirrors digest_sender KID_PILL_PALETTE).
+        from digest_sender import KID_PILL_PALETTE as _KID_PALETTE
+        for _idx, _kc in enumerate(home_kid_cards):
+            _colors = _KID_PALETTE[_idx % len(_KID_PALETTE)]
+            _kc['pill_bg'] = _colors['bg']
+            _kc['pill_fg'] = _colors['fg']
+            _kc['initial'] = (_kc['first_name'][:1] or '?').upper()
+            _fn = _kc['first_name'].lower()
+            _ms = _milestones_by_kid.get(_fn)
+            if _ms:
+                _d = _ms['days']
+                if _d == 0:
+                    _daylabel = 'today'
+                elif _d == 1:
+                    _daylabel = 'tomorrow'
+                else:
+                    _daylabel = f"in {_d} days"
+                _kc['milestone_chip'] = f"{_ms['label']} {_daylabel}"
+            else:
+                _kc['milestone_chip'] = ''
+
+        # ---- ORPHAN ROW COUNTS ("DailyNest & you") ---------------------
+        # Past-digest count (history already fetched into `digests` above,
+        # capped at 5; use the fuller count for the row value). Hidden-items
+        # count reuses the proof-strip window. LUP watching count = active +
+        # candidate + observed patterns (the same pools /settings/learning
+        # renders).
+        _past_digests = db.get_user_digest_history(state_owner_uid, limit=60)
+        past_digest_count = len(_past_digests)
+        # There's no standalone digest-archive route; the "Past digests" row
+        # links to the most recent digest view when one exists.
+        latest_digest_id = _past_digests[0].get('id') if _past_digests else None
+        hidden_this_week = proof['hidden']
+        try:
+            lup_watching = (
+                len(db.get_active_patterns(state_owner_uid))
+                + len(db.get_candidate_patterns(state_owner_uid))
+                + len(db.get_observed_patterns(state_owner_uid, limit=500))
+            )
+        except Exception as e:
+            print(f"[home_v4] LUP watching count failed: {e}")
+            lup_watching = 0
+
         # Manage-subscription target: hidden for partners (same as v3). Billing
         # portal is a POST form in the template.
         return render_template('home_v4.html',
@@ -2941,7 +3224,14 @@ def dashboard():
                               user_role=user_role,
                               now_iso=now_iso,
                               household_cadence=household_cadence,
-                              prorated_upgrade_amount=prorated_upgrade_amount)
+                              prorated_upgrade_amount=prorated_upgrade_amount,
+                              proof=proof,
+                              proof_first_run=proof_first_run,
+                              status_line=status_line,
+                              past_digest_count=past_digest_count,
+                              latest_digest_id=latest_digest_id,
+                              hidden_this_week=hidden_this_week,
+                              lup_watching=lup_watching)
 
     return render_template(template_name,
                           user=user,
@@ -8625,6 +8915,96 @@ def admin_summer_blast():
                  f"{SUMMER_CAMP_SEND_HOUR}:00"
                  if armed else
                  "NOT armed — set SUMMER_CAMP_BLAST_ENABLED=1 in Render to start sending"),
+    }
+
+
+@app.route('/admin/backup/run')
+def admin_backup_run():
+    """Manually trigger the off-site DB backup, or dry-run it.
+
+    Usage:
+      /admin/backup/run?key=...            -> DRY RUN (default): reports what
+                                              config is present + probes R2
+                                              connectivity (lists the bucket
+                                              prefix). Changes NOTHING.
+      /admin/backup/run?key=...&execute=1  -> full run: snapshot -> gzip ->
+                                              encrypt -> upload -> verify ->
+                                              retention. Logs a db_backup event.
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import backup_service as _bk
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    enabled = _bk.backup_enabled()
+    missing = _bk.missing_config()
+
+    if not execute:
+        # DRY RUN: config + connectivity only. Never snapshots or uploads.
+        result = {
+            'mode': 'dry_run',
+            'backup_enabled': enabled,
+            'config_complete': not missing,
+            'missing_config': missing,
+            'db_path': _bk._db_path(),
+            'db_present': os.path.exists(_bk._db_path()),
+            'would_key': _bk.KEY_TEMPLATE.format(
+                date=datetime.utcnow().strftime('%Y-%m-%d')),
+            'retention_days': _bk.RETENTION_DAYS,
+        }
+        if missing:
+            result['connectivity'] = 'skipped (config incomplete)'
+            return result
+        try:
+            cfg = _bk._r2_config()
+            client = _bk._s3_client()
+            resp = client.list_objects_v2(Bucket=cfg['bucket'],
+                                          Prefix=_bk.KEY_PREFIX, MaxKeys=5)
+            keys = [o['Key'] for o in (resp.get('Contents') or [])]
+            result['connectivity'] = 'ok'
+            result['existing_backup_sample'] = keys
+        except Exception as e:                          # noqa: BLE001
+            result['connectivity'] = f'FAILED: {type(e).__name__}: {e}'
+        return result
+
+    # EXECUTE. run_backup never raises — it returns ok/error in the summary.
+    if not enabled:
+        # Manual execute still works even when the scheduled job is dark, but
+        # surface the state so a stray trigger during a rollback is obvious.
+        pass
+    summary = _bk.run_backup()
+    try:
+        _bk.record_backup_event(Database(), summary)
+    except Exception as e:                              # noqa: BLE001
+        summary['event_log_error'] = str(e)
+    summary['mode'] = 'execute'
+    summary['backup_enabled'] = enabled
+    status = 200 if summary.get('ok') else 500
+    return summary, status
+
+
+@app.route('/admin/backup/status')
+def admin_backup_status():
+    """Return the last N db_backup events (newest first) from
+    digest_quality_events. Read-only. Fail-closed on a missing/wrong
+    ADMIN_KEY. Usage: /admin/backup/status?key=...&limit=10"""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        limit = int(request.args.get('limit') or 10)
+    except (TypeError, ValueError):
+        limit = 10
+    import backup_service as _bk
+    events = _bk.recent_backup_events(Database(), limit=limit)
+    return {
+        'backup_enabled': _bk.backup_enabled(),
+        'count': len(events),
+        'events': events,
     }
 
 

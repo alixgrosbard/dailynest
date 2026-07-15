@@ -33,8 +33,58 @@
         font-family: Nunito, sans-serif;
         font-size: 15px;
         color: var(--text-dim);
-        margin: 0 0 28px;
+        margin: 0 0 18px;
         line-height: 1.5;
+    }
+
+    /* ---- Ten-second status line ---- */
+    .home4-status {
+        font-family: Nunito, sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text);
+        margin: 0 0 16px;
+        line-height: 1.5;
+    }
+
+    /* ---- Proof strip (what we did this week) ---- */
+    .home4-proof {
+        background: var(--cream-deep);
+        border-radius: 14px;
+        padding: 14px 18px;
+        margin: 0 0 28px;
+    }
+    .home4-proof-nums {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+    }
+    .home4-proof-num {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--ink);
+    }
+    .home4-proof-num b {
+        color: var(--blue);
+        font-weight: 800;
+    }
+    .home4-proof-link {
+        display: inline-block;
+        margin-top: 9px;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 800;
+        color: var(--blue);
+        text-decoration: none;
+    }
+    .home4-proof-firstrun {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text-dim);
+        line-height: 1.5;
+        margin: 0;
     }
 
     /* ---- Section eyebrows ---- */
@@ -64,6 +114,24 @@
     a.home4-card:hover { border-color: var(--blue-soft); }
 
     /* ---- Kid card ---- */
+    .home4-kid {
+        display: flex;
+        gap: 13px;
+        align-items: flex-start;
+    }
+    .home4-kid-av {
+        flex-shrink: 0;
+        width: 38px;
+        height: 38px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: Nunito, sans-serif;
+        font-size: 17px;
+        font-weight: 800;
+        margin-top: 2px;
+    }
     .home4-kid-name {
         font-family: Nunito, sans-serif;
         font-weight: 800;
@@ -71,8 +139,13 @@
         color: var(--ink);
     }
     .home4-kid-name .grade {
-        font-weight: 600;
-        color: var(--text-dim);
+        display: inline-block;
+        font-weight: 700;
+        font-size: 11px;
+        padding: 2px 9px;
+        border-radius: 100px;
+        margin-left: 7px;
+        vertical-align: 2px;
     }
     .home4-kid-line {
         font-family: Nunito, sans-serif;
@@ -81,7 +154,7 @@
         margin-top: 4px;
         line-height: 1.5;
     }
-    .home4-kid-nocamp {
+    .home4-kid-pill {
         display: inline-block;
         background: var(--coral-soft);
         color: var(--coral-deep);
@@ -91,6 +164,19 @@
         padding: 3px 10px;
         border-radius: 100px;
         margin-top: 8px;
+        margin-right: 6px;
+    }
+    .home4-kid-chip {
+        display: inline-block;
+        background: var(--cream-deep);
+        color: var(--text);
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 12px;
+        padding: 3px 10px;
+        border-radius: 100px;
+        margin-top: 8px;
+        margin-right: 6px;
     }
     .home4-kid-edit {
         font-family: Nunito, sans-serif;
@@ -196,6 +282,42 @@
     /* Rows in the "DailyNest & you" group have no value, just a label + chevron */
     .home4-row.nav .home4-row-chevron { margin-left: auto; }
 
+    /* ---- Texting row: In Beta pill + blurb ---- */
+    .home4-beta {
+        display: inline-block;
+        background: var(--coral-soft);
+        color: var(--coral-deep);
+        font-family: Nunito, sans-serif;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+        padding: 2px 8px;
+        border-radius: 100px;
+        margin-left: 8px;
+    }
+    .home4-smsblurb {
+        background: var(--cream);
+        border: 1px dashed var(--line);
+        border-radius: 12px;
+        padding: 13px 15px;
+        margin: 10px 0 2px;
+    }
+    .home4-smsblurb .t {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 800;
+        color: var(--ink);
+        margin-bottom: 3px;
+    }
+    .home4-smsblurb .b {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-dim);
+        line-height: 1.5;
+    }
+
     /* ---- Closing line ---- */
     .home4-closing {
         font-family: Nunito, sans-serif;
@@ -212,35 +334,66 @@
 <div class="home4">
 
     <h1 class="home4-greeting">{{ greeting_word }}, <em>{{ greeting_name }}</em>.</h1>
-    <p class="home4-subline">
-        Your digest arrives at {{ user.digest_time|format_time }}
-        {%- if user.is_active %} · next one tomorrow{% endif %}.
-    </p>
+
+    {# Ten-second status line: derived in the route from the next dated events
+       + open action count. No AI call. Empty string -> the row is skipped. #}
+    {% if status_line %}
+    <p class="home4-status">{{ status_line }}</p>
+    {% endif %}
+
+    {# ===== PROOF STRIP (rolling 7-day window) ===== #}
+    {# First-run state: when we haven't read any email yet, show one warm line
+       instead of a row of zeros. Otherwise the four counts + the "see
+       everything" link to the hidden-items page. #}
+    <div class="home4-proof">
+        {% if proof_first_run %}
+        <p class="home4-proof-firstrun">Your first digest is on its way. This is where you'll see everything we read, surfaced, and hid for you.</p>
+        {% else %}
+        <div class="home4-proof-nums">
+            <span class="home4-proof-num"><b>{{ proof.emails_read }}</b> emails read this week</span>
+            <span class="home4-proof-num"><b>{{ proof.surfaced }}</b> surfaced</span>
+            <span class="home4-proof-num"><b>{{ proof.hidden }}</b> hidden for you</span>
+            <span class="home4-proof-num"><b>{{ proof.cleared }}</b> cleared</span>
+        </div>
+        <a href="{{ url_for('hidden_items_review_route') }}" class="home4-proof-link">See everything we did &rarr;</a>
+        {% endif %}
+    </div>
 
     {# ===== 1. YOUR FAMILY (kid cards lead) ===== #}
     <div class="home4-eyebrow">Your family</div>
 
     {% for k in home_kid_cards %}
     {# Whole card links to the settings kid editor (name, grade, school,
-       class, keywords, camp). #}
-    {# SEASONAL FRESHNESS NUDGE goes here (deferred tonight): the time-triggered
-       "New school year, still {school}?" / "Summer plans set? Add a camp." lead
-       line. Needs the confirmation-timestamp plumbing before it can ship. #}
+       class, keywords, camp). Color avatar + tinted grade pill use the kid's
+       registration-order palette color (matching the digest email pills).
+       The milestone chip renders only when the route found a structured,
+       confirmed first/last-day event; no free-text date guessing. #}
     <a href="{{ url_for('settings_children') }}" class="home4-card">
-        <div class="home4-kid-name">
-            {{ k.first_name }}{% if k.grade_label %} <span class="grade">· {{ k.grade_label }}</span>{% endif %}
+        <div class="home4-kid">
+            <div class="home4-kid-av" style="background:{{ k.pill_bg }};color:{{ k.pill_fg }};">{{ k.initial }}</div>
+            <div>
+                <div class="home4-kid-name">
+                    {{ k.first_name }}{% if k.grade_label %} <span class="grade" style="background:{{ k.pill_bg }};color:{{ k.pill_fg }};">{{ k.grade_label }}</span>{% endif %}
+                </div>
+                {% if k.school or k.camp %}
+                <div class="home4-kid-line">
+                    {%- if k.school %}{{ k.school }}{% endif -%}
+                    {%- if k.school and k.camp %} · {% endif -%}
+                    {%- if k.camp %}Camp: {{ k.camp }}{% endif -%}
+                </div>
+                {% endif %}
+                {% if not k.school %}
+                <span class="home4-kid-pill">No school yet, add it when you know</span>
+                {% endif %}
+                {% if not k.camp %}
+                <span class="home4-kid-pill">No camp yet, add it when you know</span>
+                {% endif %}
+                {% if k.milestone_chip %}
+                <span class="home4-kid-chip">{{ k.milestone_chip }}</span>
+                {% endif %}
+                <div class="home4-kid-edit">Update school or camp</div>
+            </div>
         </div>
-        {% if k.school or k.camp %}
-        <div class="home4-kid-line">
-            {%- if k.school %}{{ k.school }}{% endif -%}
-            {%- if k.school and k.camp %} · {% endif -%}
-            {%- if k.camp %}Camp: {{ k.camp }}{% endif -%}
-        </div>
-        {% endif %}
-        {% if not k.camp %}
-        <div class="home4-kid-nocamp">No camp yet, add it when you know</div>
-        {% endif %}
-        <div class="home4-kid-edit">Update school or camp</div>
     </a>
     {% endfor %}
 
@@ -265,13 +418,16 @@
         </a>
         <a href="{{ url_for('settings_recipients') }}" class="home4-row">
             <span class="home4-row-label">Recipients</span>
+            {# The "add someone" cue persists at EVERY count. The invite is
+               always one tap away, whether the digest goes to just you or to
+               a full household. #}
             <span class="home4-row-value">
                 {%- if recipient_count == 0 -%}
-                    Just you &middot; add someone
+                    You &middot; add someone
                 {%- elif recipient_count == 1 -%}
-                    You + 1 other
+                    You + 1 &middot; add someone
                 {%- else -%}
-                    You + {{ recipient_count }} others
+                    You + {{ recipient_count }} &middot; add someone
                 {%- endif -%}
             </span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
@@ -287,24 +443,47 @@
             </span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
-        {# Text reminders: SMS opt-in lives on the settings page; the row points
-           there. Value stays "Off" until Twilio verification clears. #}
+        {# Texting: two-way SMS thread, arriving this summer. Founder's chosen
+           status word is "In Beta" (not "Coming soon", not "Off"). The blurb
+           below spells out both directions + the per-person toggle. #}
         <a href="{{ url_for('settings') }}" class="home4-row">
-            <span class="home4-row-label">Text reminders</span>
-            <span class="home4-row-value">Off</span>
+            <span class="home4-row-label">Texting <span class="home4-beta">In Beta</span></span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
+    </div>
+    <div class="home4-smsblurb">
+        <div class="t">One number, both directions.</div>
+        <div class="b">When tomorrow needs a costume, a form, or an early pickup, we text you the night before. Snap a flyer back, or ask "What time is Jack's soccer practice this weekend?", and it answers from your family's own plan. Texting is on or off per person. Arriving this summer.</div>
     </div>
 
     {# ===== 4. DAILYNEST & YOU ===== #}
     <div class="home4-eyebrow">DailyNest &amp; you</div>
     <div class="home4-rows">
-        <a href="{{ url_for('settings_learning') }}" class="home4-row nav">
-            <span class="home4-row-label">What we've learned</span>
-            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
-        </a>
         <a href="{{ url_for('history') }}" class="home4-row nav">
             <span class="home4-row-label">Your family timeline</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        {# Past digests + Hidden items were orphaned by the old home. They had
+           no row and would vanish the day this shipped. Both live here now.
+           Past digests links to the most recent digest view (no standalone
+           archive route yet); the row is suppressed until the first send. #}
+        {% if latest_digest_id %}
+        <a href="{{ url_for('view_digest', digest_id=latest_digest_id) }}" class="home4-row">
+            <span class="home4-row-label">Past digests</span>
+            <span class="home4-row-value">{{ past_digest_count }}</span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        {% endif %}
+        <a href="{{ url_for('hidden_items_review_route') }}" class="home4-row">
+            <span class="home4-row-label">Hidden items</span>
+            {% if hidden_this_week %}<span class="home4-row-value">{{ hidden_this_week }} this week</span>{% endif %}
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        <a href="{{ url_for('settings_learning') }}" class="home4-row">
+            <span class="home4-row-label">What we've learned</span>
+            <span class="home4-row-value">
+                {%- if lup_watching %}watching {{ lup_watching }}{% else %}Just getting to know your family{% endif -%}
+            </span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
         <form action="{{ url_for('trigger_digest') }}" method="POST" style="margin:0;">

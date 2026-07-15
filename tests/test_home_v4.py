@@ -164,11 +164,15 @@ def test_paired_household_hides_add_another_inbox(app, temp_db, monkeypatch):
 # ---------------- digest summary rows ----------------
 
 def test_digest_time_rendered(app, temp_db, monkeypatch):
+    """A fresh account with no upcoming events renders the status-line
+    fallback, which names the next digest time."""
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db, digest_time='07:00')
     html = _render_dashboard(app, uid)
     assert '7:00 AM' in html
-    assert 'Your digest arrives at' in html
+    assert 'Your next digest arrives at 7:00 AM' in html
+    # The digest "Arrives at" summary row also renders the time.
+    assert 'Arrives at' in html
 
 
 # ==================================================================
@@ -664,3 +668,304 @@ def test_hygiene_catalog_threshold_not_tripped_under_15(app, temp_db):
             item_date='', source_email_id=src, memory_type='transactional')
     res = temp_db.hygiene_child_history(user_id=uid, execute=False)
     assert res['catalog_explosion']['count'] == 0
+
+
+# ==================================================================
+# Member home v5 — proof strip, status line, kid avatars/palette,
+# milestone chip, orphan rows, partner double-count guard, zero-kids.
+# ==================================================================
+
+def _insert_event(temp_db, uid, title, start_time, child_name=None,
+                  created_at=None, hidden_at=None, dismissed_at=None):
+    """Raw pending_events insert so the test controls start_time,
+    created_at, hidden_at, dismissed_at precisely (bypasses the
+    add_pending_event dedup + canonicalization)."""
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cols = ['event_id', 'user_id', 'title', 'start_time', 'child_name']
+        vals = [str(_uuid.uuid4()), uid, title, start_time, child_name]
+        if created_at is not None:
+            cols.append('created_at'); vals.append(created_at)
+        if hidden_at is not None:
+            cols.append('hidden_at'); vals.append(hidden_at)
+        if dismissed_at is not None:
+            cols.append('dismissed_at'); vals.append(dismissed_at)
+        cur.execute(
+            f"INSERT INTO pending_events ({', '.join(cols)}) "
+            f"VALUES ({', '.join(['?'] * len(vals))})",
+            vals,
+        )
+        conn.commit()
+
+
+def _insert_action(temp_db, uid, task, deadline=None, child_name=None,
+                   created_at=None, hidden_at=None, dismissed_at=None, done=0):
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cols = ['item_id', 'user_id', 'task', 'child_name', 'done']
+        vals = [str(_uuid.uuid4()), uid, task, child_name, done]
+        if deadline is not None:
+            cols.append('deadline'); vals.append(deadline)
+        if created_at is not None:
+            cols.append('created_at'); vals.append(created_at)
+        if hidden_at is not None:
+            cols.append('hidden_at'); vals.append(hidden_at)
+        if dismissed_at is not None:
+            cols.append('dismissed_at'); vals.append(dismissed_at)
+        cur.execute(
+            f"INSERT INTO action_items ({', '.join(cols)}) "
+            f"VALUES ({', '.join(['?'] * len(vals))})",
+            vals,
+        )
+        conn.commit()
+
+
+def _now_str(days=0):
+    return (_dt.now() + _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+
+
+# ---------------- proof strip ----------------
+
+def test_proof_strip_renders_numbers_for_seeded_account(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    # 3 processed emails in-window.
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        for i in range(3):
+            cur.execute(
+                "INSERT INTO processed_emails (email_id, user_id, processed_at) "
+                "VALUES (?, ?, ?)",
+                (f'msg-{i}', uid, _now_str(-1)),
+            )
+        conn.commit()
+    # 2 live surfaced items, 1 hidden, 1 cleared (all in-window).
+    _insert_event(temp_db, uid, 'Water Day', _now_str(3), child_name='Jack',
+                  created_at=_now_str(-1))
+    _insert_action(temp_db, uid, 'Sign form', created_at=_now_str(-1))
+    _insert_event(temp_db, uid, 'Gala noise', _now_str(4),
+                  created_at=_now_str(-1), hidden_at=_now_str(-1))
+    _insert_action(temp_db, uid, 'Old task',
+                   created_at=_now_str(-2), dismissed_at=_now_str(-1))
+    html = _render_dashboard(app, uid)
+    assert '3</b> emails read this week' in html.replace('<b>3', '3')
+    assert 'emails read this week' in html
+    assert 'surfaced' in html
+    assert 'hidden for you' in html
+    assert 'cleared' in html
+    # The "see everything" link points at the hidden-items page.
+    assert '/digest/hidden' in html
+    # Not the first-run copy.
+    assert 'Your first digest is on its way' not in html
+
+
+def test_proof_strip_first_run_no_numbers(app, temp_db, monkeypatch):
+    """emails_read == 0 -> the warm first-run line, no number row."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'Your first digest is on its way' in html
+    assert 'emails read this week' not in html
+
+
+def test_proof_strip_counts_exclude_out_of_window(app, temp_db, monkeypatch):
+    """Emails older than 7 days don't count toward emails_read."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO processed_emails (email_id, user_id, processed_at) "
+            "VALUES (?, ?, ?)",
+            ('old-msg', uid, _now_str(-30)),  # 30 days ago
+        )
+        conn.commit()
+    html = _render_dashboard(app, uid)
+    # Out-of-window email -> still first-run (0 in-window).
+    assert 'Your first digest is on its way' in html
+
+
+# ---------------- status line ----------------
+
+def test_status_line_event_tomorrow(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3)
+    _insert_event(temp_db, uid, 'Water Day', _now_str(1), child_name='Jack',
+                  created_at=_now_str(-1))
+    html = _render_dashboard(app, uid)
+    assert 'Water Day tomorrow.' in html
+
+
+def test_status_line_nothing_upcoming(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db, digest_time='07:00')
+    temp_db.add_child(uid, 'Jack', grade=3)
+    html = _render_dashboard(app, uid)
+    assert 'Nothing needs you today. Your next digest arrives at 7:00 AM.' in html
+
+
+def test_status_line_clear_until_for_both_kids(app, temp_db, monkeypatch):
+    """A future event several days out shared by two kids -> 'Clear until
+    <day>. <title> for both kids.'"""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3)
+    temp_db.add_child(uid, 'Lucie', grade=1)
+    day = _now_str(3)
+    # One school-wide event tagged to both kids (comma-joined child_name),
+    # the shape the router splits on.
+    _insert_event(temp_db, uid, 'Water Day', day, child_name='Jack,Lucie',
+                  created_at=_now_str(-1))
+    html = _render_dashboard(app, uid)
+    assert 'Clear until' in html
+    assert 'for both kids.' in html
+
+
+# ---------------- kid avatar + grade pill (palette) ----------------
+
+def test_kid_avatar_and_grade_pill_palette(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    from digest_sender import KID_PILL_PALETTE
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3, school='Riverside School')
+    html = _render_dashboard(app, uid)
+    # First registered kid -> palette index 0.
+    first_bg = KID_PILL_PALETTE[0]['bg']
+    first_fg = KID_PILL_PALETTE[0]['fg']
+    # Rendered avatar span + palette color present.
+    assert 'class="home4-kid-av"' in html
+    assert first_bg in html
+    assert first_fg in html
+    # Grade pill carries the same tint.
+    assert '3rd grade' in html
+    assert 'class="grade"' in html
+
+
+# ---------------- milestone chip ----------------
+
+def test_no_milestone_chip_without_structured_date(app, temp_db, monkeypatch):
+    """A kid with a free-text camp but no structured first/last-day event
+    gets NO countdown chip."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3, camp='Camp Ramapo June 25 - Aug 14')
+    html = _render_dashboard(app, uid)
+    # The rendered chip span (class="home4-kid-chip") is absent; the CSS
+    # rule .home4-kid-chip in <style> is not, so match the rendered form.
+    assert 'class="home4-kid-chip"' not in html
+    assert 'day of camp in' not in html
+
+
+def test_milestone_chip_renders_with_structured_event(app, temp_db, monkeypatch):
+    """A structured 'Last day of camp' pending event for the kid -> the chip
+    renders with a day countdown."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3, camp='Ramapo')
+    _insert_event(temp_db, uid, 'Last day of camp', _now_str(10),
+                  child_name='Jack', created_at=_now_str(-1))
+    html = _render_dashboard(app, uid)
+    assert 'class="home4-kid-chip"' in html
+    assert 'Last day of camp in 10 days' in html
+
+
+# ---------------- orphan rows ----------------
+
+def test_orphan_rows_present_with_counts(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    # One hidden item in-window.
+    _insert_event(temp_db, uid, 'Gala', _now_str(4),
+                  created_at=_now_str(-1), hidden_at=_now_str(-1))
+    # Some LUP observed patterns -> "watching N".
+    for fv in ['fundraising', 'gala']:
+        temp_db.insert_learned_pattern(uid, 'activity_type', fv, state='observed')
+    html = _render_dashboard(app, uid)
+    assert 'Hidden items' in html
+    assert '1 this week' in html
+    assert "What we've learned" in html
+    assert 'watching 2' in html
+
+
+def test_learning_row_empty_state_no_patterns(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'Just getting to know your family' in html
+
+
+def test_past_digests_row_hidden_when_none(app, temp_db, monkeypatch):
+    """No digest history -> the Past digests row is suppressed."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'Past digests' not in html
+
+
+# ---------------- texting + recipients ----------------
+
+def test_texting_row_in_beta(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'In Beta' in html
+    assert 'One number, both directions.' in html
+    assert 'Arriving this summer.' in html
+    # The trimmed blurb wording, not the old long version.
+    assert 'we text you the night before' in html
+    assert 'the evening before' not in html
+
+
+def test_recipients_add_someone_cue_always(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    # Zero recipients.
+    html0 = _render_dashboard(app, uid)
+    assert 'add someone' in html0
+    # One recipient -> cue persists.
+    temp_db.add_recipient(uid, 'nanny@example.com', 'Nanny')
+    html1 = _render_dashboard(app, uid)
+    assert 'You + 1 &middot; add someone' in html1 or 'You + 1 · add someone' in html1
+
+
+# ---------------- partner double-count guard ----------------
+
+def test_partner_proof_counts_read_household_state(app, temp_db, monkeypatch):
+    """A partner's proof strip reads the PRIMARY's state (state_owner_uid),
+    so household counts don't double or vanish."""
+    monkeypatch.setenv('HOME_V4', '1')
+    primary = _make_user(temp_db, email='p1@example.com', gid='g-pp1')
+    partner = _make_user(temp_db, email='p2@example.com', gid='g-pp2', name='Ben')
+    primary_user = temp_db.get_user(primary)
+    hh_id = primary_user['household_id']
+    temp_db.update_user(partner, household_id=hh_id, role='partner')
+    # Seed the PRIMARY with in-window emails; partner has none of their own.
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        for i in range(4):
+            cur.execute(
+                "INSERT INTO processed_emails (email_id, user_id, processed_at) "
+                "VALUES (?, ?, ?)",
+                (f'hh-msg-{i}', primary, _now_str(-1)),
+            )
+        conn.commit()
+    html = _render_dashboard(app, partner)
+    # Partner sees the primary's 4 emails (not first-run, not double).
+    assert 'emails read this week' in html
+    assert 'Your first digest is on its way' not in html
+    # Partner still has billing hidden (regression guard).
+    assert '/billing/portal' not in html
+
+
+# ---------------- zero-kids state ----------------
+
+def test_zero_kids_renders_add_kid_only(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'Your family' in html
+    assert '+ Add a kid' in html
+    # No kid cards -> no rendered avatar span (the CSS rule is still in
+    # <style>, so match the rendered class attribute form).
+    assert 'class="home4-kid-av"' not in html
