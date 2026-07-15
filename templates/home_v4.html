@@ -248,6 +248,13 @@
         align-items: center;
         gap: 12px;
         padding: 15px 20px;
+        /* Full border reset FIRST: <button> rows carry a default 2px UA
+           border that <a> rows don't (founder screenshot 2026-07-15 —
+           dark outlines on Send-a-test-digest / Scan-second-inbox /
+           Billing). Then re-apply only the divider. */
+        border: none;
+        appearance: none;
+        -webkit-appearance: none;
         border-bottom: 1px solid var(--line);
         text-decoration: none;
         color: inherit;
@@ -432,15 +439,12 @@
             </span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
-        <a href="{{ url_for('settings') }}" class="home4-row">
+        {# Links to the priorities page (priorities, watch keywords, skip
+           topics) — the actual customer-editable "what we watch" surface.
+           The old categories_count value pointed at generic /settings, which
+           has no category UI at all (founder caught it 2026-07-15). #}
+        <a href="{{ url_for('settings_priorities') }}" class="home4-row">
             <span class="home4-row-label">What we watch for</span>
-            <span class="home4-row-value">
-                {%- if categories_count == 1 -%}
-                    1 category
-                {%- else -%}
-                    {{ categories_count }} categories
-                {%- endif -%}
-            </span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
         {# Texting: two-way SMS thread, arriving this summer. Founder's chosen
