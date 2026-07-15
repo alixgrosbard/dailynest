@@ -3299,6 +3299,8 @@ def _build_on_deck_items(db, user_id):
                    WHERE pe.user_id = ?
                      AND pe.start_time >= ?
                      AND pe.start_time <= ?
+                     AND pe.dismissed_at IS NULL
+                     AND pe.hidden_at IS NULL
                    ORDER BY pe.start_time ASC
                    LIMIT 20""",
                 (user_id, now_iso, horizon)
@@ -3368,6 +3370,8 @@ def _build_on_deck_items(db, user_id):
                    LEFT JOIN digest_parents p ON p.parent_id = a.parent_id
                    WHERE ai.user_id = ?
                      AND (ai.done IS NULL OR ai.done = 0)
+                     AND ai.dismissed_at IS NULL
+                     AND ai.hidden_at IS NULL
                      AND ai.deadline IS NOT NULL
                      AND ai.deadline >= ?
                      AND ai.deadline <= ?
