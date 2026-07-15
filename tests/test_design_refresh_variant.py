@@ -417,16 +417,38 @@ def test_prod_overflow_link_unchanged(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # FOUNDER 2026-07-12: refined layout as the DAILY layout for the pilot trio.
+# FOUNDER 2026-07-15: fleet-wide by default; DIGEST_NEW_LAYOUT=0 kills,
+# ='trio' restores pilot-allowlist-only.
 # ---------------------------------------------------------------------------
 
-def test_new_layout_allowlist_members(monkeypatch):
+def test_new_layout_default_is_fleet_wide(monkeypatch):
     import digest_sender as ds
     monkeypatch.delenv('DIGEST_NEW_LAYOUT', raising=False)
+    assert ds.new_layout_enabled('alixgrosbard@gmail.com') is True
+    assert ds.new_layout_enabled('zrousou@gmail.com') is True
+    assert ds.new_layout_enabled(None) is True
+
+
+def test_new_layout_trio_value_restores_allowlist(monkeypatch):
+    import digest_sender as ds
+    monkeypatch.setenv('DIGEST_NEW_LAYOUT', 'trio')
     assert ds.new_layout_enabled('alixgrosbard@gmail.com') is True
     assert ds.new_layout_enabled('jpkafenbaum@gmail.com') is True
     assert ds.new_layout_enabled('beckykatzdavis@gmail.com') is True
     assert ds.new_layout_enabled('zrousou@gmail.com') is False
     assert ds.new_layout_enabled(None) is False
+
+
+def test_todo_surface_stays_founder_scoped_after_fleet_flip(monkeypatch):
+    """FOUNDER 2026-07-15: the layout goes fleet-wide but 'On your list'
+    does NOT — its gate is independent and stays allowlist-only."""
+    monkeypatch.delenv('DIGEST_NEW_LAYOUT', raising=False)
+    monkeypatch.delenv('TODO_SURFACE', raising=False)
+    import digest_sender as ds
+    from todo_promotion import todo_surface_enabled
+    assert ds.new_layout_enabled('zrousou@gmail.com') is True
+    assert todo_surface_enabled('zrousou@gmail.com') is False
+    assert todo_surface_enabled('alixgrosbard@gmail.com') is True
 
 
 def test_new_layout_kill_switch_beats_allowlist(monkeypatch):

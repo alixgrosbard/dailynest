@@ -1620,13 +1620,14 @@ def _drop_trailing_incomplete_sentence(text: str) -> str:
     return text[:last_end + 1]
 
 
-# FOUNDER 2026-07-12 ("Let's use this as our 7am layout for myself, Becky and
-# Jp tomorrow"): the refined variant=new render IS the daily scheduled layout
-# for the pilot trio. main.py auto-resolves render_variant to 'new' for these
-# accounts (no subject prefix — that's a preview artifact). Env kill switch
-# DIGEST_NEW_LAYOUT: an off-value (0/false/no/off) disables even the
-# allowlist (one-flip rollback); a truthy value ramps the layout fleet-wide;
-# unset = allowlist only. Read at call time.
+# FOUNDER 2026-07-15 ("ok let's move all customers to the new layout"): the
+# refined variant=new render is now the DAILY layout for the WHOLE FLEET by
+# default. DIGEST_NEW_LAYOUT is a KILL SWITCH: an off-value (0/false/no/off)
+# restores the old layout for everyone, no redeploy (read at call time). The
+# value 'trio' restores the pilot-allowlist-only behavior if a partial
+# rollback is ever needed. The to-do surface ("On your list") is gated
+# SEPARATELY in todo_promotion.todo_surface_enabled and stays founder-scoped —
+# this flip deliberately does not touch it.
 NEW_LAYOUT_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
@@ -1635,15 +1636,16 @@ NEW_LAYOUT_ALLOWLIST = frozenset({
 
 
 def new_layout_enabled(user_email=None) -> bool:
-    """Is the refined layout the DAILY layout for this user? See
-    NEW_LAYOUT_ALLOWLIST above. Fail-open to False = prod layout."""
+    """Is the refined layout the DAILY layout for this user? Fleet-wide ON
+    since 2026-07-15; DIGEST_NEW_LAYOUT=0 kills, ='trio' restores the pilot
+    allowlist. Fail-open to False = old prod layout."""
     try:
         v = (os.environ.get('DIGEST_NEW_LAYOUT') or '').strip().lower()
         if v in ('0', 'false', 'no', 'off'):
             return False
-        if v in ('1', 'true', 'yes', 'on'):
-            return True
-        return (user_email or '').strip().lower() in NEW_LAYOUT_ALLOWLIST
+        if v == 'trio':
+            return (user_email or '').strip().lower() in NEW_LAYOUT_ALLOWLIST
+        return True
     except Exception:
         return False
 
