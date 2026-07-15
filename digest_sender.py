@@ -1447,6 +1447,27 @@ def _hero_horizon_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _hero_with_tomorrow_fix_enabled() -> bool:
+    """HERO_WITH_TOMORROW_FIX (default OFF). Fixes the hero contradiction in
+    DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW: the fixed 'Today's clear' copy
+    stays true (today IS clear) but reads as contradictory when the email
+    subject already announced tomorrow's event ('Jack & Lucie have Water Day
+    tomorrow' ... 'Today's clear, Alix.'). Pre-send review flagged this twice
+    on 2026-07-14 for alixgrosbard — the subject correctly led with tomorrow's
+    event while the hero said nothing about it.
+
+    When ON: the TODAY_EMPTY_WITH_TOMORROW hero uses the same tomorrow-lead
+    template as TOMORROW_POPULATED ('Tomorrow: Water Day') so the hero and
+    subject frame the same moment. The narrative already says 'Quiet morning.
+    Here's what's coming up.' which is complementary.
+
+    Fail-open: any exception keeps 'Today's clear' byte-identical. Read at
+    call time so a Render env-var flip takes effect on the next send with no
+    redeploy. Truthy = ('1'/'true'/'yes'/'on'); anything else OFF."""
+    v = (os.environ.get('HERO_WITH_TOMORROW_FIX') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _instruction_cross_dedup_enabled() -> bool:
     """FIX 1 (event<->action instruction dedup). DEFAULT OFF — it can remove
     visible rows, so it validates dark first. Read at call time so a Render
@@ -15512,6 +15533,45 @@ class DigestSender:
         if _hz is not None:
             return (_hz[0], "")
         if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+            # HERO_WITH_TOMORROW_FIX (default OFF): lead with tomorrow's event
+            # rather than the fixed 'Today's clear' so hero + subject agree.
+            if _hero_with_tomorrow_fix_enabled():
+                try:
+                    tomorrow_events_htf = [
+                        e for e in (this_week or [])
+                        if (e.get('date') or '')[:10] == tomorrow_str]
+                    tomorrow_actions_htf = [
+                        a for a in (actions or [])
+                        if (a.get('deadline') or '')[:10] == tomorrow_str]
+                    tomorrow_total_htf = (len(tomorrow_events_htf)
+                                         + len(tomorrow_actions_htf))
+                    if tomorrow_total_htf >= 1:
+                        if tomorrow_total_htf == 1:
+                            item_htf = (tomorrow_events_htf
+                                        + tomorrow_actions_htf)[0]
+                            kid_htf = (item_htf.get('child') or '').strip()
+                            title_htf = (item_htf.get('title')
+                                         or item_htf.get('task') or '').strip()
+                            title_htf = self._v2_strip_kid_prefix(
+                                title_htf, kid_htf)
+                            title_htf = self._v2_strip_trailing_date(title_htf)
+                            title_htf = self._v2_sanitize_title(
+                                title_htf).rstrip('.!?,').strip()
+                            if title_htf:
+                                title_htf = truncate_at_word(title_htf, 50)
+                                coral = f"Tomorrow: {title_htf}"
+                            elif (kid_htf
+                                  and kid_htf.lower() not in (
+                                      'family', 'unknown', 'both')):
+                                coral = f"Tomorrow: {kid_htf}'s day"
+                            else:
+                                coral = "Tomorrow: 1 item"
+                        else:
+                            coral = f"Tomorrow: {tomorrow_total_htf} items"
+                        return (coral, "")
+                except Exception as _htf_e:
+                    print(f"[hero-with-tomorrow-fix] skipped (non-fatal): "
+                          f"{_htf_e}")
             coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
             return (coral, "")
         if state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
