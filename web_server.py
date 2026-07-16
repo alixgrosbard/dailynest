@@ -1264,6 +1264,37 @@ def landing_picture_day():
     return render_template('landing.html', hero_variant='picture-day')
 
 
+@app.route('/back-to-school')
+def landing_back_to_school():
+    """September back-to-school landing variant, 'The first week of school.
+    Already handled.' headline. Shares the same body, sections, pricing, footer;
+    only the hero copy, the three September proof points, and meta tags differ.
+
+    Dark until BACK_TO_SCHOOL_ENABLED is set, read at call time so Alix can flip
+    the Render env var to go live without a redeploy. Flag off = redirect to /
+    (no orphan page indexed or shareable before launch)."""
+    if (os.environ.get('BACK_TO_SCHOOL_ENABLED') or '').strip().lower() not in ('1', 'true', 'yes', 'on'):
+        return redirect('/')
+    if 'user_id' in session:
+        # Logged-in users go straight to dashboard; landing variants
+        # are for unauth visitors.
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    # Capture referral parameter (same as the main landing)
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    _capture_attribution(landing_path='/back-to-school')
+    return render_template('landing.html', hero_variant='back-to-school')
+
+
 @app.route('/r/<code>')
 def referral_link(code):
     """Referral redirect: resolves a per-user code, drops the dn_ref
