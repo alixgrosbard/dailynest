@@ -10,10 +10,14 @@ You do NOT need to touch any code. These are dashboard + DNS steps.
 
 ## READ THIS FIRST — which address to use
 
-**Use `save@in.dailynest.io`, NOT `save@dailynest.io`.**
+**Customers see `save@dailynest.io`. The machinery lives at
+`save@in.dailynest.io`. Google Workspace quietly connects the two.**
+
+Founder call 2026-07-16: "in.dailynest.io is very confusing" — agreed, so the
+public address is the clean one. Here's how both truths coexist:
 
 The root domain `dailynest.io` already has live MX records pointing at Google
-Workspace (it serves your real mail). I checked:
+Workspace (it serves your real mail):
 
 ```
 dig MX dailynest.io
@@ -22,12 +26,27 @@ dig MX dailynest.io
   ... (full Google Workspace set)
 ```
 
-Resend inbound needs its own MX record on whatever domain receives the forwards.
-If we pointed the root's MX at Resend, **your actual email would break.** So we
-put inbound on a dedicated subdomain — `in.dailynest.io` — which has no MX today
-and is safe to hand entirely to Resend.
+Resend inbound needs its own MX record, and if we pointed the root's MX at
+Resend, **your actual email would break.** So Resend receives on the dedicated
+subdomain `in.dailynest.io` (no MX today, safe to hand to Resend) — and Google
+Workspace forwards the clean address to it:
 
-The customer-facing address becomes **save@in.dailynest.io**. That's the address
+### Extra step 0 — create save@dailynest.io as a Workspace forwarder (5 min)
+1. Go to admin.google.com -> Directory -> Groups -> Create group.
+2. Group email: `save@dailynest.io`. Name it "Forward-in relay".
+3. Add ONE member: `save@in.dailynest.io` (external member — allow it).
+4. Group settings -> "Who can post" -> **Anyone on the web** (customers must
+   be able to email it), "Who can view conversations" -> owners only.
+5. Done. Mail to save@dailynest.io lands in the group and auto-forwards to
+   save@in.dailynest.io -> Resend -> DailyNest. The customer never sees the
+   in. address. Forwarding preserves the customer's From header, which is
+   what our sender matching reads — the founder pilot verifies this
+   end-to-end before anyone else uses it.
+6. In Render, set `FORWARD_IN_ADDRESS=save@dailynest.io` so the "Got it"
+   confirmation replies come FROM the clean address too (Resend already
+   sends from the root domain).
+
+The rest of this doc's inbound setup still targets **save@in.dailynest.io** —
 that goes on the homepage capture card and in any "forward it to us" copy. The
 code already defaults to this via `FORWARD_IN_ADDRESS` (see step 5 if you ever
 want to change it).
