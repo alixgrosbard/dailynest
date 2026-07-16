@@ -494,7 +494,7 @@ SUBJECT: {subject}
 HEADLINE: {headline}
 
 The digest's actual top items (title + date):
-{items}
+{items}{context_note}
 
 Check the SUBJECT and the HEADLINE for:
 - ACCURACY: does it name something that is genuinely IN the digest above, on \
@@ -529,14 +529,25 @@ def _sh_item_line(it):
     return f"- {title!r} ({str(date)[:10]})"
 
 
-def build_subject_headline_prompt(subject, headline, top_items, today=None):
+def build_subject_headline_prompt(subject, headline, top_items, today=None,
+                                  digest_context=None):
+    """Build the AI prompt for the pre-send subject/headline review.
+
+    digest_context: optional one-sentence description of the digest's layout
+    state, injected after the items list so the model understands intentional
+    copy choices (e.g. 'Today's clear' when today is empty but tomorrow has
+    items). Pass None (the default) to omit.
+    """
     today = today or datetime.date.today().isoformat()
     lines = [_sh_item_line(it) for it in (top_items or [])][:12] or ['- (none)']
+    context_note = (f"\n\nDIGEST CONTEXT: {digest_context}"
+                    if digest_context else "")
     return _SH_PROMPT_TEMPLATE.format(
         today=today,
         subject=(subject or '(empty)'),
         headline=(headline or '(empty)'),
         items='\n'.join(lines),
+        context_note=context_note,
     )
 
 
@@ -547,11 +558,14 @@ def _ship_original():
 
 
 def review_subject_headline(subject, headline, top_items, llm_call,
-                            today=None):
+                            today=None, digest_context=None):
     """AI sanity-check the digest SUBJECT + HEADLINE against the real top
     items. Returns
         {'subject_ok', 'headline_ok', 'issues', 'suggested_subject',
          'suggested_headline', 'error'}.
+
+    digest_context: passed through to build_subject_headline_prompt to
+    provide layout-state context to the model (see that function's docstring).
 
     Fail-open: llm_call None / crash / garbage -> ship the original (both
     ok=True, no issues, no suggestions; 'error' set on a real failure).
@@ -560,7 +574,8 @@ def review_subject_headline(subject, headline, top_items, llm_call,
         return _ship_original()
     try:
         prompt = build_subject_headline_prompt(subject, headline, top_items,
-                                               today=today)
+                                               today=today,
+                                               digest_context=digest_context)
         raw = llm_call(prompt)
     except Exception as e:                  # noqa: BLE001 — never block a send
         print(f"[subject-review] call failed (shipping original): {e}")

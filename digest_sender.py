@@ -4213,8 +4213,30 @@ class DigestSender:
             llm_call = radar_critic.build_subject_review_llm_call()
         except Exception:
             llm_call = None
+
+        # When today is empty but tomorrow has items, the hero reads
+        # "Today's clear, <name>" — correct and intentional copy.  Without
+        # context the AI sees tomorrow-dated items and flags the headline as
+        # a contradiction.  Tell it the state so it does not false-positive.
+        _digest_context = None
+        try:
+            if (getattr(self, '_v2_digest_state', None)
+                    == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW):
+                _digest_context = (
+                    "Today has no events or actions scheduled. All items in "
+                    "the digest above are dated tomorrow or later. The "
+                    "headline 'Today's clear' (or a personalised variant) is "
+                    "the correct, intentional copy for this layout state and "
+                    "must NOT be flagged as a contradiction with tomorrow's "
+                    "items. Only flag the SUBJECT if it says 'today' when the "
+                    "lead item is actually tomorrow."
+                )
+        except Exception:
+            pass
+
         review = radar_critic.review_subject_headline(
-            base_subject, headline, top_items, llm_call=llm_call)
+            base_subject, headline, top_items, llm_call=llm_call,
+            digest_context=_digest_context)
 
         if review.get('subject_ok') and review.get('headline_ok'):
             return base_subject
