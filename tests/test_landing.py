@@ -211,3 +211,64 @@ class TestRememberHeadlineVariant:
         body = resp.get_data(as_text=True)
         assert self.D_HEADLINE in body
         assert self.E_HEADLINE not in body
+
+
+class TestSecurityTrustBlock:
+    """The founder-approved SECURITY TRUST BLOCK is v3-only, sitting between
+    pricing and the demoted timeline. Every claim is verified-true. The badge
+    is our own honest naming — the word 'certified' must never appear, and no
+    Google/TAC logos are used. The one-line footer credential is shared with
+    the old page (true regardless of layout), so it's allowed either way."""
+
+    HEADING = "You're letting DailyNest into your family's inbox."
+    CLAIMS = [
+        'Your data is never shared or sold. Ever.',
+        'Your email is never used to train AI models.',
+        "We connect through Google's own sign-in. We never see or store your password.",
+        'We passed the independent security assessment Google requires for any app that reads Gmail (CASA), run by TAC Security, an outside lab we hired to check our work.',
+    ]
+    FOOTER_LINE = "Security: DailyNest passed Google's CASA security assessment for Gmail apps, reviewed independently by TAC Security."
+
+    def test_v3_renders_security_block(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        assert self.HEADING in body
+        for claim in self.CLAIMS:
+            assert claim in body, claim
+        assert 'CASA VERIFIED' in body
+        assert self.FOOTER_LINE in body
+
+    def test_security_block_sits_between_pricing_and_timeline(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        # After pricing ("One membership."), before the demoted timeline eyebrow.
+        assert body.index('One membership.') < body.index(self.HEADING)
+        assert body.index(self.HEADING) < body.rindex('Remember the moments')
+
+    def test_kill_switch_old_page_has_no_security_section(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '0')
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        # The section itself and its badge are v3-only.
+        assert self.HEADING not in body
+        assert 'CASA VERIFIED' not in body
+        for claim in self.CLAIMS:
+            assert claim not in body, claim
+        # Footer line is shared and true regardless of layout — allowed.
+        assert self.FOOTER_LINE in body
+
+    def test_certified_absent_from_v3_page(self, client, app, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert 'certified' not in body.lower()
+
+    def test_certified_absent_from_old_page(self, client, app, monkeypatch):
+        monkeypatch.setenv('LANDING_V3_ENABLED', '0')
+        resp = client.get('/')
+        body = resp.get_data(as_text=True)
+        assert 'certified' not in body.lower()
