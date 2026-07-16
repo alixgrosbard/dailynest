@@ -1505,3 +1505,73 @@ def send_summer_camp_email(user):
         },
         idempotency_key=f"summercamp:{user.get('id', '')}",
     )
+
+
+# ---------------------------------------------------------------------------
+# FORWARD-IN confirmation reply (save@dailynest.io)
+# ---------------------------------------------------------------------------
+
+def _build_forward_in_confirmation(kind: str, detail: dict):
+    """Build the short 'Got it' reply a customer gets after forwarding an email
+    to save@dailynest.io. Returns (subject, html, text).
+
+    kind:
+      'added'        -> named what we extracted (detail has 'events'/'actions')
+      'miss'         -> honest miss: read it, found no date or to-do
+      'rate_limited' -> they've hit today's forwarding limit
+
+    Voice: calm, capable friend. Short. No em-dashes, no emojis.
+    """
+    detail = detail or {}
+
+    if kind == 'rate_limited':
+        subject = "You've hit today's forwarding limit"
+        line = ("Thanks for sending this over. You've hit today's forwarding "
+                "limit, so we didn't process this one. Forward it again tomorrow "
+                "and we'll pull it in.")
+    elif kind == 'added':
+        events = int(detail.get('events') or 0)
+        actions = int(detail.get('actions') or 0)
+        parts = []
+        if events:
+            parts.append(f"{events} event{'s' if events != 1 else ''}")
+        if actions:
+            parts.append(f"{actions} to-do{'s' if actions != 1 else ''}")
+        what = ' and '.join(parts) if parts else 'what you sent'
+        subject = 'Got it'
+        line = (f"Got it. We pulled {what} out of what you forwarded and added "
+                f"{'them' if (events + actions) != 1 else 'it'} to your next "
+                f"briefing. Nothing else to do.")
+    else:  # 'miss'
+        subject = 'Got it'
+        line = ("Got it. We read it but didn't find a date or a to-do, so there "
+                "was nothing to add to your briefing. It's saved to your timeline "
+                "if you need it.")
+
+    text = f"{line}\n\nThe DailyNest team"
+
+    html = (
+        '<div style="font-family:Nunito,Arial,sans-serif;font-size:16px;'
+        'color:#2D2A26;line-height:1.6;max-width:520px;margin:0 auto;'
+        'padding:24px;">'
+        f'<p style="margin:0 0 16px;">{line}</p>'
+        '<p style="margin:0;color:#8A8178;">The DailyNest team</p>'
+        '</div>'
+    )
+    return subject, html, text
+
+
+def send_forward_in_confirmation(to_email: str, kind: str, detail: dict = None):
+    """Send the forward-in confirmation reply. Called only when processing
+    actually ran for a matched user (never to unmatched forwarders). Sends from
+    the save@ address so the reply threads naturally with what they forwarded."""
+    subject, html, text = _build_forward_in_confirmation(kind, detail)
+    save_addr = os.environ.get('FORWARD_IN_ADDRESS', 'save@dailynest.io')
+    return send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html,
+        text_body=text,
+        from_email=save_addr,
+        from_name='DailyNest',
+    )

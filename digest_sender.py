@@ -3327,7 +3327,17 @@ class DigestSender:
         # come from email content and need escaping to prevent XSS.
         text_content = f'{item["emoji"]} {_esc(item["text"])}'
 
-        if gmail_id and self.user_id:
+        # FORWARD-IN provenance marker: items that arrived because the customer
+        # forwarded an email to save@dailynest.io carry a 'fwd-<uuid>'
+        # source id (see forward_in.FWD_PREFIX). There's no Gmail message to
+        # deep-link back to, so instead of a "See email" link we show a small
+        # "you forwarded this" note. Cheap + self-contained; keyed off the id
+        # prefix so no schema change is needed.
+        is_forwarded = isinstance(gmail_id, str) and gmail_id.startswith('fwd-')
+        if is_forwarded:
+            source_link = ('<span style="color: #AEAEB2; font-size: 11px;">'
+                           'you forwarded this</span>')
+        elif gmail_id and self.user_id:
             # Mobile-safe: link to our own /email/<gmail_id> route with a
             # signed token. Renders the email content on dailynest.io
             # consistently across desktop, iOS, and Android — instead of
@@ -5284,7 +5294,11 @@ class DigestSender:
                                f'{_esc(kid)}</span>')
                 gid = e.get('source_email_id') or e.get('gmail_id') or ''
                 link = ''
-                if gid and getattr(self, 'user_id', None):
+                if isinstance(gid, str) and gid.startswith('fwd-'):
+                    # Forward-in provenance: no Gmail message to link back to.
+                    link = (f' &nbsp;<span style="color:{_c_link};font-size:11px;'
+                            'letter-spacing:0.3px;">you forwarded this</span>')
+                elif gid and getattr(self, 'user_id', None):
                     url = signed_email_url(self.base_url, self.user_id, gid)
                     link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
                             f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')

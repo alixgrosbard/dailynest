@@ -5681,6 +5681,70 @@ def resend_webhook():
     return {'ok': True}
 
 
+@app.route('/email/inbound', methods=['POST'])
+def email_inbound():
+    """FORWARD-IN receiver. Resend inbound delivers an `email.received` webhook
+    (Svix-signed) when a customer forwards an email to save@dailynest.io. We
+    verify the signature, then hand the payload to forward_in for sender
+    matching + the normal extraction pipeline. See forward_in.py and
+    docs/handoffs/FORWARD_IN_DNS_SETUP.md.
+
+    Signature: HMAC-SHA256 base64 of "{svix-id}.{svix-timestamp}.{body}" keyed by
+    the whsec_ value in RESEND_INBOUND_WEBHOOK_SECRET, with a 5-minute timestamp
+    tolerance. Any mismatch -> 401 (fail closed). Otherwise 200 fast so Resend
+    doesn't retry.
+
+    Dark by default: when FORWARD_IN_ENABLED is off we still verify (so we can
+    watch the 'received but disabled' log during dark testing) and return 200
+    without processing, so retries don't pile up.
+    """
+    import forward_in
+    import email_service
+
+    raw_body = request.get_data() or b''
+    secret = (os.environ.get('RESEND_INBOUND_WEBHOOK_SECRET') or '').strip()
+    svix_id = request.headers.get('svix-id', '') or request.headers.get('webhook-id', '')
+    svix_ts = request.headers.get('svix-timestamp', '') or request.headers.get('webhook-timestamp', '')
+    svix_sig = request.headers.get('svix-signature', '') or request.headers.get('webhook-signature', '')
+
+    # Verify FIRST — fail closed on any mismatch. If no secret is configured we
+    # refuse (this endpoint has real side effects; unlike the delivery webhook we
+    # never accept unsigned).
+    if not secret:
+        print("[forward-in] RESEND_INBOUND_WEBHOOK_SECRET not set — rejecting")
+        return {'error': 'not configured'}, 401
+    if not forward_in.verify_svix_signature(secret, svix_id, svix_ts, svix_sig, raw_body):
+        return {'error': 'signature verification failed'}, 401
+
+    # Dark mode: verified but disabled. Log + 200 (no processing, no reply).
+    if not forward_in.forward_in_enabled():
+        print("[forward-in] received but disabled")
+        return {'ok': True, 'disabled': True}
+
+    import json as _json
+    try:
+        payload = _json.loads(raw_body.decode('utf-8')) if raw_body else {}
+    except Exception as e:
+        print(f"[forward-in] bad json (dropping): {e}")
+        # 200 so Resend doesn't retry a malformed delivery forever.
+        return {'ok': True, 'skipped': 'bad_json'}
+
+    db = Database()
+    try:
+        result = forward_in.process_inbound_payload(
+            payload, db,
+            send_confirmation=(
+                lambda to, kind, detail: email_service.send_forward_in_confirmation(
+                    to, kind, detail)),
+        )
+        print(f"[forward-in] processed: {result}")
+    except Exception as e:
+        # process_inbound_payload is designed not to raise; this is a final
+        # backstop so a truly unexpected error never makes Resend retry.
+        print(f"[forward-in] unexpected error (swallowed): {type(e).__name__}: {e}")
+    return {'ok': True}
+
+
 @app.route('/trigger-digest', methods=['POST'])
 @onboarding_required
 def trigger_digest():
