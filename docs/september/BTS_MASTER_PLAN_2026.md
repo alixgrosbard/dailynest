@@ -58,6 +58,16 @@ Police search-term reports weekly, negative-match aggressively. The Milo cluster
 
 The unified Meta test, replacing both prior versions: three concepts (The Avalanche / The Thing You Almost Missed / The Two-Parent Handoff, creative per the campaign pack ad brief), $20/day per concept for 7 days (~$420), women 30-48, the three metro clusters, Feed + Stories, no Audience Network. Cut the weakest after week one, pour the rest into the winner through Sep 10. Judge on hook rate + cost-per-trial against the $8-10 line.
 
+### What the May-June spend taught us (paid post-mortem, 2026-07-15)
+
+The account has ~$1,500 of real DailyNest history, not zero. Two campaigns, two different failure modes, creative largely exonerated:
+
+- **Mother's Day Sprint (May 5-10, $666, sales objective):** CTRs 2.2-4.5% (creative landed; "All the school emails. None of the reading." hit 4.45%), but ~145 landing page views produced 3 tracked registrations (~$222 each). The click bought the multi-hop demo funnel (email capture, nurture days, late OAuth, card up front, plus the 30-day-promised/14-day-granted cohort bug). CPM $44.95 from over-tight targeting (10.5k reach). Six ads split the budget so nothing exited learning; two near-duplicate variants competed.
+- **"Traffic campaign" (Jun 7 onward, $735, link-clicks objective, auto placements):** the in-app boost defaults. $202 to Audience Network (64% of clicks never loaded the page), $492 to cheap Facebook inventory (half never landed), $3.76 to Instagram. CPM $2.95 = junk inventory. No conversion tracking attached. July signups: zero.
+- **The placement proof:** the same "Every school & camp email" creative did 0.63% CTR on Audience Network and 3.23% on Instagram feed ("B Ogilvy" ad, $29). Placement and objective drove outcomes, not copy.
+
+**Rules this bakes into the September test (most already specced above):** conversion objective only, never link clicks or in-app boosts; manual placements, Feed + Stories, no Audience Network; pixel + CAPI live BEFORE spend; three distinct concepts, no near-duplicates; audiences broad enough to keep CPM well under $45; traffic lands on /back-to-school, never a multi-hop nurture; fix the demo-funnel 30/14 trial bug before any new traffic touches that path; deactivate the still-ACTIVE ads inside both paused campaigns. The "B Ogilvy" copy (with its em-dash removed and "sorted by kid" kept) is a validated starting point for Concept A.
+
 Creator angle at this budget: do not out-swarm Skylight's affiliates. Use the NY Post feature as ad creative (strongest owned asset). At most, whitelist ONE mom micro-creator (10-40k, real NYC or LA parent) through our own ad account. TikTok: skip this season.
 
 ## 7. Budget decision (Alix picks)

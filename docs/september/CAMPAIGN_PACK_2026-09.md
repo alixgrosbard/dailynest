@@ -165,7 +165,7 @@ Microcopy under it (existing `.lp-trust` treatment):
 
 **$20/day per concept for the first 7 days = ~$420 total across the three, then reallocate.** Reasoning:
 
-- This is a read, not a scaling play. We have zero paid history, so the first job is a clean cost-per-trial number per concept, not volume. $20/day/concept is enough to exit Meta's learning noise on a signup objective in tight geos over a week without spending into a message we haven't validated.
+- This is a read, not a scaling play. (Correction 2026-07-15: "zero paid history" was wrong. The account has ~$1,500 of DailyNest spend: a $666 Mother's Day sprint in May and a $735 boost-style traffic campaign in June-July. See the paid post-mortem in `BTS_MASTER_PLAN_2026.md` for what they taught us.) The first job is a clean cost-per-trial number per concept, not volume. $20/day/concept is enough to exit Meta's learning noise on a signup objective in tight geos over a week without spending into a message we haven't validated.
 - Three concepts at $20 keeps total first-week spend under ~$420, which is a test any founder can walk away from without a sunk-cost argument.
 - **On ~Sep 1, cut the weakest concept, move its budget to the leader,** and run the two survivors through Sep 10. If nothing clears roughly $8–10 per trial start (the growth doc's under-$8 target is the aspiration; treat $10 as the "keep testing" line), the answer is that paid isn't the September channel and referral + calls + PTA carry it, which is itself a valuable, cheap thing to have learned.
 - Hold total September ad spend under ~$800 unless a concept clearly beats the cost target with room to scale. Small on purpose.
