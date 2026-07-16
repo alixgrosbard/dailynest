@@ -5556,7 +5556,15 @@ def billing_success():
     # events fire on the next render — they finished setup AND started
     # the trial in the same beat. Grandfathered users hit a different
     # path and only fire CompleteRegistration.
-    session['fb_events'] = ['CompleteRegistration', 'StartTrial']
+    # StartTrial carries the Stripe checkout session id as its event_id so
+    # Meta deduplicates it against the server-side CAPI StartTrial (fired from
+    # billing._on_checkout_completed with the same id). CompleteRegistration
+    # has no server-side twin, so it stays a plain string entry.
+    start_trial_event = (
+        {'name': 'StartTrial', 'event_id': session_id}
+        if session_id else 'StartTrial'
+    )
+    session['fb_events'] = ['CompleteRegistration', start_trial_event]
     return redirect(url_for('dashboard', first_digest='1'))
 
 

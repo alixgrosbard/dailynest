@@ -12,6 +12,7 @@ import stripe
 from datetime import datetime, timedelta
 from database import Database
 import referral_codes
+import meta_capi
 
 
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
@@ -332,7 +333,8 @@ def handle_webhook(payload: str, sig_header: str) -> tuple:
     elif event_type == 'customer.subscription.created':
         _on_subscription_created(data)
     elif event_type == 'customer.subscription.updated':
-        _on_subscription_updated(data)
+        previous_attributes = event['data'].get('previous_attributes', {}) or {}
+        _on_subscription_updated(data, previous_attributes=previous_attributes)
     elif event_type == 'customer.subscription.deleted':
         _on_subscription_cancelled(data)
 
@@ -359,6 +361,20 @@ def _on_checkout_completed(session):
                                stripe_subscription_id=subscription_id)
         print(f"[Billing] Linked customer {customer_id} to user {user_id}")
         _maybe_grant_referral_reward(db, user_id, subscription_id)
+
+        # Meta CAPI: server-side StartTrial, deduped against the browser
+        # pixel via the shared checkout session id as event_id. Dark unless
+        # META_CAPI_ACCESS_TOKEN is set; never raises into the webhook.
+        try:
+            user = db.get_user(user_id)
+            meta_capi.send_event(
+                'StartTrial',
+                event_id=session.get('id'),
+                email=(user.get('email') if user else None),
+                action_source='website',
+            )
+        except Exception as e:
+            print(f"[Billing] CAPI StartTrial skipped: {e}")
 
 
 def _maybe_grant_referral_reward(db, referred_user_id, referred_subscription_id):
@@ -398,8 +414,14 @@ def _on_subscription_created(subscription):
     print(f'[Billing] Subscription created: customer={customer_id}, status={status}')
 
 
-def _on_subscription_updated(subscription):
-    """Handle subscription changes."""
+def _on_subscription_updated(subscription, previous_attributes=None):
+    """Handle subscription changes.
+
+    previous_attributes is Stripe's diff of what changed on this event. We use
+    it to detect a trial converting to paid (previous status 'trialing' → new
+    status 'active') and fire the Meta CAPI Subscribe (paid-convert) event.
+    """
+    previous_attributes = previous_attributes or {}
     customer_id = subscription.get('customer')
     status = subscription.get('status')
     sub_id = subscription.get('id')
@@ -409,6 +431,23 @@ def _on_subscription_updated(subscription):
     user = db.get_user_by_stripe_customer(customer_id)
     if user:
         db.update_user_billing(user['id'], stripe_subscription_id=sub_id)
+
+    # Meta CAPI: a trial converting to paid is our paid-convert conversion.
+    # Only fire when the status actually transitioned trialing → active (the
+    # previous_attributes diff proves the transition, so a routine update on
+    # an already-active sub does not re-fire). Dark unless the token is set;
+    # never raises into the webhook.
+    if previous_attributes.get('status') == 'trialing' and status == 'active':
+        try:
+            meta_capi.send_event(
+                'Subscribe',
+                event_id=f'{sub_id}:activated',
+                email=(user.get('email') if user else None),
+                action_source='website',
+            )
+        except Exception as e:
+            print(f"[Billing] CAPI Subscribe skipped: {e}")
+
     print(f'[Billing] Subscription updated: customer={customer_id}, status={status}')
 
 
