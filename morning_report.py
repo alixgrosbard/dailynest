@@ -22,6 +22,7 @@ Sections:
 """
 
 import os
+import re
 from datetime import datetime, timedelta
 
 # Reuse the evening report's building blocks rather than re-deriving them.
@@ -31,6 +32,20 @@ from digest_qa import quality_topline, digest_health_section, _short_user
 # Where the hub-curated "only the founder can do this" list lives.
 NEEDS_FOUNDER_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'docs', 'qa', 'NEEDS_FOUNDER.md')
+
+# Where fix briefs for repeat-offender findings accumulate — the overnight
+# fixer robot and advisor sessions read this as their work queue.
+REPEAT_OFFENDERS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'docs', 'qa',
+    'REPEAT_OFFENDERS.md')
+
+# A finding seen on this many DISTINCT days (this build counts as one) is a
+# repeat offender: it moves out of FOUND LAST NIGHT into its own alarm section
+# and earns a fix brief. Second-day sightings qualify.
+_REPEAT_OFFENDER_DAYS = 2
+
+# Number of leading significant tokens that make up a finding's signature.
+_FINGERPRINT_TOKENS = 8
 
 # Production Log data source (Chief of Staff Notion DB). Same id the logging
 # protocol uses; query_database_pages takes the plain database id.
@@ -50,16 +65,74 @@ def _sev_key(row):
 
 
 # ---------------------------------------------------------------------------
+# FINDING FINGERPRINTS — stable signature so the same problem re-flagged night
+# after night is recognized as ONE finding, not a fresh one each morning.
+# ---------------------------------------------------------------------------
+
+# Tokens stripped out of a finding before signing it: dates, day names, numbers
+# and the digest-date label vary night to night for the SAME underlying issue,
+# so they must not change the fingerprint.
+_DATEISH = re.compile(
+    r'\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday'
+    r'|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b'
+    r'|\b(?:january|february|march|april|may|june|july|august|september'
+    r'|october|november|december'
+    r'|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b'
+    r'|\b\d{1,2}[:/]\d{2}(?::\d{2})?\s*(?:am|pm)?\b'
+    r'|\b\d{1,4}(?:st|nd|rd|th)?\b'
+    r'|\b(?:am|pm)\b',
+    re.IGNORECASE)
+
+
+def _normalize_finding_text(msg):
+    """Lowercase, strip dates/day-names/numbers/times/punctuation, collapse
+    whitespace, and keep the first N significant tokens. Two nights' worth of
+    the same finding with different date tokens normalize to the same string."""
+    s = (msg or '').lower()
+    s = _DATEISH.sub(' ', s)
+    s = re.sub(r'[^a-z\s]+', ' ', s)          # drop punctuation + residual digits
+    tokens = [t for t in s.split() if len(t) > 1]
+    return ' '.join(tokens[:_FINGERPRINT_TOKENS])
+
+
+def _finding_fingerprint(row):
+    """Stable per-finding signature: normalized user email + normalized text.
+    Empty when there's nothing to sign (no message)."""
+    user = (row.get('user_email') or '').lower().strip()
+    sig = _normalize_finding_text(row.get('message'))
+    if not sig:
+        return ''
+    return f"{user}|{sig}"
+
+
+# ---------------------------------------------------------------------------
 # FOUND LAST NIGHT
 # ---------------------------------------------------------------------------
 
-def _finding_line(row):
-    """One plain sentence: user + message + which digest date it came from."""
+def _age_suffix(days):
+    """'(3rd day)' style suffix for a finding seen on `days` distinct days.
+    First sighting (days<=1) gets no suffix."""
+    if not days or days <= 1:
+        return ''
+    n = int(days)
+    if 10 <= n % 100 <= 20:
+        ord_sfx = 'th'
+    else:
+        ord_sfx = {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f" ({n}{ord_sfx} day)"
+
+
+def _finding_line(row, days=None, fixed=False):
+    """One plain sentence: user + message + which digest date it came from,
+    plus an age suffix once the finding has been seen before, or a [FIXED since]
+    disposition when a positive fix signal landed after the first sighting."""
     who = _short_user(row.get('user_email') or '')
     msg = (row.get('message') or '').strip()
     label = (row.get('digest_date') or '').strip()
     stamp = f" (digest of {label})" if label else ''
-    return f"  - {who}: {msg}{stamp}"
+    if fixed:
+        return f"  - {who}: {msg}{stamp} [FIXED since]"
+    return f"  - {who}: {msg}{stamp}{_age_suffix(days)}"
 
 
 def _order_findings(rows):
@@ -89,18 +162,176 @@ def _order_findings(rows):
     return ordered
 
 
-def found_last_night_lines(findings):
-    """Render the FOUND LAST NIGHT block. Capped at _FINDINGS_CAP + '+N more'."""
+def _fixed_lookup(fix_signals):
+    """Build {user_email(lower): latest_fix_datetime} from the DB's positive
+    fix-signal rows. A user's most recent admin_edit / deep_rescan / auto_fixed
+    stamp is the moment we treat their items as 'worked on since'."""
+    out = {}
+    for r in (fix_signals or []):
+        email = (r.get('user_email') or '').lower().strip()
+        ts = _parse_dt(r.get('created_at'))
+        if not email or ts is None:
+            continue
+        if email not in out or ts > out[email]:
+            out[email] = ts
+    return out
+
+
+def _parse_dt(val):
+    """Parse a sqlite-ish timestamp string into a datetime, else None."""
+    if not val:
+        return None
+    s = str(val)[:26]
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S',
+                '%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _annotate_findings(findings, history=None, fixed_lookup=None):
+    """Attach fingerprint state to each ordered finding. Returns a list of
+    (row, fp, days, fixed) tuples in display order. `history` is
+    {fp: {'first_seen','days',...}} from the DB; `fixed_lookup` is
+    {user_email: latest_fix_dt}. A finding is 'fixed' only when a positive fix
+    signal for that user landed strictly AFTER its first sighting — a
+    conservative, positive-only claim."""
+    history = history or {}
+    fixed_lookup = fixed_lookup or {}
     ordered = _order_findings(findings)
-    if not ordered:
+    out = []
+    for r in ordered:
+        fp = _finding_fingerprint(r)
+        rec = history.get(fp) or {}
+        days = int(rec.get('days', 0) or 0)
+        fixed = False
+        email = (r.get('user_email') or '').lower().strip()
+        first_seen = _parse_dt(rec.get('first_seen'))
+        fix_dt = fixed_lookup.get(email)
+        if first_seen is not None and fix_dt is not None and fix_dt > first_seen:
+            fixed = True
+        out.append((r, fp, days, fixed))
+    return out
+
+
+def split_repeat_offenders(annotated):
+    """Partition annotated findings into (repeat_offenders, fresh). A finding is
+    a repeat offender once it's been seen on >= _REPEAT_OFFENDER_DAYS distinct
+    days AND has not been marked fixed. Fixed findings never repeat-offend — the
+    disposition retires them. Repeat offenders sort oldest-first (most days
+    unfixed leads)."""
+    repeats, fresh = [], []
+    for item in annotated:
+        row, fp, days, fixed = item
+        if not fixed and days >= _REPEAT_OFFENDER_DAYS:
+            repeats.append(item)
+        else:
+            fresh.append(item)
+    repeats.sort(key=lambda it: -it[2])   # most days first (oldest offender)
+    return repeats, fresh
+
+
+def repeat_offenders_lines(repeats):
+    """Render the REPEAT OFFENDERS alarm section. Empty list -> [] (section is
+    omitted entirely on a clean day; its mere presence is the alarm)."""
+    if not repeats:
+        return []
+    lines = ['REPEAT OFFENDERS - FLAGGED FOR DAYS, STILL UNFIXED']
+    for row, fp, days, fixed in repeats:
+        lines.append(_finding_line(row, days=days, fixed=False))
+    return lines
+
+
+def found_last_night_lines(fresh):
+    """Render the FOUND LAST NIGHT block from the fresh (non-repeat) findings.
+    `fresh` is a list of (row, fp, days, fixed) tuples. Capped at _FINDINGS_CAP
+    + '...and N more'. Findings carry an age suffix once seen before and a
+    [FIXED since] disposition when a positive fix signal landed."""
+    if not fresh:
         return ['FOUND LAST NIGHT', '  Nothing new flagged overnight.']
     lines = ['FOUND LAST NIGHT']
-    for r in ordered[:_FINDINGS_CAP]:
-        lines.append(_finding_line(r))
-    extra = len(ordered) - _FINDINGS_CAP
+    for row, fp, days, fixed in fresh[:_FINDINGS_CAP]:
+        lines.append(_finding_line(row, days=days, fixed=fixed))
+    extra = len(fresh) - _FINDINGS_CAP
     if extra > 0:
         lines.append(f"  ...and {extra} more")
     return lines
+
+
+# ---------------------------------------------------------------------------
+# FIX-BRIEF ESCALATION (docs/qa/REPEAT_OFFENDERS.md)
+# ---------------------------------------------------------------------------
+
+def _existing_brief_fingerprints(path):
+    """Read the fingerprints already briefed in REPEAT_OFFENDERS.md so a brief
+    is written at most once per fingerprint, not once per night. Fingerprints
+    are embedded in an HTML comment marker on each brief. Missing file -> empty
+    set. Never raises."""
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            text = f.read()
+    except (OSError, IOError):
+        return set()
+    return set(re.findall(r'<!--\s*fp:(.+?)\s*-->', text))
+
+
+def write_fix_briefs(repeats, history=None, path=None, now=None):
+    """Append a one-paragraph fix brief for every repeat-offender fingerprint
+    not already briefed. Idempotent per fingerprint. Returns the list of
+    fingerprints newly briefed. Fail-soft: a write problem never blocks the
+    report."""
+    path = path or REPEAT_OFFENDERS_PATH
+    history = history or {}
+    now = now or datetime.utcnow()
+    if not repeats:
+        return []
+    try:
+        already = _existing_brief_fingerprints(path)
+        new_briefs = []
+        for row, fp, days, fixed in repeats:
+            if not fp or fp in already:
+                continue
+            rec = history.get(fp) or {}
+            who = (row.get('user_email') or '').strip() or 'unknown user'
+            msg = (row.get('message') or '').strip()
+            first_seen = rec.get('first_seen') or 'unknown'
+            digest_date = (row.get('digest_date') or '').strip() or 'n/a'
+            brief = (
+                f"\n<!-- fp:{fp} -->\n"
+                f"## {who} - flagged {days} days, still unfixed "
+                f"(first seen {first_seen})\n\n"
+                f"Finding: {msg}\n\n"
+                f"User: {who}. First flagged {first_seen}; still re-flagged as "
+                f"of {now.strftime('%Y-%m-%d')} after {days} distinct nights. "
+                f"Digest affected: {digest_date}. This has been surfaced in the "
+                f"morning report every night since first sighting with no "
+                f"disposition. Diagnose the root cause and either fix it or move "
+                f"it to docs/qa/NEEDS_FOUNDER.md if only the founder can act.\n")
+            new_briefs.append((fp, brief))
+
+        if not new_briefs:
+            return []
+
+        header_needed = not os.path.exists(path) or os.path.getsize(path) == 0
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'a', encoding='utf-8') as f:
+            if header_needed:
+                f.write(
+                    "# Repeat Offenders - QA findings flagged for days, "
+                    "still unfixed\n\n"
+                    "Auto-appended by morning_report.py when a QA finding "
+                    "crosses the repeat-offender threshold. One brief per "
+                    "finding fingerprint. The overnight fixer robot and advisor "
+                    "sessions read this as their work queue. Delete a brief once "
+                    "its finding is genuinely resolved.\n")
+            for fp, brief in new_briefs:
+                f.write(brief)
+        return [fp for fp, _ in new_briefs]
+    except Exception as e:                            # noqa: BLE001 — fail-soft
+        print(f"[morning-report] fix-brief write skipped (fail-open): {e}")
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -353,16 +584,19 @@ def waiting_on_you_lines(path=None):
 # ---------------------------------------------------------------------------
 
 def build_morning_report(db, notion_client=None, today_iso=None,
-                         needs_founder_path=None):
+                         needs_founder_path=None, repeat_offenders_path=None):
     """Assemble the merged morning QA email. Returns (subject, html, text).
 
-    db            — Database (read-only here).
+    db            — Database (read-only for reads; ONE append when a finding is
+                    seen — records a fingerprint sighting so age + repeat-offender
+                    escalation work. That write is fail-soft.).
     notion_client — a notion_api.NotionClient (or compatible). None or any
                     Notion error degrades the HANDLED section to a one-line
                     note; the rest of the email is unaffected.
     today_iso     — 'YYYY-MM-DD' anchor (defaults to utcnow); the HANDLED
                     window is today + yesterday.
     needs_founder_path — override for tests.
+    repeat_offenders_path — override for the fix-brief file (tests).
 
     Every read fails open. This function never raises on a data problem —
     worst case a section reads as unavailable.
@@ -388,13 +622,55 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     except Exception:                                 # noqa: BLE001 — fail-soft
         health = ''
 
-    # --- FOUND LAST NIGHT ---
+    # --- FOUND LAST NIGHT + REPEAT OFFENDERS (fingerprint loop closure) ---
     try:
         findings = db.get_recent_qa_findings(FINDINGS_WINDOW_HOURS)
     except Exception as e:                            # noqa: BLE001 — fail-open
         print(f"[morning-report] findings read failed (fail-open): {e}")
         findings = []
-    found_lines = found_last_night_lines(findings)
+
+    # Stamp today's sighting for each finding (idempotent per fingerprint per
+    # UTC day), then read back the full sighting history + positive fix signals
+    # so each finding can be aged and dispositioned. Every step fails soft.
+    fingerprints = {}
+    for r in findings:
+        fp = _finding_fingerprint(r)
+        if fp:
+            fingerprints[fp] = r
+    if hasattr(db, 'record_finding_sighting'):
+        for fp, r in fingerprints.items():
+            try:
+                db.record_finding_sighting(
+                    fp, user_email=r.get('user_email'),
+                    text=r.get('message'), digest_date=r.get('digest_date'),
+                    run_date=r.get('run_date'))
+            except Exception as e:                    # noqa: BLE001 — fail-soft
+                print(f"[morning-report] sighting record skipped: {e}")
+
+    history = {}
+    if hasattr(db, 'get_finding_sighting_history'):
+        try:
+            history = db.get_finding_sighting_history(list(fingerprints)) or {}
+        except Exception as e:                        # noqa: BLE001 — fail-open
+            print(f"[morning-report] sighting history read failed: {e}")
+    fix_signals = []
+    if hasattr(db, 'finding_fix_signals_since'):
+        try:
+            fix_signals = db.finding_fix_signals_since() or []
+        except Exception as e:                        # noqa: BLE001 — fail-open
+            print(f"[morning-report] fix-signal read failed: {e}")
+
+    annotated = _annotate_findings(findings, history=history,
+                                   fixed_lookup=_fixed_lookup(fix_signals))
+    repeats, fresh = split_repeat_offenders(annotated)
+    repeat_lines = repeat_offenders_lines(repeats)
+    found_lines = found_last_night_lines(fresh)
+
+    # Escalate every newly-crossed repeat offender to the fix-brief queue.
+    try:
+        write_fix_briefs(repeats, history=history, path=repeat_offenders_path)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] fix-brief escalation skipped: {e}")
 
     # --- RENDER CONTRACT (pre-send lint, last 24h shadow findings) ---
     contract_lines = render_contract_lines(db)
@@ -423,9 +699,14 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     waiting_lines = waiting_on_you_lines(needs_founder_path)
 
     # --- Subject ---
-    n_found = len(_order_findings(findings))
+    n_found = len(fresh)
+    n_repeat = len(repeats)
     n_waiting = len(_read_needs_founder(needs_founder_path))
-    if n_found:
+    if n_repeat:
+        subj_lead = f"{n_repeat} repeat offender" + ('s' if n_repeat != 1 else '')
+        if n_found:
+            subj_lead += f", {n_found} found"
+    elif n_found:
         subj_lead = f"{n_found} found"
     else:
         subj_lead = "all clear"
@@ -433,6 +714,10 @@ def build_morning_report(db, notion_client=None, today_iso=None,
 
     # --- Text body ---
     blocks = [f"Morning QA report - {today_iso}", ""]
+    # REPEAT OFFENDERS sits ABOVE everything when non-empty — its presence is
+    # the alarm that the loop hasn't closed.
+    if repeat_lines:
+        blocks += repeat_lines + [""]
     if topline:
         blocks += [topline, ""]
     if health:

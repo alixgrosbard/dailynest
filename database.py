@@ -13996,6 +13996,137 @@ class Database:
             print(f"[qa-findings] recent read skipped (non-fatal): {e}")
             return []
 
+    # -- Finding fingerprints (repeat-offender loop closure, 2026-07-16) --
+    # A QA finding for the same underlying digest problem gets re-flagged every
+    # night by run_digest_qa, but each night is a fresh qa_findings row with a
+    # new created_at, so the morning report had no way to know "this is the same
+    # thing you flagged three nights ago." A fingerprint (user + normalized
+    # finding text) is stamped once per report build; the sighting history lets
+    # the report age each finding and escalate persistent ones. Sightings live
+    # in digest_quality_events (kind='finding_seen') so no new table is needed;
+    # the (created_at, kind) index already covers the lookup.
+
+    def record_finding_sighting(self, fingerprint: str, user_email: str = None,
+                                text: str = None, digest_date: str = None,
+                                run_date: str = None) -> bool:
+        """Stamp that a fingerprinted finding was seen in TODAY's report. At
+        most one sighting per fingerprint per UTC day (idempotent within a day),
+        so a re-run of the morning report doesn't inflate the age count. Returns
+        True if a new sighting row was written. Fail-soft: append-only telemetry
+        must never block the report."""
+        fp = (fingerprint or '').strip()
+        if not fp:
+            return False
+        try:
+            import json as _json
+            with self._connection() as conn:
+                # Already seen today? Then this is a re-run, not a new night.
+                # Match on the compact-serialized fp fragment (no space after
+                # the colon — the insert below uses compact separators).
+                dup = conn.execute(
+                    "SELECT 1 FROM digest_quality_events "
+                    "WHERE kind = 'finding_seen' "
+                    "AND date(created_at) = date('now') "
+                    "AND detail LIKE ? LIMIT 1",
+                    (f'%"fp":{_json.dumps(fp)},%',)).fetchone()
+                if dup:
+                    return False
+                detail = _json.dumps({
+                    'fp': fp,
+                    'text': (text or '')[:500],
+                    'digest_date': digest_date or '',
+                    'run_date': run_date or '',
+                }, default=str, separators=(',', ':'))[:2000]
+                conn.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (?, 'finding_seen', ?, 'info')",
+                    (user_email, detail))
+                conn.commit()
+            return True
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[finding-fingerprint] sighting record skipped: {e}")
+            return False
+
+    def get_finding_sighting_history(self, fingerprints=None,
+                                     lookback_days: int = 45) -> Dict:
+        """For each fingerprint, return its sighting history within the lookback
+        window: {fp: {'first_seen': 'YYYY-MM-DD', 'days': N (distinct UTC days
+        seen), 'last_seen': 'YYYY-MM-DD'}}. `fingerprints` may be a set/list to
+        scope the read; None returns all. Read-only; fail-soft to {}."""
+        try:
+            import json as _json
+            want = None
+            if fingerprints is not None:
+                want = {(f or '').strip() for f in fingerprints if (f or '').strip()}
+                if not want:
+                    return {}
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT detail, date(created_at) AS d "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'finding_seen' "
+                    "AND created_at >= datetime('now', ?)",
+                    (f'-{int(lookback_days)} days',)).fetchall()
+            hist = {}
+            for detail, d in rows:
+                if not detail:
+                    continue
+                try:
+                    payload = _json.loads(detail) or {}
+                except (ValueError, TypeError):
+                    continue
+                fp = (payload.get('fp') or '').strip()
+                if not fp or (want is not None and fp not in want):
+                    continue
+                rec = hist.setdefault(fp, {'days_set': set(), 'text': ''})
+                if d:
+                    rec['days_set'].add(d)
+                if not rec['text'] and payload.get('text'):
+                    rec['text'] = payload['text']
+            out = {}
+            for fp, rec in hist.items():
+                days = sorted(rec['days_set'])
+                if not days:
+                    continue
+                out[fp] = {
+                    'first_seen': days[0],
+                    'last_seen': days[-1],
+                    'days': len(days),
+                    'text': rec.get('text', ''),
+                }
+            return out
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[finding-fingerprint] history read skipped: {e}")
+            return {}
+
+    def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:
+        """Return positive 'this got worked on' signals per user in the window,
+        for the morning report's [FIXED since] disposition. A fix signal is a
+        digest_quality_events row of kind admin_edit / deep_rescan_outcome /
+        auto_fixed — i.e. someone (or the fixer agent) actually touched that
+        user's items. Returns [{'user_email','kind','created_at'}], newest
+        first. Conservative by construction: only positive-action kinds count;
+        a mere re-flag is never a fix. Read-only; fail-soft to []."""
+        kinds = ('admin_edit', 'deep_rescan_outcome', 'auto_fixed')
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                q = (
+                    "SELECT user_email, kind, created_at "
+                    "FROM digest_quality_events "
+                    "WHERE kind IN (%s) "
+                    "AND created_at >= datetime('now', ?) "
+                    "AND user_email IS NOT NULL AND user_email != '' "
+                    "ORDER BY created_at DESC"
+                    % ','.join('?' for _ in kinds))
+                rows = conn.execute(
+                    q, (*kinds, f'-{int(lookback_days)} days')).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[finding-fingerprint] fix-signal read skipped: {e}")
+            return []
+
     # ============ SMS ============
 
     @staticmethod
