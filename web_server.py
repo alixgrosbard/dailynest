@@ -22798,6 +22798,105 @@ def admin_unhide_item():
             'note': ('' if ok else 'refused — row is dismissed, or already visible')}
 
 
+
+
+@app.route('/admin/edit-item')
+def admin_edit_item():
+    """Generic single-row EDIT for one event or action — fix a bad title,
+    clear a junk description (e.g. a Paperless Post host's casual note pulled
+    in as the event description, founder incident 2026-07-16), or reword an
+    action's task. The admin twin of the customer Edit picker.
+
+    Auditable: every executed change writes the old values into
+    digest_quality_events (kind='admin_edit') so nothing is silently lost.
+
+    Usage (dry by default — shows current values, changes nothing):
+      /admin/edit-item?key=...&user=<email>&kind=event&id=<id>
+      &title=<new title>            -> retitle (events + actions)
+      &description=<new text>       -> set description (events only)
+      &clear_description=1          -> blank the description (events only)
+      &execute=1                    -> apply
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    user_email = (request.args.get('user') or '').strip().lower()
+    kind = (request.args.get('kind') or '').strip().lower()
+    item_id = (request.args.get('id') or '').strip()
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    new_title = request.args.get('title')
+    new_desc = request.args.get('description')
+    clear_desc = (request.args.get('clear_description') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not user_email or kind not in ('event', 'action') or not item_id:
+        return {'error': 'need user=<email>, kind=event|action, id=<row id>'}, 400
+    if kind == 'action' and (new_desc is not None or clear_desc):
+        return {'error': 'description edits are events-only'}, 400
+    db = Database()
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user for {user_email}'}, 404
+    uid = user['id']
+    import sqlite3 as _sq
+    import json as _json
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        if kind == 'event':
+            cur.execute("SELECT event_id AS id, title, description, start_time, "
+                        "child_name FROM pending_events "
+                        "WHERE user_id=? AND event_id=?", (uid, item_id))
+        else:
+            cur.execute("SELECT item_id AS id, task AS title, deadline, "
+                        "child_name FROM action_items "
+                        "WHERE user_id=? AND item_id=?", (uid, item_id))
+        row = cur.fetchone()
+        if not row:
+            return {'error': f'no {kind} row {item_id} for {user_email}'}, 404
+        row_d = dict(row)
+        changes = {}
+        if new_title is not None and new_title.strip():
+            changes['title'] = new_title.strip()[:300]
+        if kind == 'event':
+            if clear_desc:
+                changes['description'] = ''
+            elif new_desc is not None:
+                changes['description'] = new_desc.strip()[:1000]
+        if not changes:
+            return {'dry_run': True, 'row': row_d,
+                    'note': 'no edits supplied — pass title= / description= / clear_description=1'}
+        if not execute:
+            return {'dry_run': True, 'row': row_d, 'would_change': changes,
+                    'note': 'add &execute=1 to apply'}
+        if kind == 'event':
+            sets, vals = [], []
+            if 'title' in changes:
+                sets.append('title = ?'); vals.append(changes['title'])
+            if 'description' in changes:
+                sets.append('description = ?'); vals.append(changes['description'])
+            vals.extend([uid, item_id])
+            cur.execute(f"UPDATE pending_events SET {', '.join(sets)} "
+                        "WHERE user_id=? AND event_id=?", vals)
+        else:
+            cur.execute("UPDATE action_items SET task = ? "
+                        "WHERE user_id=? AND item_id=?",
+                        (changes['title'], uid, item_id))
+        conn.commit()
+    try:
+        db.log_quality_event(
+            user_id=uid, user_email=user_email, kind='admin_edit',
+            severity='info',
+            detail=_json.dumps({'kind': kind, 'id': item_id,
+                                'old': {k: row_d.get(k) for k in changes},
+                                'new': changes,
+                                'by': request.args.get('by') or 'unidentified'})[:2000])
+    except Exception as _e:
+        print(f"[admin-edit] audit log failed (non-fatal): {_e}")
+    return {'dry_run': False, 'user': user_email, 'kind': kind, 'id': item_id,
+            'applied': changes, 'old': {k: row_d.get(k) for k in changes}}
+
 @app.route('/admin/hide-item')
 def admin_hide_item():
     """Generic single-row hide — the mirror of /admin/unhide-item. Recoverably
