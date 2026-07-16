@@ -105,8 +105,10 @@ class TestLandingV3Flag:
         assert 'Nothing to type' not in body
         assert 'lands in the plan' not in body
         assert 'it lands in the briefing' in body
-        # New hero lede + pricing heading copy.
-        assert "You don't type a thing" in body
+        # New hero lede + pricing heading copy. Option A (founder 2026-07-16):
+        # the lede's closing triplet became the bold hero kicker.
+        assert 'No new app. No new device. No extra work.' in body
+        assert "You don't type a thing" not in body
         assert 'One membership.' in body
         assert 'One plan.' not in body
         # Round-2 section reorder: capture ("However it arrives") lands BEFORE
