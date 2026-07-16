@@ -249,6 +249,23 @@ class MultiUserScheduler:
                 if self.db.is_reauth_required(primary_uid):
                     continue
 
+                # VACATION PAUSE: while the pause is in effect, skip catch-up
+                # ENTIRELY — evaluated in the household's own timezone and gated
+                # BEFORE any digest_jobs read or scheduled-time math. This is the
+                # explicit guard that a paused day is never retro-sent when the
+                # pause lifts: no matter how many days were skipped, catch-up
+                # only ever fires today's digest, and while still paused it fires
+                # nothing at all. The moment pause_until passes, is_paused() ->
+                # False and the normal today's-cron path resumes with today's
+                # digest (not the skipped days).
+                timezone_str = household.get('timezone') or 'America/New_York'
+                try:
+                    _today_local = datetime.now(pytz.timezone(timezone_str)).strftime('%Y-%m-%d')
+                except Exception:
+                    _today_local = datetime.now().strftime('%Y-%m-%d')
+                if self.db.is_paused(primary_uid, today_iso=_today_local):
+                    continue
+
                 # The latest digest job is still scoped per-user in the
                 # digest_jobs table (one row per attempt). For a paired
                 # household run we attribute to the primary, so this query
@@ -259,7 +276,6 @@ class MultiUserScheduler:
 
                 # Figure out when they should have last received a digest.
                 digest_time = (household.get('digest_time') or '07:00').split(',')[0].strip()
-                timezone_str = household.get('timezone') or 'America/New_York'
                 tz = pytz.timezone(timezone_str)
                 now_user = datetime.now(tz)
 
@@ -468,6 +484,22 @@ class MultiUserScheduler:
             if self.db.is_reauth_required(primary_uid):
                 print(f"[Scheduler] Skipping household {household_id}: "
                       f"primary {primary_uid} paused for re-auth")
+                return
+
+            # VACATION PAUSE: the household's state-owner (primary) set a
+            # pause_until date via /settings/pause. While it's in the future we
+            # skip the scheduled send entirely — no job row, no send. Evaluated
+            # in the household's own timezone so "today" matches the customer's
+            # day, not UTC. When pause_until passes, the next cron fires
+            # normally with no action needed (Resume just clears the column).
+            timezone_str = household.get('timezone') or 'America/New_York'
+            try:
+                today_local = datetime.now(pytz.timezone(timezone_str)).strftime('%Y-%m-%d')
+            except Exception:
+                today_local = datetime.now().strftime('%Y-%m-%d')
+            if self.db.is_paused(primary_uid, today_iso=today_local):
+                print(f"[Scheduler] Skipping household {household_id}: "
+                      f"paused until {self.db.get_pause_until(primary_uid)}")
                 return
 
             # Create a tracked digest job attributed to the primary

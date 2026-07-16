@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}Report a mistake - DailyNest{% endblock %}
+
+{% block content %}
+{% include '_home_v4_settings.html' %}
+<style>
+    .report-field { margin-bottom: 18px; }
+    .report-field label {
+        display: block;
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 15px;
+        color: var(--ink);
+        margin-bottom: 8px;
+    }
+    .report-field textarea {
+        width: 100%;
+        font-family: Nunito, sans-serif;
+        font-size: 15px;
+        padding: 12px 14px;
+        min-height: 90px;
+        resize: vertical;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        box-sizing: border-box;
+    }
+    .report-field select {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        padding: 9px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+    }
+    .report-hint {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        color: var(--text-dim);
+        line-height: 1.5;
+        margin-top: 6px;
+    }
+    .thankyou {
+        background: var(--cream-deep);
+        border-radius: 14px;
+        padding: 22px 24px;
+    }
+    .thankyou .t {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 22px;
+        color: var(--ink);
+        margin-bottom: 6px;
+    }
+    .thankyou .t em { font-style: italic; color: var(--blue); }
+    .thankyou .b {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: var(--text-dim);
+        line-height: 1.5;
+    }
+</style>
+
+<div class="page-header">
+    <h1>Report a <em>mistake</em></h1>
+    <p>See something off in your digest? Tell us and we'll fix it. A human reads every one of these.</p>
+</div>
+
+{% if submitted %}
+<div class="thankyou">
+    <div class="t">Got it.</div>
+    <div class="b">A human reads every one of these.{% if rate_limited %} We already have your earlier reports from today, so we didn't add another, but they're all in front of us.{% endif %}</div>
+</div>
+<div style="margin-top: 18px;">
+    <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Back home</a>
+</div>
+{% else %}
+<div class="card">
+    <form action="{{ url_for('report_mistake') }}" method="POST">
+        <div class="report-field">
+            <label for="text">What looked wrong? A sentence is plenty.</label>
+            <textarea id="text" name="text" required
+                      placeholder="e.g., It said Jack's game was Saturday but the email said Sunday."></textarea>
+        </div>
+        <div class="report-field">
+            <label for="day">Which day's digest?</label>
+            <select id="day" name="day">
+                {% for o in day_options %}
+                <option value="{{ o.value }}">{{ o.label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="btn btn-primary">Send it</button>
+    </form>
+</div>
+{% endif %}
+{% endblock %}

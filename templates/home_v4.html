@@ -447,6 +447,16 @@
             <span class="home4-row-label">What we watch for</span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
+        {# Vacation pause. Shows live state: "Pause digests" normally, or
+           "Paused until Jul 22" when the household state owner set a future
+           pause_until (derived in the route; empty string when not paused). #}
+        <a href="{{ url_for('settings_pause_page') }}" class="home4-row">
+            <span class="home4-row-label">Pause digests</span>
+            {% if pause_until_label %}
+            <span class="home4-row-value">Paused until {{ pause_until_label }}</span>
+            {% endif %}
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
         {# Texting: two-way SMS thread, arriving this summer. Founder's chosen
            status word is "In Beta" (not "Coming soon", not "Off"). The blurb
            below spells out both directions + the per-person toggle. #}
@@ -488,6 +498,13 @@
             <span class="home4-row-value">
                 {%- if lup_watching %}watching {{ lup_watching }}{% else %}Just getting to know your family{% endif -%}
             </span>
+            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
+        </a>
+        {# Report a mistake: a one-field "what looked wrong?" form. Lands in
+           digest_quality_events (kind='user_reported') + the founder's morning
+           report, so a customer-caught miss reaches a human the next day. #}
+        <a href="{{ url_for('report_mistake') }}" class="home4-row nav">
+            <span class="home4-row-label">Report a mistake</span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
         <form action="{{ url_for('trigger_digest') }}" method="POST" style="margin:0;">

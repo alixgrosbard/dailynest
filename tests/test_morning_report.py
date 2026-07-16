@@ -173,6 +173,80 @@ def test_no_findings_reads_all_clear(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# REPORTED BY CUSTOMERS (kind='user_reported', yesterday)
+# --------------------------------------------------------------------------
+class _FakeDBWithReports(_FakeDB):
+    def __init__(self, reports=None, **kw):
+        super().__init__(**kw)
+        # reports: {day_iso: [ {user_email, detail}, ... ]}
+        self._reports = reports or {}
+
+    def get_user_reported_events_for_day(self, day_iso):
+        return list(self._reports.get(day_iso, []))
+
+
+def test_reported_section_lists_yesterdays_reports(tmp_path):
+    import json as _json
+    import morning_report
+    importlib.reload(morning_report)
+    # today_iso 2026-07-12 -> yesterday is 2026-07-11.
+    reports = {'2026-07-11': [
+        {'user_email': 'kelly.ann@gmail.com',
+         'detail': _json.dumps({'text': 'Soccer was Sunday not Saturday', 'day': '2026-07-11'})},
+        {'user_email': 'meg@x.com',
+         'detail': _json.dumps({'text': 'Duplicate camp line again', 'day': '2026-07-10'})},
+    ]}
+    db = _FakeDBWithReports(reports=reports)
+    _, _, text = morning_report.build_morning_report(
+        db, None, today_iso='2026-07-12',
+        needs_founder_path=str(tmp_path / 'missing.md'))
+    assert 'REPORTED BY CUSTOMERS' in text
+    assert 'kelly.ann' in text                       # short user
+    assert 'Soccer was Sunday not Saturday' in text
+    assert 'Duplicate camp line again' in text
+
+
+def test_reported_section_omitted_when_none(tmp_path):
+    import morning_report
+    importlib.reload(morning_report)
+    db = _FakeDBWithReports(reports={})   # no reports yesterday
+    _, _, text = morning_report.build_morning_report(
+        db, None, today_iso='2026-07-12',
+        needs_founder_path=str(tmp_path / 'missing.md'))
+    assert 'REPORTED BY CUSTOMERS' not in text
+
+
+def test_reported_section_omitted_when_db_lacks_method(tmp_path):
+    """The plain _FakeDB has no get_user_reported_events_for_day -> the section
+    is skipped entirely (never a crash, never a stray header)."""
+    import morning_report
+    importlib.reload(morning_report)
+    db = _FakeDB()
+    _, _, text = morning_report.build_morning_report(
+        db, None, today_iso='2026-07-12',
+        needs_founder_path=str(tmp_path / 'missing.md'))
+    assert 'REPORTED BY CUSTOMERS' not in text
+
+
+def test_reported_line_caps_text_at_140(tmp_path):
+    import json as _json
+    import morning_report
+    importlib.reload(morning_report)
+    long_text = 'z' * 300
+    reports = {'2026-07-11': [
+        {'user_email': 'a@b.com', 'detail': _json.dumps({'text': long_text, 'day': '2026-07-11'})},
+    ]}
+    lines = morning_report.reported_by_customers_lines(
+        _FakeDBWithReports(reports=reports),
+        today=__import__('datetime').date(2026, 7, 12))
+    body = '\n'.join(lines)
+    assert 'REPORTED BY CUSTOMERS' in body
+    # 140 chars + ellipsis, not the full 300.
+    assert 'z' * 140 in body
+    assert 'z' * 141 not in body
+
+
+# --------------------------------------------------------------------------
 # Endpoint + scheduler flag
 # --------------------------------------------------------------------------
 @pytest.fixture

@@ -275,6 +275,49 @@ def backup_health_lines(db, now=None):
 
 
 # ---------------------------------------------------------------------------
+# REPORTED BY CUSTOMERS (digest_quality_events kind='user_reported', yesterday)
+# ---------------------------------------------------------------------------
+
+# Max chars of a customer's own words shown per line.
+_REPORT_TEXT_CAP = 140
+
+
+def reported_by_customers_lines(db, today=None):
+    """One line per customer "Report a mistake" submission from YESTERDAY:
+    the reporter's email + the first 140 chars of what they wrote. Omitted
+    entirely (returns []) when there are none — these are real people's words,
+    not a routine metric, so a clean day shows nothing rather than a '0' line.
+    Fails open to a one-line note; never blocks the report."""
+    if not hasattr(db, 'get_user_reported_events_for_day'):
+        return []
+    today = today or datetime.utcnow().date()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    try:
+        rows = db.get_user_reported_events_for_day(yesterday)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] customer reports read failed (fail-open): {e}")
+        return ['REPORTED BY CUSTOMERS', '  Unavailable.']
+    if not rows:
+        return []
+
+    import json as _json
+    lines = ['REPORTED BY CUSTOMERS']
+    for r in rows:
+        who = _short_user(r.get('user_email') or '') or 'a customer'
+        text = ''
+        raw = r.get('detail') or ''
+        try:
+            parsed = _json.loads(raw) if raw else {}
+            text = (parsed.get('text') or '').strip()
+        except (ValueError, TypeError):
+            text = str(raw).strip()
+        if len(text) > _REPORT_TEXT_CAP:
+            text = text[:_REPORT_TEXT_CAP].rstrip() + '...'
+        lines.append(f"  - {who}: {text}")
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # WAITING ON YOU (docs/qa/NEEDS_FOUNDER.md)
 # ---------------------------------------------------------------------------
 
@@ -369,6 +412,13 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- HANDLED OVERNIGHT ---
     handled_lines = handled_overnight_lines(notion_client, today=today)
 
+    # --- REPORTED BY CUSTOMERS (yesterday's "Report a mistake" submissions) ---
+    try:
+        reported_lines = reported_by_customers_lines(db, today=today)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] customer-reports section failed (fail-open): {e}")
+        reported_lines = []
+
     # --- WAITING ON YOU ---
     waiting_lines = waiting_on_you_lines(needs_founder_path)
 
@@ -393,6 +443,8 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     if backup_lines:
         blocks += backup_lines + [""]
     blocks += handled_lines + [""]
+    if reported_lines:
+        blocks += reported_lines + [""]
     blocks += waiting_lines + [""]
     blocks.append("Full detail lives in the Production Log and "
                   "/admin/regression-checks.")

@@ -843,6 +843,18 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # VACATION PAUSE (/settings/pause). ISO date 'YYYY-MM-DD' the digest
+            # resumes ON — while pause_until is a future date the household's
+            # scheduled + catch-up sends are skipped (see scheduler.py). NULL =
+            # not paused. Stored on the household's state-owner (primary) row so
+            # a paired household shares one pause. Pausing NEVER touches
+            # is_active, billing, or any subscription/unsubscribe flag — Resume
+            # simply clears this column.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN pause_until TEXT")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # One-shot guard for the summer "tell us your camps" blast, so the
             # hourly per-timezone processor never sends the same user twice.
             try:
@@ -11691,6 +11703,103 @@ class Database:
         except Exception as e:
             print(f"[DB] is_reauth_required failed: {e}")
             return False
+
+    # -------- VACATION PAUSE (/settings/pause) ---------------------------- #
+
+    def set_pause_until(self, user_id: str, iso_date_or_none) -> bool:
+        """Set (or clear) the vacation-pause resume date on a user row.
+
+        iso_date_or_none: 'YYYY-MM-DD' to pause until that date (the digest
+        resumes ON that date), or None/'' to resume now. Stored on the
+        household's state-owner (primary) row; the scheduler reads it off the
+        primary. Touches ONLY pause_until — never is_active, billing, or any
+        subscription flag. Returns True if a row was updated."""
+        val = (iso_date_or_none or None)
+        if val is not None:
+            val = str(val).strip()[:10] or None
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET pause_until = ? WHERE id = ?",
+                    (val, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_pause_until failed: {e}")
+            return False
+
+    def get_pause_until(self, user_id: str):
+        """Return the user's pause_until ISO date string, or None if not
+        paused. Fail-safe -> None (a query error never falsely pauses)."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT pause_until FROM users WHERE id = ?", (user_id,))
+                row = cursor.fetchone()
+                return (row[0] or None) if row else None
+        except Exception as e:
+            print(f"[DB] get_pause_until failed: {e}")
+            return None
+
+    def is_paused(self, user_id: str, today_iso: str = None) -> bool:
+        """True iff the user has a pause_until date strictly in the future
+        (>= today means still paused; the resume date is the first day that
+        sends again, so we compare pause_until > today). Fail-safe -> False
+        (a query error never SKIPS a healthy user's digest)."""
+        try:
+            pu = self.get_pause_until(user_id)
+            if not pu:
+                return False
+            if today_iso is None:
+                today_iso = datetime.now().strftime('%Y-%m-%d')
+            return str(pu)[:10] > str(today_iso)[:10]
+        except Exception as e:
+            print(f"[DB] is_paused failed: {e}")
+            return False
+
+    # -------- REPORT A MISTAKE (/report-mistake) -------------------------- #
+
+    def count_user_reports_today(self, user_id: str) -> int:
+        """Number of kind='user_reported' quality events this user logged
+        today (UTC day) — the rate-limit counter. Fail-safe -> a high number
+        so a broken count never lets an unbounded flood through? No: fail-safe
+        -> 0 here would OPEN the gate on error, but this method only gates an
+        INSERT of harmless free text, so returning 0 on error (allow the
+        report) is the friendlier failure. Returns 0 on any error."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM digest_quality_events "
+                    "WHERE user_id = ? AND kind = 'user_reported' "
+                    "AND date(created_at) = date('now')",
+                    (user_id,))
+                row = cursor.fetchone()
+                return int(row[0]) if row else 0
+        except Exception as e:
+            print(f"[DB] count_user_reports_today failed: {e}")
+            return 0
+
+    def get_user_reported_events_for_day(self, day_iso: str) -> List[Dict]:
+        """Return kind='user_reported' quality events created on the given UTC
+        day (YYYY-MM-DD), newest first. Used by the morning report's REPORTED
+        BY CUSTOMERS section. Fail-safe -> []."""
+        out = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT user_email, detail, created_at "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'user_reported' "
+                    "AND date(created_at) = date(?) "
+                    "ORDER BY created_at DESC",
+                    (day_iso,)).fetchall()
+            out = [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[DB] get_user_reported_events_for_day failed: {e}")
+        return out
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per

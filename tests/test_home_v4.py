@@ -969,3 +969,50 @@ def test_zero_kids_renders_add_kid_only(app, temp_db, monkeypatch):
     # No kid cards -> no rendered avatar span (the CSS rule is still in
     # <style>, so match the rendered class attribute form).
     assert 'class="home4-kid-av"' not in html
+
+
+# ==================================================================
+# Vacation pause + Report a mistake — new home rows (2026-07-15).
+# ==================================================================
+
+from datetime import datetime as _dt2, timedelta as _td2
+
+
+def test_pause_row_renders_default_label(app, temp_db, monkeypatch):
+    """Not paused -> the row reads 'Pause digests' with no value."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'Pause digests' in html
+    assert 'Paused until' not in html
+    # Row links to the pause page.
+    assert '/settings/pause' in html
+
+
+def test_pause_row_shows_paused_until_when_future(app, temp_db, monkeypatch):
+    """A future pause_until -> the row shows 'Paused until <date>'."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    resume = (_dt2.now().date() + _td2(days=7))
+    temp_db.set_pause_until(uid, resume.strftime('%Y-%m-%d'))
+    html = _render_dashboard(app, uid)
+    assert 'Paused until' in html
+    assert resume.strftime('%b %-d') in html
+
+
+def test_pause_row_ignores_past_date(app, temp_db, monkeypatch):
+    """A stale past pause_until reads as not-paused (matches the scheduler)."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    past = (_dt2.now().date() - _td2(days=3))
+    temp_db.set_pause_until(uid, past.strftime('%Y-%m-%d'))
+    html = _render_dashboard(app, uid)
+    assert 'Paused until' not in html
+
+
+def test_report_mistake_row_present(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'Report a mistake' in html
+    assert '/report-mistake' in html

@@ -3209,6 +3209,20 @@ def dashboard():
             print(f"[home_v4] LUP watching count failed: {e}")
             lup_watching = 0
 
+        # ---- VACATION PAUSE state (home row live label) -----------------
+        # Pause lives on the household state owner. Show "Paused until <date>"
+        # only when the stored date is still in the future (a stale past date
+        # reads as not-paused, matching db.is_paused / the scheduler).
+        pause_until_label = ''
+        try:
+            _pu = db.get_pause_until(state_owner_uid)
+            if _pu:
+                _pu_date = datetime.strptime(str(_pu)[:10], '%Y-%m-%d').date()
+                if _pu_date > datetime.now().date():
+                    pause_until_label = _pu_date.strftime('%b %-d')
+        except Exception as e:
+            print(f"[home_v4] pause label derivation failed: {e}")
+
         # Manage-subscription target: hidden for partners (same as v3). Billing
         # portal is a POST form in the template.
         return render_template('home_v4.html',
@@ -3231,7 +3245,8 @@ def dashboard():
                               past_digest_count=past_digest_count,
                               latest_digest_id=latest_digest_id,
                               hidden_this_week=hidden_this_week,
-                              lup_watching=lup_watching)
+                              lup_watching=lup_watching,
+                              pause_until_label=pause_until_label)
 
     return render_template(template_name,
                           user=user,
@@ -5021,7 +5036,14 @@ def view_digest(digest_id):
 @app.route('/settings/pause', methods=['POST'])
 @onboarding_required
 def settings_pause():
-    """Toggle digest active/paused state."""
+    """Toggle digest active/paused state.
+
+    LEGACY: the old dashboard.html / dashboard_v3.html "Pause" button POSTs
+    here to flip users.is_active. Kept intact so those pages still work. The
+    NEW vacation-pause feature (GET /settings/pause page + /settings/pause/set
+    + /settings/pause/resume below) uses users.pause_until and never touches
+    is_active.
+    """
     db = Database()
     user_id = session['user_id']
     user = db.get_user(user_id)
@@ -5035,6 +5057,171 @@ def settings_pause():
         flash('Digests paused.', 'success')
 
     return redirect(url_for('dashboard'))
+
+
+def _pause_state_owner(db, user):
+    """Resolve the user_id whose pause_until governs this household's digest.
+    Pause is a household-level concept (one digest), so it lives on the state
+    owner (the primary), same resolution as kids/recipients. Mirrors
+    _resolve_state_owner_uid."""
+    return _resolve_state_owner_uid(db, user)
+
+
+@app.route('/settings/pause', methods=['GET'])
+@onboarding_required
+def settings_pause_page():
+    """Vacation-pause page. Offers pause for 1 week / 2 weeks / until a chosen
+    date (max 60 days out); when already paused, shows the resume date + a
+    Resume-now button. Pausing here NEVER deactivates the account or touches
+    billing — it only sets users.pause_until on the household state owner."""
+    from datetime import datetime as _dt, timedelta as _td
+    db = Database()
+    user = db.get_user(session['user_id'])
+    owner_uid = _pause_state_owner(db, user)
+
+    pause_until = db.get_pause_until(owner_uid)
+    today = _dt.now().date()
+    # Only treat a FUTURE date as an active pause (a stale past date reads as
+    # not-paused, matching db.is_paused).
+    is_paused = False
+    paused_until_label = ''
+    if pause_until:
+        try:
+            pu_date = _dt.strptime(str(pause_until)[:10], '%Y-%m-%d').date()
+            if pu_date > today:
+                is_paused = True
+                paused_until_label = pu_date.strftime('%b %-d')
+        except ValueError:
+            pass
+
+    max_date = (today + _td(days=60)).strftime('%Y-%m-%d')
+    min_date = (today + _td(days=1)).strftime('%Y-%m-%d')
+    return render_template('settings_pause.html',
+                          user=user,
+                          is_paused=is_paused,
+                          paused_until_label=paused_until_label,
+                          max_date=max_date,
+                          min_date=min_date)
+
+
+@app.route('/settings/pause/set', methods=['POST'])
+@onboarding_required
+def settings_pause_set():
+    """Set a vacation pause. Accepts option=1week|2weeks|date. For 'date',
+    reads `until` (YYYY-MM-DD). Caps the resume date to 60 days out and floors
+    it to tomorrow; a same-day or past date is rejected. Writes ONLY
+    pause_until on the household state owner — no billing/is_active change."""
+    from datetime import datetime as _dt, timedelta as _td
+    db = Database()
+    user = db.get_user(session['user_id'])
+    owner_uid = _pause_state_owner(db, user)
+
+    option = (request.form.get('option') or '').strip()
+    today = _dt.now().date()
+    resume = None
+
+    if option == '1week':
+        resume = today + _td(days=7)
+    elif option == '2weeks':
+        resume = today + _td(days=14)
+    elif option == 'date':
+        raw = (request.form.get('until') or '').strip()[:10]
+        try:
+            resume = _dt.strptime(raw, '%Y-%m-%d').date()
+        except ValueError:
+            flash('Please pick a valid date to pause until.', 'error')
+            return redirect(url_for('settings_pause_page'))
+    else:
+        flash('Please choose how long to pause.', 'error')
+        return redirect(url_for('settings_pause_page'))
+
+    # Floor to tomorrow (a same-day/past resume date would pause nothing) and
+    # cap 60 days out.
+    earliest = today + _td(days=1)
+    latest = today + _td(days=60)
+    if resume < earliest:
+        flash('Pick a date at least one day out.', 'error')
+        return redirect(url_for('settings_pause_page'))
+    if resume > latest:
+        resume = latest
+
+    db.set_pause_until(owner_uid, resume.strftime('%Y-%m-%d'))
+    flash(f'Digests paused until {resume.strftime("%b %-d")}. '
+          f'They\'ll start again on their own.', 'success')
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/settings/pause/resume', methods=['POST'])
+@onboarding_required
+def settings_pause_resume():
+    """Resume now: clear pause_until on the household state owner. Clears the
+    pause and nothing else — never re-activates a deactivated account or
+    touches billing."""
+    db = Database()
+    user = db.get_user(session['user_id'])
+    owner_uid = _pause_state_owner(db, user)
+    db.set_pause_until(owner_uid, None)
+    flash('Digests resumed.', 'success')
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/report-mistake', methods=['GET', 'POST'])
+@onboarding_required
+def report_mistake():
+    """A one-field "what looked wrong?" form. On submit, stores the report as a
+    kind='user_reported' row in digest_quality_events (no new table, no AI
+    call). Rate-limited to 10 reports per user per day. Plain text only; empty
+    submissions are rejected. Renders a thank-you state after a successful
+    insert."""
+    import json as _json
+    from datetime import datetime as _dt, timedelta as _td
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id)
+    user_email = (user.get('email') if user else '') or ''
+
+    # "Which day" options: today + the past 6 days (default today). The digest
+    # is a daily artifact, so a week of history covers the useful window.
+    today = _dt.now().date()
+    day_options = []
+    for i in range(7):
+        d = today - _td(days=i)
+        day_options.append({
+            'value': d.strftime('%Y-%m-%d'),
+            'label': ('Today' if i == 0
+                      else 'Yesterday' if i == 1
+                      else d.strftime('%A, %b %-d')),
+        })
+
+    if request.method == 'POST':
+        text = (request.form.get('text') or '').strip()
+        # Sanitize: plain text only, cap length, reject empty.
+        if not text:
+            flash('Add a sentence about what looked wrong so we can look into it.', 'error')
+            return render_template('report_mistake.html',
+                                  day_options=day_options, submitted=False)
+        text = text[:2000]
+        day = (request.form.get('day') or '').strip()[:10]
+        valid_days = {o['value'] for o in day_options}
+        if day not in valid_days:
+            day = today.strftime('%Y-%m-%d')
+
+        # Rate limit: at most 10 reports per user per day. Count first; over the
+        # cap we thank them without inserting (no new row, no error).
+        if db.count_user_reports_today(user_id) >= 10:
+            return render_template('report_mistake.html',
+                                  day_options=day_options, submitted=True,
+                                  rate_limited=True)
+
+        detail = _json.dumps({'text': text, 'day': day})
+        db.log_quality_event(user_id=user_id, kind='user_reported',
+                             detail=detail, severity='warn',
+                             user_email=user_email)
+        return render_template('report_mistake.html',
+                              day_options=day_options, submitted=True)
+
+    return render_template('report_mistake.html',
+                          day_options=day_options, submitted=False)
 
 
 @app.route('/account/delete', methods=['POST'])

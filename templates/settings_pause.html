@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+
+{% block title %}Pause digests - DailyNest{% endblock %}
+
+{% block content %}
+{% include '_home_v4_settings.html' %}
+<style>
+    .pause-opt {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        margin-bottom: 10px;
+        cursor: pointer;
+        font-family: Nunito, sans-serif;
+        font-weight: 700;
+        font-size: 15px;
+        color: var(--ink);
+        transition: border-color 0.12s;
+    }
+    .pause-opt:hover { border-color: var(--blue-soft); }
+    .pause-opt input[type="radio"] { margin: 0; }
+    .pause-date-row {
+        margin: 6px 0 18px 42px;
+    }
+    .pause-date-row input[type="date"] {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        padding: 9px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+    }
+    .pause-note {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        color: var(--text-dim);
+        line-height: 1.5;
+        margin: 14px 0 0;
+    }
+    .paused-banner {
+        background: var(--cream-deep);
+        border-radius: 14px;
+        padding: 18px 20px;
+        margin-bottom: 16px;
+    }
+    .paused-banner .t {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 20px;
+        color: var(--ink);
+        margin-bottom: 4px;
+    }
+    .paused-banner .t em { font-style: italic; color: var(--blue); }
+    .paused-banner .b {
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: var(--text-dim);
+        line-height: 1.5;
+    }
+</style>
+
+<div class="page-header">
+    <h1>Pause <em>digests</em></h1>
+    <p>Heading out of town? Pause your daily digest and it'll start again on its own. Your account, billing, and recipients stay exactly as they are.</p>
+</div>
+
+{% if is_paused %}
+<div class="paused-banner">
+    <div class="t">Paused until <em>{{ paused_until_label }}</em>.</div>
+    <div class="b">No digests will go out until then. We'll pick right back up on that morning, nothing for you to do.</div>
+</div>
+<form action="{{ url_for('settings_pause_resume') }}" method="POST" style="margin:0;">
+    <button type="submit" class="btn btn-primary">Resume now</button>
+</form>
+{% else %}
+<div class="card">
+    <form action="{{ url_for('settings_pause_set') }}" method="POST" id="pause-form">
+        <label class="pause-opt">
+            <input type="radio" name="option" value="1week" checked>
+            <span>Pause for 1 week</span>
+        </label>
+        <label class="pause-opt">
+            <input type="radio" name="option" value="2weeks">
+            <span>Pause for 2 weeks</span>
+        </label>
+        <label class="pause-opt">
+            <input type="radio" name="option" value="date">
+            <span>Pause until a date I pick</span>
+        </label>
+        <div class="pause-date-row">
+            <input type="date" name="until" id="pause-until"
+                   min="{{ min_date }}" max="{{ max_date }}" value="{{ min_date }}">
+            <div class="pause-note">You can pause up to 60 days out.</div>
+        </div>
+        <div style="margin-top: 8px;">
+            <button type="submit" class="btn btn-primary">Pause digests</button>
+        </div>
+    </form>
+</div>
+<p class="pause-note">Pausing never cancels your subscription or removes anyone from your digest. Come back here any time to resume early.</p>
+{% endif %}
+
+<script>
+(function() {
+    // Auto-select the "until a date" radio when the user touches the date field.
+    var dateInput = document.getElementById('pause-until');
+    if (dateInput) {
+        dateInput.addEventListener('focus', function() {
+            var r = document.querySelector('input[name="option"][value="date"]');
+            if (r) r.checked = true;
+        });
+    }
+})();
+</script>
+{% endblock %}
