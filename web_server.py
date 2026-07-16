@@ -5236,6 +5236,16 @@ def account_delete():
     db = Database()
     user_id = session['user_id']
 
+    # Cancel the Stripe subscription BEFORE the user row disappears
+    # (Deepshikha incident 2026-07-15: deletion without cancel = charged
+    # forever with no account). Fail-open: a Stripe error never blocks the
+    # deletion, but it alerts the founder for a same-day manual cancel.
+    try:
+        from billing import cancel_subscription_on_account_delete
+        cancel_subscription_on_account_delete(db, user_id)
+    except Exception as e:
+        print(f"[account_delete] cancel-on-delete failed (continuing): {e}")
+
     # Best-effort: revoke the Google OAuth token so DailyNest no longer has access
     try:
         import requests as http_requests
@@ -5273,6 +5283,14 @@ def settings_delete_account():
     """Delete the current user's account and all associated data."""
     db = Database()
     user_id = session['user_id']
+
+    # Cancel the Stripe subscription BEFORE deleting anything (same guard as
+    # account_delete — Deepshikha incident 2026-07-15).
+    try:
+        from billing import cancel_subscription_on_account_delete
+        cancel_subscription_on_account_delete(db, user_id)
+    except Exception as e:
+        print(f"[settings_delete] cancel-on-delete failed (continuing): {e}")
 
     # Attempt to revoke the OAuth token
     try:

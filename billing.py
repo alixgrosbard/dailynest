@@ -472,3 +472,79 @@ def revert_to_individual(household_id, db=None):
         proration = 'create_prorations' if current_cadence == 'annual' else 'none'
         _stripe_subscription_modify(sub_id, target_price_id, proration_behavior=proration)
     _set_household_tier(db, household_id, 'individual')
+
+
+def cancel_subscription_on_account_delete(db, user_id):
+    """Cancel the Stripe subscription when a user self-deletes their account.
+
+    FOUNDER INCIDENT 2026-07-15 (Deepshikha / saathiandsaath): both self-serve
+    delete routes erased the user's data and revoked Google access but never
+    touched Stripe, so the subscription kept charging a customer who no longer
+    had an account — and with the user row gone, even the cancel webhook had
+    nothing to map back to. This helper MUST run BEFORE the user row is
+    deleted.
+
+    Household rule: if the user shares a household with another ACTIVE member,
+    the subscription is NOT cancelled (the remaining parent still uses and
+    pays for it) — instead the founder is alerted to review the billing tier.
+
+    Fail-open by design: account deletion is a Google-verification requirement
+    and must never be blocked by a Stripe error. On any failure we alert the
+    founder (via notifications.send_alert_email) with the subscription id so a
+    manual cancel + refund can happen the same day.
+
+    Returns {'cancelled': bool, 'sub_id': str|None, 'reason': str}.
+    """
+    result = {'cancelled': False, 'sub_id': None, 'reason': ''}
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            result['reason'] = 'no user row'
+            return result
+        user_email = user.get('email') or ''
+        hh_id = user.get('household_id')
+        household = db.fetch_household(hh_id) if hh_id else None
+
+        sub_id = None
+        if household and household.get('stripe_subscription_id'):
+            sub_id = household['stripe_subscription_id']
+        if not sub_id:
+            sub_id = user.get('stripe_subscription_id')
+        result['sub_id'] = sub_id
+        if not sub_id:
+            result['reason'] = 'no subscription on file'
+            return result
+
+        # Paired household with another active member keeps its subscription.
+        if hh_id and db.count_household_members(hh_id) > 1:
+            result['reason'] = 'household has another active member'
+            try:
+                from notifications import send_alert_email
+                send_alert_email(
+                    'Account deleted in a paired household - review billing',
+                    f'{user_email} deleted their account but shares household '
+                    f'{hh_id} with another active member. Subscription '
+                    f'{sub_id} was left running on purpose. Review whether '
+                    f'the tier should drop to individual.')
+            except Exception as note_e:
+                print(f'[delete-cancel] paired-household alert failed: {note_e}')
+            return result
+
+        stripe.Subscription.cancel(sub_id)
+        result['cancelled'] = True
+        result['reason'] = 'cancelled at Stripe'
+        print(f'[delete-cancel] cancelled {sub_id} for deleting user {user_email}')
+        return result
+    except Exception as e:
+        result['reason'] = f'stripe cancel failed: {e}'
+        try:
+            from notifications import send_alert_email
+            send_alert_email(
+                'URGENT: Stripe cancel failed during account deletion',
+                f'User {user_id} deleted their account but the Stripe '
+                f'subscription {result.get("sub_id")} could NOT be cancelled '
+                f'({e}). Cancel and refund manually in the Stripe dashboard '
+                f'TODAY or they keep getting charged with no account.')
+        except Exception as note_e:
+            print(f'[delete-cancel] failure alert also failed: {note_e}')
+        return result
