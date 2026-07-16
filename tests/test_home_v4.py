@@ -20,9 +20,10 @@ import web_server as ws
 
 # ---------------- flag reader (default OFF) ----------------
 
-def test_flag_defaults_off(monkeypatch):
+def test_flag_defaults_on(monkeypatch):
+    # SHIPPED 2026-07-15 (founder go): default is the new home for everyone.
     monkeypatch.delenv('HOME_V4', raising=False)
-    assert ws._home_v4_enabled() is False
+    assert ws._home_v4_enabled() is True
 
 
 def test_flag_on_values(monkeypatch):
@@ -31,8 +32,8 @@ def test_flag_on_values(monkeypatch):
         assert ws._home_v4_enabled() is True
 
 
-def test_flag_off_values(monkeypatch):
-    for v in ('0', 'false', 'no', 'off', ''):
+def test_kill_switch_values(monkeypatch):
+    for v in ('0', 'false', 'no', 'off'):
         monkeypatch.setenv('HOME_V4', v)
         assert ws._home_v4_enabled() is False
 
@@ -55,8 +56,8 @@ def _render_dashboard(app, uid, query=''):
         return ws.dashboard()
 
 
-def test_flag_off_renders_dashboard_v3(app, temp_db, monkeypatch):
-    monkeypatch.delenv('HOME_V4', raising=False)
+def test_kill_switch_renders_dashboard_v3(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '0')
     uid = _make_user(temp_db)
     temp_db.add_child(uid, 'Jack', grade=3)
     html = _render_dashboard(app, uid)
@@ -421,7 +422,7 @@ def test_settings_shows_home_link_when_home_v4_on(app, temp_db, monkeypatch):
 
 
 def test_settings_no_home_link_when_home_v4_off(app, temp_db, monkeypatch):
-    monkeypatch.delenv('HOME_V4', raising=False)
+    monkeypatch.setenv('HOME_V4', '0')
     uid = _make_user(temp_db)
     html = _render_settings_children(app, uid)
     # Partial suppressed -> no '<- Home' arrow link. (Back to Settings-style

@@ -1636,14 +1636,15 @@ def _roster_reconfirm_prompt_enabled() -> bool:
 
 
 def _home_v4_enabled() -> bool:
-    """Default-OFF (HOME_V4). On = the /dashboard route renders the new
-    settings-first home (templates/home_v4.html) instead of dashboard_v3.html.
-    Read at call time so a Render env-var flip takes effect immediately.
-    The ?home_v4=1 query param forces it on per-request for a founder preview
-    regardless of the env flag; dashboard_v3.html stays on disk as the rollback
-    artifact."""
+    """SHIPPED ON by default (founder go, 2026-07-15): /dashboard renders the
+    settings-first home (templates/home_v4.html) for everyone. HOME_V4 is now
+    a KILL SWITCH — set it to 0/false/no/off in Render to restore
+    dashboard_v3.html fleet-wide, no redeploy (read at call time; same
+    inverted idiom as DIGEST_NEW_LAYOUT). The ?home_v4=1 query param still
+    forces the new home per-request; dashboard_v3.html stays on disk as the
+    rollback artifact."""
     return (os.environ.get('HOME_V4', '') or '').strip().lower() \
-        in ('1', 'true', 'yes', 'on')
+        not in ('0', 'false', 'no', 'off')
 
 
 @app.context_processor
