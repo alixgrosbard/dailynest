@@ -8351,6 +8351,20 @@ class DigestSender:
         if why and (_subtitle_is_foreign_party(why, _row_title)
                     or _subtitle_honoree_mismatch(why, _row_title)):
             why = ''
+        # HOSTNOTE_DESC_GUARD (default OFF, read at call time, fail-open).
+        # Invitation-service emails (Paperless Post / Evite / ...) carry a
+        # freeform host message; a casual fragment ("Omg golf cart riding??")
+        # must never become the event's description and get shown daily. Drop
+        # it at render for invitation senders when the text reads as a host
+        # note with no logistics. Logistics ("Bring a towel, RSVP by July 20")
+        # survive. Row falls back to title-only. OFF -> byte-identical.
+        if why:
+            try:
+                from hostnote_guard import veto_host_note_description
+                if veto_host_note_description(why, item.get('source_sender')):
+                    why = ''
+            except Exception:
+                pass
         # No em-dashes in customer-visible text — the why/description is
         # verbatim extracted email copy and must pass the same dash rule
         # as titles (2026-06-10).

@@ -4842,6 +4842,17 @@ STRICT RULES:
    When any of (a)–(e) is present you MUST extract as a real event.
    This rule wins over the action-item fallback below.
 
+   DESCRIPTION FIELD FOR AN INVITATION EVENT — LOGISTICS ONLY.
+   These invitations often carry a freeform host message ("Omg golf cart
+   riding??", "Can't wait to see you all!!", "yay it's finally happening").
+   The description field may carry LOGISTICS ONLY: the address / location
+   details, what to bring or wear, and the RSVP deadline. The host's
+   personal message — casual greetings, jokes, exclamations, emotional or
+   chatty text — must be OMITTED. Leave the description EMPTY rather than
+   quote the host's casual note. A host's "Omg golf cart riding??" is never
+   the event's description; "Bring a towel and sunscreen, RSVP by July 20"
+   is.
+
    STEP 2 (FALLBACK ONLY when STEP 1 found nothing) — NO DATE ANYWHERE
    IN THE BODY → ACTION ITEM, NOT EVENT.
    We only see something like:

@@ -144,3 +144,35 @@ def test_override_is_decisive():
         'override should use decisive language so the LLM treats '
         'date-in-body as a hard signal, not a soft hint'
     )
+
+
+# ----- Host-note description must be omitted (2026-07-16 class fix) ------
+
+def test_invitation_description_is_logistics_only():
+    """The parser prompt must tell the LLM that an invitation event's
+    description carries LOGISTICS ONLY and the host's casual personal
+    message must be omitted (leave the description empty rather than quote
+    the host). Founder anchor: 'Omg golf cart riding??' was rendered daily
+    as the description of Lucie's pool party."""
+    src = _read_parser_source().lower()
+    assert 'logistics only' in src, (
+        'invitation rule should say the description field is LOGISTICS ONLY'
+    )
+    # The host's personal/casual message must be explicitly called out as
+    # something to omit.
+    assert ("host's personal message" in src
+            or 'personal message' in src), (
+        "rule should name the host's personal message as the thing to omit"
+    )
+    assert ('omit' in src or 'leave the description empty' in src), (
+        'rule should instruct the LLM to omit / leave-empty rather than quote'
+    )
+
+
+def test_invitation_description_names_the_anchor():
+    """The founder anchor 'Omg golf cart riding??' should appear as the
+    concrete example so the rule is unambiguous about what a host note is."""
+    src = _read_parser_source().lower()
+    assert 'golf cart' in src, (
+        'rule should include the founder anchor as a concrete host-note example'
+    )
