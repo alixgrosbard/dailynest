@@ -151,8 +151,13 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     Returns the checkout URL to redirect the user to.
     """
     price_id = _resolve_price_id(plan, cadence)
-    # Cohort-aware trial length. Mother's Day cohort gets 30 days; default 14.
-    trial_days = 30 if cohort == 'mothersday_2026' else 14
+    # Cohort-aware trial length. Must match auth.py's trial_ends_at grant
+    # (auth.py:~414): both promo cohorts get 30 days; default 14. The
+    # demo_funnel emails promise "30 days free," and until 2026-07-16 this
+    # line only honored mothersday_2026, so demo-funnel signups were
+    # charged on day 14 of a promised 30-day trial (found in the Meta ads
+    # post-mortem; see docs/september/BTS_MASTER_PLAN_2026.md).
+    trial_days = 30 if cohort in ('mothersday_2026', 'demo_funnel') else 14
     session = stripe.checkout.Session.create(
         mode='subscription',
         line_items=[{
