@@ -172,9 +172,17 @@ def _parse_date(iso: str) -> Optional[date]:
 
 
 def _rel_of(iso: str, today: date) -> Optional[Tuple[str, str]]:
-    """('today'|'tomorrow'|'future', weekday_name) or None for past/unparseable.
+    """('today'|'tomorrow'|'future', when_phrase) or None for past/unparseable.
 
-    weekday_name is only meaningful for the 'future' bucket."""
+    when_phrase is only meaningful for the 'future' bucket. Within the next
+    6 days it is the bare weekday ("Thursday") — unambiguous, there is only
+    one such Thursday ahead. Beyond that the weekday alone is a LIE by
+    implication ("on Thursday" reads as this week), so the explicit date is
+    appended ("Thursday, Jul 30"). Founder anchor (2026-07-17): "Jack &
+    Lucie have Superhero Day on Thursday" for an event 13 days out, made
+    worse by the Gmail-threading date stamp landing right after it — the
+    sent subject read "…on Thursday · Jul 17" for a July 30 event (and Jul
+    17 wasn't even a Thursday)."""
     d = _parse_date(iso)
     if d is None:
         return None
@@ -185,7 +193,9 @@ def _rel_of(iso: str, today: date) -> Optional[Tuple[str, str]]:
         return ('today', '')
     if delta == 1:
         return ('tomorrow', '')
-    return ('future', d.strftime('%A'))
+    if delta <= 6:
+        return ('future', d.strftime('%A'))
+    return ('future', f"{d.strftime('%A')}, {d.strftime('%b')} {d.day}")
 
 
 def _when_word(rel: Tuple[str, str]) -> str:

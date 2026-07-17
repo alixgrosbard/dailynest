@@ -181,6 +181,49 @@ def test_deadline_leads_when_no_today_event():
 
 
 # --------------------------------------------------------------------------- #
+#  Far-future weekday phrasing (founder anchor 2026-07-17)
+# --------------------------------------------------------------------------- #
+# A bare weekday ("on Thursday") for an event beyond the next 6 days reads as
+# THIS week — the founder's own digest said "Jack & Lucie have Superhero Day
+# on Thursday" for a July 30 event 13 days out, and the Gmail-threading date
+# stamp appended after it produced "…on Thursday · Jul 17" (Jul 17 was a
+# Friday). Within 6 days the bare weekday is unambiguous and stays; at 7+
+# days the explicit date is appended.
+
+def test_far_future_theme_day_carries_explicit_date():
+    # The real founder case: sent Friday Jul 17, Superhero Day Thursday Jul 30.
+    now = _dt.datetime(2026, 7, 17, 7, 0)
+    s = sv.compose_subject_voice(
+        [_item(text='Ramapo Camp Office: Week 5: Superhero Day',
+               child_name='Jack, Lucie', date='2026-07-30')],
+        ['Jack', 'Lucie'], now)
+    assert s == 'Jack & Lucie have Superhero Day on Thursday, Jul 30'
+
+
+def test_six_days_out_keeps_bare_weekday():
+    # NOW is Monday Jul 6; Sunday Jul 12 is 6 days out — last bare-weekday day.
+    s = _voice([_item(text='Spirit Day', child_name='Jack',
+                      date='2026-07-12')])
+    assert s == 'Jack has Spirit Day on Sunday'
+
+
+def test_seven_days_out_gets_explicit_date():
+    # Monday Jul 13 is exactly 7 days from NOW (Monday Jul 6) — the bare
+    # weekday would name the WRONG Monday ("on Monday" reads as today+7's
+    # nearest Monday... which IS Jul 13, but a reader scanning "on Monday"
+    # assumes this week). Explicit date required.
+    s = _voice([_item(text='Spirit Day', child_name='Jack',
+                      date='2026-07-13')])
+    assert s == 'Jack has Spirit Day on Monday, Jul 13'
+
+
+def test_far_future_quiet_next_up_carries_explicit_date():
+    s = _voice([_item(kind='event', text='Swim lessons at the Y',
+                      child_name='Jack', date='2026-07-24')])
+    assert s == 'All clear today. Next up: Swim lessons at the Y Friday, Jul 24'
+
+
+# --------------------------------------------------------------------------- #
 #  Kid-slot rules
 # --------------------------------------------------------------------------- #
 
