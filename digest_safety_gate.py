@@ -219,6 +219,13 @@ _ROW_TITLE_RE = re.compile(
     r"<div style=\"font-family:'Fraunces[^\"]*font-size:17px[^\"]*\">(.*?)</div>",
     re.S)
 
+# A schedule-change row title: the Fraunces 16px div inside the coral
+# alert block. One pixel smaller than event rows — check_row_truncation
+# (17px only) misses these entirely.
+_SC_TITLE_RE = re.compile(
+    r"<div style=\"font-family:'Fraunces[^\"]*font-size:16px[^\"]*\">(.*?)</div>",
+    re.S)
+
 _HERO_RE = re.compile(
     r'<h1 class="dn-headline"[^>]*>(.*?)</h1>(?:\s*<p[^>]*>(.*?)</p>)?', re.S)
 
@@ -639,6 +646,29 @@ def check_row_truncation(html, parsed_data=None):
     return []
 
 
+def check_schedule_change_truncation(html, parsed_data=None):
+    """ALERT: a rendered SCHEDULE-CHANGE row title ends mid-thought.
+    Schedule-change rows use Fraunces 16px (not 17px) so check_row_truncation
+    misses them. Applies the same conservative looks_truncated detector.
+    Alert-only: digest still delivers, alert surfaces for triage."""
+    try:
+        from eval.text_quality import looks_truncated
+    except Exception:
+        return []
+    cleaned = _strip_invisible(html)
+    for m in _SC_TITLE_RE.finditer(cleaned):
+        inner = re.sub(r'<span\b[^>]*>.*?</span>', ' ', m.group(1), flags=re.S)
+        text = ' '.join(html_mod.unescape(_TAG_RE.sub(' ', inner)).split())
+        if text and looks_truncated(text):
+            return [Finding(
+                check_id='schedule_change_truncated', layer='pre_send',
+                severity='alert',
+                message=(f'A schedule-change row ends mid-thought: "{text[-80:]}" '
+                         '— text was likely cut off in the parser.'),
+                can_pre_send=True)]
+    return []
+
+
 def check_comma_jammed_names(html, parsed_data=None):
     """ALERT: a comma directly joining two name-shaped words with no space
     ("Charlie,louie") in visible text — the multi-kid name-jam render failure.
@@ -689,7 +719,8 @@ _ALL_CHECKS = (
     check_render_swallowed,
     check_em_dash,
     check_unfolded_source,
-    check_row_truncation,      # embarrassment-net ALERT tier
+    check_row_truncation,              # embarrassment-net ALERT tier (17px rows)
+    check_schedule_change_truncation,  # same net for schedule-change rows (16px)
     check_comma_jammed_names,
 )
 
