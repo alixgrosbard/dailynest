@@ -70,6 +70,41 @@ def looks_truncated(text: str) -> bool:
     return False
 
 
+# Sibling dangling-word set for looks_truncated_narrative — anchored to real
+# QA incidents in the schedule-change banner ("...make sure you", "...camp
+# today due", "...so make sure"), NOT a speculative widening of the shared
+# _DANGLING set above (which stays untouched so row/hero title checks keep
+# their existing, proven-conservative behavior).
+_NARRATIVE_DANGLING = _DANGLING | {
+    "you", "it", "them", "him", "her", "me", "us", "due", "so", "sure",
+}
+
+
+def looks_truncated_narrative(text: str) -> bool:
+    """Sibling of looks_truncated() for LLM-authored full-SENTENCE fields
+    (e.g. the schedule-change banner's `change` text) where the text is
+    expected to read as a complete sentence, unlike the short label-style
+    titles looks_truncated() backs. Wider on purpose: also catches a
+    trailing bare comma with no closing clause ("Dress Caroline in a
+    wacky/zany,") and a broader dangling-word set (pronouns + connectives).
+    Scoped to this function alone — never changes looks_truncated()'s
+    behavior for its existing (title/row) callers."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if looks_truncated(t):
+        return True
+    if _ends_on_fact(t):
+        return False
+    if t.endswith(','):
+        return True
+    if not t.endswith(_TERMINAL):
+        words = _WORD.findall(t)
+        if words and words[-1].lower() in _NARRATIVE_DANGLING:
+            return True
+    return False
+
+
 def truncation_flags(items: list) -> list:
     """Return the items whose title OR description looks truncated.
     `items` are dicts (or DigestItem-likes) with .title / .description / .action."""

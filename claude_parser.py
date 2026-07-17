@@ -5032,7 +5032,12 @@ CHILD ASSIGNMENT (this matters — the parent went out of their way to enter eac
        because the title names him).
 - General fallback: if the email is from a school/provider/sender that matches ONE child's profile
   (school name, class identifier, or any of their listed keywords), assign to THAT child. If it
-  matches multiple kids, use "Family". If it matches none, use "Family".
+  matches multiple kids, use "Family". If it matches none, use "Unknown" — a sender/keyword match of
+  zero means you don't know which kid this is about, not that it's for the whole household (see the
+  FAMILY vs UNKNOWN rule above: "Family" is a positive signal, never a catch-all for ambiguity).
+  Anchor: a private swim lesson booked through a provider that doesn't match any registered kid's
+  school/keywords is still clearly ONE kid's activity — "Unknown" says so honestly; "Family" implies
+  the whole household is going to a private lesson, which is wrong.
 - CRITICAL: if the email mentions or comes from a SCHOOL whose name does NOT match any registered
   kid's school, the event is NOT about any of this family's kids. Use "Family" — DO NOT default
   to the only-kid-in-the-family. Example: family has only Chloe at Brearley, an email from

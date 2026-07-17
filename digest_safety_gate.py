@@ -222,6 +222,15 @@ _ROW_TITLE_RE = re.compile(
 _HERO_RE = re.compile(
     r'<h1 class="dn-headline"[^>]*>(.*?)</h1>(?:\s*<p[^>]*>(.*?)</p>)?', re.S)
 
+# The schedule-change red-flag banner row (_v2_render_schedule_changes_block).
+# Distinct markup from _ROW_TITLE_RE (16px + font-weight:500, not 17px) — QA
+# anchor 2026-07-16: 4 users' banners shipped cut mid-sentence ("...make sure
+# you", "...camp today due") and NEITHER _HERO_RE nor _ROW_TITLE_RE could see
+# this render path at all.
+_SCHEDULE_CHANGE_RE = re.compile(
+    r"<div style=\"font-family:'Fraunces[^\"]*font-size:16px[^\"]*"
+    r"font-weight:500;\">(.*?)</div>", re.S)
+
 # A comma directly joining two name-shaped words with NO space
 # ("Charlie,louie") — the multi-kid name-jam render failure. Constrained to a
 # Capitalized first word + comma + an immediate letter so it never fires on
@@ -639,6 +648,32 @@ def check_row_truncation(html, parsed_data=None):
     return []
 
 
+def check_schedule_change_truncation(html, parsed_data=None):
+    """ALERT: the schedule-change red-flag banner ends mid-sentence. Uses
+    looks_truncated_narrative (wider than the row/hero looks_truncated —
+    this banner is LLM-written prose expected to read as a complete
+    sentence, not a short title) so QA visibility isn't blind to this
+    render path the way it was before 2026-07-16. Alert-only: never holds,
+    matches the embarrassment-net convention above."""
+    try:
+        from eval.text_quality import looks_truncated_narrative
+    except Exception:
+        return []
+    cleaned = _strip_invisible(html)
+    for m in _SCHEDULE_CHANGE_RE.finditer(cleaned):
+        inner = re.sub(r'<span\b[^>]*>.*?</span>', ' ', m.group(1), flags=re.S)
+        text = ' '.join(html_mod.unescape(_TAG_RE.sub(' ', inner)).split())
+        text = text.replace('\xa0', ' ').strip()
+        if text and looks_truncated_narrative(text):
+            return [Finding(
+                check_id='schedule_change_truncated', layer='pre_send',
+                severity='alert',
+                message=(f'The schedule-change banner ends mid-thought: '
+                         f'"{text[-80:]}" — reads as a cut-off alert.'),
+                can_pre_send=True)]
+    return []
+
+
 def check_comma_jammed_names(html, parsed_data=None):
     """ALERT: a comma directly joining two name-shaped words with no space
     ("Charlie,louie") in visible text — the multi-kid name-jam render failure.
@@ -690,6 +725,7 @@ _ALL_CHECKS = (
     check_em_dash,
     check_unfolded_source,
     check_row_truncation,      # embarrassment-net ALERT tier
+    check_schedule_change_truncation,  # embarrassment-net ALERT tier
     check_comma_jammed_names,
 )
 

@@ -1822,6 +1822,24 @@ def _fact_preserving_truncation_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _schedule_change_truncation_guard_enabled() -> bool:
+    """SCHEDULE_CHANGE_TRUNCATION_GUARD — DEFAULT OFF. The red-flag
+    schedule-change banner (_v2_render_schedule_changes_block) renders the
+    LLM-written `change` sentence verbatim with no completion check, unlike
+    the narrative intro just above it (which already drops an incomplete
+    fragment when it doesn't end on terminal punctuation). QA anchor
+    (2026-07-16): 4 users' banners shipped cut mid-sentence — "...make sure
+    you", "...camp today due", "...so make sure", "Dress Caroline in a
+    wacky/zany," — none caught because this render path has no guard at all.
+    When ON, an incomplete `change` swaps to a safe fallback ("Schedule
+    change for {kid} — see the source email for details.") instead of
+    shipping the broken fragment. Read at call time. OFF = byte-identical
+    to today.
+    """
+    v = (os.environ.get('SCHEDULE_CHANGE_TRUNCATION_GUARD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # Words that are Capitalized in prose but are NOT proper-noun content: calendar
 # words + articles. A multi-word run made only of these is not gated.
 _GROUNDING_COMMON_WORDS = frozenset({
@@ -16418,6 +16436,25 @@ class DigestSender:
             date_iso = (sc.get('date') or '')[:10]
             date_label = self._v2_format_date(date_iso) if date_iso else ''
             kid = sc.get('child') or 'Family'
+            # SCHEDULE_CHANGE_TRUNCATION_GUARD (default OFF, read at call
+            # time, fail-open). `change` is LLM-written prose with no
+            # completion check anywhere upstream — unlike the narrative
+            # intro (which drops an incomplete fragment the same way), this
+            # banner has no fallback copy to fall through to, so an
+            # incomplete sentence swaps to a safe, honest fallback instead
+            # of rendering blank or broken.
+            try:
+                if change and _schedule_change_truncation_guard_enabled():
+                    from eval.text_quality import looks_truncated_narrative
+                    if looks_truncated_narrative(change):
+                        _who = kid if kid not in ('Family', '', 'Unknown') else 'your family'
+                        change = f"Schedule change for {_who}. See the source email for details."
+                        if self.db and self.user_id and hasattr(self.db, 'log_quality_event'):
+                            self.db.log_quality_event(
+                                user_id=self.user_id, kind='auto_fixed',
+                                detail='schedule_change_truncated')
+            except Exception as _sce_e:
+                print(f"[v2 SC] truncation guard skipped (non-fatal): {_sce_e}")
             new_time = (sc.get('new_time') or '').strip()
             extra = f' &middot; new time: <strong>{_esc(new_time)}</strong>' if new_time else ''
             date_html = (

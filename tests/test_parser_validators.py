@@ -409,6 +409,28 @@ def test_shared_school_override_appears_above_general_fallback():
         "SHARED-SCHOOL OVERRIDE must appear before 'General fallback' — order matters"
 
 
+def test_general_fallback_no_match_uses_unknown_not_family():
+    """A sender/keyword match of ZERO registered kids must route to
+    'Unknown', not 'Family' — anne.s.bruder's "Private Swim Lesson at
+    JCC" anchor (a clearly single-kid activity from a provider that
+    matched no registered kid's school/keywords got mislabeled
+    "Family", directly contradicting the FAMILY vs UNKNOWN rule two
+    paragraphs above it, which says Family is a positive signal, never
+    a catch-all for ambiguity). Locks the fix against prompt regression."""
+    src = _load_parser_source()
+    fallback_start = src.find('General fallback')
+    assert fallback_start > 0, "General fallback rule missing entirely"
+    fallback_end = src.find('\n', src.find('\n', fallback_start) + 1) + 400
+    fallback_block = src[fallback_start:fallback_end]
+    assert 'matches none, use "Unknown"' in fallback_block, (
+        'no-match branch must say Unknown, not Family — '
+        'got: ' + fallback_block[:200]
+    )
+    assert 'matches none, use "Family"' not in fallback_block, (
+        'the old contradictory Family-on-no-match wording must be gone'
+    )
+
+
 def test_one_off_dedup_collapses_parent_teacher_conference():
     """Two PT-conference rows for same kid + same date with divergent
     wording (the bug spotted in real digests) must collapse to one."""
