@@ -54,6 +54,16 @@ class TestLooksTruncated:
         assert looks_truncated("You owe $40 for the trip, so please pay by")
         assert looks_truncated("Send child to school with a water bottle and")
 
+    # P-2: trailing comma = open enumeration cut off mid-list
+    # (2026-07-16 spot-check: "Dress Caroline in a wacky/zany,")
+    def test_trailing_comma_is_truncated(self):
+        assert looks_truncated("Dress Caroline in a wacky/zany,")
+        assert looks_truncated("Please bring the following items,")
+
+    def test_internal_comma_sentence_is_clean(self):
+        assert not looks_truncated("Wear red, white, and blue on Friday.")
+        assert not looks_truncated("Drop off at school, pick up at 3pm.")
+
 
 class TestTruncationFlags:
     def test_flags_only_truncated_items(self):

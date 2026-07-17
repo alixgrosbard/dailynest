@@ -58,6 +58,10 @@ def looks_truncated(text: str) -> bool:
     # dangling-word rule below, which would otherwise false-flag it.
     if _ends_on_fact(t):
         return False
+    # 2a) trailing comma — an open enumeration whose list was cut off
+    #     ("Dress Caroline in a wacky/zany," from 2026-07-16 spot-check)
+    if t.endswith(','):
+        return True
     # 2) ends on a dangling function word with no terminal punctuation
     if not t.endswith(_TERMINAL):
         words = _WORD.findall(t)
