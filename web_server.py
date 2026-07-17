@@ -5481,6 +5481,8 @@ def admin_stripe_subscription_lookup():
             entry['status'] = sub.status
             entry['cancel_at_period_end'] = sub.cancel_at_period_end
             entry['created'] = sub.created
+            entry['trial_start'] = sub.trial_start
+            entry['trial_end'] = sub.trial_end
             entry['customer_email'] = getattr(cust, 'email', None)
             entry['customer_name'] = getattr(cust, 'name', None)
             entry['currency'] = sub.currency
@@ -5489,6 +5491,20 @@ def admin_stripe_subscription_lookup():
                 entry['interval'] = sub['items']['data'][0]['price']['recurring']['interval']
             except Exception:
                 pass
+            # Actual money movement — this is what answers "were they really
+            # charged, and when," not just the subscription's current status.
+            try:
+                invoices = stripe.Invoice.list(subscription=sub_id, limit=10)
+                entry['invoices'] = [{
+                    'created': inv.created,
+                    'status': inv.status,
+                    'amount_paid': inv.amount_paid,
+                    'amount_due': inv.amount_due,
+                } for inv in invoices.data]
+                entry['total_actually_paid'] = sum(
+                    inv.amount_paid for inv in invoices.data)
+            except Exception as inv_e:
+                entry['invoices_error'] = str(inv_e)
         except stripe.error.InvalidRequestError as e:
             entry['error'] = f'not found in Stripe: {str(e)}'
         except Exception as e:
