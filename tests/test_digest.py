@@ -116,13 +116,18 @@ class TestSubjectLines:
         subject = sender._generate_subject(data)
         assert "All Quiet" in subject
 
-    def test_thread_unique_subject_stamps_date(self, sender):
-        # Gmail threads by subject; a constant subject collapses every daily
-        # digest into one thread. The date stamp makes each day unique.
+    def test_thread_unique_subject_stamps_only_on_repeat(self, sender):
+        # Gmail threads by subject; a REPEATED subject collapses digests into
+        # one thread. Since 2026-07-17 (founder decision) the date stamp is
+        # appended only when the base subject matches one sent in the last 7
+        # days — a unique subject ships clean, a repeat gets the stamp.
+        # (See tests/test_subject_stamp_on_repeat.py for the full matrix.)
         assert sender._thread_unique_subject("Today from DailyNest", stamp="May 31") == \
-            "Today from DailyNest · May 31"
-        assert sender._thread_unique_subject("Tomorrow from DailyNest", stamp="Jun 1") == \
-            "Tomorrow from DailyNest · Jun 1"
+            "Today from DailyNest"  # never sent before — no stamp needed
+        sender.db.log_digest(1, 1, 'x', user_id=sender.user_id,
+                             subject="Today from DailyNest")
+        assert sender._thread_unique_subject("Today from DailyNest", stamp="May 31") == \
+            "Today from DailyNest · May 31"  # repeat of a recent send — stamped
 
     def test_thread_unique_subject_idempotent(self, sender):
         # A subject that already carries the date is not double-stamped.

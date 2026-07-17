@@ -2711,6 +2711,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # subject on digest_history — the BASE (unstamped) subject line
+            # sent with each digest. Read by _thread_unique_subject's
+            # stamp-only-on-repeat logic (founder 2026-07-17: the
+            # unconditional "· Jul 17" date stamp read as part of the
+            # sentence). Older rows are NULL and simply never match.
+            try:
+                cursor.execute("ALTER TABLE digest_history ADD COLUMN subject TEXT")
+                print("[DB Migration] Added subject column to digest_history")
+            except sqlite3.OperationalError:
+                pass
+
             # pending_form_submissions — POST-data preservation across
             # auth re-bounce. When @login_required catches a POST without
             # a valid session, the form data is stashed here keyed by a
@@ -6830,7 +6841,7 @@ class Database:
 
     def log_digest(self, email_count: int, items_extracted: int, content: str,
                    user_id: str = None, digest_state: str = None,
-                   resend_message_id: str = None):
+                   resend_message_id: str = None, subject: str = None):
         """Log a sent digest for history.
 
         digest_state is one of the 7 two-state-framing labels (today_populated,
@@ -6843,18 +6854,43 @@ class Database:
         the /webhooks/resend handler thread an opened/bounced/complained
         event back to the exact digest. Older rows are NULL; the webhook
         falls back to recipient-email matching for those.
+
+        subject is the BASE (unstamped) subject line — read back by the
+        stamp-only-on-repeat threading logic. NULL for older rows.
         """
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO digest_history
                    (user_id, email_count, items_extracted, digest_content,
-                    digest_state, resend_message_id)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                    digest_state, resend_message_id, subject)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, email_count, items_extracted, content,
-                 digest_state, resend_message_id)
+                 digest_state, resend_message_id, subject)
             )
             conn.commit()
+
+    def get_recent_digest_subjects(self, user_id: str, days: int = 7) -> list:
+        """Non-null BASE subjects of this user's digests sent in the last
+        ``days`` days, newest first. Consumed by the stamp-only-on-repeat
+        threading logic (Gmail threads same-subject messages within roughly
+        a week, so the window matches). Fail-soft to [] — a read error must
+        never affect a send."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT subject FROM digest_history
+                       WHERE user_id = ? AND subject IS NOT NULL
+                         AND sent_at >= datetime('now', ?)
+                       ORDER BY sent_at DESC LIMIT 20""",
+                    (user_id, f'-{int(days)} days'))
+                return [r[0] for r in cursor.fetchall() if r[0]]
+        except Exception as e:
+            print(f"[digest-history] recent-subjects read failed (fail-soft): {e}")
+            return []
 
     # ============ AFFORDANCE CLICK TELEMETRY ============
 

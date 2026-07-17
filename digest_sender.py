@@ -2756,6 +2756,7 @@ class DigestSender:
             user_id=self.user_id,
             digest_state=getattr(self, '_v2_digest_state', None),
             resend_message_id=locals().get('primary_resend_id_to_log'),
+            subject=(base_subject or '').strip() or None,
         )
         return True
 
@@ -2791,16 +2792,26 @@ class DigestSender:
                 return f"DailyNest | {today} | All quiet"
 
     def _thread_unique_subject(self, subject: str, stamp: str = None) -> str:
-        """Keep each day's digest in its OWN email thread.
+        """Keep each day's digest in its OWN email thread — stamping the date
+        ONLY when today's subject would repeat a recent one.
 
         Gmail threads messages by SUBJECT (not just References/In-Reply-To
-        headers), so a constant subject collapses every daily digest into one
-        ever-growing conversation. The v3 subjects are constant day-to-day
-        ("Today from DailyNest", "Tomorrow from DailyNest"), which is exactly
-        why digests kept landing in an old thread. Appending a per-day date
-        token makes each day's subject unique, so Gmail starts a fresh thread.
-        Idempotent: never double-stamps a subject that already carries the date
-        (the empty-state subjects already end in '· May 9')."""
+        headers), so a repeated subject collapses digests into one
+        ever-growing conversation. The original v3 subjects were constant
+        day-to-day ("Today from DailyNest"), so every subject got today's
+        date appended. But the voiced subjects are usually unique already,
+        and the unconditional stamp reads as part of the sentence — founder
+        anchor 2026-07-17: "…Superhero Day on Thursday · Jul 17" for a July
+        30 event. Now the stamp is appended only when the base subject
+        exactly matches one sent in the last 7 days (Gmail's rough
+        same-subject threading window) — quiet stretches with repeating
+        subjects still stay un-threaded, every other day reads clean.
+
+        SUBJECT_STAMP_ALWAYS (env, read at call time) restores the old
+        unconditional stamping instantly, no redeploy. Fail-open: any error
+        reading history falls back to stamping (the old behavior).
+        Idempotent: never double-stamps a subject that already carries the
+        date (the empty-state subjects already end in '· May 9')."""
         if not subject:
             return subject
         if stamp is None:
@@ -2808,6 +2819,21 @@ class DigestSender:
                 stamp = self._v2_now_local().strftime('%b %-d')
             except Exception:
                 stamp = datetime.now().strftime('%b %-d')
+        _always = (os.environ.get('SUBJECT_STAMP_ALWAYS') or '').strip().lower()
+        if _always not in ('1', 'true', 'yes', 'on'):
+            try:
+                recent = (self.db.get_recent_digest_subjects(self.user_id)
+                          if (self.db and self.user_id
+                              and hasattr(self.db,
+                                          'get_recent_digest_subjects'))
+                          else None)
+                if recent is not None:
+                    base = subject.strip()
+                    if not any(base == (r or '').strip() for r in recent):
+                        return subject  # unique already — no stamp needed
+            except Exception as _st_e:
+                print(f"[subject-stamp] repeat check failed, stamping "
+                      f"(fail-open): {_st_e}")
         return subject if stamp in subject else f"{subject} · {stamp}"
 
     def _get_child_style(self, child_name: str, child_map: Dict) -> Dict:
