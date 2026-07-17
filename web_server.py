@@ -5447,6 +5447,57 @@ def admin_stripe_status():
     return result, 200
 
 
+@app.route('/admin/stripe-subscription-lookup')
+def admin_stripe_subscription_lookup():
+    """READ-ONLY: look up who a Stripe subscription ID belongs to and whether
+    it's still active. No mutation, no cancel — this is the identification
+    step before a founder decides to act in the Stripe dashboard.
+
+    Built 2026-07-17 for the orphaned-household-subscription investigation
+    (households whose owning user row was deleted, subscription possibly
+    still charging them — the Deepshikha bug class). Pass one or more IDs:
+
+      /admin/stripe-subscription-lookup?key=...&id=sub_abc&id=sub_def
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import stripe
+    from billing import STRIPE_SECRET_KEY
+    stripe.api_key = STRIPE_SECRET_KEY
+
+    sub_ids = request.args.getlist('id')
+    if not sub_ids:
+        return {'error': 'pass one or more &id=sub_...'}, 400
+
+    results = []
+    for sub_id in sub_ids[:20]:
+        entry = {'subscription_id': sub_id}
+        try:
+            sub = stripe.Subscription.retrieve(sub_id, expand=['customer'])
+            cust = sub.customer
+            entry['status'] = sub.status
+            entry['cancel_at_period_end'] = sub.cancel_at_period_end
+            entry['created'] = sub.created
+            entry['customer_email'] = getattr(cust, 'email', None)
+            entry['customer_name'] = getattr(cust, 'name', None)
+            entry['currency'] = sub.currency
+            try:
+                entry['amount'] = sub['items']['data'][0]['price']['unit_amount']
+                entry['interval'] = sub['items']['data'][0]['price']['recurring']['interval']
+            except Exception:
+                pass
+        except stripe.error.InvalidRequestError as e:
+            entry['error'] = f'not found in Stripe: {str(e)}'
+        except Exception as e:
+            entry['error'] = f'{type(e).__name__}: {str(e)}'
+        results.append(entry)
+
+    return {'results': results}, 200
+
+
 @app.route('/admin/winback/segment')
 def admin_winback_segment():
     """READ-ONLY. The disengaged win-back segment so the founder can see who
