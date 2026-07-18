@@ -37,10 +37,17 @@ except Exception:  # pragma: no cover - pytz is a hard dep elsewhere
 import sms_service
 
 
-# Founder only during the pilot (SMS PRD section 2). When this eventually
-# ramps, follow the dead-but-parked pattern: gate function keeps its
-# signature, constant kept for one-flip rollback.
-SMS_PILOT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Pilot allowlist (SMS PRD section 2). Founder-only through the first
+# pilot week; JP + Becky added 2026-07-18 (Alix's call — same friendlies
+# cohort as the LUP pilot). Adding here only unlocks the settings opt-in
+# card for them; nobody is texted without personally opting in there.
+# When this eventually ramps, follow the dead-but-parked pattern: gate
+# function keeps its signature, constant kept for one-flip rollback.
+SMS_PILOT_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+})
 
 PURPOSE = 'right_moment'
 # Send window: texts land 20:00-20:15 in practice (first 15-min tick in
