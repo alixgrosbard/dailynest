@@ -264,7 +264,16 @@
         font: inherit;
         cursor: pointer;
     }
-    .home4-row:last-child { border-bottom: none; }
+    /* No :last-child border suppression here on purpose (2026-07-17 fix):
+       several rows (Send a test digest, Billing) are each wrapped in their
+       own <form>, making them the ONLY child of that form. :last-child is
+       scoped per-parent, so it wrongly matched those mid-list rows too,
+       silently dropping the divider after them. Rather than track which
+       row is truly last across several conditional branches (household
+       pairing, partner role), every row keeps its border-bottom
+       unconditionally — .home4-rows' own matching border + overflow:hidden
+       means the true last row's divider sits flush with the container's
+       edge and reads as a single line, not a doubled one. */
     .home4-row:hover { background: var(--cream); }
     .home4-row-label {
         font-family: Nunito, sans-serif;
