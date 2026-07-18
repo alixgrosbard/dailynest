@@ -19690,21 +19690,37 @@ def admin_grade_advance_batch():
 
         advancing = [p for p in plans if not p.get('skipped')]
         skipped = [p for p in plans if p.get('skipped')]
-        # Only families with at least one real advance get an email + count as
-        # changed. (A family whose kids were all already-advanced or all
-        # sentinels doesn't need a "we moved everyone up" note.)
-        if not advancing:
+
+        # Skipped kids split by what the email needs to say:
+        #   - parent_confirmed_this_season -> a confirmation line (show school so
+        #     the parent can catch a wrong/missing one)
+        #   - grade_unknown / not_in_school_yet -> the unknown-grade nudge
+        #     paragraph (asks the parent to fill the exact data hole that causes
+        #     silent hides)
+        # Any other skip reason (already advanced, at top grade) has nothing to
+        # tell the parent.
+        confirmed_skips = [s for s in skipped
+                           if s.get('skip_reason') == 'parent_confirmed_this_season']
+        nudge_skips = [s for s in skipped
+                       if s.get('skip_reason') in ('grade_unknown', 'not_in_school_yet')]
+
+        # Email-worthy if there's ANYTHING to say: a real advance, a confirmed
+        # kid to double-check, or an unknown-grade kid to fill in. A family with
+        # zero advances but an unknown-grade kid still gets the email (that's the
+        # one guaranteed touchpoint to close the silent-hide data hole). No
+        # email when there is truly nothing to say.
+        if not advancing and not confirmed_skips and not nudge_skips:
             continue
 
         n_families_changed += 1
         n_advanced += len(advancing)
         n_skipped += len(skipped)
 
-        # Email kid-lines = advancing kids first, then sentinel kids that carry a
-        # real nudge (a sentinel with a name). Order preserves roster clarity.
-        kid_lines = advancing + [
-            s for s in skipped if s.get('skip_reason') == 'not_in_school_yet'
-        ]
+        # Email kid-lines = advancing kids first, then parent-confirmed kids
+        # (both render as confirmation lines), then unknown-grade kids (the
+        # builder routes them to the nudge paragraph). Order preserves roster
+        # clarity.
+        kid_lines = advancing + confirmed_skips + nudge_skips
 
         # Render the email regardless (preview in dry-run, actual copy in exec).
         subject, _html, text = build_grade_advance_email(disp_name, kid_lines)
@@ -19720,7 +19736,7 @@ def admin_grade_advance_batch():
             ],
             'skipped': [
                 {'name': p['name'], 'grade': p['old_label'],
-                 'reason': p['skip_reason']}
+                 'reason': p['skip_reason'], 'school': p.get('school') or None}
                 for p in skipped
             ],
             'email_subject': subject,

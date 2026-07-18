@@ -761,41 +761,65 @@ def build_grade_advance_email(first_name: str, kid_lines,
     (subject, html, text) so the admin endpoint can PREVIEW the exact rendered
     copy in dry-run without sending.
 
-    `kid_lines` is the list of per-kid dicts from Database.plan_grade_advance_
-    for_child (advanced kids first, skipped/sentinel kids after). Each renders
-    one plain sentence:
-      - advanced + school:  'Jack is starting 2nd grade at ECFS.'
-      - advanced, no school:'Jack is starting 2nd grade. Add his school in
-                             Settings and we'll catch the right senders.'
-      - skipped (sentinel): 'Spencer — update his school info in Settings when
-                             he starts.'
-    Brand voice, no em-dashes, no exclamation stacks. Subject is a suggestion the
-    founder can edit before the batch."""
+    `kid_lines` is a mixed list of per-kid dicts from
+    Database.plan_grade_advance_for_child. Each kid is routed to one of three
+    surfaces, in this order:
+
+      1. CONFIRMATION LINES (a bulleted list): every advancing kid, PLUS every
+         skipped kid whose skip_reason is 'parent_confirmed_this_season' (the
+         parent already set the grade, so we state the current grade and show
+         the school so they can catch a wrong/missing one). Rendering:
+           - with school:   'Jack is starting 2nd grade at ECFS.'
+           - no school:     'Jack is starting 2nd grade (we don't have their
+                            school yet, add it in Settings so nothing gets
+                            missed).'
+      2. UNKNOWN-GRADE NUDGE (one short paragraph, only if any): skipped kids
+         with skip_reason 'grade_unknown' or 'not_in_school_yet'. One sentence
+         lists all their first names.
+
+    An unknown-grade kid with NO confirmation kids still produces a valid email
+    (the nudge paragraph carries it). Brand voice, no em-dashes, no exclamation
+    points. Subject is a suggestion the founder can edit before the batch."""
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else 'there'
     subject = 'Quick check: grades for the new school year'
 
-    # Build the per-kid sentences (text) + HTML rows.
-    text_lines = []
-    html_rows = []
+    # Split the mixed list into the two surfaces. Confirmation lines cover
+    # advancing kids and parent-confirmed skips; the nudge paragraph covers
+    # unknown-grade / not-in-school-yet skips.
+    confirm_kids = []
+    unknown_names = []
     for k in (kid_lines or []):
         name = (k.get('first_name') or k.get('name') or '').strip()
         if not name:
             continue
+        reason = (k.get('skip_reason') or '') if k.get('skipped') else ''
+        if reason in ('grade_unknown', 'not_in_school_yet'):
+            unknown_names.append(name)
+        elif (not k.get('skipped')) or reason == 'parent_confirmed_this_season':
+            confirm_kids.append(k)
+        # Any other skip reason (already_advanced_this_season, at_top_grade,
+        # out_of_range) has nothing to say to the parent -> drop from the email.
+
+    # Build the confirmation sentences (advancing + parent-confirmed).
+    text_lines = []
+    html_rows = []
+    for k in confirm_kids:
+        name = (k.get('first_name') or k.get('name') or '').strip()
         school = (k.get('school') or '').strip()
-        if k.get('skipped'):
-            # Sentinel / not-yet-in-school: nudge to update Settings when they
-            # start, no grade claim. 'their' is the neutral possessive (we don't
-            # store a pronoun, so never guess one). No em-dash (brand rule).
-            sentence = (f"{name}: update their school info in Settings when "
-                        f"they start.")
+        label = _grade_label_mid_sentence((k.get('new_label') or '').strip())
+        # Defensive: the planner always stamps new_label, but a blank one must
+        # never render "starting  at ECFS" in a fleet email.
+        if label and school:
+            sentence = f"{name} is starting {label} at {school}."
+        elif label:
+            sentence = (f"{name} is starting {label} (we don't have their "
+                        f"school yet, add it in Settings so nothing gets "
+                        f"missed).")
+        elif school:
+            sentence = f"{name} is set for the new year at {school}."
         else:
-            new_label = (k.get('new_label') or '').strip().lower()
-            if school:
-                sentence = f"{name} is starting {new_label} at {school}."
-            else:
-                sentence = (f"{name} is starting {new_label}. Add their school "
-                            f"in Settings and we'll catch the right senders.")
+            continue
         text_lines.append(f"  - {sentence}")
         html_rows.append(
             "<li style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;"
@@ -808,9 +832,57 @@ def build_grade_advance_email(first_name: str, kid_lines,
         + ''.join(html_rows) + "</ul>"
     ) if html_rows else ''
 
-    html = _build_grade_advance_html(safe_first, kid_block_html, settings_url)
-    text = _build_grade_advance_text(safe_first, text_lines, settings_url)
+    # Build the unknown-grade nudge paragraph (one sentence, all names joined).
+    unknown_para_text = ''
+    unknown_para_html = ''
+    if unknown_names:
+        joined = _join_names(unknown_names)
+        # Keep pronouns neutral: we don't store one, so say "theirs" rather
+        # than guessing "her"/"his".
+        if len(unknown_names) == 1:
+            unknown_para_text = (
+                f"We don't have a grade for {joined}. Tell us what "
+                f"{joined} is starting this year (or that they're not in "
+                f"school yet) and we'll make sure nothing of theirs gets "
+                f"missed.")
+        else:
+            unknown_para_text = (
+                f"We don't have grades for {joined}. Tell us what "
+                f"they're each starting this year (or that they're not in "
+                f"school yet) and we'll make sure nothing of theirs gets "
+                f"missed.")
+        unknown_para_html = (
+            "<p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;"
+            "line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;\">"
+            f"{_esc(unknown_para_text)}</p>"
+        )
+
+    html = _build_grade_advance_html(
+        safe_first, kid_block_html, unknown_para_html, settings_url)
+    text = _build_grade_advance_text(
+        safe_first, text_lines, unknown_para_text, settings_url)
     return subject, html, text
+
+
+def _grade_label_mid_sentence(label: str) -> str:
+    """Case a grade label for mid-sentence prose: 'Kindergarten' ->
+    'kindergarten', 'Daycare or preschool' -> 'daycare or preschool', but
+    'Pre-K' and digit labels ('2nd grade') stay as-is."""
+    if not label or label == 'Pre-K' or label[0].isdigit():
+        return label
+    return label[0].lower() + label[1:]
+
+
+def _join_names(names):
+    """Join first names naturally for prose: 'A', 'A and B', 'A, B, and C'."""
+    names = [n for n in names if n]
+    if not names:
+        return ''
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return ", ".join(names[:-1]) + f", and {names[-1]}"
 
 
 def _esc(s: str) -> str:
@@ -821,6 +893,7 @@ def _esc(s: str) -> str:
 
 
 def _build_grade_advance_html(first_name: str, kid_block_html: str,
+                              unknown_para_html: str,
                               settings_url: str) -> str:
     """Branded shell mirroring _build_reauth_rescue_html (cream bg, Fraunces
     two-tone headline, blue pill CTA to Settings, unsubscribe footer). No
@@ -829,6 +902,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
     safe_first = first_name or 'there'
     headline_lead = "A new school year."
     headline_em = "A quick check before it starts."
+    intro_line = _grade_advance_intro(bool(kid_block_html))
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -869,10 +943,11 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
           Hi {safe_first},
         </p>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
-          We moved everyone up a grade for the new school year. Quick check before school starts:
+          {intro_line}
         </p>
 
         {kid_block_html}
+        {unknown_para_html}
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
           If anything's off, just reply to this email or fix it in Settings.
@@ -903,23 +978,40 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
 </body></html>"""
 
 
-def _build_grade_advance_text(first_name: str, text_lines,
+def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
                               settings_url: str) -> str:
     """Plain-text fallback for the grade-advance email. No em-dashes."""
     safe_first = first_name or 'there'
+    intro = _grade_advance_intro(bool(text_lines))
     body = "\n".join(text_lines) if text_lines else ''
-    return (
-        f"Hi {safe_first},\n\n"
-        "We moved everyone up a grade for the new school year. "
-        "Quick check before school starts:\n\n"
-        f"{body}\n\n"
-        "If anything's off, just reply to this email or fix it in Settings.\n\n"
-        f"Open Settings: {settings_url}\n\n"
-        "--\n"
-        "DailyNest\n"
+    parts = [f"Hi {safe_first},", "", intro, ""]
+    if body:
+        parts.append(body)
+        parts.append("")
+    if unknown_para_text:
+        parts.append(unknown_para_text)
+        parts.append("")
+    parts.append("If anything's off, just reply to this email or fix it in Settings.")
+    parts.append("")
+    parts.append(f"Open Settings: {settings_url}")
+    parts.append("")
+    parts.append("--")
+    parts.append("DailyNest")
+    parts.append(
         f"https://dailynest.io  ·  Manage preferences: {settings_url}"
-        "  ·  Unsubscribe: https://dailynest.io/unsubscribe"
-    )
+        "  ·  Unsubscribe: https://dailynest.io/unsubscribe")
+    return "\n".join(parts)
+
+
+def _grade_advance_intro(has_confirm_lines: bool) -> str:
+    """Intro sentence, adaptive: 'we moved everyone up' only reads right when at
+    least one kid actually advanced or is being confirmed. A nudge-only family
+    (all kids unknown-grade) gets a softer opener."""
+    if has_confirm_lines:
+        return ("We moved everyone up a grade for the new school year. "
+                "Quick check before school starts:")
+    return ("A new school year's about to start, and we want to make sure "
+            "we've got your kids right:")
 
 
 def send_grade_advance_email(to_email: str, first_name: str, kid_lines,

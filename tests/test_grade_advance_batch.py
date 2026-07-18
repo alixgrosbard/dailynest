@@ -170,14 +170,17 @@ class TestEmailRender:
         kids = [{'first_name': 'Lucie', 'name': 'Lucie', 'new_label': 'Kindergarten',
                  'school': '', 'skipped': False}]
         _s, _h, text = build_grade_advance_email('Sarah', kids)
-        assert 'Lucie is starting kindergarten.' in text
-        assert 'Add their school in Settings' in text
+        assert 'Lucie is starting kindergarten' in text
+        assert "we don't have their school yet, add it in Settings" in text
 
-    def test_sentinel_kid_nudge_line(self):
+    def test_not_in_school_yet_goes_to_nudge_paragraph(self):
         kids = [{'first_name': 'Spencer', 'name': 'Spencer',
                  'skipped': True, 'skip_reason': 'not_in_school_yet'}]
         _s, _h, text = build_grade_advance_email('Sarah', kids)
-        assert 'Spencer: update their school info in Settings when they start.' in text
+        # not_in_school_yet now folds into the unknown-grade nudge paragraph,
+        # not a per-kid bullet.
+        assert "We don't have a grade for Spencer." in text
+        assert "not in school yet" in text
 
     def test_greeting_first_name_only(self):
         _s, _h, text = build_grade_advance_email('Sarah Chen', [
@@ -202,6 +205,107 @@ class TestEmailRender:
             {'first_name': 'Jack', 'name': 'Jack', 'new_label': '1st grade',
              'school': 'X', 'skipped': False}])
         assert "just reply to this email or fix it in Settings" in text
+
+    def test_advancing_kid_no_school_suffix(self):
+        # (a) advancing kid with blank school gets the add-it suffix, no em-dash.
+        kids = [{'first_name': 'Peter', 'name': 'Peter', 'new_label': '7th grade',
+                 'school': '', 'skipped': False}]
+        _s, html, text = build_grade_advance_email('Hassib', kids)
+        expected = ("Peter is starting 7th grade (we don't have their school "
+                    "yet, add it in Settings so nothing gets missed).")
+        assert expected in text
+        assert expected in html
+
+    def test_confirmed_skip_listed_with_school(self):
+        # (b) parent_confirmed_this_season renders as a plain confirmation line
+        # exactly like an advancing kid, showing the school.
+        kids = [{'first_name': 'Lucie', 'name': 'Lucie', 'new_label': 'Pre-K',
+                 'school': 'Ethical Culture Fieldston School',
+                 'skipped': True, 'skip_reason': 'parent_confirmed_this_season'}]
+        _s, html, text = build_grade_advance_email('Sarah', kids)
+        expected = ('Lucie is starting Pre-K at Ethical Culture Fieldston '
+                    'School.')
+        assert expected in text
+        assert expected in html
+
+    def test_confirmed_skip_blank_school_gets_add_it_suffix(self):
+        # (b) confirmed kid with blank school uses the same add-it suffix as (a).
+        kids = [{'first_name': 'Lucie', 'name': 'Lucie', 'new_label': 'Pre-K',
+                 'school': '', 'skipped': True,
+                 'skip_reason': 'parent_confirmed_this_season'}]
+        _s, _h, text = build_grade_advance_email('Sarah', kids)
+        assert ("Lucie is starting Pre-K (we don't have their school yet, add "
+                "it in Settings so nothing gets missed).") in text
+
+    def test_unknown_grade_paragraph_single_kid(self):
+        # (c) one unknown-grade kid gets the separate nudge paragraph.
+        kids = [{'first_name': 'Caroline', 'name': 'Caroline',
+                 'skipped': True, 'skip_reason': 'grade_unknown'}]
+        _s, html, text = build_grade_advance_email('Sarah', kids)
+        assert "We don't have a grade for Caroline." in text
+        assert "Caroline is starting this year" in text
+        assert "not in school yet" in text
+        assert "We don't have a grade for Caroline." in html
+
+    def test_unknown_grade_paragraph_multiple_kids_joined(self):
+        # (c) multiple unknown-grade kids' names joined naturally in ONE sentence.
+        kids = [
+            {'first_name': 'Caroline', 'name': 'Caroline',
+             'skipped': True, 'skip_reason': 'grade_unknown'},
+            {'first_name': 'Ben', 'name': 'Ben',
+             'skipped': True, 'skip_reason': 'not_in_school_yet'},
+            {'first_name': 'Zoe', 'name': 'Zoe',
+             'skipped': True, 'skip_reason': 'grade_unknown'},
+        ]
+        _s, _h, text = build_grade_advance_email('Sarah', kids)
+        assert "We don't have grades for Caroline, Ben, and Zoe." in text
+        # Exactly one nudge sentence, not one paragraph per kid.
+        assert text.count("We don't have grades") == 1
+
+    def test_mixed_family_all_three_surfaces(self):
+        # advance + confirmed skip + unknown grade in one email.
+        kids = [
+            {'first_name': 'Jack', 'name': 'Jack', 'new_label': '3rd grade',
+             'school': 'Maple Street School', 'skipped': False},
+            {'first_name': 'Lucie', 'name': 'Lucie', 'new_label': 'Pre-K',
+             'school': 'Fieldston', 'skipped': True,
+             'skip_reason': 'parent_confirmed_this_season'},
+            {'first_name': 'Caroline', 'name': 'Caroline',
+             'skipped': True, 'skip_reason': 'grade_unknown'},
+        ]
+        _s, _h, text = build_grade_advance_email('Sarah', kids)
+        assert 'Jack is starting 3rd grade at Maple Street School.' in text
+        assert 'Lucie is starting Pre-K at Fieldston.' in text
+        assert "We don't have a grade for Caroline." in text
+
+    def test_nudge_only_family_still_renders(self):
+        # Zero advancing/confirmed kids, one unknown-grade kid: still a valid,
+        # non-empty email whose body is the nudge paragraph.
+        kids = [{'first_name': 'Caroline', 'name': 'Caroline',
+                 'skipped': True, 'skip_reason': 'grade_unknown'}]
+        _s, _h, text = build_grade_advance_email('Sarah', kids)
+        assert 'Hi Sarah,' in text
+        assert "We don't have a grade for Caroline." in text
+        # Softer intro (no "we moved everyone up") when nothing advanced.
+        assert 'moved everyone up' not in text
+
+    def test_no_em_dashes_with_all_surfaces(self):
+        kids = [
+            {'first_name': 'Peter', 'name': 'Peter', 'new_label': '7th grade',
+             'school': '', 'skipped': False},
+            {'first_name': 'Lucie', 'name': 'Lucie', 'new_label': 'Pre-K',
+             'school': 'Fieldston', 'skipped': True,
+             'skip_reason': 'parent_confirmed_this_season'},
+            {'first_name': 'Caroline', 'name': 'Caroline',
+             'skipped': True, 'skip_reason': 'grade_unknown'},
+            {'first_name': 'Ben', 'name': 'Ben',
+             'skipped': True, 'skip_reason': 'not_in_school_yet'},
+        ]
+        subject, html, text = build_grade_advance_email('Sarah', kids)
+        for blob in (subject, html, text):
+            assert '—' not in blob      # em-dash
+            assert '&mdash;' not in blob
+            assert '!' not in text           # no exclamation points in copy
 
 
 # --------------------------- admin endpoint --------------------------------
@@ -284,3 +388,64 @@ class TestEndpoint:
         data = r2.get_json()
         assert data['kids_advanced'] == 0  # all already advanced this season
         assert data['families_changed'] == 0
+
+    def test_dry_run_skipped_records_include_school(self, app, temp_db, monkeypatch):
+        # Spec item 1: skipped-kid dry-run records carry the kid's school.
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('sf@x.com', 'gsf', 'Sarah')
+        temp_db.add_child(uid, 'Jack', school='Maple Street School', grade=1)
+        # Grade None -> skipped grade_unknown, but school is on the row.
+        temp_db.add_child(uid, 'Caroline', school='Maple Street School', grade=None)
+        client = app.test_client()
+        r = client.get('/admin/grade-advance-batch?key=secret&dry=1')
+        fam = r.get_json()['families'][0]
+        skipped = {s['name']: s for s in fam['skipped']}
+        assert skipped['Caroline']['reason'] == 'grade_unknown'
+        assert skipped['Caroline']['school'] == 'Maple Street School'
+
+    def test_nudge_only_family_still_emails(self, app, temp_db, monkeypatch):
+        # Spec item 3: zero advancing kids, one unknown-grade kid -> email sends.
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('nudge@x.com', 'gnudge', 'Dana')
+        temp_db.add_child(uid, 'Caroline', school='', grade=None)
+        sent = []
+        import email_service
+        monkeypatch.setattr(
+            email_service, 'send_grade_advance_email',
+            lambda to, name, lines, **kw: sent.append((to, name)))
+        client = app.test_client()
+        r = client.get('/admin/grade-advance-batch?key=secret&execute=1&send_email=1')
+        data = r.get_json()
+        assert data['kids_advanced'] == 0
+        assert data['emails_sent'] == 1
+        assert sent and sent[0][0] == 'nudge@x.com'
+        fam = data['families'][0]
+        assert "We don't have a grade for Caroline." in fam['email_text']
+
+    def test_nothing_to_say_family_gets_no_email(self, app, temp_db, monkeypatch):
+        # A family whose only kid is at the top grade (nothing to advance, no
+        # nudge) is skipped entirely: no family row, no email.
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('quiet@x.com', 'gquiet', 'Pat')
+        temp_db.add_child(uid, 'Max', school='Some School', grade=12)
+        client = app.test_client()
+        r = client.get('/admin/grade-advance-batch?key=secret&dry=1')
+        data = r.get_json()
+        emails = [f['email'] for f in data['families']]
+        assert 'quiet@x.com' not in emails
+
+
+def test_blank_label_never_renders_starting_blank():
+    """Defensive guard (hub review): a kid dict with no new_label must never
+    render 'starting  at' — falls back to a school-only line, or drops."""
+    from email_service import build_grade_advance_email
+    kids = [
+        {'first_name': 'Lucie', 'school': 'ECFS', 'skipped': True,
+         'skip_reason': 'parent_confirmed_this_season', 'new_label': None},
+        {'first_name': 'Ghost', 'skipped': True,
+         'skip_reason': 'parent_confirmed_this_season', 'new_label': None},
+    ]
+    s, h, t = build_grade_advance_email('A', kids, 'https://x/settings')
+    assert 'starting  at' not in t and 'starting  at' not in h
+    assert 'Lucie is set for the new year at ECFS.' in t
+    assert 'Ghost' not in t
