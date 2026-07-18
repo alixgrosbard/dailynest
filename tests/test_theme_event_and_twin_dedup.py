@@ -145,3 +145,84 @@ class TestActionRowCalendar:
             {'task': 'Email the coach back', 'child': 'Julian',
              'deadline': '', '_action_id': '', 'gmail_id': ''})
         assert '+ Calendar' not in html
+
+
+class TestRenderTimeThemeAttach:
+    """The STORED-row half of the tie-dye duplicate (founder, second
+    report): parse-time synthesis can't reach rows already in the store, so
+    the render-time attach nests a dated gear/theme task under a same-day
+    event carrying the same theme token."""
+
+    def _s(self):
+        import datetime, pytz
+        from digest_sender import DigestSender
+        s = DigestSender(None, 'https://dailynest.io', None, user_id=None)
+        s._v2_local_now_cache = pytz.timezone('America/New_York').localize(
+            datetime.datetime(2026, 7, 18, 7, 0))
+        return s
+
+    def test_jp_anchor_task_nests_under_theme_event(self):
+        s = self._s()
+        actions = [{'task': 'Bring a white t-shirt for tie-dyeing at camp '
+                            'or school',
+                    'deadline': '2026-07-21', 'child': 'Julian'}]
+        events = [{'title': 'Tie-Dye Day at Camp Central',
+                   'date': '2026-07-21', 'child': 'Julian'}]
+        remaining, evs = s._v2_attach_theme_actions_to_events(actions, events)
+        assert remaining == []
+        assert len(evs[0]['_attached_actions']) == 1
+
+    def test_different_date_not_attached(self):
+        s = self._s()
+        actions = [{'task': 'Bring a white t-shirt for tie-dye',
+                    'deadline': '2026-07-22', 'child': 'Julian'}]
+        events = [{'title': 'Tie-Dye Day', 'date': '2026-07-21',
+                   'child': 'Julian'}]
+        remaining, _ = s._v2_attach_theme_actions_to_events(actions, events)
+        assert len(remaining) == 1
+
+    def test_different_kid_not_attached(self):
+        s = self._s()
+        actions = [{'task': 'Bring a white t-shirt for tie-dye',
+                    'deadline': '2026-07-21', 'child': 'Mason'}]
+        events = [{'title': 'Tie-Dye Day', 'date': '2026-07-21',
+                   'child': 'Julian'}]
+        remaining, _ = s._v2_attach_theme_actions_to_events(actions, events)
+        assert len(remaining) == 1
+
+    def test_non_theme_task_untouched(self):
+        s = self._s()
+        actions = [{'task': 'Return navy-blue Native water shoes to camp',
+                    'deadline': '2026-07-21', 'child': 'Julian'}]
+        events = [{'title': 'Tie-Dye Day', 'date': '2026-07-21',
+                   'child': 'Julian'}]
+        remaining, _ = s._v2_attach_theme_actions_to_events(actions, events)
+        assert len(remaining) == 1
+
+    def test_multi_kid_event_accepts_member_kid(self):
+        s = self._s()
+        actions = [{'task': 'Wear green for Camp Olympics',
+                    'deadline': '2026-07-21', 'child': 'Mason'}]
+        events = [{'title': 'Camp Olympics', 'date': '2026-07-21',
+                   'child': 'Mason,Julian'}]
+        remaining, evs = s._v2_attach_theme_actions_to_events(actions, events)
+        assert remaining == []
+        assert len(evs[0]['_attached_actions']) == 1
+
+
+class TestNewLayoutActionRowCalendar:
+    def test_new_variant_dated_row_gets_calendar(self):
+        # Founder bug 2026-07-18, reported TWICE: the first fix landed only
+        # in the legacy affordance block; the fleet runs the new layout.
+        import datetime, pytz
+        from digest_sender import DigestSender
+        s = DigestSender(None, 'https://dailynest.io', None, user_id=None)
+        s._v2_local_now_cache = pytz.timezone('America/New_York').localize(
+            datetime.datetime(2026, 7, 18, 7, 0))
+        s._render_variant = 'new'
+        html = s._v2_render_action_row(
+            {'task': 'Send Julian to camp with a white t-shirt',
+             'child': 'Julian', 'deadline': '2026-07-21',
+             '_action_id': '', 'gmail_id': ''})
+        assert '+ Calendar' in html
+        assert 'calendar.google.com' in html

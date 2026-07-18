@@ -458,7 +458,7 @@ def _theme_event_synthesis_enabled() -> bool:
 # ClassDojo) was invisible to all of them — the founder's 2026-07-18 anchor.
 _THEME_OCCASION_RE = re.compile(
     r'\b('
-    r'tie[\s-]?dye|spirit\s+day|wacky|crazy\s+(?:hair|hat|sock)|pajama|pj\b|'
+    r'tie[\s-]?dye(?:ing)?|spirit\s+day|wacky|crazy\s+(?:hair|hat|sock)|pajama|pj\b|'
     r'twin\s+day|colou?r\s+war|costume|dress[\s-]?up|super\s*hero|jersey\s+day|'
     r'beach\s+day|neon|hawaiian|camouflage|camp\s+olympics|olympics|'
     r'green\s*[\s-]out|team\s+colou?r|favou?rite\s+team|field\s+day'

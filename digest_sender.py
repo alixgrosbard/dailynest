@@ -6649,6 +6649,12 @@ class DigestSender:
         # be claimed twice — brings get nested via the bring helper
         # first, only non-bring linked actions reach this pass.
         actions, events = self._v2_attach_linked_actions_to_events(actions, events)
+        # Same-day THEME attach (2026-07-18): a stored dated gear/theme task
+        # nests under a same-day event carrying the same theme token, so
+        # "Bring a white t-shirt for tie-dyeing" can't render beside
+        # "Tie-Dye Day". Render-time on purpose — parse-time synthesis
+        # can't reach rows already in the store.
+        actions, events = self._v2_attach_theme_actions_to_events(actions, events)
         # Fold an RSVP/sign/register action into its matching event so a party
         # doesn't render as two near-identical rows (e.g. "RSVP for Charlie's
         # 4th Birthday Party" action + the "Charlie's 4th Birthday" event —
@@ -10592,6 +10598,36 @@ class DigestSender:
                     f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_hide_link}</td>'
                     '</tr></table>')
             else:
+                # + Calendar for DATED to-dos in the NEW layout (founder bug
+                # 2026-07-18, reported twice: the first fix landed only in
+                # the LEGACY affordance block below — the exact
+                # narrow-scope class this week's audit was about, committed
+                # by the auditor. Same blue 14px/700 left-cell treatment
+                # the new-variant EVENT row uses.)
+                _cal_link_act = ''
+                if deadline and not getattr(self, '_v2_hard_fit_mode', False):
+                    try:
+                        _cal_url_act = _gcal_url(
+                            title=task, start=deadline, end=None,
+                            description=None,
+                            all_day=(' ' not in deadline
+                                     and 'T' not in deadline),
+                            child_name=kid if (kid or '').lower() not in
+                            ('family', '', 'unknown', 'both') else None)
+                        if _cal_url_act:
+                            _tracked_cal_act = signed_track_url(
+                                self.base_url, self.user_id, 'action',
+                                action_id, 'add_to_calendar', _cal_url_act,
+                                source='digest',
+                            ) if action_id else _cal_url_act
+                            _cal_link_act = (
+                                f'<a href="{_tracked_cal_act}" '
+                                f'style="font-family:Nunito,sans-serif;'
+                                f'font-size:14px;font-weight:700;color:#4A7AE5;'
+                                f'text-decoration:none;letter-spacing:0.2px;">'
+                                f'+ Calendar</a>')
+                    except Exception as e:
+                        print(f"[new variant] action cal link failed: {e}")
                 quiet_links = []
                 # FOUNDER 2026-07-12: compressed rows keep full affordances
                 # (Hide + See email); compression = meta + padding only.
@@ -10607,6 +10643,7 @@ class DigestSender:
                 affordances_html = (
                     '<table role="presentation" cellpadding="0" cellspacing="0" '
                     'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                    f'<td style="vertical-align:middle;text-align:left;">{_cal_link_act}</td>'
                     f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
                     '</tr></table>')
             affordance_wrap_margin = 8 if _act_compressed else 12
@@ -13587,6 +13624,74 @@ class DigestSender:
                 f"(LLM link)"
             )
         return remaining_actions, events
+
+    def _v2_attach_theme_actions_to_events(self, actions: list,
+                                           events: list) -> tuple:
+        """Same-day THEME attach (founder 2026-07-18, second report of the
+        tie-dye duplicate): a STORED dated gear/theme task renders beside a
+        same-day event carrying the SAME theme ("Bring a white t-shirt for
+        tie-dyeing..." next to "Tie-Dye Day at Camp Central"). The
+        parse-time synthesis (THEME_EVENT_SYNTHESIS) only shapes FUTURE
+        parses; rows already in the store need this render-time nest.
+
+        Match rule — all three required: (1) the action's text and the
+        event's title carry the SAME canonical theme token (via the
+        content-keyed occasion regex), (2) same date, (3) kid-compatible
+        (equal first names, either side generic, or the event's comma set
+        contains the action's kid). Attach to _attached_actions and drop
+        the standalone row — same mechanics as the linked/brings attach
+        passes (both live precedents). Fail-open: any error returns the
+        inputs unchanged."""
+        try:
+            if not actions or not events:
+                return list(actions), events
+            import re as _re_th
+            from claude_parser import _THEME_OCCASION_RE
+
+            def _theme_key(text):
+                m = _THEME_OCCASION_RE.search(text or '')
+                if not m:
+                    return None
+                k = _re_th.sub(r'[\s-]+', '', m.group(1).lower())
+                # 'tie-dyeing' and 'tie-dye' are one theme.
+                return k[:-3] if k.endswith('ing') else k
+
+            def _kid_ok(a_kid, e_kid):
+                a = (a_kid or '').strip().lower()
+                e = (e_kid or '').strip().lower()
+                generic = ('', 'family', 'unknown', 'both')
+                if a in generic or e in generic:
+                    return True
+                a_first = a.split(',')[0].split()[0]
+                e_firsts = {p.strip().split()[0] for p in e.split(',') if p.strip()}
+                return a_first in e_firsts
+
+            ev_by_key = {}
+            for idx, e in enumerate(events):
+                k = _theme_key(e.get('title'))
+                d = (e.get('date') or '')[:10]
+                if k and d:
+                    ev_by_key.setdefault((k, d), idx)
+            if not ev_by_key:
+                return list(actions), events
+            remaining = []
+            for a in actions:
+                k = _theme_key(a.get('task'))
+                d = (a.get('deadline') or a.get('date') or '')[:10]
+                idx = ev_by_key.get((k, d)) if (k and d) else None
+                if idx is not None and _kid_ok(
+                        a.get('child') or a.get('child_name'),
+                        events[idx].get('child') or events[idx].get('child_name')):
+                    events[idx].setdefault('_attached_actions', []).append(a)
+                    print(f"[v2 theme-attach] nesting "
+                          f"{(a.get('task') or '')[:50]!r} under "
+                          f"{events[idx].get('title')!r} (theme={k})")
+                else:
+                    remaining.append(a)
+            return remaining, events
+        except Exception as _e:
+            print(f"[v2 theme-attach] skipped (non-fatal): {_e}")
+            return list(actions), events
 
     def _v2_clustering_enabled(self) -> bool:
         """Bug 2 — event clustering allowlist gate. Returns True only
