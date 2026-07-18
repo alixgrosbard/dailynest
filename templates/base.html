@@ -377,6 +377,23 @@
             font-family: inherit;
             background: var(--white);
         }
+        /* Class fix (2026-07-17): the rule above styles every <input> as if
+           it's a text field. A radio/checkbox that doesn't locally override
+           width/padding/border/background inherits those text-field values
+           and renders as a giant box with a tiny dot inside it, pushing its
+           label far to the right (settings_pause.html was the anecdote that
+           surfaced it; .checkbox-item already had its own scoped fix for
+           this same leak). This is the safety net for every OTHER
+           radio/checkbox that doesn't have its own scoped reset. */
+        input[type="radio"], input[type="checkbox"] {
+            width: auto;
+            padding: 0;
+            margin: 0;
+            border: none;
+            background: none;
+            border-radius: 0;
+            accent-color: var(--blue);
+        }
         input:focus, select:focus, textarea:focus {
             outline: none;
             border-color: var(--blue);
