@@ -162,7 +162,10 @@ def test_distinct_pile_members_keep_their_own_affordances(fair_db):
     for member_id in (["fa0", "fa1", "fa2", "fa3"]
                       + [f"fev{i}" for i in range(9)]):
         assert member_id in html, f"no signed link for member {member_id}"
-    assert html.count("+ Calendar") == 9
+    # 9 events + 4 dated to-dos: dated to-dos gained their own + Calendar in
+    # the 2026-07-18 founder batch (7ce3080), so every dated member row now
+    # carries the affordance.
+    assert html.count("+ Calendar") == 13
     # The one member description survives too.
     assert "Sensory-friendly hour" in html
 
