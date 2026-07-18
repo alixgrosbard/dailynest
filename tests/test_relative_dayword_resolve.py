@@ -172,3 +172,50 @@ def test_event_row_renders_today_not_tomorrow():
         {"title": "Picnic at the park tomorrow", "child": "Elias",
          "date": "2026-06-12", "gmail_id": ""})
     assert "tomorrow" not in html.lower()
+
+
+# ---- descriptions (2026-07-17 air-quality incident) ------------------------------
+
+AIR_QUALITY_DESC = ("Tomorrow (Fri Jul 17) is forecast to be a Red Day "
+                    "(AQI 151-200) due to Canadian wildfire smoke. Per health "
+                    "department guidelines, all activities will be moved indoors.")
+
+
+def _jul17_sender():
+    return _sender(today=datetime.datetime(2026, 7, 17, 7, 0))
+
+
+def test_description_tomorrow_rendered_on_event_day_becomes_today():
+    # The exact incident: description extracted Thursday Jul 16 saying
+    # "Tomorrow (Fri Jul 17)", event dated Jul 17, rendered ON Jul 17.
+    # Descriptions render via the _v2_why_subtitle staticmethod, which
+    # never went through the dayword chokepoint before 2026-07-17.
+    html = DigestSender._v2_why_subtitle(
+        {"title": "Camp Central Red Air Quality Day",
+         "description": AIR_QUALITY_DESC, "date": "2026-07-17"},
+        send_date_str="2026-07-17")
+    assert "Today (Fri Jul 17)" in html
+    assert "Tomorrow" not in html
+
+
+def test_description_tomorrow_rendered_day_before_kept():
+    # Rendered Thursday Jul 16 for a Jul-17 event: "Tomorrow" is correct.
+    html = DigestSender._v2_why_subtitle(
+        {"title": "Camp Central Red Air Quality Day",
+         "description": AIR_QUALITY_DESC, "date": "2026-07-17"},
+        send_date_str="2026-07-16")
+    assert "Tomorrow (Fri Jul 17)" in html
+
+
+def test_description_without_date_untouched():
+    html = DigestSender._v2_why_subtitle(
+        {"title": "Camp update",
+         "description": "Pack a swim bag for tomorrow just in case."},
+        send_date_str="2026-07-17")
+    assert "tomorrow" in html.lower()
+
+
+def test_pure_resolver_row_in_past_becomes_concrete_date():
+    out = DigestSender._resolve_relative_daywords_pure(
+        "Spirit day is tomorrow, wear blue", "2026-07-10", "2026-07-17")
+    assert out == "Spirit day is on Jul 10, wear blue"

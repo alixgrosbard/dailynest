@@ -8409,6 +8409,21 @@ class DigestSender:
                     why = ''
             except Exception:
                 pass
+        # Stale relative day-words in the DESCRIPTION (2026-07-17 air-quality
+        # incident: "Tomorrow (Fri Jul 17) is forecast to be a Red Day"
+        # extracted Thursday, rendered Friday — a today-alert read as a
+        # future one). Titles and tasks have run through the dayword
+        # chokepoint since June (defect 1); descriptions never did. Same
+        # conservative resolver, anchored to the row's date and the render
+        # day the caller passes as send_date_str. Fail-open.
+        if why and send_date_str:
+            try:
+                _row_iso = (item.get('date') or item.get('start_time')
+                            or item.get('deadline') or '')
+                why = DigestSender._resolve_relative_daywords_pure(
+                    why, _row_iso, send_date_str)
+            except Exception:
+                pass
         # No em-dashes in customer-visible text — the why/description is
         # verbatim extracted email copy and must pass the same dash rule
         # as titles (2026-06-10).
@@ -10643,17 +10658,36 @@ class DigestSender:
         matches inside double-quoted names are never touched, and rows
         without a parseable date are returned unchanged. Fail-open."""
         try:
-            if not text or not row_date_iso:
+            return DigestSender._resolve_relative_daywords_pure(
+                text, row_date_iso,
+                self._v2_now_local().strftime('%Y-%m-%d'))
+        except Exception as exc:
+            print(f"[v2 dayword-resolve] skipped (non-fatal): {exc}")
+            return text
+
+    @staticmethod
+    def _resolve_relative_daywords_pure(text: str, row_date_iso: str,
+                                        today_iso: str) -> str:
+        """Pure core of _v2_resolve_relative_daywords — today comes in as an
+        ISO string so the staticmethod _v2_why_subtitle (which has no self)
+        can run the SAME resolution on event DESCRIPTIONS. Added 2026-07-17:
+        the air-quality incident lived in a description ("Tomorrow (Fri Jul
+        17) is forecast to be a Red Day", extracted Thursday, rendered
+        Friday) — titles and tasks were covered since June, descriptions
+        never went through this chokepoint. Fail-open."""
+        try:
+            if not text or not row_date_iso or not today_iso:
                 return text
-            if not self._RELATIVE_DAYWORD_RE.search(text):
+            if not DigestSender._RELATIVE_DAYWORD_RE.search(text):
                 return text
             row_date = datetime.strptime(
                 (row_date_iso or '').strip()[:10], '%Y-%m-%d').date()
-            today = self._v2_now_local().date()
+            today = datetime.strptime(
+                (today_iso or '').strip()[:10], '%Y-%m-%d').date()
             delta = (row_date - today).days
 
             quoted_spans = [(m.start(), m.end())
-                            for m in self._QUOTED_SPAN_RE.finditer(text)]
+                            for m in DigestSender._QUOTED_SPAN_RE.finditer(text)]
 
             def _consistent(word_lower: str) -> bool:
                 if word_lower == 'tomorrow':
@@ -10680,7 +10714,7 @@ class DigestSender:
                     rep = rep[0].upper() + rep[1:]
                 return rep
 
-            return self._RELATIVE_DAYWORD_RE.sub(_sub, text)
+            return DigestSender._RELATIVE_DAYWORD_RE.sub(_sub, text)
         except Exception as exc:
             print(f"[v2 dayword-resolve] skipped (non-fatal): {exc}")
             return text
