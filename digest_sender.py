@@ -17577,6 +17577,13 @@ class DigestSender:
                 return False
             if item.get('hidden_at') or item.get('_hidden'):
                 return True
+            # Render-contract I4 (2026-07-19): dismiss means dismiss AT THE
+            # RENDER LAYER too. Upstream fetches filter dismissed_at by
+            # convention, but any surface fed an unfiltered source would
+            # silently resurrect a dismissed row. Exclude-only, symmetric
+            # with hidden.
+            if item.get('dismissed_at'):
+                return True
             from attribution_rules import marketing_leak_drop
             sender = (item.get('source_sender') or item.get('sender') or '')
             subject = (item.get('source_subject_full')
@@ -18343,6 +18350,25 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        # RENDER CONTRACT I4 (2026-07-19): sanitize EVERY input bin at the
+        # front door — hidden/dismissed/marketing rows must surface on NO
+        # downstream surface, current or future. Upstream DB fetches already
+        # filter dismissed_at by convention, but a convention is not a
+        # contract: any surface fed an unfiltered source silently resurrects
+        # a row the parent dismissed. Exclude-only + fail-open (the predicate
+        # returns False on any error), so this can never remove a live item.
+        try:
+            parsed_data = dict(parsed_data or {})
+            for _bin in ('events', 'action_items', 'items_to_bring',
+                         'schedule_changes', 'coming_up'):
+                rows = parsed_data.get(_bin)
+                if isinstance(rows, list):
+                    parsed_data[_bin] = [
+                        it for it in rows
+                        if not self._v2_is_hidden_or_marketing(it)]
+        except Exception as _san_e:                     # noqa: BLE001 — fail-open
+            print(f"[digest-v2] front-door sanitize skipped (non-fatal): {_san_e}")
+
         # User-local time. datetime.now() returns server UTC on Render,
         # which mis-labels the eyebrow date for evening sends in earlier
         # timezones (e.g., a 7 PM PT send rendered "MONDAY · MAY 4" when

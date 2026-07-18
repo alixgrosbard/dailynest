@@ -1,7 +1,9 @@
-"""RENDER CONTRACT — the pre-send assembled-email lint (digest_lint.py) plus the
-GOLDEN-SHAPE CI that is the by-tonight guarantee (founder order, 2026-07-12).
+"""RENDER CONTRACT — the pre-send assembled-email lint (digest_lint.py), the
+GOLDEN-SHAPE CI that is the by-tonight guarantee (founder order, 2026-07-12),
+and the RENDER-CONTRACT INVARIANTS (I1..I5) that quantify over every render
+surface at once so the next new painter cannot ship a row missing its buttons.
 
-Two layers:
+Three layers:
 
   1. GOLDEN SHAPES — five synthetic account shapes x both render variants
      (prod + new) are rendered through the REAL pipeline seam
@@ -14,11 +16,72 @@ Two layers:
   2. PER-RULE UNIT TESTS — each of R1..R8 gets a positive (clean → no finding)
      and a negative (a hand-built broken HTML → exactly that finding), so the
      lint itself can't silently rot.
+
+  3. RENDER-CONTRACT INVARIANTS (I1..I5) — the founder's structural complaint
+     made executable: "+ Calendar vanished when rows moved to a new renderer;
+     one event renders as many lines; I keep paying for the same bugs." The
+     root cause is N render surfaces x M item kinds with NO contract: every new
+     surface (new layout, to-do list, folds, compression, camp cards)
+     re-implements rows and silently loses affordances or duplicates rows. The
+     I-tests build ONE golden corpus household (dated event, dated to-do,
+     undated parent_actionable to-do, bring item, fold-eligible same-source
+     pair, heavy compressed day, camp first-day event, hidden item, dismissed
+     item), render the FULL digest through digest_sender the way production
+     does (new-layout default; also the prod branch), and assert INVARIANTS,
+     not pixels:
+
+       I1  every rendered row that carries a DATE offers + Calendar.
+       I2  every rendered item row offers Hide (Dismiss in the prod variant)
+           AND See email — the two universal per-row affordances.
+       I3  one stored logical instruction renders in EXACTLY ONE row across the
+           whole digest (the cross-bin dedup contract: event/action/bring twins
+           of the same instruction must merge, not triplicate).
+       I4  no hidden (hidden_at) or dismissed (dismissed_at) row renders
+           anywhere in the body.
+       I5  every signed link in the digest resolves to a real Flask route (the
+           href path — after unwrapping /track's `next=` dest — matches the live
+           url_map; no dead /digest/... paths).
+
+     SURFACE MAP — the row-emission sites in digest_sender.py that the I-tests
+     hold to the contract (grep `<!--dn-row-->` / `data-dn-fold` / `+ Calendar`
+     to keep this list honest; a NEW surface must be added here and covered):
+
+       S1  _v2_render_action_row  (~10379) — dated to-do rows AND undated
+           On-your-list (parent_actionable) to-do rows. Prod affordances: Edit,
+           Dismiss, Who's got it?, See email, + Calendar (dated). New-variant
+           affordances: + Calendar (dated), Hide, See email; undated to-dos get
+           a contextual primary button + Did-it + Hide.
+       S2  _v2_render_event_row   (~11020) — event rows (This Week / Coming Up /
+           Today), camp first-day event cards, RSVP-promoted party rows, cluster
+           rows. Carries + Calendar, Edit/Dismiss (prod) or Hide (new), See
+           email; emits <!--dn-row--><!--dn-acts:N-->.
+       S3  fold sub-lines — _v2_fold_honoree_cross_bin, _v2_fold_camp_firstday_
+           cross_bin, _v2_fold_same_source_day, _v2_attach_* — collapse a pile
+           of same-source/same-honoree/same-camp rows into ONE parent row with
+           full-text sub-lines (each keeping its own Edit/Dismiss, + Calendar for
+           event members). This is the I3 dedup machinery.
+       S4  compressed rows — the `compress_after` density tier inside
+           _v2_render_sorted_rows / _emit: rows 6+ in a heavy section drop the
+           meta line + tighten padding but KEEP the affordance row (founder
+           2026-07-12: compression is meta+padding only, never affordances).
+       S5  _v2_render_general_school_block / _v2_render_one_gs_block (~17648) —
+           the compact "General School" partition for school-wide, kid-less
+           items. A different row anatomy (no per-item Dismiss/+Calendar today);
+           documented here as a surface so a future change to it is covered.
+       S6  _v2_render_flagged_block (~11701) — the "Flagged for you to confirm"
+           block; rows carry a Source-email link only.
+
+     FINDINGS against current main are recorded inline as strict=False xfails
+     with a FINDING comment (this session does NOT own digest_sender.py, so a
+     current violation is documented + reported, not render-fixed here).
 """
 import os
 import re
 import sys
 from datetime import datetime, timedelta
+from urllib.parse import urlparse, parse_qs, unquote
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -351,3 +414,520 @@ def test_lint_never_raises_on_garbage():
 
 def test_lint_returns_empty_for_none_html():
     assert dl.lint_digest_html(None, {}) == []
+
+
+# ===========================================================================
+# RENDER-CONTRACT INVARIANTS  (I1..I5)
+#
+# Quantified over ALL row-emitting surfaces at once. See the module docstring
+# for the surface map (S1..S6) and the invariant definitions. These render the
+# FULL digest through _generate_html_v2 (the production seam) from ONE golden
+# corpus household, then assert structural invariants — not pixels — so a new
+# painter that re-implements rows and drops an affordance fails here.
+# ===========================================================================
+
+# --- affordance vocabulary (discovered from digest_sender, per variant) -----
+# The two universal per-row affordances (I2). In the prod layout the hide verb
+# is "Dismiss"; in the new layout it is "Hide". "See email" is the source link
+# in both. + Calendar (I1) is the calendar affordance in both.
+_HIDE_LABELS = ('Hide', 'Dismiss')          # I2: hide-with-reason equivalent
+_SEE_EMAIL_LABEL = 'See email'              # I2: source-email link
+_CALENDAR_LABEL = '+ Calendar'              # I1: add-to-calendar affordance
+
+
+# --- one golden corpus household -------------------------------------------
+# Every seeded item carries an id + gmail_id so its row renders a real signed
+# affordance link (a link-less row is itself an R1 defect, not a shape we bless).
+# Titles are UNIQUE, uppercase-tokened sentinels so we can grep a specific
+# instruction back out of the assembled HTML by row.
+_C = {
+    'dated_event':      'GALAXY Field Day',        # S2 dated event row
+    'dated_todo':       'Sign the ORBIT permission slip',  # S1 dated to-do
+    'undated_todo':     'RSVP to the NEBULA open house',   # S1 undated On-your-list
+    'bring':            'Bring a COMET water bottle',      # bring item
+    'fold_event':       "PULSAR Pizza Party",      # S3 fold parent event
+    'fold_action':      'RSVP for PULSAR Pizza Party',     # S3 fold member (twin)
+    'camp':             'First day of QUASAR Camp',        # S2 camp first-day card
+    'hidden':           'ECLIPSE Spring Gala',     # I4 hidden (must not render)
+    'dismissed':        'METEOR Book Fair signup',  # I4 dismissed (must not render)
+}
+
+
+def _corpus():
+    """The single golden household the I-tests render. One item of every kind
+    the surface map (S1..S6) must handle, plus a hidden + a dismissed item that
+    must render NOWHERE (I4)."""
+    return {
+        'events': [
+            # S2 — a plainly dated event.
+            {'title': _C['dated_event'], 'date': _d(2), 'child': 'Jack',
+             'id': 'ev-dated', 'gmail_id': 'gm-dated',
+             'source_sender': 'office@jackschool.edu'},
+            # S3 — the EVENT half of a same-source/same-day/same-kid twin. The
+            # action below restates it; the cross-bin fold must merge them so the
+            # instruction renders in ONE row (I3), not two.
+            {'title': _C['fold_event'], 'date': _d(4), 'child': 'Jack',
+             'id': 'ev-fold', 'gmail_id': 'gm-fold',
+             'source_sender': 'parties@jackschool.edu'},
+            # S2 — camp first-day event card (carries a date → must offer + Cal).
+            {'title': _C['camp'], 'date': _d(6), 'child': 'Lyla',
+             'id': 'ev-camp', 'gmail_id': 'gm-camp', 'is_camp': True,
+             'source_sender': 'info@quasarcamp.org'},
+            # I4 — hidden event. Must not render anywhere in the body.
+            {'title': _C['hidden'], 'date': _d(3), 'child': 'Jack',
+             'id': 'ev-hidden', 'gmail_id': 'gm-hidden',
+             'hidden_at': '2026-07-01 09:00', 'source_sender': 'dev@school.edu'},
+            # I4 — dismissed event.
+            {'title': _C['dismissed'], 'date': _d(5), 'child': 'Lyla',
+             'id': 'ev-dismissed', 'gmail_id': 'gm-dis',
+             'dismissed_at': '2026-07-01 09:00',
+             'source_sender': 'library@school.edu'},
+        ],
+        'action_items': [
+            # S1 — a dated to-do.
+            {'task': _C['dated_todo'], 'deadline': _iso(3), 'child': 'Jack',
+             '_action_id': 'a-dated', 'gmail_id': 'gm-todo',
+             'source_sender': 'office@jackschool.edu'},
+            # S1 — an undated parent_actionable On-your-list to-do.
+            {'task': _C['undated_todo'], 'deadline': None, 'child': 'Family',
+             '_action_id': 'a-undated', 'gmail_id': 'gm-undated',
+             'parent_actionable': '1',
+             'source_sender': 'admissions@nebula.org'},
+            # S3 — the ACTION half of the fold twin. Same date + kid + source +
+            # related_event_title as the fold_event, so it nests as a sub-line.
+            {'task': _C['fold_action'], 'deadline': _iso(4), 'child': 'Jack',
+             '_action_id': 'a-fold', 'gmail_id': 'gm-fold',
+             'related_event_title': _C['fold_event'],
+             'source_sender': 'parties@jackschool.edu'},
+            # I4 — dismissed action (the render-layer gap this corpus probes).
+            {'task': 'PLUTO early-bird camp discount', 'deadline': _iso(4),
+             'child': 'Lyla', '_action_id': 'a-dismissed', 'gmail_id': 'gm-ad',
+             'dismissed_at': '2026-07-01 09:00',
+             'source_sender': 'deals@camp.org'},
+        ],
+        'items_to_bring': [
+            # A bring item tied to the fold event's day/kid — nests as a bring
+            # sub-line under the event (must not become its own sibling row).
+            {'item': _C['bring'], 'child': 'Jack', 'date': _iso(4),
+             '_action_id': 'b-bring', 'gmail_id': 'gm-fold',
+             'source_sender': 'parties@jackschool.edu'},
+        ],
+        'schedule_changes': [],
+        'coming_up': [],
+    }
+
+
+def _heavy_corpus():
+    """A heavy week that trips the compressed-row density tier (S4) so the
+    I1/I2 sweep also covers compressed rows. The new-variant 'Later' section
+    compresses rows 6+ (compress_after=5). 9 events with DISTINCT titles spread
+    across days 2..10 (distinct so the fuzzy dedup can't collapse them, and all
+    beyond 'today+1' so they land in the merged Later block that compresses)."""
+    words = ['Recital', 'Scrimmage', 'Assembly', 'Fair', 'Workshop',
+             'Concert', 'Picnic', 'Clinic', 'Showcase']
+    return {
+        'events': [
+            {'title': f'ZENITH {words[i]}', 'date': _d(2 + i),
+             'child': ['Jack', 'Lyla'][i % 2], 'id': f'ev-h{i}',
+             'gmail_id': f'gm-h{i}', 'source_sender': f'coach{i}@club{i}.org'}
+            for i in range(9)
+        ],
+        'action_items': [], 'items_to_bring': [],
+        'schedule_changes': [], 'coming_up': [],
+    }
+
+
+# --- row extraction (keyed off the zero-pixel contract markers) -------------
+def _rows(html):
+    """Yield each rendered row's HTML block, delimited by the <!--dn-row-->
+    marker every row emitter stamps (S1/S2, and fold parents which are also
+    rows). This is the SAME marker digest_lint keys off, so the two layers
+    agree on what 'a row' is."""
+    return list(dl._ROW_BLOCK_RE.finditer(html or ''))
+
+
+def _row_blocks(html):
+    return [m.group(1) for m in _rows(html)]
+
+
+def _row_has_date_eyebrow(block):
+    """A row 'carries a date' (I1) when it renders a date eyebrow — the
+    <!--dn-eyebrow--> marker _v2_date_eyebrow / _v2_new_item_top emit, or a
+    'Through {date}' / weekday label. Undated On-your-list to-dos deliberately
+    render NO date eyebrow (the section says so), so they are date-less by
+    design and exempt from the + Calendar floor."""
+    if '<!--dn-eyebrow-->' in block:
+        return True
+    # New-variant dated rows put the date on the item__top line without the
+    # eyebrow marker; detect a weekday/'· ' date token in the visible text.
+    vis = dl._visible_text(block)
+    if re.search(r'\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b', vis):
+        return True
+    if re.search(r'\bThrough\s+[A-Z][a-z]{2}\b', vis):
+        return True
+    return False
+
+
+def _row_visible(block):
+    return dl._visible_text(block)
+
+
+def _render(corpus, variant='new'):
+    """Render the corpus through the production seam for the given variant."""
+    s = _sender(variant)
+    return s._generate_html_v2(corpus, 25)
+
+
+# ---------------------------------------------------------------------------
+# I1 — every DATED row offers + Calendar
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i1_every_dated_row_offers_calendar(variant):
+    """A row that shows a date is something a parent puts on a calendar; the
+    + Calendar affordance must be present. This is the exact regression the
+    founder hit: '+ Calendar vanished when rows moved to a new renderer.'
+    Quantified over EVERY dated row the corpus produces (dated event, dated
+    to-do, camp card, fold parent)."""
+    html = _render(_corpus(), variant)
+    offenders = []
+    for i, block in enumerate(_row_blocks(html)):
+        if not _row_has_date_eyebrow(block):
+            continue
+        if _CALENDAR_LABEL not in block:
+            offenders.append((i, _row_visible(block).strip()[:90]))
+    assert not offenders, (
+        f'[{variant}] dated rows missing "{_CALENDAR_LABEL}":\n'
+        + '\n'.join(f'  row #{n}: {t!r}' for n, t in offenders)
+        + '\n--- offending row HTML (first) ---\n'
+        + next((b for b in _row_blocks(html)
+                if _row_has_date_eyebrow(b) and _CALENDAR_LABEL not in b), '')[:600])
+
+
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i1_compressed_rows_keep_calendar(variant):
+    """S4: compressed rows (density tier, rows 6+ of a heavy 'Later' block) must
+    keep + Calendar. Founder rule 2026-07-12: compression drops meta + padding,
+    never affordances."""
+    html = _render(_heavy_corpus(), variant)
+    dated = [b for b in _row_blocks(html) if _row_has_date_eyebrow(b)]
+    assert dated, f'[{variant}] heavy corpus produced no dated rows to check'
+    offenders = [dl._visible_text(b).strip()[:70]
+                 for b in dated if _CALENDAR_LABEL not in b]
+    assert not offenders, (
+        f'[{variant}] compressed/heavy dated rows missing + Calendar: {offenders}')
+
+
+def test_i1_heavy_corpus_actually_compresses():
+    """Guard the guard: the heavy corpus must really produce compressed rows in
+    the new variant (the density-tier padding 14px), or
+    test_i1_compressed_rows_keep_calendar is hollow for S4. And every compressed
+    DATED row must still carry + Calendar."""
+    html = _render(_heavy_corpus(), 'new')
+    compressed = [b for b in _row_blocks(html) if '14px 0' in b]
+    assert compressed, (
+        'heavy corpus produced no compressed row — S4 coverage is vacuous')
+    for b in compressed:
+        if _row_has_date_eyebrow(b):
+            assert _CALENDAR_LABEL in b, (
+                'a compressed dated row dropped + Calendar:\n' + b[:500])
+
+
+# ---------------------------------------------------------------------------
+# I2 — every item row offers Hide (Dismiss) AND See email
+# ---------------------------------------------------------------------------
+def _row_has_hide(block):
+    """The Hide/Dismiss affordance is present when the row shows a visible
+    Hide/Dismiss label OR carries a signed dismiss link (aff=dismiss). The
+    undated On-your-list to-do uses a visible 'Hide' label; prod rows use
+    'Dismiss'. Detecting the aff marker too makes this robust to a relabel."""
+    if any(h in block for h in _HIDE_LABELS):
+        return True
+    return 'aff=dismiss' in block
+
+
+def _row_has_see_email(block):
+    """The See-email affordance is present when the row shows a visible
+    'See email' label OR carries a signed see_email link (aff=see_email). The
+    new-variant undated to-do SUBSUMES See-email into its contextual primary
+    button (labeled 'RSVP' / 'Sign up' etc.) whose href IS the see_email
+    tracked URL — so we key off the affordance marker, not the label."""
+    if _SEE_EMAIL_LABEL in block:
+        return True
+    return 'aff=see_email' in block
+
+
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i2_every_row_offers_hide_and_see_email(variant):
+    """The two universal affordances. A row a reader can neither trace to its
+    source (See email) nor suppress (Hide/Dismiss) is a dead end — the class of
+    defect R1 (affordance floor) only partially guards (R1 accepts ANY one
+    link). I2 is stricter: BOTH the source-trace AND the suppress affordance on
+    every operational row, discovered by their signed-link markers so a
+    contextual relabel (the undated to-do's 'RSVP' primary = the See-email
+    link) still counts."""
+    html = _render(_corpus(), variant)
+    missing_hide, missing_see = [], []
+    for i, block in enumerate(_row_blocks(html)):
+        vis = _row_visible(block).strip()[:80]
+        if not _row_has_hide(block):
+            missing_hide.append((i, vis))
+        if not _row_has_see_email(block):
+            missing_see.append((i, vis))
+    detail = ''
+    if missing_hide:
+        detail += ('\nrows missing Hide/Dismiss:\n'
+                   + '\n'.join(f'  #{n}: {t!r}' for n, t in missing_hide))
+    if missing_see:
+        detail += ('\nrows missing See email:\n'
+                   + '\n'.join(f'  #{n}: {t!r}' for n, t in missing_see))
+    assert not (missing_hide or missing_see), f'[{variant}]{detail}'
+
+
+# ---------------------------------------------------------------------------
+# I3 — one stored instruction renders in exactly ONE row
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i3_one_instruction_renders_once(variant):
+    """The cross-bin dedup contract: the PULSAR Pizza Party is seeded as an
+    event AND a restating action AND a companion bring, all same-day/same-kid/
+    same-source. The fold machinery (S3) must collapse them so the party title
+    heads EXACTLY ONE rendered row — never a triplicated event + to-do + bring.
+    This is the founder's 'one event renders as many lines' complaint."""
+    html = _render(_corpus(), variant)
+    blocks = _row_blocks(html)
+    # A row 'is about' the instruction if the party token heads it (title text).
+    # Case-insensitive: the title-cap pass may lowercase the sentinel.
+    token = 'pulsar pizza party'
+    rows_with = [b for b in blocks if token in dl._visible_text(b).lower()]
+    assert len(rows_with) == 1, (
+        f'[{variant}] instruction {token!r} rendered in {len(rows_with)} rows '
+        f'(expected exactly 1 — cross-bin fold should merge the event/action/'
+        f'bring twins).\n'
+        + '\n---\n'.join(dl._visible_text(b).strip()[:160] for b in rows_with))
+
+
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i3_fold_members_still_reachable(variant):
+    """The dedup must MERGE, not DROP: the folded action's affordances (its
+    Dismiss/Hide) still exist somewhere in the digest so the merge didn't
+    silently strip the parent's ability to act on the sub-item."""
+    html = _render(_corpus(), variant)
+    # The party token appears; and a hide affordance exists on that row.
+    party_row = next((b for b in _row_blocks(html)
+                      if 'pulsar pizza party' in dl._visible_text(b).lower()), '')
+    assert party_row, f'[{variant}] fold parent row not found'
+    assert _row_has_hide(party_row), (
+        f'[{variant}] fold parent row lost its Hide/Dismiss affordance')
+
+
+# ---------------------------------------------------------------------------
+# I4 — no hidden or dismissed row renders in the body
+# ---------------------------------------------------------------------------
+def _visible_body_text(html):
+    """Reader-visible text of the whole digest, lowercased (tags + comments
+    stripped). Lowercased so a title-cap pass on an all-caps sentinel can't hide
+    a leaked item from the substring check."""
+    return dl._visible_text(html).lower()
+
+
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i4_hidden_items_never_render(variant):
+    """A hidden_at item (recoverable-hidden by a guard) must surface NOWHERE in
+    the body — it belongs only in the recoverable Hidden footer, reached by its
+    own signed link. _v2_strip_hidden_marketing enforces this at render for
+    BOTH events and actions."""
+    html = _render(_corpus(), variant)
+    body = _visible_body_text(html)
+    assert _C['hidden'].lower() not in body, (
+        f'[{variant}] hidden item {_C["hidden"]!r} rendered in the digest body')
+
+
+# FINDING (render-contract I4, 2026-07-18): the render layer has NO
+# dismissed_at safety net — for EITHER events or actions. A dismissed_at dict
+# that reaches _generate_html_v2 RENDERS in the body. Verified in isolation:
+# a lone dismissed event AND a lone dismissed action both render.
+#
+# Production is safe TODAY only by upstream CONVENTION: the DB fetch
+# (get_week_ahead_events + the action query) filters dismissed_at before
+# parsed_data is built (see the digest_sender.py:~18862 comment "Dismissed
+# items are already excluded upstream (get_week_ahead_events filters
+# dismissed_at)"). That is not a render-layer CONTRACT. The render layer's only
+# non-flag-gated suppression, _v2_is_hidden_or_marketing /
+# _v2_strip_hidden_marketing, checks hidden_at + _hidden but NOT dismissed_at.
+# So any NEW surface that pulls items from an unfiltered source — or the
+# existing today-safety re-injection, the exact leak class
+# _v2_hide_authority_screen was built to catch on the HIDDEN side — would
+# silently render a row the user explicitly dismissed. "Dismiss means dismiss"
+# has no render-layer guard.
+#
+# Fix candidate (owned by the digest_sender session, not this one): add
+# `or it.get('dismissed_at')` to _v2_is_hidden_or_marketing so the existing
+# exclude-only, fail-open strip covers dismissed rows of BOTH kinds, symmetric
+# with the hidden case. Cheap, no flag needed (exclude-only can't over-remove a
+# live item), and it makes the convention a contract.
+# RESOLVED 2026-07-19 (hub): dismissed_at added to _v2_is_hidden_or_marketing,
+# the exclude-only strip now covers dismissed rows of both kinds. The finding's
+# xfail marker is retired; these are hard contract asserts now.
+_I4_DISMISSED_XFAIL = lambda f: f
+
+
+@_I4_DISMISSED_XFAIL
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i4_dismissed_event_never_renders(variant):
+    """A dismissed_at EVENT must not render. CURRENTLY VIOLATED (xfail): a
+    dismissed event dict that reaches the renderer renders — see the FINDING."""
+    # Render the event in isolation so an unrelated dedup/cap can't mask the
+    # gap (in the full corpus a dismissed row can be coincidentally dropped by
+    # the fuzzy-dedup / week cap; the contract must hold for the row itself).
+    s = _sender(variant)
+    pd = {'events': [{'title': _C['dismissed'], 'date': _d(5), 'child': 'Lyla',
+                      'id': 'ev-dis-solo', 'gmail_id': 'gm-dis-solo',
+                      'dismissed_at': '2026-07-01 09:00',
+                      'source_sender': 'library@school.edu'}],
+          'action_items': [], 'items_to_bring': [],
+          'schedule_changes': [], 'coming_up': []}
+    body = _visible_body_text(s._generate_html_v2(pd, 25))
+    assert _C['dismissed'].lower() not in body, (
+        f'[{variant}] dismissed EVENT {_C["dismissed"]!r} rendered in the body')
+
+
+@_I4_DISMISSED_XFAIL
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i4_dismissed_action_never_renders(variant):
+    """A dismissed_at ACTION must not render. CURRENTLY VIOLATED (xfail): the
+    render layer relies on upstream DB filtering; a dismissed action dict that
+    reaches the renderer renders. See the FINDING comment above."""
+    s = _sender(variant)
+    pd = {'events': [], 'action_items': [
+        {'task': 'PLUTO early-bird camp discount', 'deadline': _iso(4),
+         'child': 'Lyla', '_action_id': 'a-dis-solo', 'gmail_id': 'gm-ad-solo',
+         'dismissed_at': '2026-07-01 09:00', 'source_sender': 'deals@camp.org'}],
+        'items_to_bring': [], 'schedule_changes': [], 'coming_up': []}
+    body = _visible_body_text(s._generate_html_v2(pd, 25))
+    assert 'pluto early-bird camp discount' not in body, (
+        f'[{variant}] dismissed ACTION rendered in the body')
+
+
+# ---------------------------------------------------------------------------
+# I5 — every signed link resolves to a real Flask route
+# ---------------------------------------------------------------------------
+_APP_CACHE = {}
+
+
+def _flask_app():
+    """Import web_server.app once (booting the scheduler is noisy but harmless
+    for a url_map read). Cached so repeated I5 tests don't re-boot."""
+    if 'app' not in _APP_CACHE:
+        os.environ.setdefault('SECRET_KEY', 'test-secret')
+        os.environ.setdefault('ADMIN_KEY', 'test-admin')
+        import web_server
+        _APP_CACHE['app'] = web_server.app
+    return _APP_CACHE['app']
+
+
+def _path_matches_url_map(app, path):
+    """True if `path` matches a rule in the Flask url_map (any method). Uses the
+    map adapter so <converter> segments (e.g. /email/<message_id>) match a real
+    concrete path the digest builds."""
+    adapter = app.url_map.bind('dailynest.io')
+    from werkzeug.exceptions import NotFound, MethodNotAllowed
+    try:
+        adapter.match(path, method='GET')
+        return True
+    except MethodNotAllowed:
+        return True  # route exists, just not for GET — still a live route
+    except NotFound:
+        return False
+    except Exception:
+        # A build/redirect quirk is not a dead route; don't fail I5 on it.
+        return True
+
+
+def _iter_digest_paths(html):
+    """Every https://dailynest.io href in the digest, yielded as (path, href).
+    A /track wrapper is unwrapped to its `next=` destination path too (the real
+    route the click lands on), so a dead dest behind a live /track is caught."""
+    for m in dl._HREF_RE.finditer(html or ''):
+        href = (m.group(2) or '').strip()
+        if not href.lower().startswith('https://'):
+            continue
+        parsed = urlparse(href)
+        if 'dailynest.io' not in parsed.netloc:
+            continue  # external (calendar.google.com etc.) — not our url_map
+        yield parsed.path, href
+        # Unwrap /track → its next= destination, but ONLY when that dest is
+        # itself internal. A + Calendar click's next= is an EXTERNAL
+        # calendar.google.com/calendar/render URL (not our url_map); a
+        # relative /path next= is internal. Never treat an absolute external
+        # URL as internal just because its PATH starts with '/'.
+        if parsed.path == '/track':
+            qs = parse_qs(parsed.query)
+            nxt = (qs.get('next') or [''])[0]
+            if nxt:
+                np = urlparse(unquote(nxt))
+                is_internal = (
+                    (np.netloc and 'dailynest.io' in np.netloc)
+                    or (not np.netloc and np.path.startswith('/')))
+                if is_internal:
+                    yield np.path, href
+
+
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_i5_every_signed_link_resolves_to_a_route(variant):
+    """Parse every internal href in the assembled digest and assert its path
+    matches the live Flask url_map. Catches a dead /digest/... path the moment a
+    URL builder or a route rename drifts — the '+ Calendar link went to a 404'
+    class, one layer deeper than R5 (which only checks the scheme)."""
+    app = _flask_app()
+    html = _render(_corpus(), variant)
+    dead = []
+    checked = 0
+    for path, href in _iter_digest_paths(html):
+        checked += 1
+        if not _path_matches_url_map(app, path):
+            dead.append((path, href[:120]))
+    assert checked > 0, f'[{variant}] no internal digest links found to check'
+    assert not dead, (
+        f'[{variant}] digest links whose path has no Flask route '
+        f'({len(dead)}/{checked} dead):\n'
+        + '\n'.join(f'  {p}  <-  {h}' for p, h in dead))
+
+
+def test_i5_track_next_dest_is_unwrapped_and_checked():
+    """Guard the guard: the corpus must actually produce a /track-wrapped link
+    whose next= dest is an internal route, or I5's unwrap branch is dead code
+    and the coverage is hollow."""
+    html = _render(_corpus(), 'new')
+    saw_track_with_internal_next = False
+    for m in dl._HREF_RE.finditer(html):
+        href = m.group(2) or ''
+        p = urlparse(href)
+        if p.path == '/track':
+            nxt = (parse_qs(p.query).get('next') or [''])[0]
+            if nxt and urlparse(unquote(nxt)).path.startswith('/'):
+                saw_track_with_internal_next = True
+                break
+    assert saw_track_with_internal_next, (
+        'corpus produced no /track link with an internal next= dest — the I5 '
+        'unwrap branch is not being exercised')
+
+
+# --- corpus sanity (the I-tests are not vacuously true) --------------------
+@pytest.mark.parametrize('variant', ['new', 'prod'])
+def test_corpus_actually_renders_the_surfaces(variant):
+    """The corpus must produce real rows on the surfaces the invariants cover,
+    so a future regression that stops rendering them can't make I1..I5 pass by
+    rendering nothing."""
+    html = _render(_corpus(), variant)
+    blocks = _row_blocks(html)
+    assert len(blocks) >= 3, f'[{variant}] too few rows: {len(blocks)}'
+    # Case-insensitive: the title-cap pass lowercases all-caps sentinels
+    # ('QUASAR' -> 'Quasar'), which is fine — we only need the token present.
+    body = dl._visible_text(html).lower()
+    # The always-visible seeded items surface (the fold + hidden + dismissed
+    # ones are intentionally merged/suppressed and asserted elsewhere).
+    for token in (_C['dated_event'], _C['dated_todo'], _C['camp']):
+        assert token.lower() in body, f'[{variant}] expected {token!r} to render'
+    # At least one dated row (I1) and the undated On-your-list to-do (S1).
+    assert any(_row_has_date_eyebrow(b) for b in blocks), \
+        f'[{variant}] no dated row rendered'
