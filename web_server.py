@@ -23242,6 +23242,7 @@ def admin_grade_rescue_sweep():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     import json as _json
+    import sqlite3
     from grade_utils import (_all_grades_in_title, _normalize_grade_token_rescue,
                              _ENTRY_LEVEL_TOKENS)
     only_email = (request.args.get('user') or '').strip().lower()
