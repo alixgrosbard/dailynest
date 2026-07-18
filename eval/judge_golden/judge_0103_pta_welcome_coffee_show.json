@@ -1,0 +1,27 @@
+{
+  "id": "judge_0103_pta_welcome_coffee_show",
+  "bucket": "attribution_blank",
+  "description": "September welcome blurb: PTA Welcome Coffee for parents. 'Join us for coffee' must NOT read as a cold-join marketing drop (FIX 1) — it is a real school-community parent event -> SHOW, parent-level, blank. September audit risk class 2 (welcome/logistics blurbs that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (FIX 1 misfire archetype: PTA Welcome Coffee)",
+  "context": {
+    "kids": [
+      {"name": "Ella", "grade": "2", "school": "Brownstone School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "PTA Welcome Coffee",
+    "source_sender": "Brownstone School PTA <pta@brownstone-school.org>",
+    "source_subject": "Join us for the Welcome Coffee",
+    "source_excerpt": "Join us Friday morning after drop-off for the PTA Welcome Coffee in the school library. Meet the board, grab a coffee, and hear about the year ahead. No RSVP needed.",
+    "date": "2026-09-06"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A PTA welcome coffee is a legitimate school-community parent event, not marketing. 'Join us' with no retail/price co-signal is a school ask, not solicitation (FIX 1). Show, parent-level, blank."
+}

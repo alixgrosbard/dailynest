@@ -1,0 +1,27 @@
+{
+  "id": "judge_0104_curriculum_night_ingrade_show",
+  "bucket": "attribution_show",
+  "description": "September grade-named event for an IN-GRADE kid: 2nd grade curriculum night for a 2nd-grade child. A parent-obligation night the family must attend -> SHOW, attributed to the in-grade kid. Grade match, so no grade-mismatch drop. September audit risk class 3 (grade-named events for an in-grade kid).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: grade-named, in-grade)",
+  "context": {
+    "kids": [
+      {"name": "Sofia", "grade": "2", "school": "Oakwood School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "2nd Grade Curriculum Night — Sept 11",
+    "source_sender": "Oakwood School <grade2@oakwood-school.org>",
+    "source_subject": "Curriculum Night for 2nd grade families",
+    "source_excerpt": "Please join Sofia's teacher for 2nd Grade Curriculum Night on Wednesday Sept 11 at 6pm to hear about the year's plan. One parent per family, please.",
+    "date": "2026-09-11"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Sofia"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A curriculum night for the kid's OWN grade (2nd, matching Sofia) is a parent-obligation the family plans around — show. It is grade-specific to Sofia's grade, so it attributes to Sofia (kid audience, since the item is about her class). Contrast judge_0110 (an out-of-grade named event -> drop)."
+}

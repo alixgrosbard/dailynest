@@ -1,0 +1,27 @@
+{
+  "id": "judge_0100_afterschool_clubs_signup_show",
+  "bucket": "attribution_blank",
+  "description": "September opt-in: after-school clubs sign-up from the roster school. The word 'sign-up' alone must NOT read as marketing (FIX 1) — with no retail/price co-signal it is a legit school action -> SHOW, parent-level, blank. September audit risk class 1 (school-year opt-ins that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (FIX 1 co-signal; risk class: school-year opt-in)",
+  "context": {
+    "kids": [
+      {"name": "Leo", "grade": "3", "school": "Brownstone School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "After-school clubs sign-up",
+    "source_sender": "Brownstone School <office@brownstone-school.org>",
+    "source_subject": "Fall after-school clubs — sign up this week",
+    "source_excerpt": "Our fall after-school clubs open this week: robotics, drama, and running club. Sign up through the parent portal by Friday. Clubs are included in tuition.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A roster-school clubs sign-up with no price/promo is a parent decision, not an ad — show, blank. 'Sign up' without a retail/price co-signal must not be scored as solicitation (contrast judge_0111, a priced cold-acquisition promo -> drop)."
+}

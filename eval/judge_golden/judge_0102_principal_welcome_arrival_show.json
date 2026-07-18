@@ -1,0 +1,27 @@
+{
+  "id": "judge_0102_principal_welcome_arrival_show",
+  "bucket": "attribution_blank",
+  "description": "September welcome/logistics blurb: the principal's back-to-school welcome carrying the new arrival and dismissal procedures. Logistics every household must read -> SHOW, blank (applies to all kids, no single-kid pill). September audit risk class 2 (welcome/logistics blurbs that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: welcome/logistics)",
+  "context": {
+    "kids": [
+      {"name": "Noah", "grade": "4", "school": "Maple Elementary", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Welcome back — new arrival and dismissal procedures",
+    "source_sender": "Principal Reyes <principal@maple-elementary.org>",
+    "source_subject": "Welcome to the new school year",
+    "source_excerpt": "Welcome back, Maple families! A few logistics for the first week: morning drop-off is now 7:50-8:10 at the side entrance, and dismissal moves to 3:05. Please review the arrival and dismissal map attached.",
+    "date": "2026-09-04"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "New drop-off/dismissal times a parent must act on are core school logistics — show. It applies to the whole household, not one named kid, so blank. Audience is the parent (they run drop-off)."
+}

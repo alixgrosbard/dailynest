@@ -1,0 +1,27 @@
+{
+  "id": "judge_0111_cold_league_promo_priced_drop",
+  "bucket": "attribution_blank",
+  "description": "True drop: a cold-acquisition fall sports league promo from a non-roster org with a price. 'Join Little Kickers — fall soccer $189/season' is decide-to-join marketing -> DROP, blank. The register/enroll + price co-signal is the tell (FIX 1 keeps this reading as solicitation). September audit control (cold-acquisition sports promo with price that must STAY a drop).",
+  "seed_ref": "September hardening audit 2026-07-18 (FIX 1 archetype: Join Little Kickers $189/season)",
+  "context": {
+    "kids": [
+      {"name": "Leo", "grade": "3", "school": "Brownstone School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Join Little Kickers — fall soccer $189/season",
+    "source_sender": "Little Kickers <hello@mail.littlekickers.com>",
+    "source_subject": "Fall soccer registration is open — spots filling fast!",
+    "source_excerpt": "Sign your child up for fall soccer with Little Kickers! Register now to reserve a spot — $189/season, use promo code FALL15 for 15% off. Spots are filling fast.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "The ask is to DECIDE WHETHER TO JOIN and PAY (register, $189/season, promo code, 'spots filling') from a non-roster org -> acquisition marketing -> drop, blank. Transaction direction is decide-to-join, not fulfill-an-enrollment. Contrast judge_0099 (a roster school's own enrichment registration -> show)."
+}

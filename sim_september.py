@@ -12,10 +12,15 @@ not aspirational:
      instance backed by a fresh throwaway SQLite file (never DATABASE_PATH).
      The shadow DB is seeded with a COPY of the target user's children /
      watched_senders / priorities, read once from the real DB. The scanner
-     and parser are handed the shadow DB, so every write they make
+     and parser are handed the shadow DB, so every STATE write they make
      (learned_senders upserts, mark_email_processed, capture_log, signal
      logging, A1 outcome logs) lands in the throwaway file and is discarded.
-     The real DB file is opened read-only exactly once, for the seed copy.
+     Two real-DB writes are DELIBERATE and documented (principal gate
+     2026-07-19): claude_calls usage telemetry (claude_usage.log opens the
+     real Database on every model call, including the grader's) and
+     user_tokens OAuth refresh (token_manager persists a refreshed access
+     token). Neither is customer state; the safety check therefore verifies
+     the _STATE_TABLES digest, not a whole-file hash.
 
   2. Gmail is READ-ONLY and DATE-SCOPED. We reuse the scanner's own query
      builder (_build_scan_query) and append a `before:` operator so the fetch
@@ -181,8 +186,9 @@ def _seed_shadow_db(real_db, user_id, shadow_path):
 
 
 def _hash_file(path):
-    """SHA-256 of a file's bytes, or None if it doesn't exist. Used by tests
-    to prove the real DB is byte-identical before/after a sim run."""
+    """SHA-256 of a file's bytes, or None if it doesn't exist. Only meaningful
+    in TESTS (quiet temp DB); in prod the scheduler writes concurrently so a
+    whole-file hash always drifts. The live-run proof is _state_tables_digest."""
     try:
         h = hashlib.sha256()
         with open(path, 'rb') as f:
@@ -191,6 +197,46 @@ def _hash_file(path):
         return h.hexdigest()
     except FileNotFoundError:
         return None
+
+
+# Customer-state tables the sim must NEVER touch. Two real-DB writes are
+# DELIBERATE and excluded (principal gate 2026-07-19): claude_calls (usage
+# telemetry logged by every model call, incl. the sim's grader) and
+# user_tokens (OAuth refresh via token_manager when the access token has
+# expired — auth plumbing, not state). Everything else must be identical
+# before/after a sim run, verified per-table by row count + max rowid.
+_STATE_TABLES = (
+    'processed_emails', 'learned_senders', 'capture_log', 'pending_events',
+    'action_items', 'digest_history', 'digest_jobs', 'filtered_items',
+    'sender_kid_signals', 'sender_kid_bindings', 'children',
+)
+
+
+def _state_tables_digest(db_path):
+    """Per-table (count, max rowid) digest over _STATE_TABLES on the REAL DB.
+    Stable under concurrent reads and under the two deliberate write classes
+    (claude_calls, user_tokens), so a mismatch means the sim wrote customer
+    state — the exact contract violation the safety check exists to catch.
+    Read-only connection; returns {} on any error (callers then report
+    unverified rather than falsely green)."""
+    import sqlite3 as _sq
+    out = {}
+    try:
+        conn = _sq.connect(f'file:{db_path}?mode=ro', uri=True, timeout=10)
+        try:
+            for t in _STATE_TABLES:
+                try:
+                    row = conn.execute(
+                        f'SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM {t}'
+                    ).fetchone()
+                    out[t] = (int(row[0]), int(row[1]))
+                except Exception:
+                    out[t] = ('err', 'err')
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -336,6 +382,7 @@ def run_september_sim(user_id, start_date, end_date,
         real_db = Database()
     real_db_path = str(real_db.db_path)
     real_db_hash_before = _hash_file(real_db_path)
+    state_digest_before = _state_tables_digest(real_db_path)
 
     max_emails = min(int(max_emails or MAX_EMAILS_PER_RUN), MAX_EMAILS_PER_RUN)
 
@@ -501,9 +548,21 @@ def run_september_sim(user_id, start_date, end_date,
 
     summary = _aggregate(graded_emails, scanner_verdicts)
 
-    # --- prove the real DB was never touched ------------------------------
+    # --- prove customer STATE was never touched ---------------------------
+    # Whole-file hash is only meaningful on a quiet DB (tests); in prod the
+    # scheduler writes concurrently and the two deliberate write classes
+    # (claude_calls telemetry, user_tokens refresh) change the file. The
+    # live-run contract is the per-table state digest.
     real_db_hash_after = _hash_file(real_db_path)
-    real_db_untouched = (real_db_hash_before == real_db_hash_after)
+    state_digest_after = _state_tables_digest(real_db_path)
+    state_untouched = (bool(state_digest_before) and
+                      state_digest_before == state_digest_after)
+    state_diff = {
+        t: {'before': state_digest_before.get(t),
+            'after': state_digest_after.get(t)}
+        for t in _STATE_TABLES
+        if state_digest_before.get(t) != state_digest_after.get(t)
+    } if not state_untouched else {}
 
     return {
         'user_id': user_id,
@@ -525,9 +584,10 @@ def run_september_sim(user_id, start_date, end_date,
         'graded_emails': graded_emails,
         'safety': {
             'real_db_path': real_db_path,
-            'real_db_untouched': real_db_untouched,
-            'real_db_hash_before': real_db_hash_before,
-            'real_db_hash_after': real_db_hash_after,
+            'state_untouched': state_untouched,
+            'state_diff': state_diff,
+            'deliberate_write_classes': ['claude_calls', 'user_tokens'],
+            'file_hash_matched': real_db_hash_before == real_db_hash_after,
             'shadow_db_path': shadow_path,
         },
     }

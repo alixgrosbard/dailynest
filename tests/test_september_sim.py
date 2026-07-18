@@ -154,10 +154,73 @@ def test_real_db_byte_identical_after_run(real_db, tmp_path):
     )
     after = _hash(real_path)
     assert before == after, 'sim mutated the real DB file'
-    # The run also self-reports the guarantee.
-    assert result['safety']['real_db_untouched'] is True
-    assert result['safety']['real_db_hash_before'] == before
-    assert result['safety']['real_db_hash_after'] == after
+    # The run also self-reports the guarantee (principal gate 2026-07-19:
+    # the live-run contract is the STATE-table digest; the whole-file hash
+    # only holds on a quiet test DB like this one).
+    assert result['safety']['state_untouched'] is True
+    assert result['safety']['state_diff'] == {}
+    assert result['safety']['file_hash_matched'] is True
+    assert result['safety']['deliberate_write_classes'] == [
+        'claude_calls', 'user_tokens']
+
+
+def test_state_digest_catches_a_real_write(real_db, tmp_path):
+    """The digest must actually detect a customer-state write (guards the
+    guard): inserting one pending_events row between digests flips it."""
+    db, uid = real_db
+    real_path = str(db.db_path)
+    d1 = sim_september._state_tables_digest(real_path)
+    with db._connection() as conn:
+        conn.execute(
+            "INSERT INTO pending_events (event_id, user_id, title, start_time)"
+            " VALUES ('sim-guard-1', ?, 'Guard row', '2026-09-01 09:00')",
+            (uid,))
+        conn.commit()
+    d2 = sim_september._state_tables_digest(real_path)
+    assert d1 != d2
+    assert d1.get('pending_events') != d2.get('pending_events')
+
+
+def test_real_prefilter_runs_against_shadow_without_touching_state(real_db, tmp_path):
+    """Principal gate 2026-07-19: the earlier isolation test injects every
+    seam, so it never exercises the scanner's real write paths. This one runs
+    the REAL _keyword_pre_filter (offline, deterministic) wired to the shadow
+    DB — its learned-sender reads and any capture bookkeeping must land in
+    the shadow, leaving the real DB's state digest unchanged."""
+    db, uid = real_db
+    real_path = str(db.db_path)
+    d1 = sim_september._state_tables_digest(real_path)
+
+    shadow_db, shadow_uid = sim_september._seed_shadow_db(
+        db, uid, str(tmp_path / 'shadow2' / 'shadow.db'))
+    from unittest.mock import MagicMock, patch
+    import smart_scanner as sm
+    ctx = {'school_compressed_forms': [], 'trust_floor_forms': [],
+           'safe_kid_name_pattern': None, 'common_kid_name_pattern': None,
+           'school_strings_raw': [], 'activities': []}
+    with patch('smart_scanner.anthropic') as m, \
+            patch.object(sm.SmartScanner, '_load_user_context',
+                         return_value=ctx):
+        m.Anthropic.return_value = MagicMock()
+        s = sm.SmartScanner.__new__(sm.SmartScanner)
+        s.client = MagicMock()
+        s.user_id = shadow_uid
+        s.db = shadow_db
+        emails = [
+            {'id': 'sim-e1', 'sender': 'PS 9 <office@ps9.org>',
+             'subject': 'Phase-in schedule for Room 202',
+             'snippet': 'Dear families, the schedule for your child.',
+             'labelIds': []},
+            {'id': 'sim-e2', 'sender': 'Deals <promo@bigretail.com>',
+             'subject': '25% off sitewide this weekend',
+             'snippet': 'Shop the sale.', 'labelIds': []},
+        ]
+        auto, needs = s._keyword_pre_filter(emails)
+    # The pre-filter really ran (produced verdicts) ...
+    assert getattr(s, '_capture_verdicts', None) is not None
+    # ... and the REAL DB's customer state is untouched.
+    d2 = sim_september._state_tables_digest(real_path)
+    assert d1 == d2, 'real pre-filter run leaked writes into the real DB'
 
 
 def test_shadow_db_is_a_separate_file(real_db, tmp_path):

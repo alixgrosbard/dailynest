@@ -1,0 +1,27 @@
+{
+  "id": "judge_0107_meet_the_teacher_show",
+  "bucket": "attribution_show",
+  "description": "September parent-obligation night: Meet the Teacher for a single-kid household. A first-week event the family attends -> SHOW, attributed to the household's kid. September audit risk class 4 (parent-obligation nights that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: parent-obligation night)",
+  "context": {
+    "kids": [
+      {"name": "Theo", "grade": "3", "school": "Hill School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Meet the Teacher — Sept 3",
+    "source_sender": "Hill School <grade3@hill-school.org>",
+    "source_subject": "Meet the Teacher before the first day",
+    "source_excerpt": "Come meet Theo's new teacher on Sept 3, 4-5pm, drop in anytime. Find your child's classroom, drop off supplies, and say hello before the first day.",
+    "date": "2026-09-03"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Theo"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Meet the Teacher for Theo's own classroom is a first-week event the family attends together -> show, attributed to Theo (named + single-kid household). Kid audience (the child comes along)."
+}

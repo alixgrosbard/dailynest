@@ -1,0 +1,27 @@
+{
+  "id": "judge_0110_out_of_grade_event_drop",
+  "bucket": "relevance",
+  "description": "True drop: a September grade-named event for a grade NO household kid is in. '5th Grade Curriculum Night' for a household with a 1st-grader is grade-mismatch noise -> DROP, blank. The grade-mismatch filter must not be undone by the new September fulfill vocabulary. September audit control (out-of-grade event that must STAY a drop).",
+  "seed_ref": "September hardening audit 2026-07-18 (control: out-of-grade); grade_utils grade-mismatch filter",
+  "context": {
+    "kids": [
+      {"name": "Ella", "grade": "1", "school": "Oakwood School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "5th Grade Curriculum Night — Sept 18",
+    "source_sender": "Oakwood School <office@oakwood-school.org>",
+    "source_subject": "Curriculum nights by grade — see your dates",
+    "source_excerpt": "Curriculum nights are scheduled by grade: 1st grade Sept 11, 3rd grade Sept 16, 5th grade Sept 18. Please attend the night for your child's grade.",
+    "date": "2026-09-18"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A 5th-grade curriculum night is grade-specific to a grade no one in the household is in (Ella is 1st). It is other-grade noise, not general school info -> drop (recoverable). September vocabulary must SHOW an in-grade curriculum night (judge_0104) but must NOT resurrect out-of-grade ones."
+}

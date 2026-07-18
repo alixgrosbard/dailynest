@@ -1,0 +1,27 @@
+{
+  "id": "judge_0101_pta_membership_show",
+  "bucket": "attribution_blank",
+  "description": "September opt-in: annual PTA membership drive from the roster school's PTA. A parent-level ask (join the PTA / pay annual dues) -> SHOW, blank. The small membership dues figure must NOT flip it to a marketing drop. September audit risk class 1 (school-year opt-ins that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: school-year opt-in)",
+  "context": {
+    "kids": [
+      {"name": "Ava", "grade": "1", "school": "Hill School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Join the Hill School PTA for the 2026-27 year",
+    "source_sender": "Hill School PTA <pta@hill-school.org>",
+    "source_subject": "PTA membership is open — join us",
+    "source_excerpt": "Please join the Hill School PTA for the new year. Membership helps fund field trips and classroom supplies. Dues are $15 per family — sign up at the front office or online.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A PTA membership drive from the child's own school is a real parent ask that belongs in the digest (show), attributed to no kid (parent-level). 'Join us' + a small $15 dues figure is a school-community ask, not retail marketing."
+}

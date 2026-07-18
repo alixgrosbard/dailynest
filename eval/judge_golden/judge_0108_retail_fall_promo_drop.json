@@ -1,0 +1,28 @@
+{
+  "id": "judge_0108_retail_fall_promo_drop",
+  "bucket": "relevance",
+  "description": "True drop: a back-to-school RETAIL promo from a kids' clothing brand. 'Back to school' framing + 'kids' in the copy must NOT make it a kid obligation -> DROP, blank. The retail co-signals (% off, sitewide, shop) are the tell. September audit control (retail fall promo that must STAY a drop).",
+  "seed_ref": "September hardening audit 2026-07-18 (control: retail fall promo)",
+  "context": {
+    "kids": [
+      {"name": "Ruby", "grade": "1", "school": "Brownstone School", "camp": ""},
+      {"name": "Max", "grade": "4", "school": "Brownstone School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Back-to-school sale — 40% off everything",
+    "source_sender": "Old Navy <promo@email.oldnavy.com>",
+    "source_subject": "Back to school starts here — 40% off sitewide",
+    "source_excerpt": "Gear up for the new school year! 40% off sitewide this weekend on kids' backpacks, uniforms, and shoes. Shop now, free shipping over $50.",
+    "date": null
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A 40%-off sitewide sale is retail marketing, not a school obligation — the back-to-school framing and 'kids' backpacks' are seasonal ad copy, not a kid hook. Drop, blank."
+}

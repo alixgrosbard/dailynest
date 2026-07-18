@@ -1,0 +1,27 @@
+{
+  "id": "judge_0099_fall_enrichment_registration_show",
+  "bucket": "relevance",
+  "description": "September opt-in: fall enrichment registration from the child's own school. A school-year opt-in a parent must DECIDE on for their enrolled kid -> SHOW (parent action, no kid pill). Not a cold-acquisition ad — it comes from the roster school about programs at that school. September audit risk class 1 (school-year opt-ins that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: school-year opt-in)",
+  "context": {
+    "kids": [
+      {"name": "Mia", "grade": "2", "school": "Oakwood School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Fall enrichment registration is open",
+    "source_sender": "Oakwood School <enrichment@oakwood-school.org>",
+    "source_subject": "Register for fall enrichment classes",
+    "source_excerpt": "Registration for our fall after-school enrichment classes (chess, art, coding) is now open to Oakwood families. Sign up by Sept 8 to reserve Mia's spot.",
+    "date": "2026-09-08"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "A school's own fall enrichment registration is a real parent decision for an enrolled child, not marketing — it belongs in the digest (show). Audience is the parent (the decision-maker), so no kid pill. Contrast judge_0111, a cold-acquisition league promo from a non-roster org with a price -> drop."
+}

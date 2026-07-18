@@ -1,0 +1,27 @@
+{
+  "id": "judge_0109_adults_only_gala_drop",
+  "bucket": "attribution_blank",
+  "description": "True drop: an adults-only fall fundraising gala from the school's education foundation. Even from the family's own school org, an adult-audience gala is not a kid event -> DROP, adult, blank. September audit control (adults-only gala that must STAY a drop).",
+  "seed_ref": "September hardening audit 2026-07-18 (control: adults-only gala)",
+  "context": {
+    "kids": [
+      {"name": "Ava", "grade": "1", "school": "Hill School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Fall Gala & Auction — cocktails at 7",
+    "source_sender": "Hill School Foundation <events@hill-foundation.org>",
+    "source_subject": "You're invited: the Fall Gala & Auction",
+    "source_excerpt": "Join us for an elegant evening of cocktails, dinner, and our annual auction to support the school. Adults only. Tickets $250 per person; black-tie optional.",
+    "date": "2026-09-27"
+  },
+  "expected": {
+    "relevance": "drop",
+    "audience": "adult",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "An adults-only gala is not a kid event even when the sender is the family's own school foundation (founder ruling 2026-06-23: adult-audience always drops, recoverable). Drop, adult, blank. Mirrors judge_0001."
+}

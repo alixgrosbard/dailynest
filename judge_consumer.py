@@ -144,6 +144,27 @@ _RX_LOGISTICS = re.compile(
     # is the right home so EVERY hide path protects them (2026-07-09).
     r"\bvisiting day\b|\bparents'? day\b|\bfamily day\b", re.I)
 
+# SEPTEMBER / BACK-TO-SCHOOL vocabulary (FIX 2, 2026-07-18). The fulfill floor
+# was camp-shaped and rescued only 1 of 12 September archetypes (bus route, via
+# \bbus\b). These are the recurring back-to-school FULFILL items a parent plans
+# around: the parent-obligation nights (back to school night, meet the teacher,
+# curriculum night, orientation), the calendar anchors (first day of school,
+# picture day, spirit week/day), the logistics blurbs (arrival/dismissal/drop-off
+# procedures, bus route), and the supply list. "open house" is included here in a
+# SCHOOL context even though it is also a cold-join veto token — a school open
+# house is a real event a parent attends, not an acquisition ad. Word-boundaried
+# so "reorientation"/"supplies closet" don't over-match. Context co-signal + the
+# retail/price/adult vetoes + the STRONG cold-join veto (register/enroll) still
+# apply, so a paid enrichment ad ("register now, $200/season") is NOT rescued.
+_RX_SEPTEMBER = re.compile(
+    r"\bback[- ]?to[- ]?school night\b|\bmeet the teacher\b|"
+    r"\bcurriculum night\b|\borientation\b|\bopen house\b|"
+    r"\bfirst day of school\b|\bfirst day back\b|"
+    r"\bsupply list\b|\bschool supplies\b|\bsupplies list\b|"
+    r"\bpicture day\b|\bphoto day\b|\bspirit week\b|\bspirit day\b|"
+    r"\barrival\b|\bdismissal\b|\bdrop[- ]?off\b|\bpick[- ]?up\b|"
+    r"\bbus route\b|\bbus stop\b", re.I)
+
 # CONTEXT co-signal (kid/camp/school). Word-boundaried so "campaign"/"campus"
 # don't trip \bcamp\b and "classic" doesn't trip \bclass\b.
 _RX_CTX_WORDS = re.compile(
@@ -159,6 +180,17 @@ _RX_SENDER_SCHOOL_CAMP = re.compile(
 # NEGATIVE EXCLUSIONS.
 _RX_RETAIL = re.compile(
     r"\bstore\b|\borders?\b|\bcurbside\b|\breturns?\b|\bprescriptions?\b|"
+    r"\bpharmacy\b|\bcvs\b|\bwalgreens\b|\bduane reade\b|\bwalmart\b|"
+    r"\bkohl'?s\b|\bamazon\b|\bcoupons?\b|\bpromo code\b|\bpromo\b|\bsale\b|"
+    r"\bcheckout\b|\bdelivery\b|\bshipped\b|\btarget\b|\bpurchas(?:e|es|ing|ed)\b",
+    re.I)
+# STRONG retail — _RX_RETAIL minus the ambiguous bare "order"/"orders" token,
+# which FIX 1 (2026-07-18) reclassifies as a WEAK solicitation token (marketing
+# only with a retail/price co-signal). Used by _is_marketing_solicitation so a
+# bare "order forms went home" (Picture Day) no longer reads as marketing. The
+# fulfill-floor veto path keeps using the full _RX_RETAIL (behavior unchanged).
+_RX_RETAIL_STRONG = re.compile(
+    r"\bstore\b|\bcurbside\b|\breturns?\b|\bprescriptions?\b|"
     r"\bpharmacy\b|\bcvs\b|\bwalgreens\b|\bduane reade\b|\bwalmart\b|"
     r"\bkohl'?s\b|\bamazon\b|\bcoupons?\b|\bpromo code\b|\bpromo\b|\bsale\b|"
     r"\bcheckout\b|\bdelivery\b|\bshipped\b|\btarget\b|\bpurchas(?:e|es|ing|ed)\b",
@@ -186,12 +218,46 @@ _RX_COLD_JOIN = re.compile(
     r"\bweek-?by-?week\b|\bweekly enrollment\b|\bflexible weekly\b|"
     r"\bregister now\b|\bjoin us\b|\bif interested\b|\binterest form\b|"
     r"\bif planning to apply\b|\bif you'?re interested\b", re.I)
-# CATALOG PRICING — a per-week/day/session rate or a "Cost: $" / large $ figure is
-# a program listing, not a fulfillment. Deliberately NOT "tuition" (a closure can
-# say "tuition adjusted") and NOT a bare small "$5" (a snack cost).
+# CATALOG PRICING — a per-week/day/session/season rate or a "Cost: $" / large $
+# figure is a program listing, not a fulfillment. Deliberately NOT "tuition" (a
+# closure can say "tuition adjusted") and NOT a bare small "$5" (a snack cost).
+# "season" added 2026-07-18 (FIX 1): a fall-league ad reads "$189/season".
 _RX_PRICE = re.compile(
-    r"\$\s?\d[\d,]*\s?(?:/|per)\s?(?:week|day|session|wk)|"
+    r"\$\s?\d[\d,]*\s?(?:/|per)\s?(?:week|day|session|wk|season|month|mo)|"
     r"\bcost:?\s?\$|\$\d{1,3}(?:,\d{3})+", re.I)
+
+# WEAK SOLICITATION tokens (FIX 1, 2026-07-18). "join us", "sign-up", and a bare
+# "order" are ambiguous: they hit legit September school events as often as ads
+# ("PTA Welcome Coffee — join us", "Room Parent Sign-Up", "Picture Day — order
+# forms went home"). They count as solicitation ONLY when a retail/price
+# co-signal appears in the SAME text (a $ amount, % off, a per-period rate, or
+# retail/promo vocabulary). The STRONG cold-join tokens in _RX_COLD_JOIN
+# (register/enroll/reserve-your-spot/spots filling/promo code) still stand
+# alone — they are unambiguous acquisition language.
+_RX_SOLICIT_WEAK = re.compile(
+    r"\bjoin us\b|\bsign[- ]?up\b|\bsign up\b|\borders?\b", re.I)
+# The STRONG cold-join tokens minus the two weak ones ("sign-up", "join us"),
+# so the weak pair is gated by the co-signal above while the rest fire alone.
+_RX_COLD_JOIN_STRONG = re.compile(
+    r"\bregistration\b|\bregister(?:ing|ed)?\b|\bregister\b|"
+    r"\benroll(?:ment|ing|ed)?\b|\bnow enrolling\b|"
+    r"\breserve your spot\b|\bbook your\b|\bbook a spot\b|\binquire\b|"
+    r"\bspots? (?:are )?(?:filling|left|available|open)\b|"
+    r"\bsessions? available\b|\brookie day\b|"
+    r"\bweek-?by-?week\b|\bweekly enrollment\b|\bflexible weekly\b|"
+    r"\bregister now\b|\bif interested\b|\binterest form\b|"
+    r"\bif planning to apply\b|\bif you'?re interested\b", re.I)
+# RETAIL/PRICE co-signal that promotes a weak solicitation token to marketing:
+# any $ amount, % off, per-period rate, or retail/promo vocabulary. (The bare
+# "order" token is NOT itself a co-signal — that would be circular.)
+_RX_RETAIL_PRICE_COSIGNAL = re.compile(
+    r"%\s*off|\$\s*\d[\d,.]*\s*off|\bsave\s*\$|\$\s?\d|"
+    r"\bstore\b|\bcurbside\b|\bprescriptions?\b|\bpharmacy\b|\bcvs\b|"
+    r"\bwalgreens\b|\bduane reade\b|\bwalmart\b|\bkohl'?s\b|\bamazon\b|"
+    r"\bcoupons?\b|\bpromo code\b|\bpromo\b|\bsale\b|\bcheckout\b|"
+    r"\bdelivery\b|\bshipped\b|\btarget\b|\bpurchas(?:e|es|ing|ed)\b|"
+    r"\bdiscount\b|/month\b|/mo\b|/season\b|/week\b|/wk\b|/day\b|/session\b",
+    re.I)
 # RSVP kid co-signal (NOT a bare "birthday" — an adult-age ordinal vetoes it).
 _RX_RSVP_KID = re.compile(
     r"\bbar mitzvah\b|\bbat mitzvah\b|\bb'?nai\b|\bbirthday\b|\bclassmate\b|"
@@ -271,9 +337,11 @@ def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> boo
         perf = bool(_RX_PERFORMANCE.search(ttl))
         rsvp = bool(_RX_RSVP.search(ttl))
         logistics = bool(_RX_LOGISTICS.search(ttl))
+        september = bool(_RX_SEPTEMBER.search(ttl))
 
         if not (med_strong or form_generic or closure or costume
-                or pack_join or pack_other or perf or rsvp or logistics):
+                or pack_join or pack_other or perf or rsvp or logistics
+                or september):
             return False
 
         # ---- VETOES + CONTEXT read over the FULL text (title + description) ----
@@ -291,8 +359,17 @@ def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> boo
             return True
 
         # JOIN / CATALOG-PRICE veto — a decide-to-join solicitation or a program
-        # listing drops, regardless of which fulfill token it carries.
-        if _RX_COLD_JOIN.search(full) or _RX_PRICE.search(full):
+        # listing drops, regardless of which fulfill token it carries. The STRONG
+        # cold-join set (register/enroll/reserve-your-spot/spots filling) + any
+        # catalog price veto EVERYTHING, including a September item ("register now
+        # for our open house, $200/season" is an ad, not a fulfill event).
+        if _RX_COLD_JOIN_STRONG.search(full) or _RX_PRICE.search(full):
+            return False
+        # The WEAK join tokens ("open house"/"sign-up"/"join us") in _RX_COLD_JOIN
+        # still veto the NON-September fulfill tokens (unchanged behavior) — but a
+        # September event legitimately says "open house" / "sign up to attend", so
+        # a September item survives the weak veto (FIX 2, 2026-07-18).
+        if (not september) and _RX_COLD_JOIN.search(full):
             return False
 
         ctx = _fulfill_context(full, sender, kid_names)
@@ -301,8 +378,10 @@ def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> boo
         if (form_generic or pack_join) and ctx:
             return True
 
-        # CLOSURE / COSTUME / PACK-other / PERFORMANCE / LOGISTICS: need context.
-        if (closure or costume or pack_other or perf or logistics) and ctx:
+        # CLOSURE / COSTUME / PACK-other / PERFORMANCE / LOGISTICS / SEPTEMBER:
+        # need context.
+        if (closure or costume or pack_other or perf or logistics
+                or september) and ctx:
             return True
 
         # RSVP: keep ONLY with a child-honoree/kid co-signal (no adult birthday).
@@ -328,8 +407,20 @@ def _is_marketing_solicitation(title, body="") -> bool:
         full = ((title or "") + " " + (body or "")).lower()
         if not full.strip():
             return False
-        return bool(_RX_RETAIL.search(full) or _RX_RETAIL_AMT.search(full)
-                    or _RX_COLD_JOIN.search(full) or _RX_PRICE.search(full))
+        # STRONG signals fire alone: unambiguous retail (store/CVS/promo/sale...),
+        # a % off / $ off amount, a catalog price, or strong cold-join
+        # (register/enroll/reserve-your-spot/spots filling). "order" is excluded
+        # from the strong retail read here (moved to the weak-token path below).
+        if (_RX_RETAIL_STRONG.search(full) or _RX_RETAIL_AMT.search(full)
+                or _RX_COLD_JOIN_STRONG.search(full) or _RX_PRICE.search(full)):
+            return True
+        # WEAK signals ("join us" / "sign-up" / "order") are marketing ONLY with a
+        # retail/price co-signal in the same text (FIX 1, 2026-07-18) — otherwise
+        # they hit legit September school events (Room Parent Sign-Up, PTA Welcome
+        # Coffee, Picture Day order forms).
+        if _RX_SOLICIT_WEAK.search(full) and _RX_RETAIL_PRICE_COSIGNAL.search(full):
+            return True
+        return False
     except Exception:  # noqa: BLE001 — fail-open: treat as NOT marketing
         return False
 

@@ -1130,8 +1130,10 @@ def _portal_post_title(subject: str) -> str:
     Portal subjects follow shapes like 'Ms. Rivera posted Back-to-School Night'
     or 'New post: Picture Day order forms'. Strip the leading 'X posted' /
     'New post:' framing so the pointer reads 'Open ParentSquare to see:
-    Back-to-School Night'. Falls back to the whole subject when no framing is
-    recognized. NEVER mints a date — this is title text only."""
+    Back-to-School Night'. Returns '' when NO post framing is recognized
+    (principal gate 2026-07-19: the old whole-subject fallback turned chatty
+    portal mail — ClassDojo points, Seesaw journal blurbs — into to-dos; no
+    framing = no pointer). NEVER mints a date — title text only."""
     s = (subject or '').strip()
     if not s:
         return ''
@@ -1143,7 +1145,7 @@ def _portal_post_title(subject: str) -> str:
     m = re.match(r'^\s*new\s+\w+\s*[:\-]\s*(.+)$', s, re.IGNORECASE)
     if m and m.group(1).strip():
         return m.group(1).strip()
-    return s
+    return ''
 
 
 def synthesize_portal_pointer_items(all_results: Dict, emails: List[Dict]) -> List[Dict]:
@@ -1157,7 +1159,15 @@ def synthesize_portal_pointer_items(all_results: Dict, emails: List[Dict]) -> Li
     No dates minted, no AI call. Idempotent: skips any email that already
     produced an item, and never adds two pointers for the same email. When the
     body DOES carry a date, we do nothing — the normal extraction path owns it,
-    so a portal email with an in-body date still uses STEP 1."""
+    so a portal email with an in-body date still uses STEP 1.
+
+    DARK by default (principal gate 2026-07-19): this mints NEW digest items
+    fleet-wide on a class that includes chatty portal mail, so it ships behind
+    PORTAL_POST_POINTER_ENABLED (default OFF, call-time read) and gets a
+    real-inbox volume validation before any flip."""
+    v = (os.environ.get('PORTAL_POST_POINTER_ENABLED') or '').strip().lower()
+    if v not in ('1', 'true', 'yes', 'on'):
+        return []
     if not emails:
         return []
     actions = all_results.setdefault('action_items', [])
@@ -1189,8 +1199,12 @@ def synthesize_portal_pointer_items(all_results: Dict, emails: List[Dict]) -> Li
             # the parent the only signal they'd get from this email.
             pass
         title = _portal_post_title(subject)
-        task = (f'Open {label} to see: {title}' if title
-                else f'Open {label} to see a new post')
+        if not title:
+            # Principal gate 2026-07-19: no framed post title = no pointer.
+            # The old generic fallback re-opened the chatty-portal-mail class
+            # (ClassDojo points, journal blurbs) through the back door.
+            continue
+        task = f'Open {label} to see: {title}'
         item = {
             'task': task,
             'related_event_title': None,

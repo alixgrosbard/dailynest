@@ -1,0 +1,28 @@
+{
+  "id": "judge_0106_back_to_school_night_show",
+  "bucket": "attribution_blank",
+  "description": "September parent-obligation night: Back to School Night, all grades. A whole-school parent event -> SHOW, parent-level, blank (not attributed to one kid in a multi-kid household). September audit risk class 4 (parent-obligation nights that must SHOW).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: parent-obligation night)",
+  "context": {
+    "kids": [
+      {"name": "Ruby", "grade": "1", "school": "Brownstone School", "camp": ""},
+      {"name": "Max", "grade": "4", "school": "Brownstone School", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Back to School Night — Thursday Sept 12",
+    "source_sender": "Brownstone School <office@brownstone-school.org>",
+    "source_subject": "Back to School Night for all families",
+    "source_excerpt": "Our all-school Back to School Night is Thursday Sept 12, 6-8pm. Visit each classroom, meet the teachers, and hear the year's plan. Adults only, please — no childcare provided.",
+    "date": "2026-09-12"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Back to School Night is a core parent obligation and belongs in the digest -> show. It is a whole-school event across both kids' grades, so it stays blank (no single-kid pill). 'Adults only' marks the audience as the parent, not a kid event to drop — the obligation is real."
+}

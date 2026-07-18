@@ -1,0 +1,27 @@
+{
+  "id": "judge_0112_picture_day_order_forms_show",
+  "bucket": "attribution_blank",
+  "description": "September logistics: Picture Day with order forms sent home. The word 'order' alone (no retail/price co-signal) must NOT read as a marketing drop (FIX 1) — this is a real school calendar anchor + a parent action -> SHOW, blank. September audit control (FIX 1 non-misfire: 'order forms went home').",
+  "seed_ref": "September hardening audit 2026-07-18 (FIX 1 misfire archetype: Picture Day order forms)",
+  "context": {
+    "kids": [
+      {"name": "Nora", "grade": "2", "school": "Maple Elementary", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Picture Day is Sept 20 — order forms went home",
+    "source_sender": "Maple Elementary <office@maple-elementary.org>",
+    "source_subject": "Picture Day next week",
+    "source_excerpt": "Picture Day is Friday Sept 20. Order forms went home in backpacks today — please return Nora's completed form (or order online) by Sept 18. Wear school colors!",
+    "date": "2026-09-20"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "parent",
+    "attribution_kids": [],
+    "attribution_blank": true,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Picture Day is a real school calendar anchor and the order form is a parent action with a deadline -> show. 'Order forms went home' is school logistics, not retail marketing — the bare word 'order' with no price/promo co-signal must not flip it to a drop (FIX 1)."
+}

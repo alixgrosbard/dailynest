@@ -29345,6 +29345,7 @@ _KNOWN_FLAGS = (
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
+    ('PORTAL_POST_POINTER_ENABLED', 'bool', None),
     ('SMS_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went
     # real): unset = ON, =0 turns it off. Keep this in sync with

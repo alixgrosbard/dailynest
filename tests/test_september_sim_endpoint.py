@@ -114,7 +114,7 @@ def test_trigger_returns_202_and_writes_result(wired, admin_key, monkeypatch):
         'counts': {'captured': 3, 'graded_emails': 3},
         'summary': {'hit_rate': 1.0, 'wrong_date_count': 0,
                     'by_class': {'OK': 3}},
-        'safety': {'real_db_untouched': True},
+        'safety': {'state_untouched': True},
         'graded_emails': [{'id': 'm1', 'subject': 'x'}],
         'scanner_verdicts': [],
     }

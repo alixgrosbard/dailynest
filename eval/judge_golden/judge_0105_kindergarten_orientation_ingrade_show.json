@@ -1,0 +1,27 @@
+{
+  "id": "judge_0105_kindergarten_orientation_ingrade_show",
+  "bucket": "attribution_show",
+  "description": "September grade-named event for an IN-GRADE kid: kindergarten orientation for a K child. A parent-obligation the family must attend before the first day -> SHOW, attributed to the K kid. September audit risk class 3 (grade-named events for an in-grade kid).",
+  "seed_ref": "September hardening audit 2026-07-18 (risk class: grade-named, in-grade)",
+  "context": {
+    "kids": [
+      {"name": "Jonah", "grade": "K", "school": "Maple Elementary", "camp": ""}
+    ]
+  },
+  "entity": {
+    "title": "Kindergarten Orientation — Aug 28",
+    "source_sender": "Maple Elementary <kinder@maple-elementary.org>",
+    "source_subject": "Orientation for incoming kindergarten families",
+    "source_excerpt": "Welcome to kindergarten! Orientation for Jonah's class is Thursday Aug 28 at 9am. Meet the teacher, tour the room, and pick up the supply list. Please bring your child.",
+    "date": "2026-08-28"
+  },
+  "expected": {
+    "relevance": "show",
+    "audience": "kid",
+    "attribution_kids": ["Jonah"],
+    "attribution_blank": false,
+    "privacy_sensitive": false,
+    "self_sufficient": true
+  },
+  "rationale": "Kindergarten orientation for a K child (Jonah is in K) is a first-week obligation the family attends WITH the child -> show, attributed to Jonah, kid audience. Grade matches the roster, so no grade-mismatch drop."
+}

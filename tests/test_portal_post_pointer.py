@@ -24,6 +24,17 @@ from claude_parser import (
 )
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _pointer_flag_on(monkeypatch):
+    """Principal gate 2026-07-19: the pointer ships DARK behind
+    PORTAL_POST_POINTER_ENABLED. Synthesis tests opt in; the flag-off test
+    below overrides this to pin the dark default."""
+    monkeypatch.setenv('PORTAL_POST_POINTER_ENABLED', '1')
+
+
 def _empty():
     return {'events': [], 'action_items': [], 'schedule_changes': [],
             'items_to_bring': []}
@@ -56,8 +67,11 @@ def test_title_strips_posted_framing():
         'Fall soccer roster'
 
 
-def test_title_falls_back_to_whole_subject():
-    assert _portal_post_title('Room 204 update') == 'Room 204 update'
+def test_title_requires_post_framing():
+    # Principal gate 2026-07-19: no whole-subject fallback — chatty portal
+    # mail (ClassDojo points, journal blurbs) must NOT become to-dos.
+    assert _portal_post_title('Room 204 update') == ''
+    assert _portal_post_title('Sadie earned 5 points this week') == ''
     assert _portal_post_title('') == ''
 
 
@@ -123,15 +137,19 @@ def test_no_pointer_for_non_portal_sender():
     assert added == []
 
 
-def test_generic_task_when_subject_empty():
+def test_no_pointer_when_subject_has_no_post_framing():
+    # Principal gate 2026-07-19: unframed or empty subjects mint NOTHING —
+    # the generic fallback was the chatty-mail class through the back door.
     all_results = _empty()
-    emails = [{
-        'id': 'pp5', 'sender': 'notify@band.us', 'subject': '',
-        'body': 'You have a new message in Band.',
-    }]
+    emails = [
+        {'id': 'pp5', 'sender': 'notify@band.us', 'subject': '',
+         'body': 'You have a new message in Band.'},
+        {'id': 'pp6', 'sender': 'do-not-reply@classdojo.com',
+         'subject': 'Sadie earned 5 points this week',
+         'body': 'Nice work. Open the app to celebrate.'},
+    ]
     added = synthesize_portal_pointer_items(all_results, emails)
-    assert len(added) == 1
-    assert added[0]['task'] == 'Open Band to see a new post'
+    assert added == []
 
 
 def test_only_one_pointer_per_email():
