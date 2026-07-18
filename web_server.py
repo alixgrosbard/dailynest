@@ -29107,6 +29107,12 @@ _KNOWN_FLAGS = (
     ('SUBJECT_LEAD_ENABLED', 'killsw', None),
     ('LUP_FILTERING_ENABLED', 'killsw', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
+    # surface kill switches (fleet-wide since 2026-07-15; =0 restores old UI).
+    # NOTE: DIGEST_NEW_LAYOUT also accepts the special value 'trio' (pilot
+    # allowlist only) — if 'set' is true here, check the raw value in Render
+    # before trusting 'effective'.
+    ('HOME_V4', 'killsw', None),
+    ('DIGEST_NEW_LAYOUT', 'killsw', None),
     # scanner
     ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
