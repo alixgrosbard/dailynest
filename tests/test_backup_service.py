@@ -383,3 +383,74 @@ def test_morning_report_backup_line_no_success_alarms(temp_db, monkeypatch):
     from morning_report import backup_health_lines
     lines = backup_health_lines(temp_db)
     assert 'BACKUP MISSING/FAILED' in lines[1]
+
+
+def test_restore_drill_round_trip(tmp_path, monkeypatch):
+    """End-to-end drill against a fake in-memory R2: a real sqlite file is
+    snapshotted, gzipped, Fernet-encrypted, 'uploaded', then run_restore_drill
+    must download, decrypt, gunzip, and verify integrity + a users count."""
+    import gzip
+    import sqlite3
+    from cryptography.fernet import Fernet
+    import backup_service as bk
+
+    # A tiny real database with a users table.
+    src = tmp_path / 'seed.db'
+    conn = sqlite3.connect(str(src))
+    conn.execute('CREATE TABLE users (id TEXT)')
+    conn.executemany('INSERT INTO users VALUES (?)', [('u1',), ('u2',)])
+    conn.commit(); conn.close()
+
+    key = Fernet.generate_key()
+    monkeypatch.setenv('BACKUP_ENCRYPTION_KEY', key.decode())
+    monkeypatch.setenv('R2_ENDPOINT_URL', 'https://example.r2')
+    monkeypatch.setenv('R2_BUCKET', 'b')
+    monkeypatch.setenv('R2_ACCESS_KEY_ID', 'a')
+    monkeypatch.setenv('R2_SECRET_ACCESS_KEY', 's')
+
+    enc = Fernet(key).encrypt(gzip.compress(src.read_bytes()))
+
+    class _Body:
+        def __init__(self, b): self._b = b
+        def read(self): return self._b
+
+    class _FakeS3:
+        def head_object(self, Bucket, Key): return {'ContentLength': len(enc)}
+        def get_object(self, Bucket, Key): return {'Body': _Body(enc)}
+        def list_objects_v2(self, Bucket, Prefix):
+            return {'Contents': [{'Key': bk.KEY_PREFIX + 'dailynest-2026-07-18.db.gz.enc'}]}
+
+    monkeypatch.setattr(bk, '_s3_client', lambda: _FakeS3())
+    out = bk.run_restore_drill()
+    assert out['ok'] is True, out
+    assert out['integrity'] == 'ok'
+    assert out['users_count'] == 2
+    assert out['restored_bytes'] > 0
+
+
+def test_restore_drill_wrong_key_fails_closed(tmp_path, monkeypatch):
+    import gzip
+    import sqlite3
+    from cryptography.fernet import Fernet
+    import backup_service as bk
+    src = tmp_path / 'seed.db'
+    c = sqlite3.connect(str(src)); c.execute('CREATE TABLE users (id TEXT)')
+    c.commit(); c.close()
+    enc = Fernet(Fernet.generate_key()).encrypt(gzip.compress(src.read_bytes()))
+    monkeypatch.setenv('BACKUP_ENCRYPTION_KEY', Fernet.generate_key().decode())
+    for k, v in (('R2_ENDPOINT_URL', 'https://x'), ('R2_BUCKET', 'b'),
+                 ('R2_ACCESS_KEY_ID', 'a'), ('R2_SECRET_ACCESS_KEY', 's')):
+        monkeypatch.setenv(k, v)
+
+    class _Body:
+        def __init__(self, b): self._b = b
+        def read(self): return self._b
+
+    class _FakeS3:
+        def head_object(self, Bucket, Key): return {'ContentLength': len(enc)}
+        def get_object(self, Bucket, Key): return {'Body': _Body(enc)}
+
+    monkeypatch.setattr(bk, '_s3_client', lambda: _FakeS3())
+    out = bk.run_restore_drill(key='dailynest/x.db.gz.enc')
+    assert out['ok'] is False
+    assert out['error']

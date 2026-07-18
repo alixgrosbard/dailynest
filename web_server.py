@@ -9759,6 +9759,30 @@ def admin_backup_run():
     return summary, status
 
 
+@app.route('/admin/backup/restore-drill')
+def admin_backup_restore_drill():
+    """Prove the newest backup is RESTORABLE: download -> decrypt -> gunzip ->
+    sqlite integrity_check + users count, all in temp files. The live DB is
+    never opened or locked. This is the other half of the backup contract —
+    run it after the first real backup and periodically thereafter. Optional
+    &key=dailynest/dailynest-YYYY-MM-DD.db.gz.enc targets a specific object.
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import backup_service as _bk
+    result = _bk.run_restore_drill(
+        key=(request.args.get('object') or '').strip() or None)
+    try:
+        Database().log_quality_event(
+            user_id=None, kind='db_backup_restore_drill',
+            detail=json.dumps(result)[:2000], severity='info')
+    except Exception as _e:
+        print(f"[backup] drill log skipped (non-fatal): {_e}")
+    return result, (200 if result.get('ok') else 500)
+
+
 @app.route('/admin/backup/status')
 def admin_backup_status():
     """Return the last N db_backup events (newest first) from

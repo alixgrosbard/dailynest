@@ -320,3 +320,83 @@ def recent_backup_events(db, limit: int = 10):
         out.append({'created_at': created_at, 'severity': severity,
                     'summary': parsed})
     return out
+
+
+def run_restore_drill(key: str = None) -> dict:
+    """Prove a backup is actually restorable (principal standard: an untested
+    backup is a lottery ticket). Downloads the named object (default: today's
+    key, falling back to the newest object under the prefix), decrypts with
+    BACKUP_ENCRYPTION_KEY, gunzips, opens the result with sqlite, and runs
+    PRAGMA integrity_check plus a users row count. Everything happens in temp
+    files that are always deleted; the live DB at DATABASE_PATH is never
+    opened, never locked, never touched. Never raises.
+
+    Returns {ok, key, restored_bytes, integrity, users_count, duration_s,
+    error}."""
+    import gzip as _gzip
+    import sqlite3 as _sq
+    from cryptography.fernet import Fernet as _Fernet
+
+    started = time.time()
+    out = {'ok': False, 'key': key, 'restored_bytes': 0, 'integrity': None,
+           'users_count': None, 'duration_s': 0.0, 'error': None}
+    try:
+        missing = missing_config()
+        if missing:
+            out['error'] = 'missing config: ' + ', '.join(missing)
+            return out
+        cfg = _r2_config()
+        client = _s3_client()
+        if not key:
+            today_key = KEY_TEMPLATE.format(
+                date=datetime.now(timezone.utc).strftime('%Y-%m-%d'))
+            try:
+                client.head_object(Bucket=cfg['bucket'], Key=today_key)
+                key = today_key
+            except Exception:
+                listed = client.list_objects_v2(
+                    Bucket=cfg['bucket'], Prefix=KEY_PREFIX)
+                objs = sorted(listed.get('Contents') or [],
+                              key=lambda o: o.get('Key', ''))
+                if not objs:
+                    out['error'] = 'no backup objects found under prefix'
+                    return out
+                key = objs[-1]['Key']
+        out['key'] = key
+
+        obj = client.get_object(Bucket=cfg['bucket'], Key=key)
+        enc_bytes = obj['Body'].read()
+        plain_gz = _Fernet(
+            os.environ['BACKUP_ENCRYPTION_KEY'].strip().encode()
+        ).decrypt(enc_bytes)
+        db_bytes = _gzip.decompress(plain_gz)
+        out['restored_bytes'] = len(db_bytes)
+
+        fd, tmp_path = tempfile.mkstemp(suffix='.restored.db')
+        os.close(fd)
+        try:
+            with open(tmp_path, 'wb') as f:
+                f.write(db_bytes)
+            conn = _sq.connect(f'file:{tmp_path}?mode=ro', uri=True,
+                               timeout=10)
+            try:
+                out['integrity'] = conn.execute(
+                    'PRAGMA integrity_check').fetchone()[0]
+                out['users_count'] = int(conn.execute(
+                    'SELECT COUNT(*) FROM users').fetchone()[0])
+            finally:
+                conn.close()
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
+        out['ok'] = (out['integrity'] == 'ok'
+                     and (out['users_count'] or 0) > 0)
+        if not out['ok'] and not out['error']:
+            out['error'] = (f"integrity={out['integrity']!r} "
+                            f"users={out['users_count']}")
+    except Exception as e:                              # noqa: BLE001
+        out['error'] = f'{type(e).__name__}: {e}'
+    finally:
+        out['duration_s'] = round(time.time() - started, 3)
+    return out
