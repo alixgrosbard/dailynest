@@ -135,10 +135,13 @@ def test_flag_on_settings_danger_zone_links_to_flow(app, monkeypatch):
 
 
 def test_settings_template_wires_the_flag():
-    """Guard: settings.html actually branches its danger zone on
-    deletion_flow_enabled (so the render-snippet tests above are load-bearing)."""
+    """Guard: the account page branches its danger zone on
+    deletion_flow_enabled (so the render-snippet tests above are load-bearing).
+
+    The danger zone moved from the retired settings.html hub to
+    settings_account.html (2026-07-17)."""
     here = os.path.dirname(__file__)
-    path = os.path.join(here, '..', 'templates', 'settings.html')
+    path = os.path.join(here, '..', 'templates', 'settings_account.html')
     with open(path, encoding='utf-8') as f:
         tpl = f.read()
     assert '{% if deletion_flow_enabled %}' in tpl

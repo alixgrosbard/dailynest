@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Delivery schedule - DailyNest{% endblock %}
+
+{% block content %}
+{% include '_home_v4_settings.html' %}
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Delivery schedule</h1>
+    <p>When your digest arrives, and how often.</p>
+</div>
+
+{% set _freq = user.digest_frequency or 'daily' %}
+{% set _days = user.digest_days or 'everyday' %}
+{% if _freq == 'daily' and _days == 'weekdays' %}
+    {% set current_freq = 'weekdays' %}
+{% elif _freq == 'twice_daily' %}
+    {% set current_freq = 'twice_daily' %}
+{% elif _freq == 'weekly' %}
+    {% set current_freq = 'weekly' %}
+{% else %}
+    {% set current_freq = 'daily' %}
+{% endif %}
+
+<div class="card">
+    <form action="{{ url_for('settings_digest') }}" method="POST">
+        <div class="form-group">
+            <label for="digest_time">Digest time</label>
+            <select id="digest_time" name="digest_time">
+                <option value="06:00" {% if user.digest_time == '06:00' %}selected{% endif %}>6:00 AM</option>
+                <option value="07:00" {% if user.digest_time == '07:00' %}selected{% endif %}>7:00 AM</option>
+                <option value="08:00" {% if user.digest_time == '08:00' %}selected{% endif %}>8:00 AM</option>
+                <option value="12:00" {% if user.digest_time == '12:00' %}selected{% endif %}>12:00 PM</option>
+                <option value="17:00" {% if user.digest_time == '17:00' %}selected{% endif %}>5:00 PM</option>
+                <option value="18:00" {% if user.digest_time == '18:00' %}selected{% endif %}>6:00 PM</option>
+                <option value="19:00" {% if user.digest_time == '19:00' %}selected{% endif %}>7:00 PM</option>
+                <option value="20:00" {% if user.digest_time == '20:00' %}selected{% endif %}>8:00 PM</option>
+                <option value="21:00" {% if user.digest_time == '21:00' %}selected{% endif %}>9:00 PM</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="timezone">Timezone</label>
+            <select id="timezone" name="timezone">
+                <option value="America/New_York" {% if user.timezone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
+                <option value="America/Chicago" {% if user.timezone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
+                <option value="America/Denver" {% if user.timezone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
+                <option value="America/Los_Angeles" {% if user.timezone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
+                <option value="America/Anchorage" {% if user.timezone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
+                <option value="Pacific/Honolulu" {% if user.timezone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="digest_frequency">Frequency</label>
+            <select id="digest_frequency" name="digest_frequency" onchange="toggleWeeklyDay()">
+                <option value="daily" {% if current_freq == 'daily' %}selected{% endif %}>Daily (every day)</option>
+                <option value="weekdays" {% if current_freq == 'weekdays' %}selected{% endif %}>Weekdays only (Mon-Fri)</option>
+                <option value="twice_daily" {% if current_freq == 'twice_daily' %}selected{% endif %}>Twice daily</option>
+                <option value="weekly" {% if current_freq == 'weekly' %}selected{% endif %}>Weekly summary</option>
+            </select>
+        </div>
+
+        {# Default to 'sun' for legacy weekly users whose digest_days is 'everyday' #}
+        {% set _current_day = _days if _days in ['mon','tue','wed','thu','fri','sat','sun'] else 'sun' %}
+        <div id="weekly-day" class="form-group" style="display: {% if current_freq == 'weekly' %}{% else %}none{% endif %};">
+            <label for="digest_day">Day of week</label>
+            <select id="digest_day" name="digest_day">
+                <option value="mon" {% if _current_day == 'mon' %}selected{% endif %}>Monday</option>
+                <option value="tue" {% if _current_day == 'tue' %}selected{% endif %}>Tuesday</option>
+                <option value="wed" {% if _current_day == 'wed' %}selected{% endif %}>Wednesday</option>
+                <option value="thu" {% if _current_day == 'thu' %}selected{% endif %}>Thursday</option>
+                <option value="fri" {% if _current_day == 'fri' %}selected{% endif %}>Friday</option>
+                <option value="sat" {% if _current_day == 'sat' %}selected{% endif %}>Saturday</option>
+                <option value="sun" {% if _current_day == 'sun' %}selected{% endif %}>Sunday</option>
+            </select>
+        </div>
+
+        {# Saturday weekly recap toggle. Default ON for everyone. The magazine
+           recap is the headline product. Users who'd rather only get
+           operational digests Mon-Fri can flip this off. #}
+        <div class="form-group" style="margin-top: 8px;">
+            <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-weight: 400;">
+                <input type="checkbox" name="saturday_recap_enabled" value="1"
+                       {% if user.saturday_recap_enabled is none or user.saturday_recap_enabled == 1 %}checked{% endif %}
+                       style="margin-top: 4px;">
+                <span>
+                    <strong style="display: block;">Saturday weekly recap</strong>
+                    <span class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                        Each Saturday, your kids' week, kept in your family's record. Built from school newsletters in the teacher's voice. Nothing to do, just to read.
+                    </span>
+                </span>
+            </label>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Save schedule</button>
+    </form>
+</div>
+
+<script>
+function toggleWeeklyDay() {
+    var freq = document.getElementById('digest_frequency').value;
+    document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
+}
+</script>
+{% endblock %}

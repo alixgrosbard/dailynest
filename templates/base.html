@@ -546,7 +546,6 @@
             {% if not request.path.startswith('/onboard') %}
             <a href="{{ url_for('dashboard') }}">Dashboard</a>
             <a href="{{ url_for('history') }}">Timeline</a>
-            <a href="{{ url_for('settings') }}">Settings</a>
             {% endif %}
         </div>
         <div class="nav-right">
@@ -560,7 +559,6 @@
         <div class="nav-mobile-menu" id="nav-mobile-menu" role="menu">
             <a href="{{ url_for('dashboard') }}" role="menuitem">Dashboard</a>
             <a href="{{ url_for('history') }}" role="menuitem">Timeline</a>
-            <a href="{{ url_for('settings') }}" role="menuitem">Settings</a>
             <div class="nav-mobile-user">{{ session.display_name or session.email }}</div>
             <a href="{{ url_for('auth_logout') }}" class="nav-mobile-logout" role="menuitem">Log out</a>
         </div>

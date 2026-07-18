@@ -102,13 +102,24 @@ class TestSettingsRequireAuth:
         assert resp.status_code == 302
         assert "/onboard" in resp.headers["Location"]
 
-    def test_settings_loads_when_onboarded(self, client, app, temp_db, mock_user):
+    def test_settings_redirects_to_dashboard_when_onboarded(self, app, temp_db, mock_user):
+        # The generic settings hub is retired (2026-07-17): /settings is now a
+        # redirect to the member home, which is the only hub. Existing links
+        # (digest-email footers, older templates) still resolve through it.
+        # Direct-route call (matching tests/test_home_v4.py) so the redirect is
+        # exercised past the auth decorator without the client-session fixture.
+        import web_server as ws
+        from flask import session
         uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
-        temp_db.update_user(uid, onboarding_complete=1)
-        with client.session_transaction() as sess:
-            sess["user_id"] = uid
-        resp = client.get("/settings")
-        assert resp.status_code == 200
+        # grandfathered bypasses the billing gate in @onboarding_required so
+        # the request reaches settings()'s own redirect (same setup as
+        # tests/test_home_v4.py::_make_user).
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        with app.test_request_context("/settings"):
+            session["user_id"] = uid
+            resp = ws.settings()
+        assert resp.status_code == 302
+        assert "/dashboard" in resp.headers.get("Location", "")
 
 
 class TestOnboardChildrenContinue:

@@ -73,23 +73,26 @@ def test_optin_clears_prior_stop(temp_db):
 
 # ---- section gating (dark by default) ------------------------------------
 
+# The SMS opt-in card moved to /settings/account when the generic settings
+# hub was retired (2026-07-17). These tests render settings_account().
+
 def test_section_hidden_by_default(app, temp_db, monkeypatch):
-    from web_server import settings
+    from web_server import settings_account
     monkeypatch.delenv('SMS_ENABLED', raising=False)
     uid = _make_onboarded_user(temp_db)
-    with app.test_request_context('/settings'):
+    with app.test_request_context('/settings/account'):
         session['user_id'] = uid
-        html = _as_text(settings())
+        html = _as_text(settings_account())
     assert 'Text reminders' not in html
 
 
 def test_section_shown_with_preview_param(app, temp_db, monkeypatch):
-    from web_server import settings
+    from web_server import settings_account
     monkeypatch.delenv('SMS_ENABLED', raising=False)
     uid = _make_onboarded_user(temp_db)
-    with app.test_request_context('/settings?sms_preview=1'):
+    with app.test_request_context('/settings/account?sms_preview=1'):
         session['user_id'] = uid
-        html = _as_text(settings())
+        html = _as_text(settings_account())
     assert 'Text reminders' in html
     assert 'Reply STOP to unsubscribe' in html
 
@@ -99,23 +102,23 @@ def test_section_hidden_for_non_pilot_even_with_flag_on(app, temp_db,
     """SMS_ENABLED on must not light the card fleet-wide during the pilot:
     sends are allowlist-gated, so a non-pilot opt-in would get a welcome
     text promising nudges that never come."""
-    from web_server import settings
+    from web_server import settings_account
     monkeypatch.setenv('SMS_ENABLED', '1')
     uid = _make_onboarded_user(temp_db)   # parent@example.com, not pilot
-    with app.test_request_context('/settings'):
+    with app.test_request_context('/settings/account'):
         session['user_id'] = uid
-        html = _as_text(settings())
+        html = _as_text(settings_account())
     assert 'Text reminders' not in html
 
 
 def test_section_shown_when_flag_on_for_pilot_user(app, temp_db,
                                                    monkeypatch):
-    from web_server import settings
+    from web_server import settings_account
     monkeypatch.setenv('SMS_ENABLED', '1')
     uid = _make_onboarded_user(temp_db, email='alixgrosbard@gmail.com')
-    with app.test_request_context('/settings'):
+    with app.test_request_context('/settings/account'):
         session['user_id'] = uid
-        html = _as_text(settings())
+        html = _as_text(settings_account())
     assert 'Text reminders' in html
 
 

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}Your account - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .pref-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line);
+    }
+    .pref-row:last-child { border-bottom: none; }
+    .pref-label {
+        font-size: 14px;
+        color: var(--text-dim);
+        font-weight: 500;
+    }
+    .pref-value {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text);
+    }
+    .danger-zone { border-color: #fca5a5; }
+    .danger-zone h2 { color: var(--danger); }
+</style>
+{% include '_home_v4_settings.html' %}
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Your account</h1>
+    <p>Your login details, texting, and account controls.</p>
+</div>
+
+<!-- Account info -->
+<div class="card">
+    <h2 style="font-size: 17px; margin-bottom: 12px;">Account info</h2>
+    <div class="pref-row">
+        <span class="pref-label">Email</span>
+        <span class="pref-value">{{ user.email }}</span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-label">Member since</span>
+        <span class="pref-value">{{ user.created_at|format_datetime }}</span>
+    </div>
+</div>
+
+{% if show_sms_section %}
+<!-- Text reminders (SMS opt-in). Ships dark: rendered only when SMS_ENABLED
+     or ?sms_preview=1. This is the carrier-compliant web-form opt-in. -->
+<div class="card" id="sms-optin">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+        <h2 style="font-size: 17px; margin-bottom: 0;">Text reminders</h2>
+    </div>
+    <p class="text-muted" style="font-size: 14px; line-height: 1.6; margin: 4px 0 16px;">
+        Add your mobile number and we'll text you the ones that can't wait, like tomorrow's theme day or a permission slip due in the morning. Your daily email digest doesn't change.
+    </p>
+    <form action="{{ url_for('settings_sms') }}" method="POST">
+        <div class="form-group">
+            <label for="phone">Mobile number</label>
+            <input type="tel" id="phone" name="phone" inputmode="tel"
+                   placeholder="(555) 123-4567"
+                   value="{{ user.phone or '' }}"
+                   autocomplete="tel">
+        </div>
+        <div class="form-group" style="margin-top: 4px;">
+            <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-weight: 400;">
+                <input type="checkbox" name="sms_consent" value="1"
+                       {% if user.sms_opted_in_at %}checked{% endif %}
+                       style="width: auto; margin-top: 4px; padding: 0; accent-color: var(--blue);">
+                <span style="font-size: 13px; line-height: 1.6; color: var(--text);">
+                    Text me time-sensitive reminders (like tomorrow's theme day). Msg &amp; data rates may apply. Msg frequency varies. Reply STOP to unsubscribe, HELP for help.
+                </span>
+            </label>
+        </div>
+        <button type="submit" class="btn btn-primary">Save text settings</button>
+    </form>
+    {% if user.sms_opted_in_at %}
+    <p class="text-muted" style="font-size: 12px; margin-top: 12px;">
+        You're opted in. Uncheck the box and save to stop texts.
+    </p>
+    <a href="{{ url_for('dailynest_vcard') }}" class="btn btn-primary"
+       style="margin-top: 4px; text-decoration: none;">
+        Save DailyNest to your contacts</a>
+    <p class="text-muted" style="font-size: 12px; margin-top: 8px;">
+        So our texts show up as DailyNest, not a mystery number.
+    </p>
+    {% endif %}
+</div>
+{% endif %}
+
+<!-- Danger zone -->
+<div class="card danger-zone">
+    <h2 style="font-size: 17px; margin-bottom: 8px;">Delete my account</h2>
+    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">Delete your account and all stored data. This revokes DailyNest's access to your Google account and cannot be undone.</p>
+    {% if deletion_flow_enabled %}
+    <a href="{{ url_for('account_delete_flow') }}" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Delete my account</a>
+    {% else %}
+    <form action="{{ url_for('account_delete') }}" method="POST" onsubmit="return confirm('Are you sure? This deletes all your DailyNest data and revokes Google access.');">
+        <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Delete my account</button>
+    </form>
+    {% endif %}
+</div>
+{% endblock %}

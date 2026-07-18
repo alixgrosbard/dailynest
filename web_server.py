@@ -3220,13 +3220,12 @@ def dashboard():
                 _kc['milestone_chip'] = ''
 
         # ---- ORPHAN ROW COUNTS ("DailyNest & you") ---------------------
-        # Past-digest count (history already fetched into `digests` above,
-        # capped at 5; use the fuller count for the row value). Hidden-items
-        # count reuses the proof-strip window. LUP watching count = active +
-        # candidate + observed patterns (the same pools /settings/learning
-        # renders).
+        # Hidden-items count reuses the proof-strip window. LUP watching count
+        # = active + candidate + observed patterns (the same pools
+        # /settings/learning renders). The "Past digests" row shows no count:
+        # it links to only the most-recent digest, so a count over-promises an
+        # archive that doesn't exist yet.
         _past_digests = db.get_user_digest_history(state_owner_uid, limit=60)
-        past_digest_count = len(_past_digests)
         # There's no standalone digest-archive route; the "Past digests" row
         # links to the most recent digest view when one exists.
         latest_digest_id = _past_digests[0].get('id') if _past_digests else None
@@ -3274,7 +3273,6 @@ def dashboard():
                               proof=proof,
                               proof_first_run=proof_first_run,
                               status_line=status_line,
-                              past_digest_count=past_digest_count,
                               latest_digest_id=latest_digest_id,
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
@@ -3818,92 +3816,63 @@ def dismiss_explainer():
 @app.route('/settings')
 @onboarding_required
 def settings():
-    """User settings page."""
-    db = Database()
-    user_id = session['user_id']
+    """The generic settings hub is retired (2026-07-17). The member home is
+    the only hub now; each remaining setting has its own dedicated page
+    (/settings/schedule, /settings/account, /settings/senders, etc.).
 
-    user = db.get_user(user_id)
-    children = db.get_user_children(user_id)
-    senders = db.get_user_watched_senders(user_id)
-    recipients = db.get_user_recipients(user_id)
-    user_priorities = db.get_user_priorities(user_id)
+    This route survives ONLY as a redirect so every existing link keeps
+    working: digest-email footers hardcode https://dailynest.io/settings,
+    a handful of POST handlers redirect(url_for('settings')) on error, and
+    older templates still reference it. All of them land on the home."""
+    return redirect(url_for('dashboard'))
 
-    from billing import get_subscription_status
-    billing = get_subscription_status(user_id)
 
-    # Senders & detection card meta-row counts. "Watching" combines
-    # manual watched_senders + active senders pulled from the last
-    # 30 days of processed_emails (same source as /settings/senders).
-    # "Blocked" combines blocked_senders + blocked_domains. Cheap query.
-    try:
-        active_senders = db.get_active_senders_for_user(user_id, days_back=30, limit=200)
-        blocked_s = db.get_blocked_senders(user_id)
-        blocked_d = db.get_blocked_domains(user_id)
-        senders_meta = {
-            'watching': len(senders) + len(active_senders),
-            'blocked': len(blocked_s) + len(blocked_d),
-        }
-    except Exception as e:
-        print(f"[Settings] senders_meta failed: {e}")
-        senders_meta = None
+def _sms_section_visible(user):
+    """SMS opt-in card visibility, shared by the account page.
 
-    # Household context — mirrors the dashboard route so /settings can also
-    # surface the household section + the shared "Add another inbox" modal.
-    household = db.fetch_household(user['household_id']) if user.get('household_id') else None
-    household_member_count = (
-        db.count_household_members(user['household_id'])
-        if user.get('household_id') else 1
-    )
-    household_members = (
-        db.fetch_active_users_for_household(user['household_id'])
-        if user.get('household_id') else []
-    )
-    user_role = user.get('role') or 'primary'
-    from datetime import datetime as _dt
-    now_iso = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
-    household_cadence = 'annual'  # default; only used by the modal's pricing branch
-    prorated_upgrade_amount = 30  # midpoint placeholder; Stripe computes the real proration at modify-time
-    if household and household.get('stripe_subscription_id'):
-        try:
-            from billing import _resolve_current_cadence
-            household_cadence = _resolve_current_cadence(household['stripe_subscription_id']) or 'annual'
-        except Exception:
-            pass
-
-    # SMS opt-in card visibility. During the pilot, SMS_ENABLED being on
-    # must NOT light the card fleet-wide: sends are gated to the pilot
-    # allowlist, so a non-pilot customer who opted in would get a welcome
-    # text promising nudges that never come (caught 2026-07-13, the day
-    # after the flag flipped). Card shows when the FEATURE could actually
-    # serve this user: flag on AND user in pilot. ?sms_preview=1 still
-    # forces it (founder QA + the carrier-reviewer screenshot page). At
-    # Phase 3 (fleet opt-in rollout), swap user_in_pilot for True.
+    During the pilot, SMS_ENABLED being on must NOT light the card
+    fleet-wide: sends are gated to the pilot allowlist, so a non-pilot
+    customer who opted in would get a welcome text promising nudges that
+    never come (caught 2026-07-13, the day after the flag flipped). Card
+    shows when the FEATURE could actually serve this user: flag on AND user
+    in pilot. ?sms_preview=1 still forces it (founder QA + the
+    carrier-reviewer screenshot page). At Phase 3 (fleet opt-in rollout),
+    swap user_in_pilot for True."""
     import sms_service
     import sms_moments
-    show_sms_section = (
+    return (
         (sms_service.sms_enabled()
          and sms_moments.user_in_pilot(user.get('email')))
         or request.args.get('sms_preview') in ('1', 'true', 'yes', 'on')
     )
 
+
+@app.route('/settings/schedule')
+@onboarding_required
+def settings_schedule():
+    """Delivery-schedule editor: time, timezone, frequency, Saturday recap.
+
+    Extracted from the retired settings hub into its own destination page.
+    The home's "Arrives at" row lands here. The form still POSTs to
+    settings_digest (unchanged), which now redirects back to this page."""
+    db = Database()
+    user = db.get_user(session['user_id'])
+    return render_template('settings_schedule.html', user=user)
+
+
+@app.route('/settings/account')
+@onboarding_required
+def settings_account():
+    """Account info + delete-account danger zone + founder-only SMS pilot
+    card. Extracted from the retired settings hub. The delete control
+    honors DELETION_FLOW_ENABLED exactly as the old hub did."""
+    db = Database()
+    user = db.get_user(session['user_id'])
     from deletion_flow import deletion_flow_enabled
-    return render_template('settings.html',
+    return render_template('settings_account.html',
                           user=user,
-                          children=children,
-                          senders=senders,
-                          senders_meta=senders_meta,
-                          recipients=recipients,
-                          user_priorities=user_priorities,
-                          billing=billing,
-                          household=household,
-                          household_member_count=household_member_count,
-                          household_members=household_members,
-                          user_role=user_role,
-                          now_iso=now_iso,
-                          household_cadence=household_cadence,
-                          prorated_upgrade_amount=prorated_upgrade_amount,
-                          deletion_flow_enabled=deletion_flow_enabled(),
-                          show_sms_section=show_sms_section)
+                          show_sms_section=_sms_section_visible(user),
+                          deletion_flow_enabled=deletion_flow_enabled())
 
 
 @app.route('/settings/digest', methods=['POST'])
@@ -3956,7 +3925,7 @@ def settings_digest():
         print(f"[settings_digest] Failed to refresh scheduler for {user_id}: {e}")
 
     flash('Digest preferences saved!', 'success')
-    return redirect(url_for('settings'))
+    return redirect(url_for('settings_schedule'))
 
 
 @app.route('/settings/sms', methods=['POST'])
@@ -3980,12 +3949,12 @@ def settings_sms():
         # User declined / removed consent. Keep the number off; drop the stamp.
         db.clear_user_sms_optin(user_id)
         flash('Text reminders are off.', 'success')
-        return redirect(url_for('settings', sms_preview=1))
+        return redirect(url_for('settings_account', sms_preview=1))
 
     if not phone:
         flash('Please enter a valid US mobile number (e.g. (555) 123-4567).',
               'error')
-        return redirect(url_for('settings', sms_preview=1))
+        return redirect(url_for('settings_account', sms_preview=1))
 
     # Confirmation text goes out only on a NEW opt-in (fresh consent or a
     # changed number) — re-saving the same state must not re-text.
@@ -4003,8 +3972,8 @@ def settings_sms():
         sms_service.send_sms(phone, sms_service.OPT_IN_CONFIRMATION_BODY,
                              db=db, force=True)
 
-    flash("You're set — we'll text you time-sensitive reminders.", 'success')
-    return redirect(url_for('settings', sms_preview=1))
+    flash("You're set. We'll text you time-sensitive reminders.", 'success')
+    return redirect(url_for('settings_account', sms_preview=1))
 
 
 _VCARD_PHOTO_B64 = None
@@ -5394,7 +5363,7 @@ def account_delete():
     except Exception as e:
         print(f"[account_delete] delete_user failed for {user_id}: {e}")
         flash('We hit an error deleting your account. Please email hi@dailynest.io and we will remove it manually.', 'error')
-        return redirect(url_for('settings'))
+        return redirect(url_for('settings_account'))
 
     session.clear()
     flash('Your account and all associated data have been deleted, and DailyNest\'s access to your Google account has been revoked.', 'success')
@@ -8053,6 +8022,11 @@ def hidden_items_review_route():
     token = (request.args.get('t') or '').strip()
 
     from digest_sender import verify_hidden_review_token, signed_unhide_url
+    # Whether this request carries a live login session. The
+    # "restore something you dismissed" link points at settings_dismissed,
+    # which requires login — so it only renders on the session path, not the
+    # emailed-token path.
+    has_session = 'user_id' in session
     if user_id and token:
         # Email-tap path: signed token, no session needed (unchanged).
         if not verify_hidden_review_token(user_id, token):
@@ -8136,6 +8110,24 @@ def hidden_items_review_route():
             'we filter out here, so you can always pull it back.</p>'
         )
 
+    # Quiet entry point to the "restore something YOU dismissed" surface.
+    # These items (things a parent actively dismissed) are distinct from the
+    # ones DailyNest filtered out and listed above. The dedicated
+    # settings_dismissed page lost its hub link when the settings hub was
+    # retired; this is its interim home until the founder settles the
+    # hidden-vs-dismissed merge. Session-only: settings_dismissed needs login.
+    dismissed_footer = ''
+    if has_session:
+        dismissed_footer = (
+            '<p style="font-family:Nunito,sans-serif;font-size:13px;'
+            'color:#8A8A94;line-height:1.6;margin:22px 0 0 0;'
+            'padding-top:18px;border-top:1px solid #EFE9E1;">'
+            'Looking for something you dismissed yourself? '
+            f'<a href="{url_for("settings_dismissed")}" '
+            'style="color:#4A7AE5;font-weight:700;text-decoration:none;">'
+            'Restore it here &rarr;</a></p>'
+        )
+
     page = (
         '<!doctype html><html><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -8149,6 +8141,7 @@ def hidden_items_review_route():
         '<h1 style="font-family:\'Fraunces\',Georgia,serif;font-size:26px;color:#1A1A1F;'
         'font-weight:600;margin:0 0 18px 0;">Items we set aside</h1>'
         f'{body}'
+        f'{dismissed_footer}'
         '</div></body></html>'
     )
     return page

@@ -436,6 +436,100 @@ def url_for_dashboard_in(html):
     return '/dashboard' in html
 
 
+# ---------------- settings hub retired (member-experience review) ------------
+# The generic settings hub is gone. The member home is the only hub; each
+# remaining setting has its own dedicated page. /settings survives ONLY as a
+# redirect so existing links (digest-email footers, older templates) keep
+# working. The delivery-schedule editor and the account controls each moved
+# to their own destination page.
+
+def _render_settings_schedule(app, uid, query=''):
+    from flask import session
+    with app.test_request_context('/settings/schedule' + query):
+        session['user_id'] = uid
+        return ws.settings_schedule()
+
+
+def _render_settings_account(app, uid, query=''):
+    from flask import session
+    with app.test_request_context('/settings/account' + query):
+        session['user_id'] = uid
+        return ws.settings_account()
+
+
+def test_settings_redirects_to_dashboard(app, temp_db, monkeypatch):
+    """The retired hub is a 302 to the home, not a rendered page."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    from flask import session
+    with app.test_request_context('/settings'):
+        session['user_id'] = uid
+        resp = ws.settings()
+    assert resp.status_code == 302
+    assert '/dashboard' in resp.headers.get('Location', '')
+
+
+def test_schedule_page_renders_editor(app, temp_db, monkeypatch):
+    """The delivery-schedule editor lives on its own page, posting to
+    settings_digest."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_settings_schedule(app, uid)
+    assert 'Delivery schedule' in html
+    assert 'Save schedule' in html
+    assert 'digest_time' in html
+    assert 'saturday_recap_enabled' in html
+    # Form still targets the existing settings_digest handler.
+    with app.test_request_context('/settings/schedule'):
+        assert ws.url_for('settings_digest') in html
+
+
+def test_account_page_renders_info_and_delete(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_settings_account(app, uid)
+    assert 'Your account' in html
+    assert 'Account info' in html
+    assert 'Delete my account' in html
+
+
+def test_account_delete_uses_flow_when_enabled(app, temp_db, monkeypatch):
+    """DELETION_FLOW_ENABLED on -> the delete control links to the retention
+    flow, not the legacy immediate-POST form."""
+    monkeypatch.setenv('HOME_V4', '1')
+    monkeypatch.setattr('deletion_flow.deletion_flow_enabled', lambda: True)
+    uid = _make_user(temp_db)
+    html = _render_settings_account(app, uid)
+    with app.test_request_context('/settings/account'):
+        assert ws.url_for('account_delete_flow') in html
+
+
+def test_account_delete_uses_legacy_form_when_disabled(app, temp_db, monkeypatch):
+    """DELETION_FLOW_ENABLED off -> the legacy immediate-delete POST form."""
+    monkeypatch.setenv('HOME_V4', '1')
+    monkeypatch.setattr('deletion_flow.deletion_flow_enabled', lambda: False)
+    uid = _make_user(temp_db)
+    html = _render_settings_account(app, uid)
+    with app.test_request_context('/settings/account'):
+        assert ws.url_for('account_delete') in html
+
+
+def test_account_sms_card_hidden_by_default(app, temp_db, monkeypatch):
+    """SMS pilot card stays dark unless the flag+pilot gate opens (or preview)."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_settings_account(app, uid)
+    assert 'Text reminders' not in html
+
+
+def test_account_sms_card_shows_with_preview(app, temp_db, monkeypatch):
+    """?sms_preview=1 forces the SMS card (founder QA / carrier screenshot)."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_settings_account(app, uid, query='?sms_preview=1')
+    assert 'Text reminders' in html
+
+
 # ==================================================================
 # Item 2 SCOPE EXPANSION — deeper timeline rot (founder's second look).
 #   (a) render order: recent past first, future never leads.
@@ -902,6 +996,112 @@ def test_past_digests_row_hidden_when_none(app, temp_db, monkeypatch):
     uid = _make_user(temp_db)
     html = _render_dashboard(app, uid)
     assert 'Past digests' not in html
+
+
+def test_senders_row_present_and_links(app, temp_db, monkeypatch):
+    """The "DailyNest & you" group surfaces Senders & detection — the one real
+    settings surface the home didn't otherwise reach."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    with app.test_request_context('/dashboard'):
+        senders_href = ws.url_for('settings_senders')
+    html = _render_dashboard(app, uid)
+    assert 'Senders we watch' in html
+    assert senders_href in html
+
+
+def test_past_digests_row_shows_no_count(app, temp_db, monkeypatch):
+    """With digest history, the Past digests row renders (linking to the most
+    recent digest) but carries NO count — the row links to only that single
+    digest, so a count would over-promise an archive that doesn't exist."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    for _ in range(3):
+        temp_db.log_digest(email_count=2, items_extracted=4,
+                           content='<p>d</p>', user_id=uid)
+    html = _render_dashboard(app, uid)
+    assert 'Past digests' in html
+    # The row must not carry a numeric count value next to the label.
+    row = html.split('Past digests', 1)[1].split('</a>', 1)[0]
+    assert 'home4-row-value' not in row
+
+
+def test_arrives_at_row_links_to_schedule_page(app, temp_db, monkeypatch):
+    """The "Arrives at" row lands on the dedicated schedule page, not the
+    retired generic hub."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    with app.test_request_context('/dashboard'):
+        schedule_href = ws.url_for('settings_schedule')
+    html = _render_dashboard(app, uid)
+    schedule_row = html.split('Arrives at', 1)[0].rsplit('<a ', 1)[-1]
+    assert schedule_href in schedule_row
+
+
+def test_your_account_row_present_and_links(app, temp_db, monkeypatch):
+    """The "DailyNest & you" group carries a "Your account" row -> the new
+    account destination page."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    with app.test_request_context('/dashboard'):
+        account_href = ws.url_for('settings_account')
+    html = _render_dashboard(app, uid)
+    assert 'Your account' in html
+    assert account_href in html
+
+
+def test_home_has_no_generic_settings_link(app, temp_db, monkeypatch):
+    """No row on the home points at the retired generic /settings hub."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    with app.test_request_context('/dashboard'):
+        settings_href = ws.url_for('settings')
+    html = _render_dashboard(app, uid)
+    # The redirect route still exists (so url_for resolves), but nothing on
+    # the home should link straight at it.
+    assert f'href="{settings_href}"' not in html
+
+
+def test_nav_has_no_settings_link(app, temp_db, monkeypatch):
+    """base.html nav is Dashboard / Timeline only — the Settings item is gone."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    with app.test_request_context('/dashboard'):
+        settings_href = ws.url_for('settings')
+    html = _render_dashboard(app, uid)
+    # Neither the desktop nav nor the mobile menu carries a Settings link.
+    assert '>Settings<' not in html
+    assert f'href="{settings_href}" role="menuitem"' not in html
+
+
+def test_hidden_page_session_shows_restore_dismissed_link(app, temp_db, monkeypatch):
+    """The /digest/hidden page grew a quiet "restore something you dismissed"
+    link when settings_dismissed lost its hub entry point. It renders only on
+    the logged-in path (settings_dismissed needs a session)."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    from flask import session
+    with app.test_request_context('/digest/hidden'):
+        session['user_id'] = uid
+        html = ws.hidden_items_review_route()
+    assert 'dismissed yourself' in html
+    assert '/settings/dismissed' in html
+
+
+def test_hidden_page_email_token_hides_restore_dismissed_link(app, temp_db, monkeypatch):
+    """The emailed-token path has no session, so it must NOT show the
+    login-only restore-dismissed link."""
+    import hmac, hashlib, os as _os
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    secret = _os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    sig = hmac.new(secret, f'hidden_review:{uid}'.encode('utf-8'),
+                   hashlib.sha256).hexdigest()[:32]
+    with app.test_request_context(f'/digest/hidden?u={uid}&t={sig}'):
+        html = ws.hidden_items_review_route()
+    assert isinstance(html, str)
+    assert 'dismissed yourself' not in html
+    assert '/settings/dismissed' not in html
 
 
 # ---------------- texting + recipients ----------------

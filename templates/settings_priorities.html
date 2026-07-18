@@ -78,7 +78,7 @@
 </style>
 
 {% if not is_onboarding %}
-<a href="{{ url_for('settings') }}" class="back-link">&larr; Back to Settings</a>
+<a href="{{ url_for('dashboard') }}" class="back-link">&larr; Back to Home</a>
 {% endif %}
 
 <div class="page-header">
@@ -142,7 +142,7 @@
             <button type="submit" class="btn btn-primary">Save & Continue &rarr;</button>
         </div>
         {% else %}
-        <a href="{{ url_for('settings') }}" class="btn btn-secondary">Cancel</a>
+        <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Cancel</a>
         <button type="submit" class="btn btn-primary">Save Priorities</button>
         {% endif %}
     </div>
