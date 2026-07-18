@@ -214,7 +214,7 @@ def get_subscription_status(user_id: str) -> dict:
     if user.get('grandfathered'):
         return {
             'status': 'active',
-            'plan': 'DailyNest (Free — Early Supporter)',
+            'plan': 'DailyNest (Free, Early Supporter)',
             'customer_id': stripe_customer_id,
             'grandfathered': True,
         }
