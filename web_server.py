@@ -3289,8 +3289,14 @@ def dashboard():
                               lup_watching=lup_watching,
                               pause_until_label=pause_until_label)
 
+    # SMS beta pill (open beta 2026-07-18): offer opt-in on the dashboard
+    # when the channel is live and this user hasn't joined yet.
+    import sms_service as _sms
+    sms_beta_offer = _sms.sms_enabled() and not user.get('sms_opted_in_at')
+
     return render_template(template_name,
                           user=user,
+                          sms_beta_offer=sms_beta_offer,
                           digests=digests,
                           recipients=recipients,
                           children=children,

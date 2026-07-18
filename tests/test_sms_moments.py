@@ -345,14 +345,18 @@ def test_local_now_converts_between_zones():
 
 # ---- evaluate_user gates --------------------------------------------------
 
-def test_evaluate_skips_when_not_in_pilot(temp_db):
+def test_open_beta_any_opted_in_user_passes_pilot_gate(temp_db):
+    """Open beta (2026-07-18): consent IS membership — a non-allowlist
+    user who opted in clears every gate (silent night only for lack of
+    qualifying items)."""
     uid = temp_db.create_user('other@example.com', 'g-other', 'Other')
-    temp_db.update_user(uid, timezone='America/New_York')
+    temp_db.update_user(uid, timezone='America/New_York',
+                        onboarding_complete=1)
     temp_db.set_user_sms_optin(uid, '+12025550199')
     user = temp_db.get_user(uid)
     ev = sms_moments.evaluate_user(temp_db, user, NOW_IN_WINDOW)
-    assert ev['would_send'] is False
-    assert ev['skip_reason'] == 'gate:in_pilot'
+    assert ev['gates']['in_pilot'] is True
+    assert ev['skip_reason'] == 'no_qualifying_items'
 
 
 def test_evaluate_skips_without_optin(temp_db):
@@ -661,17 +665,27 @@ def test_tick_wrong_timezone_user_not_in_window(temp_db, monkeypatch):
 
 
 def test_tick_circuit_breaker(temp_db, monkeypatch):
-    emails = [f'pilot{n}@example.com' for n in range(6)]
-    monkeypatch.setattr(sms_moments, 'SMS_PILOT_ALLOWLIST',
-                        frozenset(emails))
-    for n, email in enumerate(emails):
-        uid = _make_pilot_user(temp_db, email=email)
+    monkeypatch.setattr(sms_moments, 'TICK_MAX_SENDS', 5)
+    for n in range(6):
+        uid = _make_pilot_user(temp_db, email=f'beta{n}@example.com')
         _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='K',
                             event_id=f'ev{n}')
     sends = _capture_sends(monkeypatch)
     result = sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
     assert sends == []                         # abort = NOTHING sends
     assert result['aborted'].startswith('circuit_breaker_')
+
+
+def test_tick_only_texts_opted_in_users(temp_db, monkeypatch):
+    """The tick iterates the opt-in query, never the whole user table:
+    an active user WITHOUT consent gets nothing even in the open beta."""
+    uid = temp_db.create_user('noconsent@example.com', 'g-nc', 'NoConsent')
+    temp_db.update_user(uid, timezone='America/New_York',
+                        onboarding_complete=1)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='K')
+    sends = _capture_sends(monkeypatch)
+    sms_moments.run_moment_tick(temp_db, NOW_IN_WINDOW)
+    assert sends == []
 
 
 def test_window_correct_on_dst_transition_day():
@@ -767,8 +781,24 @@ def test_morning_report_silent_night(temp_db, monkeypatch):
     sent = _capture_emails(monkeypatch)
     sms_moments.run_morning_report_tick(temp_db, MORNING)
     assert len(sent) == 1
-    assert 'silent night' in sent[0]['subject']
+    assert '0 texts queued, 1 silent' in sent[0]['subject']
     assert 'Silent night' in sent[0]['html']
+
+
+def test_morning_report_consolidates_cohort(temp_db, monkeypatch):
+    """Open beta: N users in the same morning window = ONE summary email,
+    not N emails."""
+    for n in range(3):
+        uid = _make_pilot_user(temp_db, email=f'beta{n}@example.com')
+        if n == 0:
+            _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='K',
+                                event_id=f'ev{n}')
+    sent = _capture_emails(monkeypatch)
+    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert len(sent) == 1
+    assert '1 text queued, 2 silent' in sent[0]['subject']
+    assert 'beta0@example.com' in sent[0]['html']
+    assert 'beta2@example.com' in sent[0]['html']
 
 
 def test_morning_report_once_per_day(temp_db, monkeypatch):

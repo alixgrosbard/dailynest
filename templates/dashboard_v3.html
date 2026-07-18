@@ -856,6 +856,18 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
               title="Just want someone to receive your daily digest by email? Use Add a recipient instead. Works for a partner, caretaker, or grandparent.">?</span>
     </button>
     {% endif %}
+    {% if sms_beta_offer %}
+    <a href="{{ url_for('settings_account') }}#sms-optin" class="dash3-action-pill coral">
+        <span class="pill-glyph" aria-hidden="true">+</span>
+        Text reminders (Beta)
+        <span class="pill-help" tabindex="0" role="img" aria-label="What are text reminders?"
+              title="DailyNest texts you the night before when tomorrow needs something, like theme-day gear or a form due at drop-off. Most nights, nothing.">?</span>
+    </a>
+    {% endif %}
+    <a href="{{ url_for('settings_pause_page') }}" class="dash3-action-pill subtle">
+        <span class="pill-glyph" aria-hidden="true">&#9208;</span>
+        Vacation pause
+    </a>
     <a href="{{ url_for('settings') }}" class="dash3-action-pill subtle">
         <span class="pill-glyph" aria-hidden="true">&#9881;</span>
         Settings

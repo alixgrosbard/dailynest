@@ -1410,6 +1410,68 @@ def send_household_announcement(user, household):
     return send_email(to=user['email'], subject=subject, html_body=html)
 
 
+SMS_BETA_SUBJECT = "Join the SMS Beta"
+SMS_BETA_PREHEADER = ("A new look, a to-do list that earns its place, and "
+                      "texts at exactly the right moment.")
+
+
+def build_sms_beta_announcement_html(user):
+    """Branded HTML for the 2026-07 'Join the SMS Beta' announcement.
+    Copy approved verbatim by Alix 2026-07-18 (light mechanical edits only:
+    the opt-in link became a CTA button; bold feature leads)."""
+    from drip_emails import (_branded_shell, _greeting_block, _para,
+                             _cta_button)
+    first_name = (user.get('display_name') or 'there').split()[0]
+    unsub_url = signed_unsubscribe_url(user.get('id', ''))
+
+    def _feature(lead, rest):
+        return _para(f"<strong>{lead}</strong> {rest}")
+
+    content = (
+        f'<span style="display:none;max-height:0;overflow:hidden;">'
+        f'{SMS_BETA_PREHEADER}</span>'
+        + _greeting_block(f"Hi {first_name},")
+        + _para(
+            "While school emails have slowed down, we've been rebuilding "
+            "DailyNest and adding new features to help you keep track of "
+            "everything you need to remember.")
+        + _feature(
+            "A text at exactly the right moment.",
+            "Now in beta: DailyNest texts you the night before, around 8, "
+            "when tomorrow needs something. A jersey for theme day. A "
+            "permission slip due at drop-off. Most nights it's silent; when "
+            "it buzzes, it matters. And soon it works both ways: text back "
+            "or send a voice note \"return library books Friday\" and it'll "
+            "be in Friday's digest. You're invited to join the beta group.")
+        + _cta_button("https://dailynest.io/dashboard",
+                      "Opt in from your dashboard")
+        + _para("<strong>Also new in DailyNest:</strong>")
+        + _feature(
+            "A cleaner digest.",
+            "Your daily email got a redesign and now includes a to-do "
+            "list. Some things don't have a date, they just need a parent: "
+            "the form nobody set a deadline for, the lotion rule from camp. "
+            "Your digest keeps a short list of these until they're handled, "
+            "and it hides the fake ones, so what's there is real.")
+        + _feature(
+            "Vacation pause.",
+            "Heading out? Pause your digest from your dashboard and it "
+            "stays quiet until the date you pick, then resumes on its own. "
+            "No unsubscribing, no pile-up email on your return day.")
+        + _para("<strong>Next up:</strong>")
+        + _feature(
+            "Forward us anything.",
+            "Want to make sure something is in your digest? A photo of the "
+            "flyer from the class WhatsApp, the schedule your co-parent got "
+            "instead of you. Soon you can forward it to save@dailynest.io "
+            "or text it to us and it lands in your digest like any other "
+            "email.")
+        + _para("Thanks for being an early user!")
+        + _para("The DailyNest team")
+    )
+    return _branded_shell(content, unsubscribe_url=unsub_url)
+
+
 SUMMER_CAMP_SUBJECT = "Help us prepare for summer"
 
 

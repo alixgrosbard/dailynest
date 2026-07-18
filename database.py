@@ -3288,6 +3288,13 @@ class Database:
                 cursor.execute("ALTER TABLE users ADD COLUMN sms_opted_in_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
+            # Dedupe mark for the one-shot 'Join the SMS Beta' announcement
+            # (scripts/send_sms_beta_announcement.py) — re-runs never
+            # double-send.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN sms_beta_announce_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
 
             conn.commit()
 
@@ -14330,6 +14337,22 @@ class Database:
             return False
 
     # ============ RIGHT-MOMENT SMS (SMS PRD Phase 1) ============
+
+    def get_sms_optin_users(self) -> List[Dict]:
+        """Active users who have personally opted into SMS (phone +
+        consent stamp). This IS beta membership as of the 2026-07-18 open
+        beta — the tick iterates this, never the whole user table."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT * FROM users WHERE is_active = 1 "
+                    "AND phone IS NOT NULL AND phone != '' "
+                    "AND sms_opted_in_at IS NOT NULL").fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] opt-in user query failed (non-fatal): {e}")
+            return []
 
     def claim_sms_moment(self, user_id: str, local_date: str,
                          purpose: str = 'right_moment',

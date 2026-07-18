@@ -37,12 +37,11 @@ except Exception:  # pragma: no cover - pytz is a hard dep elsewhere
 import sms_service
 
 
-# Pilot allowlist (SMS PRD section 2). Founder-only through the first
-# pilot week; JP + Becky added 2026-07-18 (Alix's call — same friendlies
-# cohort as the LUP pilot). Adding here only unlocks the settings opt-in
-# card for them; nobody is texted without personally opting in there.
-# When this eventually ramps, follow the dead-but-parked pattern: gate
-# function keeps its signature, constant kept for one-flip rollback.
+# DEAD-BUT-PARKED as of 2026-07-18 (open beta, founder order): the beta
+# is now anyone who opts in via the settings card; membership IS the
+# opt-in (phone + sms_opted_in_at). The frozenset is kept for one-flip
+# rollback per house pattern — to close the beta, restore the membership
+# check in user_in_pilot below. Don't grow this list.
 SMS_PILOT_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
@@ -57,7 +56,10 @@ PURPOSE = 'right_moment'
 # Alix set the target at 8:00-8:15.
 WINDOW_START_MIN = 20 * 60          # 20:00 inclusive
 WINDOW_END_MIN = 20 * 60 + 29       # 20:29 inclusive (slack, pre-quiet-hours)
-TICK_MAX_SENDS = 5                 # circuit breaker; pilot is 1 user
+# Circuit breaker: raised 5 -> 25 for the open beta (2026-07-18). The
+# active base is ~50; more than 25 qualifying the same tick still smells
+# like a gate failure and aborts the whole tick.
+TICK_MAX_SENDS = 25
 SMS_CHAR_LIMIT = 160
 FIRST_TEXT_SUFFIX = ' Reply STOP to opt out.'
 
@@ -70,7 +72,11 @@ def sms_moments_enabled() -> bool:
 
 
 def user_in_pilot(email: str) -> bool:
-    return (email or '').lower().strip() in SMS_PILOT_ALLOWLIST
+    """Open beta (2026-07-18): any customer may opt in, so the pilot gate
+    passes everyone — consent (phone + sms_opted_in_at) is the real gate,
+    enforced by evaluate_user and the tick's DB query. Rollback: replace
+    the body with membership in SMS_PILOT_ALLOWLIST."""
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -515,19 +521,21 @@ def _morning_report_html(ev: dict) -> str:
 
 
 def run_morning_report_tick(db, now: datetime = None) -> dict:
-    """Email the founder tonight's moment-text verdict, once per local day,
-    inside the 08:00-08:59 window. Uses the sms_moments claim table with its
-    own purpose so it can never collide with the evening send. Never raises."""
+    """Email the founder tonight's moment-text verdicts, consolidated:
+    every beta user entering their 08:00-08:59 window this tick lands in
+    ONE summary email instead of one email each (open-beta change,
+    2026-07-18 — same-timezone cohorts batch naturally). Per-user claims
+    in sms_moments (morning_preview purpose) keep each user reported at
+    most once per local day. Never raises."""
     result = {'ran': False, 'emailed': [], 'skipped': []}
     try:
         if not sms_service.sms_enabled() or not sms_moments_enabled():
             result['skipped'].append(('*', 'flags_off'))
             return result
         result['ran'] = True
-        for email in sorted(SMS_PILOT_ALLOWLIST):
-            user = db.get_user_by_email(email)
-            if not user:
-                continue
+        cohort = []
+        for user in db.get_sms_optin_users():
+            email = user.get('email') or ''
             local = _local_now(user.get('timezone'), now)
             if local is None:
                 result['skipped'].append((email, 'bad_timezone'))
@@ -543,24 +551,32 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
                 result['skipped'].append((email, 'already_reported_today'))
                 continue
             ev = evaluate_user(db, user, now)
-            try:
-                import email_service
-                notify = os.environ.get('NOTIFY_EMAIL',
-                                        'alixgrosbard@gmail.com')
-                subject = ('DailyNest SMS tonight: ' +
-                           ('1 text queued' if ev['would_send']
-                            else 'silent night'))
-                email_service.send_email(notify, subject,
-                                         _morning_report_html(ev))
-                db.stamp_sms_moment(user['id'], local_today, 'sent',
+            cohort.append((user, local_today, ev))
+        if not cohort:
+            return result
+        queued = sum(1 for _, _, ev in cohort if ev['would_send'])
+        sections = ''.join(
+            f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
+            + _morning_report_html(ev)
+            for u, _, ev in cohort)
+        try:
+            import email_service
+            notify = os.environ.get('NOTIFY_EMAIL',
+                                    'alixgrosbard@gmail.com')
+            subject = (f"DailyNest SMS tonight: {queued} text"
+                       f"{'' if queued == 1 else 's'} queued, "
+                       f"{len(cohort) - queued} silent")
+            email_service.send_email(notify, subject, sections)
+            for u, local_today, _ in cohort:
+                db.stamp_sms_moment(u['id'], local_today, 'sent',
                                     MORNING_PURPOSE)
-                result['emailed'].append(email)
-            except Exception as e:                    # noqa: BLE001
-                db.stamp_sms_moment(user['id'], local_today, 'failed',
+                result['emailed'].append(u.get('email'))
+        except Exception as e:                        # noqa: BLE001
+            for u, local_today, _ in cohort:
+                db.stamp_sms_moment(u['id'], local_today, 'failed',
                                     MORNING_PURPOSE)
-                print(f"[sms-moment] morning report failed: "
-                      f"{type(e).__name__}")
-                result['skipped'].append((email, 'email_failed'))
+                result['skipped'].append((u.get('email'), 'email_failed'))
+            print(f"[sms-moment] morning report failed: {type(e).__name__}")
         return result
     except Exception as e:                            # noqa: BLE001
         print(f"[sms-moment] morning tick raised: {type(e).__name__}: {e}")
@@ -585,11 +601,10 @@ def run_moment_tick(db, now: datetime = None) -> dict:
         result['ran'] = True
 
         eligible = []
-        for email in sorted(SMS_PILOT_ALLOWLIST):
-            user = db.get_user_by_email(email)
-            if not user:
-                result['skipped'].append((email, 'no_such_user'))
-                continue
+        # Open beta: iterate users who personally opted in — consent is
+        # membership. Never the whole user table.
+        for user in db.get_sms_optin_users():
+            email = user.get('email') or ''
             ev = evaluate_user(db, user, now)
             if not ev['would_send']:
                 result['skipped'].append((email, ev['skip_reason']))

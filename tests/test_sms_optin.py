@@ -97,18 +97,17 @@ def test_section_shown_with_preview_param(app, temp_db, monkeypatch):
     assert 'Reply STOP to unsubscribe' in html
 
 
-def test_section_hidden_for_non_pilot_even_with_flag_on(app, temp_db,
-                                                        monkeypatch):
-    """SMS_ENABLED on must not light the card fleet-wide during the pilot:
-    sends are allowlist-gated, so a non-pilot opt-in would get a welcome
-    text promising nudges that never come."""
+def test_section_shown_fleet_wide_in_open_beta(app, temp_db, monkeypatch):
+    """Open beta (2026-07-18): any customer sees the opt-in card when
+    SMS_ENABLED is on — opting in makes them a beta member and the tick
+    will actually text them, so the card no longer over-promises."""
     from web_server import settings_account
     monkeypatch.setenv('SMS_ENABLED', '1')
-    uid = _make_onboarded_user(temp_db)   # parent@example.com, not pilot
+    uid = _make_onboarded_user(temp_db)   # parent@example.com, no allowlist
     with app.test_request_context('/settings/account'):
         session['user_id'] = uid
         html = _as_text(settings_account())
-    assert 'Text reminders' not in html
+    assert 'Text reminders' in html
 
 
 def test_section_shown_when_flag_on_for_pilot_user(app, temp_db,
