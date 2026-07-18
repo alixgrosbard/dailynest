@@ -3867,6 +3867,7 @@ def settings():
         or request.args.get('sms_preview') in ('1', 'true', 'yes', 'on')
     )
 
+    from deletion_flow import deletion_flow_enabled
     return render_template('settings.html',
                           user=user,
                           children=children,
@@ -3882,6 +3883,7 @@ def settings():
                           now_iso=now_iso,
                           household_cadence=household_cadence,
                           prorated_upgrade_amount=prorated_upgrade_amount,
+                          deletion_flow_enabled=deletion_flow_enabled(),
                           show_sms_section=show_sms_section)
 
 
@@ -5254,6 +5256,80 @@ def report_mistake():
 
     return render_template('report_mistake.html',
                           day_options=day_options, submitted=False)
+
+
+@app.route('/account/delete-flow', methods=['GET', 'POST'])
+@login_required
+def account_delete_flow():
+    """Reason-picker (Step 1) + retention-offer (Step 2) that sit in FRONT of
+    the existing permanent-deletion confirmation (Step 3, the unchanged
+    /account/delete POST). Dark behind DELETION_FLOW_ENABLED: when the flag is
+    off this route 404s and the settings form posts straight to /account/delete
+    exactly as it does today.
+
+    Step-3 deletion is NOT handled here — this route only captures the reason,
+    logs it before anything is destroyed, optionally shows the free-year offer,
+    and hands the user to the unchanged final confirmation.
+    """
+    from deletion_flow import (deletion_flow_enabled, DELETION_REASONS,
+                               offer_step_applies, apply_retention_coupon)
+    if not deletion_flow_enabled():
+        abort(404)
+
+    import json as _json
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id) or {}
+    user_email = (user.get('email') or '')
+    is_partner = (user.get('role') or 'primary') == 'partner'
+
+    # GET → render Step 1 (the reason picker).
+    if request.method != 'POST':
+        return render_template('account_delete_flow.html', step=1,
+                              reasons=DELETION_REASONS, is_partner=is_partner)
+
+    step = (request.form.get('step') or '1').strip()
+
+    # ---- Step 1 submit: capture the reason, then branch to Step 2 or Step 3.
+    if step == '1':
+        skipped = request.form.get('skip') == '1'
+        reason = (request.form.get('reason') or '').strip()
+        if reason not in DELETION_REASONS:
+            reason = ''
+            skipped = True
+        note = (request.form.get('note') or '').strip()[:2000]
+
+        # Log the reason BEFORE any deletion so it survives the user-row wipe.
+        # Only log when the user actually gave us something (a reason or a
+        # note) — a bare "Skip this" leaves no trace, which is the intent.
+        if reason or note:
+            db.log_quality_event(
+                user_id=user_id, kind='deletion_reason',
+                detail=_json.dumps({'reason': reason or 'skipped', 'note': note}),
+                severity='info', user_email=user_email)
+
+        if offer_step_applies(reason, skipped, is_partner):
+            return render_template('account_delete_flow.html', step=2,
+                                  reason=reason, is_partner=is_partner)
+        return render_template('account_delete_flow.html', step=3,
+                              is_partner=is_partner)
+
+    # ---- Step 2 submit: accept (stay, no delete) vs decline (→ Step 3).
+    if step == '2':
+        if request.form.get('accept') == '1':
+            # STUB: logs intent only; real Stripe coupon pending advisor-hub
+            # sign-off (see deletion_flow.apply_retention_coupon). Account is
+            # NOT deleted.
+            apply_retention_coupon(user_id, db=db)
+            flash('Welcome back. Your free year is on us, and nothing was deleted.',
+                  'success')
+            return redirect(url_for('dashboard'))
+        return render_template('account_delete_flow.html', step=3,
+                              is_partner=is_partner)
+
+    # Unknown step value → restart at Step 1 (defensive; shouldn't happen).
+    return render_template('account_delete_flow.html', step=1,
+                          reasons=DELETION_REASONS, is_partner=is_partner)
 
 
 @app.route('/account/delete', methods=['POST'])

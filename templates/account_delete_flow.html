@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+
+{% block title %}Delete account - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .dflow { max-width: 560px; margin: 0 auto; }
+    .dflow .kicker {
+        font-family: Nunito, sans-serif;
+        font-size: 11px; font-weight: 800; letter-spacing: .14em;
+        text-transform: uppercase; color: var(--coral-deep); margin-bottom: 8px;
+    }
+    .dflow .kicker.blue { color: var(--blue-deep); }
+    .dflow .kicker.danger { color: var(--danger); }
+    .dflow h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 400; font-size: 24px; line-height: 1.2;
+        color: var(--ink); margin-bottom: 10px;
+    }
+    .dflow h1 em { font-style: italic; color: var(--blue); }
+    .dflow.final h1 em { color: var(--danger); }
+    .dflow p.body {
+        font-family: Nunito, sans-serif; font-size: 14px; line-height: 1.6;
+        color: var(--text-dim); margin-bottom: 18px;
+    }
+    .reasons { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .reason {
+        display: flex; align-items: center; gap: 10px;
+        border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px;
+        font-family: Nunito, sans-serif; font-size: 14px; font-weight: 600;
+        color: var(--text); background: var(--cream); cursor: pointer;
+    }
+    .reason input { accent-color: var(--blue); width: 16px; height: 16px; flex-shrink: 0; }
+    .reason:has(input:checked) {
+        border-color: var(--blue); background: var(--blue-soft); color: var(--ink);
+    }
+    .note-field {
+        width: 100%; box-sizing: border-box; font-family: Nunito, sans-serif;
+        font-size: 14px; padding: 11px 13px; min-height: 70px; resize: vertical;
+        border: 1px solid var(--line); border-radius: 11px; background: var(--cream);
+        margin-bottom: 16px;
+    }
+    .feature-list { list-style: none; margin: 0 0 16px; padding: 0; }
+    .feature-list li {
+        position: relative; padding-left: 24px; padding-block: 6px;
+        font-family: Nunito, sans-serif; font-size: 14px; font-weight: 600;
+        color: var(--ink); line-height: 1.5;
+    }
+    .feature-list li::before {
+        content: "\2713"; position: absolute; left: 0; top: 6px;
+        color: var(--blue); font-weight: 800; font-size: 13px;
+    }
+    .offer {
+        background: var(--coral-soft); border-radius: 13px; padding: 14px 16px;
+        margin-bottom: 18px;
+    }
+    .offer .ot {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic;
+        font-size: 16px; color: var(--coral-deep); margin-bottom: 5px;
+    }
+    .offer .ob {
+        font-family: Nunito, sans-serif; font-size: 13px; color: var(--text); line-height: 1.5;
+    }
+    .danger-box {
+        background: var(--danger-soft, #FBEAE7); border: 1px solid #F0C7BE;
+        border-radius: 13px; padding: 13px 16px; margin-bottom: 18px;
+    }
+    .danger-box .dt {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        color: var(--danger); margin-bottom: 4px;
+    }
+    .danger-box .db {
+        font-family: Nunito, sans-serif; font-size: 13px; color: var(--text-dim); line-height: 1.55;
+    }
+    .btn-danger { background: var(--danger); color: #fff; border: none; }
+    .quiet-link {
+        display: inline-block; margin-top: 12px; font-family: Nunito, sans-serif;
+        font-size: 13px; font-weight: 700; color: var(--text-mute);
+        text-decoration: underline; text-underline-offset: 2px;
+    }
+    .quiet-btn {
+        display: block; width: 100%; margin-top: 8px; background: none; border: none;
+        cursor: pointer; font-family: Nunito, sans-serif; font-size: 13px;
+        font-weight: 700; color: var(--text-mute); text-decoration: underline;
+        text-underline-offset: 2px; padding: 6px;
+    }
+</style>
+
+{% if step == 1 %}
+<div class="dflow">
+    <div class="kicker">Before you go</div>
+    <h1>Mind telling us <em>why?</em></h1>
+    <p class="body">Totally optional. It just helps us fix what's actually wrong.</p>
+    <div class="card">
+        <form method="POST" action="{{ url_for('account_delete_flow') }}">
+            <input type="hidden" name="step" value="1">
+            <div class="reasons">
+                <label class="reason"><input type="radio" name="reason" value="too_expensive"> Too expensive</label>
+                <label class="reason"><input type="radio" name="reason" value="missing_feature"> Missing something I need</label>
+                <label class="reason"><input type="radio" name="reason" value="not_using_enough"> Wasn't using it enough</label>
+                <label class="reason"><input type="radio" name="reason" value="found_alternative"> Found something that works better</label>
+                <label class="reason"><input type="radio" name="reason" value="kids_dont_need"> My kids don't need this anymore</label>
+                <label class="reason"><input type="radio" name="reason" value="something_broke"> Something didn't work right</label>
+                <label class="reason"><input type="radio" name="reason" value="other"> Other</label>
+            </div>
+            <textarea class="note-field" name="note" maxlength="2000"
+                      placeholder="Say more if you'd like (optional)"></textarea>
+            <button type="submit" class="btn btn-primary">Continue</button>
+            <button type="submit" name="skip" value="1" class="quiet-btn">Skip this</button>
+        </form>
+    </div>
+</div>
+
+{% elif step == 2 %}
+<div class="dflow">
+    <div class="kicker blue">One more thing</div>
+    <h1>Would a free year <em>change your mind?</em></h1>
+    <p class="body">We've rebuilt a lot since you signed up.</p>
+    <div class="card">
+        <ul class="feature-list">
+            <li>A redesigned daily digest</li>
+            <li>A settings-first home</li>
+            <li>Pause digests when you're away</li>
+            <li>Text a photo or a question, coming soon</li>
+            <li>Forward any email straight in, coming soon</li>
+        </ul>
+        <div class="offer">
+            <div class="ot">A year on us. No strings.</div>
+            <div class="ob">If "missing something I need" is what brought you here, this might be worth one more look.</div>
+        </div>
+        <form method="POST" action="{{ url_for('account_delete_flow') }}">
+            <input type="hidden" name="step" value="2">
+            <button type="submit" name="accept" value="1" class="btn btn-primary">Give me a free year</button>
+        </form>
+        <form method="POST" action="{{ url_for('account_delete_flow') }}">
+            <input type="hidden" name="step" value="2">
+            <button type="submit" name="accept" value="0" class="quiet-btn">No thanks, continue deleting</button>
+        </form>
+    </div>
+</div>
+
+{% else %}
+<div class="dflow final">
+    <div class="kicker danger">This can't be undone</div>
+    <h1>Delete your account <em>for good?</em></h1>
+    <p class="body">This permanently removes your kids, their timelines, every digest, and revokes DailyNest's access to your Gmail.</p>
+    <div class="card">
+        <div class="danger-box">
+            <div class="dt">Everything goes, including</div>
+            <div class="db">All kid profiles and settings, every past digest, your family timeline, recipients and preferences.</div>
+        </div>
+        <form action="{{ url_for('account_delete') }}" method="POST"
+              onsubmit="return confirm('Are you sure? This deletes all your DailyNest data and revokes Google access.');">
+            <button type="submit" class="btn btn-danger">Yes, delete everything</button>
+        </form>
+        <a href="{{ url_for('settings') }}" class="quiet-link">Actually, keep my account</a>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
