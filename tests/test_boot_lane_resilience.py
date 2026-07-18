@@ -79,8 +79,11 @@ def test_boot_lane_runner_runs_all_queues_with_log(temp_db, monkeypatch, capsys)
                  "process_queued_render_probes"):
         monkeypatch.setattr(ad, name,
                             (lambda n: (lambda *a, **k: calls.append(n)))(name))
-    # Force the render-probe kill switch OFF so that lane runs.
+    # Force both lane kill switches OFF so both lanes run. (conftest sets
+    # ACCOUNT_DIAG_DISABLED + RENDER_PROBES_DISABLED globally to keep the boot
+    # daemon off during route tests; this test exercises the lanes directly.)
     monkeypatch.delenv("RENDER_PROBES_DISABLED", raising=False)
+    monkeypatch.delenv("ACCOUNT_DIAG_DISABLED", raising=False)
 
     ws._run_boot_lane_queues(label="interval")
     assert set(calls) == {

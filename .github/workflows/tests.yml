@@ -1,0 +1,51 @@
+# DailyNest test gate.
+#
+# OBSERVATION + PR GATE ONLY. This workflow runs the pytest suite on every push
+# and every pull request and fails on any NON-xfail failure. It deliberately
+# does NOT gate deploys: Render auto-deploys on push to `main` independently of
+# GitHub Actions, and making deploys contingent on this job is a founder-visible
+# behavior change parked for a later decision. For now this is a signal, not a
+# brake.
+#
+# The standing rule it enforces: ZERO NEW FAILING NAMES. The ~65 known-red tests
+# are quarantined as @pytest.mark.xfail(strict=False) at the test level (see
+# docs/qa/QUARANTINED_TESTS.md). Any push that turns a currently-passing test red
+# fails this job. An xfail that starts passing shows as XPASS and does NOT fail
+# the build (strict=False) — that's the cue to un-quarantine it.
+#
+# No secrets are needed: tests/conftest.py stubs google/anthropic/cryptography
+# and the suite runs fully mocked.
+
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          # Match render.yaml PYTHON_VERSION (3.11.6).
+          python-version: "3.11.6"
+          cache: pip
+
+      - name: Install dependencies
+        # pytest currently ships in prod requirements.txt (pytest==8.1.1);
+        # installing that file is sufficient for the suite. Dep restructuring
+        # (moving pytest to a dev-requirements file) is a separate task.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run test suite
+        # Fails the job on any non-xfail failure. -q keeps the log readable;
+        # --tb=short gives enough traceback to triage a new red without noise.
+        run: python3 -m pytest tests/ -q --tb=short

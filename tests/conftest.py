@@ -35,6 +35,16 @@ os.environ.setdefault('RENDER_PROBES_DISABLED', '1')
 # process_queued_extract_trials are unaffected. Production never sets it.
 os.environ.setdefault('EXTRACT_TRIALS_DISABLED', '1')
 
+# Same again for the account-diagnostics boot lane (account_diagnostics.
+# process_queued_diagnostics): its 'diag:' claim writes race route-test temp
+# DBs, and its default gather_account_diagnostic builds a real Gmail client.
+# This is the boot lane that had no kill switch until 2026-07-17; leaving it
+# armed made test_morning_report's dry endpoint flaky whenever a route test
+# (e.g. test_home_v4) booted web_server first. Honored by the web_server boot
+# hook only; direct tests of process_queued_diagnostics are unaffected.
+# Production never sets it.
+os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 

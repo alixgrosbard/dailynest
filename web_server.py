@@ -475,10 +475,21 @@ def _run_boot_lane_queues(label='boot'):
     lanes' claim writes / dry-run render would race their temp-DB fixtures)."""
     print(f"[boot-lane] queue run START (lane={label})")
     ran = []
+    # Account diagnostics (founder failure-trail emails). Same temp-DB race as
+    # the render-probe / code-test-send lanes below: its claim writes + default
+    # gather_account_diagnostic (real Gmail client) run in the boot daemon
+    # thread and collide with route-test fixtures' temp DBs. Honored only here
+    # in the boot hook; direct tests of process_queued_diagnostics are
+    # unaffected. Never set in production.
     try:
-        from account_diagnostics import process_queued_diagnostics
-        process_queued_diagnostics()
-        ran.append('account-diag')
+        _ad_kill = os.environ.get('ACCOUNT_DIAG_DISABLED', '').lower()
+        if _ad_kill in ('1', 'true', 'yes', 'on'):
+            print(f"[boot-lane] account-diag disabled via ACCOUNT_DIAG_DISABLED "
+                  f"(lane={label})")
+        else:
+            from account_diagnostics import process_queued_diagnostics
+            process_queued_diagnostics()
+            ran.append('account-diag')
     except Exception as e:  # noqa: BLE001
         print(f"[boot-lane] account-diag failed (non-fatal, lane={label}): {e}")
     # Render probes (dry-run render from the durable store + gate checks +
