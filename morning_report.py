@@ -451,6 +451,99 @@ def date_conflict_lines(db):
 
 
 # ---------------------------------------------------------------------------
+# SCHOOL-SHAPED DROPS (capture_log dropped rows, last 24h)
+# ---------------------------------------------------------------------------
+
+# Max drop lines shown before collapsing to "+N more".
+_SCHOOL_DROPS_CAP = 20
+
+
+def _school_shaped_drops(db, hours=24):
+    """Return the last-`hours` DROPPED capture_log rows whose sender/subject
+    looks school-shaped, grouped by user, newest first within each user.
+
+    Reuses recall_review.flag_drop / _KID_CONTEXT_RE as the school-context
+    matcher (no re-implementation): a base-wide watchdog runs flag_drop with
+    empty camp/kid sets, so the generic school/camp/activity vocabulary path
+    (_KID_CONTEXT_RE) plus the .edu / school-domain checks do the flagging.
+    Fail-open to [] — a data problem must never block the morning email.
+
+    Returns a list of {user, gmail_id, sender, subject, tier, why}.
+    """
+    if not hasattr(db, 'get_dropped_capture_log_since'):
+        return []
+    try:
+        rows = db.get_dropped_capture_log_since(hours=hours) or []
+    except Exception as e:                                # noqa: BLE001 — fail-open
+        print(f"[morning-report] school-drop read failed (fail-open): {e}")
+        return []
+    try:
+        from recall_review import flag_drop
+    except Exception as e:                                # noqa: BLE001 — fail-open
+        print(f"[morning-report] recall_review unavailable (fail-open): {e}")
+        return []
+    flagged = []
+    for r in rows:
+        sender = r.get('sender') or ''
+        subject = r.get('subject') or ''
+        try:
+            # Empty camp/kid sets: base-wide school-context match only.
+            why = flag_drop(sender, subject, set(), set())
+        except Exception:                                 # noqa: BLE001 — fail-soft
+            why = None
+        if not why:
+            continue
+        flagged.append({
+            'user': r.get('user_id') or '',
+            'gmail_id': r.get('gmail_id') or '',
+            'sender': sender,
+            'subject': subject,
+            'tier': r.get('tier') or '',
+            'why': why,
+        })
+    return flagged
+
+
+def school_shaped_drops_lines(db, hours=24):
+    """Render the SCHOOL-SHAPED DROPS section. This is the founder's daily
+    guarantee surface: every scanner drop that LOOKS like a school email
+    surfaces here within a day, so no school-shaped drop stays invisible.
+    Empty (a clean day, or no telemetry method) reads 'None.'. Grouped by
+    user, capped at _SCHOOL_DROPS_CAP lines with a '+N more' note."""
+    header = ['SCHOOL-SHAPED DROPS (last 24h)']
+    flagged = _school_shaped_drops(db, hours=hours)
+    if not flagged:
+        return header + ['  None.']
+
+    # Group by user, preserving newest-first order within each group.
+    by_user = {}
+    for f in flagged:
+        by_user.setdefault(f['user'], []).append(f)
+
+    lines = list(header)
+    shown = 0
+    total = len(flagged)
+    for user, items in by_user.items():
+        if shown >= _SCHOOL_DROPS_CAP:
+            break
+        # capture_log stores user_id (not an email); show a short prefix so
+        # lines stay readable and grep-able back to the scanner logs.
+        label = (user[:8] if user else '') or '(unknown user)'
+        lines.append(f"  {label}:")
+        for it in items:
+            if shown >= _SCHOOL_DROPS_CAP:
+                break
+            subj = (it['subject'] or '(no subject)')[:70]
+            sender = (it['sender'] or '')[:50]
+            tier = it['tier'] or '?'
+            lines.append(f"    [{tier}] {subj} — {sender} ({it['why']})")
+            shown += 1
+    if total > shown:
+        lines.append(f"  ...and {total - shown} more")
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # BACKUP HEALTH (backup_service.py, off-site DB backup to R2)
 # ---------------------------------------------------------------------------
 
@@ -678,6 +771,13 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- DATE CONFLICTS (freshest-source-wins reconciles, last 24h) ---
     conflict_lines = date_conflict_lines(db)
 
+    # --- SCHOOL-SHAPED DROPS (scanner drops that look like school mail, 24h) ---
+    try:
+        school_drop_lines = school_shaped_drops_lines(db)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] school-drops section failed (fail-open): {e}")
+        school_drop_lines = ['SCHOOL-SHAPED DROPS (last 24h)', '  None.']
+
     # --- BACKUP HEALTH (off-site DB backup; silent when BACKUP_ENABLED off) ---
     try:
         backup_lines = backup_health_lines(db)
@@ -725,6 +825,7 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     blocks += found_lines + [""]
     blocks += contract_lines + [""]
     blocks += conflict_lines + [""]
+    blocks += school_drop_lines + [""]
     if backup_lines:
         blocks += backup_lines + [""]
     blocks += handled_lines + [""]

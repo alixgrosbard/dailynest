@@ -4231,18 +4231,12 @@ def update_child(child_id):
         update_kwargs['programs'] = programs  # update_child re-derives camp
     else:
         update_kwargs['camp'] = camp or None
-    db.update_child(child_id, **update_kwargs)
     # A parent editing a kid's grade in Settings is an affirmative confirmation
     # for the school year — stamp grade_confirmed_at so the fall grade-advance
     # prompt won't re-nag, and the September auto-advance treats it as answered.
-    # Only stamps when the form actually carried a grade field (a name-only edit
-    # doesn't over-stamp).
-    if 'grade' in request.form:
-        try:
-            db.dismiss_grade_prompt(child_id)  # stamps grade_confirmed_at, grade untouched
-        except Exception as e:
-            print(f"[update_child] grade_confirmed_at stamp failed "
-                  f"child={child_id[:8]}: {type(e).__name__} {e!r}")
+    # update_child stamps only when the grade actually CHANGES to a different
+    # value, so a name-only or unchanged-grade save doesn't over-confirm.
+    db.update_child(child_id, stamp_grade_confirmed=True, **update_kwargs)
     flash(f"Updated {name}.", 'success')
     return redirect(url_for('settings_children'))
 
@@ -4308,7 +4302,11 @@ def settings_set_child_grade(child_id):
         return redirect(url_for('settings_children'))
     grade = _parse_grade_field(request.form.get('grade'))
     if grade is not None:
-        db.update_child(child_id, grade=grade)
+        # stamp_grade_confirmed: a parent setting the grade here is an
+        # affirmative confirmation for the season, so the September
+        # auto-advance batch skips this kid (double-advance guard). Stamps
+        # only when the grade actually changes.
+        db.update_child(child_id, grade=grade, stamp_grade_confirmed=True)
         flash("Grade saved.", 'success')
     return redirect(url_for('settings_children'))
 
@@ -19777,6 +19775,165 @@ def admin_grade_advance_batch():
     }, 200
 
 
+@app.route('/admin/fall-check-email')
+def admin_fall_check_email():
+    """EARLY FALL-CHECK EMAIL (admin-triggered, founder fires it BEFORE the
+    Aug-18 grade-advance batch).
+
+    Decoupled from the auto-advance so it can go out sooner: for every ACTIVE
+    family (state-owner user; partners skipped, their kids live under the
+    household primary) it PREVIEWS each kid's fall state via
+    plan_grade_advance_for_child in read-only mode and sends ONE branded
+    heads-up email per family. Advancing kids preview their fall grade
+    ('Jack is starting 2nd grade at ECFS.'); parent-confirmed kids show their
+    current grade; unknown-grade / not-in-school-yet kids get the fill-in-the-
+    gap nudge; kids missing a school get the add-it hook inside their line.
+
+    MUTATES NOTHING, EVER. No grade writes, no grade_confirmed_at / _advanced_at
+    stamps. Parents confirm by replying (lands at hi@) or via Settings (which
+    now stamps grade_confirmed_at, so the later batch skips them). This is the
+    key difference from /admin/grade-advance-batch, which writes.
+
+    Usage (same contract as the batch endpoint):
+      ?key=...&dry=1                    -> preview every family's rendered
+                                           email text; SENDS NOTHING.
+      ?key=...&execute=1                -> run WITHOUT sending (mutates nothing
+                                           either way, so this is a no-op preview
+                                           unless send_email is set).
+      ?key=...&execute=1&send_email=1   -> send the fall-check emails.
+      ?key=...&dry=1&user=a@b.com       -> scope preview to one family.
+
+    Dry WINS over execute (this endpoint can email every family, so an
+    ambiguous request must never send)."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    send_email_flag = (request.args.get('send_email') or '').strip() in ('1', 'true', 'yes')
+    # Dry WINS when both are passed — this endpoint can email every family, so
+    # an ambiguous request must never send.
+    if dry:
+        execute = False
+        send_email_flag = False
+    if not dry and not execute:
+        return {
+            'error': 'must pass ?dry=1 to preview or ?execute=1 to run'
+        }, 400
+    user_scope = (request.args.get('user') or '').strip()
+
+    db = Database()
+    from email_service import build_fall_check_email, send_fall_check_email
+
+    users = db.get_active_users() or []
+
+    families = []
+    n_families = 0
+    n_kids_previewed = 0
+    n_emails = 0
+    n_email_errors = 0
+
+    for u in users:
+        if (u.get('role') or '') == 'partner':
+            continue
+        email = (u.get('email') or '').strip()
+        if user_scope and email.lower() != user_scope.lower() and u.get('id') != user_scope:
+            continue
+        disp_name = (u.get('display_name') or u.get('name') or '').strip()
+        uid = u.get('id')
+        children = db.get_user_children(uid) or []
+        if not children:
+            continue
+
+        # READ-ONLY plan for each kid. plan_grade_advance_for_child is a pure
+        # planner (no DB write) — we NEVER call execute_grade_advance_for_child
+        # here, so the DB is untouched.
+        plans = []
+        for c in children:
+            try:
+                p = db.plan_grade_advance_for_child(c)
+            except Exception as e:
+                print(f"[fall-check-email] plan failed user={str(uid)[:8]} "
+                      f"child={str(c.get('id'))[:8]}: {type(e).__name__} {e!r}")
+                p = None
+            if p:
+                plans.append(p)
+
+        advancing = [p for p in plans if not p.get('skipped')]
+        skipped = [p for p in plans if p.get('skipped')]
+
+        confirmed_skips = [s for s in skipped
+                           if s.get('skip_reason') == 'parent_confirmed_this_season']
+        nudge_skips = [s for s in skipped
+                       if s.get('skip_reason') in ('grade_unknown', 'not_in_school_yet')]
+
+        # Email-worthy if there's anything to preview or ask: an advancing kid,
+        # a parent-confirmed kid to double-check, or an unknown-grade kid to
+        # fill in. Nothing to say (all kids already advanced / at top grade) ->
+        # no email for this family.
+        if not advancing and not confirmed_skips and not nudge_skips:
+            continue
+
+        n_families += 1
+        n_kids_previewed += len(advancing) + len(confirmed_skips) + len(nudge_skips)
+
+        kid_lines = advancing + confirmed_skips + nudge_skips
+
+        # Render regardless (preview in dry, actual copy in execute).
+        subject, _html, text = build_fall_check_email(disp_name, kid_lines)
+
+        fam = {
+            'user_id': uid,
+            'email': email,
+            'first_name': disp_name.split()[0] if disp_name else '',
+            'previewing': [
+                {'name': p['name'], 'fall_grade': p['new_label'],
+                 'school': p['school'] or None}
+                for p in advancing
+            ],
+            'confirmed': [
+                {'name': p['name'], 'grade': p['old_label'],
+                 'school': p.get('school') or None}
+                for p in confirmed_skips
+            ],
+            'nudge': [
+                {'name': p['name'], 'reason': p['skip_reason'],
+                 'school': p.get('school') or None}
+                for p in nudge_skips
+            ],
+            'email_subject': subject,
+            'email_text': text,
+            'email_sent': False,
+        }
+
+        # No mutation branch: execute alone changes nothing (read-only endpoint).
+        # Only send_email has an effect, and only when execute is set.
+        if execute and send_email_flag and email:
+            try:
+                send_fall_check_email(email, disp_name, kid_lines)
+                fam['email_sent'] = True
+                n_emails += 1
+            except Exception as e:
+                n_email_errors += 1
+                print(f"[fall-check-email] email failed to={email}: "
+                      f"{type(e).__name__} {e!r}")
+
+        families.append(fam)
+
+    return {
+        'mode': 'dry-run (no sends)' if dry and not execute else (
+            'execute + send' if send_email_flag else 'execute (no sends; endpoint mutates nothing)'),
+        'mutates': 'nothing (read-only preview; grade writes happen only in /admin/grade-advance-batch)',
+        'families': n_families,
+        'kids_previewed': n_kids_previewed,
+        'emails_sent': n_emails,
+        'email_errors': n_email_errors,
+        'families_detail': families,
+    }, 200
+
+
 @app.route('/admin/backfill-school-wide')
 def admin_backfill_school_wide():
     """Generalized backfill: re-attribute school-wide events from a
@@ -28956,6 +29113,7 @@ _KNOWN_FLAGS = (
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
+    ('SKIP_AMNESTY_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went
     # real): unset = ON, =0 turns it off. Keep this in sync with
     # deletion_flow.deletion_flow_enabled or the readout lies.

@@ -370,7 +370,21 @@ def marketing_drop_decision(sender: Optional[str], email_text: str = '',
     if domain not in _MARKETING_DOMAINS and domain not in _LEARNED_MARKETING_DOMAINS:
         return False
     conditional = domain in _VENUE_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS
-    if conditional and household_tokens:
+    if conditional:
+        # The 'unless it's about my kid' guard. A CONDITIONAL domain (venue or
+        # learned) drops only when we can PROVE it's not about this family's
+        # kids — i.e. we have enrolled-program tokens and none matched.
+        #
+        # Finding #6: an empty token set (no kid info entered, or a school name
+        # that compressed below the token min-length) previously fell through
+        # to the unconditional `return True` and dropped these domains for
+        # exactly the accounts with the least data — e.g. the town Parks & Rec
+        # 'Fall Youth Sports Registration' via civicplus.com. With no tokens we
+        # cannot prove the email is NOT about the kid, so a conditional domain
+        # is NOT droppable here: route it to the AI. Unconditional retail
+        # domains (below) still drop regardless of tokens.
+        if not household_tokens:
+            return False
         t = (email_text or '').lower()
         if any(tok and tok in t for tok in household_tokens):
             return False  # about my kid -> keep, let it through

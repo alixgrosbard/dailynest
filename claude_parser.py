@@ -3091,6 +3091,14 @@ def _domain_in_denylist(sender: str, denylist) -> bool:
     return False
 
 
+class _BatchOverflow(Exception):
+    """Raised by the single-shot batch parse when the model response hit
+    max_tokens (truncated JSON). The orchestrator catches this to split the
+    batch and retry each half, instead of silently zeroing the whole batch
+    (finding #8)."""
+    pass
+
+
 class ClaudeParser:
     def __init__(self, model: str = "claude-sonnet-4-6", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
@@ -4488,6 +4496,23 @@ class ClaudeParser:
             # Backwards compat: function previously returned a string.
             all_results['summary'] = narrative_block or ''
 
+        # Finding #8: nothing may silently stay processed-but-unparsed. Any
+        # gmail id that a batch couldn't parse (single-email max_tokens overflow
+        # or a genuinely malformed non-truncated response) was recorded in
+        # self._dropped_email_ids. Delete those processed_emails dedup rows so
+        # the next scheduled scan re-ingests and re-parses them (with a smaller
+        # batch, since the scanner re-batches). Fail-soft: a delete error must
+        # not break the digest — the ids stay logged for ops either way.
+        dropped_ids = [i for i in (getattr(self, '_dropped_email_ids', None) or []) if i]
+        if dropped_ids and self.db and self.user_id:
+            try:
+                n = self.db.forget_processed_email_ids(self.user_id, dropped_ids)
+                print(f"    [parser] forgot {n} processed_emails row(s) for "
+                      f"re-parse next scan: {dropped_ids}")
+            except Exception as _fe:
+                print(f"    [parser] forget_processed_email_ids failed "
+                      f"(ids stay logged): {_fe}")
+
         return all_results
 
     @staticmethod
@@ -4824,8 +4849,83 @@ Return ONLY the JSON object. No commentary."""
             print(f"  [completeness pass] error: {e}")
             return {'events': [], 'action_items': []}
 
+    # Keys the batch parser emits as lists — used when merging split-retry
+    # halves back into one result (finding #8).
+    _BATCH_LIST_KEYS = (
+        'events', 'action_items', 'schedule_changes', 'items_to_bring',
+        'entities', 'kid_profile_signals', 'class_life', 'media_links',
+        'notable_announcements',
+    )
+
     def _parse_batch(self, emails: List[Dict]) -> Dict[str, Any]:
-        """Parse a single batch of emails."""
+        """Parse a batch of emails, splitting and retrying on a max_tokens
+        overflow instead of silently zeroing the whole batch (finding #8).
+
+        On a max_tokens truncation the single-shot response's JSON can't be
+        parsed and previously the ENTIRE batch returned empty — 10 school
+        emails lost forever because they were already marked processed. Here
+        we catch the overflow, split the batch in half, and recurse. Floor: a
+        single email that still overruns is logged loudly and its gmail id is
+        routed to self._dropped_email_ids (deleted from processed_emails at
+        end of run so the next scan re-parses it with a smaller batch).
+
+        source_email_num is 1-indexed within the passed `emails` list; when we
+        merge two halves we offset the second half's numbers by len(first) so
+        the merged result's numbering still refers to positions in `emails`,
+        preserving the caller's stitching contract.
+        """
+        try:
+            return self._parse_batch_single(emails)
+        except _BatchOverflow:
+            if len(emails) <= 1:
+                # A single email overran max_tokens on its own. Nothing left to
+                # split — record loudly and route its id to the dropped list so
+                # the run's cleanup deletes its processed_emails row and the
+                # next scan re-parses it (likely alone, still heavy, but at
+                # least never silently stuck processed-but-unparsed).
+                ids = [em.get('id', '') for em in emails]
+                try:
+                    self._dropped_email_ids.extend(ids)
+                except AttributeError:
+                    self._dropped_email_ids = list(ids)
+                print(f"    [parser] SINGLE_EMAIL_OVERFLOW max_tokens "
+                      f"gmail_ids={ids} — routed to dropped list for re-parse")
+                return {k: [] for k in self._BATCH_LIST_KEYS}
+            mid = len(emails) // 2
+            first, second = emails[:mid], emails[mid:]
+            print(f"    [parser] BATCH_OVERFLOW max_tokens ({len(emails)} emails) "
+                  f"— splitting {len(first)}+{len(second)} and retrying")
+            left = self._parse_batch(first)
+            right = self._parse_batch(second)
+            return self._merge_split_results(left, right, len(first))
+
+    def _merge_split_results(self, left: Dict[str, Any], right: Dict[str, Any],
+                             left_len: int) -> Dict[str, Any]:
+        """Merge two split-retry halves. The right half's source_email_num is
+        offset by left_len so the merged numbering refers to the original
+        (pre-split) batch positions. Scalars (recap_magazine_headline) keep the
+        longer non-empty value, matching the cross-batch merge in parse_emails.
+        """
+        merged: Dict[str, Any] = {}
+        for key in self._BATCH_LIST_KEYS:
+            merged[key] = list(left.get(key) or [])
+            for item in (right.get(key) or []):
+                if isinstance(item, dict):
+                    num = item.get('source_email_num')
+                    try:
+                        item['source_email_num'] = int(num) + left_len
+                    except (TypeError, ValueError):
+                        pass
+                merged[key].append(item)
+        lh = (left.get('recap_magazine_headline') or '').strip()
+        rh = (right.get('recap_magazine_headline') or '').strip()
+        merged['recap_magazine_headline'] = lh if len(lh) >= len(rh) else rh
+        return merged
+
+    def _parse_batch_single(self, emails: List[Dict]) -> Dict[str, Any]:
+        """Parse a single batch of emails in one API call. Raises
+        _BatchOverflow when the response hit max_tokens so the orchestrating
+        _parse_batch can split-and-retry (finding #8)."""
         emails_text = self._format_emails_for_prompt(emails)
 
         # Build user-specific personalization section
@@ -5979,24 +6079,32 @@ Return ONLY the JSON object, no other text."""
             else:
                 response_text = '\n'.join(lines[1:])
 
+        stop = getattr(response, 'stop_reason', None)
+        # V2 (finding #8): a max_tokens truncation means the JSON is cut off.
+        # Signal the orchestrating _parse_batch to split the batch in half and
+        # retry each half, instead of zeroing all ~10 emails. Raise BEFORE the
+        # json.loads so a truncated-but-coincidentally-parseable prefix can't
+        # slip through as a partial result. Genuinely malformed JSON from a
+        # NON-truncated response still falls to the durable-drop path below.
+        if stop == 'max_tokens':
+            print(f"    [parser] TRUNCATED_BATCH max_tokens ({len(emails)} emails) "
+                  f"— signaling split-retry")
+            raise _BatchOverflow()
+
         try:
             return json.loads(response_text)
         except json.JSONDecodeError as e:
-            # V1 (audit 2026-05-29): make the drop observable. A truncated
-            # response (model hit max_tokens mid-JSON on a heavy batch) and a
-            # genuinely malformed one both used to return an empty dict with a
-            # stdout-only print — invisible data loss. Detect truncation, emit
-            # a greppable marker, and record the dropped Gmail ids so the loss
-            # is durable. Returning empty still degrades gracefully; the
-            # split-retry recovery is a documented follow-up.
-            stop = getattr(response, 'stop_reason', None)
+            # V1 (audit 2026-05-29): make the drop observable. A genuinely
+            # malformed (non-truncated) response used to return an empty dict
+            # with a stdout-only print — invisible data loss. Emit a greppable
+            # marker and record the dropped Gmail ids so the loss is durable
+            # and the run's cleanup re-parses them on the next scan.
             ids = [em.get('id', '') for em in emails]
             try:
                 self._dropped_email_ids.extend(ids)
             except AttributeError:
                 self._dropped_email_ids = list(ids)
-            marker = 'TRUNCATED_BATCH max_tokens' if stop == 'max_tokens' else 'BATCH_JSON_MALFORMED'
-            print(f"    [parser] {marker} ({len(emails)} emails) gmail_ids={ids}: {e}")
+            print(f"    [parser] BATCH_JSON_MALFORMED ({len(emails)} emails) gmail_ids={ids}: {e}")
             print(f"    Response snippet: {response_text[:200]}...")
             return {'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
 

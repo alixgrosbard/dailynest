@@ -114,6 +114,14 @@ def test_conditional_drop_when_no_enrolled_token():
     assert marketing_drop_decision(sender, text, household_tokens=('soccer shots',)) is True
 
 
-def test_drops_base_wide_when_household_has_no_tokens():
-    # No enrolled tokens at all -> a roundup newsletter drops for everyone.
-    assert marketing_drop_decision('mommy@mommypoppins.com', 'What to do this weekend', ()) is True
+def test_empty_tokens_conditional_roundup_falls_through_to_ai():
+    # CHANGED by September audit finding #6 (empty-roster fall-through). A
+    # CONDITIONAL venue/roundup domain is no longer dropped PRE-AI when the
+    # household has NO enrolled tokens — we can't prove it's not about the kid,
+    # and dropping unconditionally blinded exactly the no-info families the
+    # founder directive protects (their town's Parks & Rec registration mail was
+    # the anchor case). It now falls through to the AI, which stays the precision
+    # layer and still rejects a pure "what's-on" roundup. The 'about my kid'
+    # drop still applies the moment the household HAS tokens (tests above).
+    assert marketing_drop_decision('mommy@mommypoppins.com',
+                                   'What to do this weekend', ()) is False

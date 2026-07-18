@@ -784,9 +784,41 @@ def build_grade_advance_email(first_name: str, kid_lines,
         if (first_name or '').strip() else 'there'
     subject = 'Quick check: grades for the new school year'
 
-    # Split the mixed list into the two surfaces. Confirmation lines cover
-    # advancing kids and parent-confirmed skips; the nudge paragraph covers
-    # unknown-grade / not-in-school-yet skips.
+    surfaces = _render_grade_kid_surfaces(kid_lines)
+    html = _build_grade_advance_html(
+        safe_first, surfaces['kid_block_html'], surfaces['unknown_para_html'],
+        settings_url)
+    text = _build_grade_advance_text(
+        safe_first, surfaces['text_lines'], surfaces['unknown_para_text'],
+        settings_url)
+    return subject, html, text
+
+
+def _render_grade_kid_surfaces(kid_lines):
+    """Shared three-surface router for the fall grade emails (the September
+    grade-advance announce AND the early fall-check preview). Takes a mixed
+    list of per-kid dicts from Database.plan_grade_advance_for_child and
+    returns the rendered pieces both email shells drop in:
+
+        {'text_lines': [..], 'kid_block_html': str,
+         'unknown_para_text': str, 'unknown_para_html': str}
+
+    Routing (order matters):
+      1. CONFIRMATION LINES — every advancing kid, PLUS every skipped kid whose
+         skip_reason is 'parent_confirmed_this_season' (parent already set the
+         grade, so we state the current grade + school so they can catch a
+         wrong/missing one). Rendering per kid:
+           - with school:   'Jack is starting 2nd grade at ECFS.'
+           - grade only:    '... (we don't have their school yet, add it ...)'
+           - school only:   'Jack is set for the new year at ECFS.'
+      2. UNKNOWN-GRADE NUDGE — skipped kids with skip_reason 'grade_unknown'
+         or 'not_in_school_yet'. One sentence listing all their first names.
+      Any other skip reason (already_advanced_this_season, at_top_grade,
+      out_of_range) has nothing to say -> dropped.
+
+    Callers own the intro sentence, subject, and shell so the two emails can
+    diverge in voice while sharing the exact per-kid routing. No em-dashes,
+    no exclamation points."""
     confirm_kids = []
     unknown_names = []
     for k in (kid_lines or []):
@@ -798,8 +830,6 @@ def build_grade_advance_email(first_name: str, kid_lines,
             unknown_names.append(name)
         elif (not k.get('skipped')) or reason == 'parent_confirmed_this_season':
             confirm_kids.append(k)
-        # Any other skip reason (already_advanced_this_season, at_top_grade,
-        # out_of_range) has nothing to say to the parent -> drop from the email.
 
     # Build the confirmation sentences (advancing + parent-confirmed).
     text_lines = []
@@ -857,11 +887,12 @@ def build_grade_advance_email(first_name: str, kid_lines,
             f"{_esc(unknown_para_text)}</p>"
         )
 
-    html = _build_grade_advance_html(
-        safe_first, kid_block_html, unknown_para_html, settings_url)
-    text = _build_grade_advance_text(
-        safe_first, text_lines, unknown_para_text, settings_url)
-    return subject, html, text
+    return {
+        'text_lines': text_lines,
+        'kid_block_html': kid_block_html,
+        'unknown_para_text': unknown_para_text,
+        'unknown_para_html': unknown_para_html,
+    }
 
 
 def _grade_label_mid_sentence(label: str) -> str:
@@ -894,15 +925,25 @@ def _esc(s: str) -> str:
 
 def _build_grade_advance_html(first_name: str, kid_block_html: str,
                               unknown_para_html: str,
-                              settings_url: str) -> str:
+                              settings_url: str,
+                              headline_lead: str = None,
+                              headline_em: str = None,
+                              intro_line: str = None) -> str:
     """Branded shell mirroring _build_reauth_rescue_html (cream bg, Fraunces
     two-tone headline, blue pill CTA to Settings, unsubscribe footer). No
-    preview card / pricing line. No em-dashes."""
+    preview card / pricing line. No em-dashes.
+
+    headline_lead / headline_em / intro_line default to the September
+    grade-advance copy; the early fall-check email passes its own so both
+    emails share this shell without duplicating chrome."""
     base_url = 'https://dailynest.io'
     safe_first = first_name or 'there'
-    headline_lead = "A new school year."
-    headline_em = "A quick check before it starts."
-    intro_line = _grade_advance_intro(bool(kid_block_html))
+    if headline_lead is None:
+        headline_lead = "A new school year."
+    if headline_em is None:
+        headline_em = "A quick check before it starts."
+    if intro_line is None:
+        intro_line = _grade_advance_intro(bool(kid_block_html))
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -979,10 +1020,14 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
 
 
 def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
-                              settings_url: str) -> str:
-    """Plain-text fallback for the grade-advance email. No em-dashes."""
+                              settings_url: str, intro: str = None) -> str:
+    """Plain-text fallback for the grade-advance email. No em-dashes.
+
+    `intro` defaults to the September grade-advance opener; the early
+    fall-check email passes its own."""
     safe_first = first_name or 'there'
-    intro = _grade_advance_intro(bool(text_lines))
+    if intro is None:
+        intro = _grade_advance_intro(bool(text_lines))
     body = "\n".join(text_lines) if text_lines else ''
     parts = [f"Hi {safe_first},", "", intro, ""]
     if body:
@@ -1032,6 +1077,73 @@ def send_grade_advance_email(to_email: str, first_name: str, kid_lines,
         }
     )
     print(f"[GradeAdvance] Announce email sent to {to_email}")
+
+
+# ===========================================================================
+# Early fall-check email (2026-08, sent BEFORE the Aug-18 grade-advance batch)
+# Decoupled from the auto-advance so it can go out sooner: it PREVIEWS each
+# kid's fall state (read-only, mutates nothing) and asks the parent to confirm.
+# Reuses the shared three-surface router + branded shell, with its own calmer
+# intro + subject. Parents confirm by replying or via Settings (which now
+# stamps grade_confirmed_at, so the later batch skips them).
+# ===========================================================================
+
+FALL_CHECK_SUBJECT = "Quick check: your kids' grades and schools for fall"
+
+FALL_CHECK_INTRO = (
+    "School's coming. Before the flood of September emails starts, let's "
+    "make sure we have your kids right:")
+
+
+def build_fall_check_email(first_name: str, kid_lines,
+                           settings_url: str = GRADE_ADVANCE_SETTINGS_URL):
+    """Render the EARLY fall-check email for ONE family. Returns
+    (subject, html, text) so the admin endpoint can PREVIEW the rendered copy
+    in dry-run without sending.
+
+    Same per-kid routing as the September announce (shared
+    _render_grade_kid_surfaces), but the intro is a calmer heads-up and the
+    headline/subject are the fall-check copy. Advancing kids read
+    'Jack is starting 2nd grade at ECFS.' because the caller feeds the
+    read-only plan output through the confirmation surface. No em-dashes,
+    no exclamation points."""
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else 'there'
+    subject = FALL_CHECK_SUBJECT
+
+    surfaces = _render_grade_kid_surfaces(kid_lines)
+    html = _build_grade_advance_html(
+        safe_first, surfaces['kid_block_html'], surfaces['unknown_para_html'],
+        settings_url,
+        headline_lead="Fall's almost here.",
+        headline_em="Let's make sure we have your kids right.",
+        intro_line=FALL_CHECK_INTRO,
+    )
+    text = _build_grade_advance_text(
+        safe_first, surfaces['text_lines'], surfaces['unknown_para_text'],
+        settings_url, intro=FALL_CHECK_INTRO)
+    return subject, html, text
+
+
+def send_fall_check_email(to_email: str, first_name: str, kid_lines,
+                          settings_url: str = GRADE_ADVANCE_SETTINGS_URL):
+    """Send the early fall-check email to ONE family. Reuses the same Resend
+    transport + List-Unsubscribe headers as send_grade_advance_email; only the
+    rendered copy differs. Always sends — the admin endpoint owns dry vs
+    execute gating."""
+    subject, html, text = build_fall_check_email(
+        first_name, kid_lines, settings_url)
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html,
+        text_body=text,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[FallCheck] Early fall-check email sent to {to_email}")
 
 
 # ===========================================================================

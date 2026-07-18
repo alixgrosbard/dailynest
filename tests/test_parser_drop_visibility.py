@@ -44,7 +44,9 @@ def test_batch_exception_records_dropped_ids_not_silent(monkeypatch):
 def test_truncated_json_records_dropped_ids(monkeypatch):
     p = _make_parser()
     # Stub the model call to return truncated (invalid) JSON with the
-    # max_tokens stop reason — the real-world truncation case.
+    # max_tokens stop reason — the real-world truncation case. A SINGLE email
+    # that overruns can't be split further, so the split-retry floor records
+    # it as dropped (finding #8).
     resp = MagicMock()
     content = MagicMock()
     content.text = '{"events": [{"title": "Field tri'  # cut off mid-JSON
@@ -57,10 +59,9 @@ def test_truncated_json_records_dropped_ids(monkeypatch):
         {'id': 'mX', 'subject': 'Newsletter', 'sender': 'news@ecfs.org',
          'body': 'lots of content', 'date': '2026-05-29'},
     ])
-    # Degrades gracefully to an empty (valid) result ...
-    assert out == {'events': [], 'action_items': [],
-                   'schedule_changes': [], 'items_to_bring': []}
-    # ... and the truncation drop is recorded, not silent.
+    # Degrades gracefully to an empty (valid) result (all list keys empty) ...
+    assert all(out.get(k) == [] for k in ClaudeParser._BATCH_LIST_KEYS)
+    # ... and the single-email overflow is recorded, not silent.
     assert 'mX' in p._dropped_email_ids
 
 

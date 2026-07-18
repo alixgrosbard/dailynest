@@ -97,6 +97,37 @@ def _promotions_hard_suppress_enabled() -> bool:
     return env_flag('PROMOTIONS_HARD_SUPPRESS_ENABLED', default_on=False)
 
 
+def _skip_amnesty_enabled() -> bool:
+    """Default-OFF flag for the back-to-school Tier 5 skip amnesty (finding
+    #1). When ON *and* today falls in the Aug 15 - Sep 30 window, learned-skip
+    bindings are NOT ENFORCED AT ALL: every email from every skip-bound domain
+    goes to the AI on every scan for the whole window (not once per domain —
+    the branch ignores last_seen). Cost/noise tradeoff is deliberate: over-
+    route to the AI for six weeks rather than silently drop September school
+    mail; the AI's rejections keep re-learning via auto-learn and the bindings
+    resume enforcement Oct 1. OFF by default — flip SKIP_AMNESTY_ENABLED=1 in
+    Render deliberately in August. Read at call time so the flip applies on
+    the next scan, no redeploy. Plain-bool idiom (unset = OFF)."""
+    from user_config import env_flag
+    return env_flag('SKIP_AMNESTY_ENABLED', default_on=False)
+
+
+def _in_back_to_school_window(today=None) -> bool:
+    """True if `today` (a date; defaults to date.today()) falls within the
+    Aug 15 - Sep 30 back-to-school amnesty window, inclusive of both
+    endpoints. User-agnostic — the window is a fixed calendar range, not
+    per-user. Aug 14 and Oct 1 are OUT of the window."""
+    from datetime import date as _date
+    if today is None:
+        today = _date.today()
+    m, d = today.month, today.day
+    if m == 8:
+        return d >= 15
+    if m == 9:
+        return True
+    return False
+
+
 def _marketing_leak_fix_enabled() -> bool:
     """Default-OFF kill switch for the retail/promo LEAK pre-AI drop tier
     (2026-06-28 founder leak report: Dick's golf-ball promo, Instacart $10-off
@@ -921,6 +952,30 @@ Return ONLY the JSON, no other text."""
         return ''.join(meaningful)
 
     @staticmethod
+    def _domain_matches_token(domain: str, form: str) -> bool:
+        """True if compressed identity `form` matches `domain`.
+
+        Pass the RAW lowercased sender domain (hyphens intact). Two regimes:
+
+        - len(form) >= 4: historic permissive substring behavior against the
+          hyphen-stripped domain — byte-identical to the pre-2026-07-18
+          matching, so no existing token matches more or fewer domains.
+        - len(form) == 3 (new short tokens, e.g. 'PS 9' -> 'ps9'): boundary
+          match against the RAW domain, where dots/hyphens/string edges are
+          boundaries. So 'ps9' matches ps9.org, mail.ps9.org, and
+          ps9-brooklyn.org (hyphen boundary), but NOT shops9inc.com.
+          Deliberate false-negative tradeoff: a compound label with no
+          separator (ps9brooklyn.org) does NOT match a bare 3-char token —
+          the safe direction for a matcher that gates auto-include."""
+        if not domain or not form:
+            return False
+        if len(form) >= 4:
+            return form in domain.replace('-', '')
+        import re as _re_dm
+        pat = r'(?:^|[^a-z0-9])' + _re_dm.escape(form) + r'(?:[^a-z0-9]|$)'
+        return _re_dm.search(pat, domain) is not None
+
+    @staticmethod
     def _is_skip_binding_fresh(last_seen) -> bool:
         """True if a learned_senders skip binding's last_seen is within
         SKIP_TTL_DAYS days of now. Stale bindings return False, signaling
@@ -991,6 +1046,14 @@ Return ONLY the JSON, no other text."""
         school_strings_raw = []
         kid_first_names = []
         activities = set()
+        # Trust-floor token set (finding #1): compressed identity forms for
+        # every registered school / aftercare / activity / camp string, used
+        # to bypass a Tier 5 learned-skip drop when the sender domain belongs
+        # to a program the family is enrolled in. Gate lowered to >=3 (vs the
+        # historic >=4 school-token gate) with domain-label word-boundary
+        # matching so 'PS 9' -> 'ps9' families get a token that matches
+        # ps9.org without spuriously matching inside shops9inc.com.
+        trust_floor_forms = set()
 
         for c in children:
             name = (c.get('name') or '').strip()
@@ -1003,17 +1066,35 @@ Return ONLY the JSON, no other text."""
             if school:
                 school_strings_raw.append(school)
                 compressed = self._compress_school_string(school)
-                if compressed and len(compressed) >= 4:
+                # Tier 3 school-token gate lowered 4 -> 3 (finding #1): 'PS 9'
+                # compresses to 'ps9' (3 chars) and was excluded entirely at
+                # the old >=4 gate, so a PS-number school's own domain could
+                # never rescue its mail from a Tier 5 skip.
+                if compressed and len(compressed) >= 3:
                     school_compressed_forms.append(compressed)
+                    trust_floor_forms.add(compressed)
 
             for a in (c.get('activities') or []):
                 a = (a or '').strip()
                 if a:
                     activities.add(a)
+                    _af = self._compress_school_string(a)
+                    if _af and len(_af) >= 3:
+                        trust_floor_forms.add(_af)
             for kw in (c.get('keywords') or []):
                 kw = (kw or '').strip()
                 if kw:
                     activities.add(kw)
+                    _kf = self._compress_school_string(kw)
+                    if _kf and len(_kf) >= 3:
+                        trust_floor_forms.add(_kf)
+            camp = (c.get('camp') or '').strip()
+            if camp:
+                import re as _re_camp
+                for piece in _re_camp.split(r'[;,/]| and ', camp):
+                    _cf = self._compress_school_string(piece)
+                    if _cf and len(_cf) >= 3:
+                        trust_floor_forms.add(_cf)
 
         # Build kid-name regex patterns once per scan. Used by Tier 3.5
         # in _keyword_pre_filter. Two patterns: one for names where a
@@ -1053,6 +1134,7 @@ Return ONLY the JSON, no other text."""
             'activities': sorted(activities),
             'safe_kid_name_pattern': safe_kid_name_pattern,
             'common_kid_name_pattern': common_kid_name_pattern,
+            'trust_floor_forms': sorted(trust_floor_forms),
         }
         return self._user_context_cache
 
@@ -1222,6 +1304,12 @@ Return ONLY the JSON, no other text."""
         # self, so _classify_emails reuses this same context for B3.
         user_ctx = self._load_user_context()
         school_compressed_forms = user_ctx.get('school_compressed_forms') or []
+        # Trust-floor token set + amnesty state for the Tier 5 skip bypass
+        # (finding #1). Both computed once per scan. Amnesty is user-agnostic:
+        # flag ON + today in the Aug 15-Sep 30 window makes every skip binding
+        # eligible for one AI re-evaluation.
+        trust_floor_forms = user_ctx.get('trust_floor_forms') or []
+        skip_amnesty_active = _skip_amnesty_enabled() and _in_back_to_school_window()
 
         # Refresh the base-wide learned-marketing set (no-op unless
         # LEARNED_MARKETING_ENABLED is on) and build this household's enrolled-
@@ -1476,10 +1564,58 @@ Return ONLY the JSON, no other text."""
             # going forward — the general fix for the "Fanatics Order Estimated
             # Arrival became the subject line" class. Narrow by design; promo/sale
             # newsletters are NOT caught here (that's the judge's relevance call).
+            #
+            # Finding #2 exemption: this regex historically outranked every
+            # positive tier, so a September school/aftercare bill dressed in
+            # commerce phrasing ('Your invoice - Fall tuition due Sept 5',
+            # 'Payment received - Fall aftercare deposit') was dropped before
+            # Tier 3/3.5/4 could rescue it — even from the family's OWN school
+            # domain. Before dropping, exempt when the email carries a positive
+            # school/kid/keyword signal. For no-info families (a)+(b) are empty,
+            # so (c) — an AUTO_INCLUDE keyword in the subject/snippet — is the
+            # one that protects them. Pure commerce ('Your order confirmation'
+            # from amazon) has none of the three and still drops.
             if _TRANSACTIONAL_SUBJECT_RE.search(email.get('subject', '') or ''):
-                _record_verdict(email, 'dropped', 'transactional_subject',
-                                'retail order/shipping/receipt notification')
-                continue
+                _tx_exempt_reason = None
+                # (a) sender domain matches a registered school / trust-floor
+                # (program) token — this is the family's own school billing them.
+                if domain:
+                    _canon_tx = domain.replace('-', '')
+                    if any(self._domain_matches_token(_canon_tx, form)
+                           for form in school_compressed_forms):
+                        _tx_exempt_reason = 'school_token'
+                    elif any(self._domain_matches_token(_canon_tx, form)
+                             for form in trust_floor_forms):
+                        _tx_exempt_reason = 'trust_floor'
+                # (b) a registered kid's name appears in sender/subject/snippet.
+                if _tx_exempt_reason is None:
+                    _tx_safe = user_ctx.get('safe_kid_name_pattern')
+                    _tx_common = user_ctx.get('common_kid_name_pattern')
+                    if _tx_safe and _tx_safe.search(text):
+                        _tx_exempt_reason = 'kid_name'
+                    elif (_tx_common and _tx_common.search(text)
+                          and any(kw in text for kw in self.AUTO_INCLUDE_KEYWORDS)):
+                        _tx_exempt_reason = 'kid_name'
+                # (c) an AUTO_INCLUDE keyword ('tuition', 'aftercare', ...) is in
+                # the subject or snippet. Restricted to subject+snippet (not the
+                # sender) so a retailer domain string can't trip a keyword.
+                if _tx_exempt_reason is None:
+                    _tx_ss = (
+                        f"{email.get('subject', '') or ''} "
+                        f"{email.get('snippet', '') or ''}").lower()
+                    if any(kw in _tx_ss for kw in self.AUTO_INCLUDE_KEYWORDS):
+                        _tx_exempt_reason = 'keyword'
+                if _tx_exempt_reason is not None:
+                    print(
+                        f"[Scanner] tier=transactional_subject_EXEMPT "
+                        f"via={_tx_exempt_reason} user={(self.user_id or '')[:8]} "
+                        f"sender={sender[:55]!r} "
+                        f"subject={(email.get('subject') or '')[:60]!r}")
+                    # Fall through to the positive tiers / AI (do NOT drop).
+                else:
+                    _record_verdict(email, 'dropped', 'transactional_subject',
+                                    'retail order/shipping/receipt notification')
+                    continue
 
             # Tier 2.06: Google Calendar CANCELLATION notice ("Canceled event:
             # <title> @ <when>"). Calendar-system noise — the parent's calendar
@@ -1563,8 +1699,8 @@ Return ONLY the JSON, no other text."""
                 if 'CATEGORY_PROMOTIONS' in labels:
                     school_match = 0
                     if domain and school_compressed_forms:
-                        canon_domain = domain.replace('-', '')
-                        if any(form in canon_domain for form in school_compressed_forms):
+                        if any(self._domain_matches_token(domain, form)
+                               for form in school_compressed_forms):
                             school_match = 1
                     # 40-char subject truncation: preserves the marketing-
                     # tell prefix ("You're invited", "Don't miss") for
@@ -1615,11 +1751,14 @@ Return ONLY the JSON, no other text."""
                     continue
 
             # Tier 3: school-token match. If any registered school's
-            # compressed form is a substring of the canonicalized
-            # sender domain, auto-include. Wins over learned skip.
+            # compressed form matches the canonicalized sender domain at a
+            # domain-label boundary, auto-include. Wins over learned skip.
+            # Boundary matching (vs bare substring) lets the gate safely drop
+            # to 3 chars so 'PS 9' -> 'ps9' families rescue ps9.org without
+            # matching shops9inc.com (finding #1).
             if domain and school_compressed_forms:
-                canon_domain = domain.replace('-', '')
-                if any(form in canon_domain for form in school_compressed_forms):
+                if any(self._domain_matches_token(domain, form)
+                       for form in school_compressed_forms):
                     _record_verdict(email, 'captured', 'school_token',
                                     'registered school domain')
                     auto_include_ids.append(email['id'])
@@ -1678,7 +1817,38 @@ Return ONLY the JSON, no other text."""
             if domain and domain in learned:
                 cls, conf, last_seen = learned[domain]
                 if cls == 'skip' and conf >= 2:
-                    if self._is_skip_binding_fresh(last_seen):
+                    # Trust floor (finding #1): never enforce a skip binding
+                    # whose domain belongs to a program the family is enrolled
+                    # in. A new-school / aftercare / activity / camp domain that
+                    # got skip-learned from spring promo mail must not stay dark
+                    # through September's onboarding stream. Mirrors the
+                    # _appears_camp bypass below; routes the email to the AI so
+                    # the fall context gets a real read.
+                    trust_floor_hit = bool(trust_floor_forms) and any(
+                        self._domain_matches_token(domain, form)
+                        for form in trust_floor_forms)
+                    if trust_floor_hit:
+                        _record_verdict(email, 'captured', 'skip_trust_floor',
+                                        'registered-program domain over skip')
+                        # Fall through to the AI (do NOT auto-include): the AI
+                        # confirms relevance and the auto-learn loop can flip
+                        # the binding. Leaving the id unclassified here routes
+                        # it into the AI batch. Mark it so the downstream
+                        # promotions hard-suppress (Tier 6/6.5) can't silently
+                        # re-drop a registered-program domain before the AI reads
+                        # it — otherwise the trust floor is a no-op for the 14
+                        # allowlist users a bulk-mail school newsletter targets.
+                        email['_skip_bypass'] = True
+                    elif skip_amnesty_active:
+                        # Back-to-school amnesty: skips unenforced for the whole
+                        # Aug 15 - Sep 30 window — every email from every skip-
+                        # bound domain gets an AI read on every scan (cost note
+                        # in _skip_amnesty_enabled). AI verdicts keep
+                        # re-learning via the auto-learn loop.
+                        _record_verdict(email, 'captured', 'skip_amnesty',
+                                        'aug15-sep30 skip amnesty')
+                        email['_skip_bypass'] = True
+                    elif self._is_skip_binding_fresh(last_seen):
                         # A camp email (Tier 2.15 flag) bypasses a fresh skip so
                         # the camp keyword tier / AI can still catch it — a camp
                         # whose domain got skip-learned must not stay dark.
@@ -1717,8 +1887,13 @@ Return ONLY the JSON, no other text."""
             # residue is suppressed here.
             #
             # Env-flag-gated + allowlist-scoped during initial ramp.
+            # A Tier 5 trust-floor / amnesty bypass (finding #1) explicitly
+            # routed this email to the AI; do NOT let the promotions
+            # hard-suppress re-drop it pre-AI (a registered school's Mailchimp
+            # newsletter routinely carries CATEGORY_PROMOTIONS).
             if (_promotions_hard_suppress_enabled()
-                    and self._user_in_promotions_allowlist()):
+                    and self._user_in_promotions_allowlist()
+                    and not email.get('_skip_bypass')):
                 labels = email.get('labelIds') or []
                 if 'CATEGORY_PROMOTIONS' in labels:
                     print(
@@ -1847,6 +2022,22 @@ Return ONLY the JSON, no other text."""
             kid_set = set(kid_related_ids or [])
             for eid, (snd, subj) in pending_ai.items():
                 if eid in verdicts:
+                    v0, t0, r0 = verdicts[eid][0], verdicts[eid][1], verdicts[eid][2]
+                    # Trust-floor / amnesty verdicts are PROVISIONAL: the email
+                    # was routed to the AI, so the AI outcome must finalize the
+                    # row — otherwise an AI-rejected registered-program email
+                    # logs 'captured' forever and the recall net (which queries
+                    # verdict='dropped') can never see it (principal gate,
+                    # 2026-07-18).
+                    if t0 in ('skip_trust_floor', 'skip_amnesty'):
+                        s0, j0 = verdicts[eid][3], verdicts[eid][4]
+                        if eid in kid_set:
+                            verdicts[eid] = ('captured', t0, r0, s0, j0)
+                        else:
+                            verdicts[eid] = (
+                                'dropped', t0 + '_ai_rejected',
+                                f'AI: not kid-related (after {t0} bypass)',
+                                s0, j0)
                     continue  # already finalized by a deterministic tier
                 if eid in kid_set:
                     verdicts[eid] = ('captured', 'ai_kid_related', None, snd, subj)
@@ -2144,9 +2335,23 @@ Return ONLY the JSON, no other text."""
         # the cap can be raised safely.)
         MAX_FETCH = 400
         query = self._build_scan_query(after_timestamp)
+        # A catch-up / recovery scan asks for a window materially wider than
+        # the normal 24h daily scan (scheduler catch_up, /admin/forget-emails
+        # re-parse, initial backfill all pass a large hours_back). For those,
+        # the OLDEST mail in the window is exactly what the scan exists to
+        # recover, so when the list overruns MAX_FETCH we keep the oldest tail
+        # instead of the newest head. Normal daily scans (hours_back<=24) keep
+        # Gmail's newest-first order — the freshest mail is what matters there.
+        # 24 is the normal per-user window (config scan_hours); >24 = catch-up.
+        NORMAL_WINDOW_HOURS = 24
+        is_catch_up = hours_back > NORMAL_WINDOW_HOURS
         messages = []
         page_token = None
-        while len(messages) < MAX_FETCH:
+        # Fetch one page past MAX_FETCH so we can SEE the truncation (list total
+        # vs fetched) for the loud log line below. Bounded so a firehose inbox
+        # can't page forever: stop once we're clearly over the cap.
+        fetch_limit = MAX_FETCH + 200
+        while len(messages) < fetch_limit:
             resp = self.service.users().messages().list(
                 userId='me', q=query, maxResults=200, pageToken=page_token,
             ).execute()
@@ -2154,7 +2359,23 @@ Return ONLY the JSON, no other text."""
             page_token = resp.get('nextPageToken')
             if not page_token:
                 break
-        messages = messages[:MAX_FETCH]
+        list_total = len(messages)
+        if list_total > MAX_FETCH:
+            more = ' (list may extend further)' if page_token else ''
+            print(
+                f"[Scanner] MAX_FETCH TRUNCATION user={(self.user_id or '')[:8]} "
+                f"fetched={MAX_FETCH} of>={list_total}{more} "
+                f"hours_back={hours_back} catch_up={is_catch_up} "
+                f"order={'oldest-first' if is_catch_up else 'newest-first'}"
+            )
+            if is_catch_up:
+                # Gmail returns newest-first; take the oldest MAX_FETCH so the
+                # at-risk tail (the mail a catch-up exists to recover) survives.
+                messages = messages[-MAX_FETCH:]
+            else:
+                messages = messages[:MAX_FETCH]
+        else:
+            messages = messages[:MAX_FETCH]
         metadata = []
 
         for msg in messages:

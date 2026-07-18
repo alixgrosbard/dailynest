@@ -4078,8 +4078,24 @@ class Database:
                 print(f"[DB Migration] Backfilled programs from camp for {n} child row(s)")
             return n
 
-    def update_child(self, child_id: str, **kwargs):
-        """Update a child's information."""
+    def update_child(self, child_id: str, stamp_grade_confirmed: bool = False,
+                     **kwargs):
+        """Update a child's information.
+
+        stamp_grade_confirmed: when True AND this update actually CHANGES the
+        kid's grade (grade or current_grade to a different value), also stamp
+        children.grade_confirmed_at = now. This is the double-advance guard:
+        a parent who sets a kid's FALL grade before the September auto-advance
+        batch runs is treated as having confirmed it for the season, so
+        plan_grade_advance_for_child skips them (it honors grade_confirmed_at
+        within GRADE_ADVANCE_IDEMPOTENCE_DAYS).
+
+        Parent-facing routes (Settings edit form, inline grade picker,
+        onboarding kid-edit) pass stamp_grade_confirmed=True. Admin/batch
+        paths MUST NOT — the batch stamps grade_advanced_at instead. A
+        name-only or unchanged-grade update never stamps even when the flag
+        is True, so we don't over-confirm on a no-op edit.
+        """
         allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
                           'allergies', 'activities', 'nicknames', 'grade',
                           'current_grade', 'camp', 'programs', 'programs_updated_at']
@@ -4106,11 +4122,34 @@ class Database:
         if not updates:
             return
 
-        set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
-        values = list(updates.values()) + [child_id]
-
         with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
+
+            # Decide whether to also stamp grade_confirmed_at. Only when the
+            # caller opted in AND this update genuinely changes the grade to a
+            # different value — read the current row so a no-op or name-only
+            # edit never over-stamps.
+            stamp = False
+            if stamp_grade_confirmed and (
+                    'grade' in updates or 'current_grade' in updates):
+                cursor.execute(
+                    "SELECT grade, current_grade FROM children WHERE id = ?",
+                    (child_id,),
+                )
+                row = cursor.fetchone()
+                if row is not None:
+                    if 'grade' in updates and updates['grade'] != row['grade']:
+                        stamp = True
+                    if ('current_grade' in updates
+                            and updates['current_grade'] != row['current_grade']):
+                        stamp = True
+
+            set_clause = ', '.join(f'{k} = ?' for k in updates.keys())
+            values = list(updates.values())
+            if stamp:
+                set_clause += ', grade_confirmed_at = CURRENT_TIMESTAMP'
+            values.append(child_id)
             cursor.execute(f"UPDATE children SET {set_clause} WHERE id = ?", values)
             conn.commit()
 
@@ -12961,6 +13000,24 @@ class Database:
             for user_id in {r[1] for r in rows if r[1]}:
                 self._prune_capture_log(conn, user_id)
         return len(rows)
+
+    def get_dropped_capture_log_since(self, hours: int = 24,
+                                      limit: int = 2000) -> List[Dict]:
+        """Every DROPPED capture_log row across ALL users in the last `hours`,
+        newest first. Feeds the morning report's SCHOOL-SHAPED DROPS watchdog,
+        which filters these to school-looking drops so no such drop stays
+        invisible for more than a day. Read-only; caller does the school-context
+        filtering (recall_review.flag_drop). Bounded by `limit`."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM capture_log "
+                "WHERE verdict = 'dropped' "
+                "AND created_at >= datetime('now', ?) "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (f'-{int(hours)} hours', limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def get_capture_log_for_user(self, user_id: str, verdict: str = None,
                                  limit: int = 200) -> List[Dict]:
