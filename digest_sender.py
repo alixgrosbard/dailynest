@@ -20064,15 +20064,16 @@ class DigestSender:
         except Exception as _pl_e:
             print(f"[new variant] proof line skipped (non-fatal): {_pl_e}")
 
-        # NEW VARIANT header (founder design, brief items 1 + 4): an egg-dot
-        # divider closes the intro, then the 7-day week strip renders before
-        # the first section. Both are new-variant only + fail-open to ''.
+        # WEEK STRIP CUT (founder, 2026-07-19: "Let's cut the calendar strip").
+        # It shipped reading only same-morning parses so it appeared near-
+        # randomly across the fleet; rather than relaunch it fixed, the
+        # founder cut the surface. _v2_week_strip_html stays on disk (with the
+        # stored-week fix applied) as the rollback artifact — restoring is
+        # re-adding the call below. The egg-dot divider still closes the intro.
         week_header_html = ''
         try:
             if self._is_new_variant():
-                _strip = self._v2_week_strip_html(parsed_data)
-                if _strip:
-                    week_header_html = self._v2_egg_dot_divider() + _strip
+                week_header_html = self._v2_egg_dot_divider()
         except Exception as _wk_e:
             print(f"[new variant] week header skipped (non-fatal): {_wk_e}")
 
