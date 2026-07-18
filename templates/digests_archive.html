@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+
+{% block title %}Past digests - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .archive-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        padding: 16px 0;
+        border-bottom: 1px solid var(--line);
+        text-decoration: none;
+        color: inherit;
+    }
+    .archive-row:last-child { border-bottom: none; }
+    .archive-main { min-width: 0; }
+    .archive-date {
+        display: block;
+        font-size: 15px;
+        font-weight: 700;
+        color: var(--text);
+    }
+    .archive-subject {
+        display: block;
+        font-size: 13px;
+        color: var(--text-dim);
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .archive-meta {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+    }
+    .archive-opened {
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1.2px;
+        color: var(--blue);
+    }
+    .archive-chevron { color: var(--text-mute); font-size: 20px; }
+    .archive-empty {
+        font-size: 14px;
+        color: var(--text-dim);
+        padding: 8px 0;
+    }
+    .archive-note {
+        font-size: 12px;
+        color: var(--text-mute);
+        margin-top: 16px;
+    }
+</style>
+{% include '_home_v4_settings.html' %}
+<div class="page-header" style="padding-top: 8px;">
+    <h1>Past <em>digests</em></h1>
+    <p>Every digest we've sent you, newest first.</p>
+</div>
+
+<div class="card">
+    {% if digests %}
+    {% for d in digests %}
+    <a href="{{ url_for('view_digest', digest_id=d.id) }}" class="archive-row">
+        <span class="archive-main">
+            <span class="archive-date">{{ d.date_label }}</span>
+            {% if d.subject %}<span class="archive-subject">{{ d.subject }}</span>{% endif %}
+        </span>
+        <span class="archive-meta">
+            {% if d.opened %}<span class="archive-opened">Opened</span>{% endif %}
+            <span class="archive-chevron" aria-hidden="true">&rsaquo;</span>
+        </span>
+    </a>
+    {% endfor %}
+    {% if at_cap %}
+    <p class="archive-note">Showing your most recent 60 digests.</p>
+    {% endif %}
+    {% else %}
+    <p class="archive-empty">No digests yet. Your first one will show up here once it sends.</p>
+    {% endif %}
+</div>
+{% endblock %}

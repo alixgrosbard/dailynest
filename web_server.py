@@ -5010,12 +5010,73 @@ def pair_youre_in():
     return render_template('pair_youre_in.html')
 
 
+@app.route('/digests')
+@onboarding_required
+def digests_archive():
+    """Past-digests archive: every digest we've sent this household, newest
+    first. Households share state, so a partner sees the household's digests
+    (resolved through the state owner, same as the home 'Past digests' row).
+    Each row links to the existing view_digest page. Capped at 60 rows with a
+    note when the cap is hit — the archive is a convenience list, not a paginator.
+    """
+    db = Database()
+    user = db.get_user(session['user_id'])
+    state_owner_uid = _resolve_state_owner_uid(db, user)
+
+    CAP = 60
+    raw = db.get_user_digest_history(state_owner_uid, limit=CAP) if state_owner_uid else []
+    # A partner who had their own account BEFORE pairing has pre-pairing
+    # digests stored under their own user_id (household digests store under
+    # the primary). Union both histories so those don't vanish from the
+    # archive, dedup by id, newest first.
+    if state_owner_uid and state_owner_uid != session['user_id']:
+        own = db.get_user_digest_history(session['user_id'], limit=CAP)
+        seen_ids = {d.get('id') for d in raw}
+        raw = raw + [d for d in own if d.get('id') not in seen_ids]
+        raw.sort(key=lambda d: str(d.get('sent_at') or ''), reverse=True)
+        raw = raw[:CAP]
+
+    digests = []
+    for d in raw:
+        sent_at = d.get('sent_at')
+        # "Wednesday, July 16" — parsed in the user's timezone would be ideal,
+        # but the stored value is naive UTC; a plain date label is what the row
+        # needs and matches how format_datetime reads these timestamps.
+        date_label = str(sent_at or '')[:10]
+        try:
+            dt = datetime.strptime(str(sent_at)[:19],
+                                   '%Y-%m-%d %H:%M:%S' if ' ' in str(sent_at)
+                                   else '%Y-%m-%dT%H:%M:%S')
+            date_label = f"{dt.strftime('%A')}, {dt.strftime('%B')} {dt.day}"
+        except (ValueError, TypeError):
+            pass
+        opened = bool(d.get('opened_at')) or bool(d.get('opens_count'))
+        digests.append({
+            'id': d.get('id'),
+            'date_label': date_label,
+            'subject': d.get('subject') or '',
+            'opened': opened,
+        })
+
+    at_cap = len(raw) >= CAP
+    return render_template('digests_archive.html', digests=digests, at_cap=at_cap)
+
+
 @app.route('/digest/<int:digest_id>')
 @onboarding_required
 def view_digest(digest_id):
-    """View a past digest's full content."""
+    """View a past digest's full content.
+
+    Household-aware: household digests are stored under the state owner's
+    (primary's) user_id, so a partner opening one is scoped to that owner.
+    Falls back to the partner's own user_id so pre-pairing digests (stored
+    under their own id) keep working — old digest-email links must not break."""
     db = Database()
-    content = db.get_digest_content(digest_id, user_id=session['user_id'])
+    user = db.get_user(session['user_id'])
+    state_owner_uid = _resolve_state_owner_uid(db, user) or session['user_id']
+    content = db.get_digest_content(digest_id, user_id=state_owner_uid)
+    if not content and state_owner_uid != session['user_id']:
+        content = db.get_digest_content(digest_id, user_id=session['user_id'])
 
     if not content:
         flash('Digest not found.', 'error')
@@ -5316,9 +5377,10 @@ def account_delete_flow():
     # ---- Step 2 submit: accept (stay, no delete) vs decline (→ Step 3).
     if step == '2':
         if request.form.get('accept') == '1':
-            # STUB: logs intent only; real Stripe coupon pending advisor-hub
-            # sign-off (see deletion_flow.apply_retention_coupon). Account is
-            # NOT deleted.
+            # Grants a real free year (coupon on the subscription, or a 365-day
+            # trial extension) and fails soft — never deletes, alerts the founder
+            # on error. See deletion_flow.apply_retention_coupon. Account is NOT
+            # deleted here.
             apply_retention_coupon(user_id, db=db)
             flash('Welcome back. Your free year is on us, and nothing was deleted.',
                   'success')

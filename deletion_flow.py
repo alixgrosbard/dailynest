@@ -1,11 +1,15 @@
-"""Account-deletion retention flow — flag + retention-coupon stub.
+"""Account-deletion retention flow — flag + real retention coupon.
 
 Adds two screens (reason picker + free-year offer) in FRONT of the existing
-permanent-deletion confirmation. Dark by default: with DELETION_FLOW_ENABLED
-unset/false, the two delete routes behave EXACTLY as they do today (a single
-confirm click straight to the wipe). The wipe code path itself is never
-touched by this module — the flow only routes users into the unchanged final
-confirmation.
+permanent-deletion confirmation. LIVE by default as of 2026-07-18: the flow is
+ON unless DELETION_FLOW_ENABLED is an explicit off value ('0'/'false'/'no'/
+'off'). The wipe code path itself is never touched by this module — the flow
+only routes users into the unchanged final confirmation.
+
+apply_retention_coupon grants a real free year: it applies a one-time 100%-off
+Stripe coupon to a sub-holder's subscription, or extends a trial user's
+trial_ends_at by 365 days, and fails soft (never deletes, always alerts the
+founder to grant by hand) if Stripe hiccups.
 
 House idiom: the flag is read at call time (via deletion_flow_enabled()) so a
 Render env-var flip takes effect on the next request, no redeploy needed. Same
@@ -33,12 +37,14 @@ _SKIP_OFFER_REASONS = frozenset({'kids_dont_need'})
 
 def deletion_flow_enabled() -> bool:
     """Kill switch for the reason-picker + retention-offer deletion flow.
-    Dark by default. When false, both /account/delete and
-    /settings/delete-account behave exactly as they do today (single confirm →
-    wipe). Flip DELETION_FLOW_ENABLED=1 in Render once the advisor hub has
-    created the real retention coupon and Alix says go."""
+
+    LIVE by default now that the retention coupon is real (2026-07-18). Uses the
+    house kill-switch idiom: unset — or anything that isn't an explicit off
+    value — means ON; only '0'/'false'/'no'/'off' turns it off. Read at call
+    time so a Render env-var flip takes effect on the next request, no redeploy
+    needed. Same pattern as the other house kill switches."""
     v = (os.environ.get('DELETION_FLOW_ENABLED') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    return v not in ('0', 'false', 'no', 'off')
 
 
 def offer_step_applies(reason: str, was_skipped: bool, is_partner: bool) -> bool:
@@ -61,29 +67,116 @@ def offer_step_applies(reason: str, was_skipped: bool, is_partner: bool) -> bool
 
 
 def apply_retention_coupon(user_id: str, db=None) -> None:
-    """STUB — advisor-hub sign-off required before this touches real Stripe.
+    """Keep the customer: grant a real free year, never delete the account.
 
-    Intended behavior once live: apply a one-time, full-year (duration=once,
-    100%-off) Stripe coupon to this user's subscription via
-    stripe.Subscription.modify(sub_id, coupon=STRIPE_RETENTION_COUPON_ID), so
-    the account is retained (never deleted) and the user is returned to the
-    dashboard with a "welcome back" banner.
+    Two paths, resolved the same way billing.cancel_subscription_on_account_delete
+    resolves a subscription (household's stripe_subscription_id first, then the
+    user's own):
 
-    Right now it does NOT call Stripe. The real coupon is a live billing
-    object with terms (exact discount, duration) that need a human decision —
-    the advisor hub must create it and wire the price/coupon id here before
-    DELETION_FLOW_ENABLED is flipped on. Until then we only log the INTENT so
-    the acceptance is observable in digest_quality_events.
+      - Sub-holder: apply the CADENCE-AWARE 100%-off retention coupon via
+        stripe.Subscription.modify — annual subs get a duration='once' coupon
+        (next annual invoice $0), monthly subs get a repeating 12-month coupon
+        (next 12 monthly invoices $0). Either way: a real free year.
+      - No subscription (trial/expired user): a free year means a year of
+        trial, so extend users.trial_ends_at by 365 days from
+        max(now, current trial_ends_at).
+
+    Stale-sub fall-through: a fully-churned household can still carry a dead
+    stripe_subscription_id (the cancel webhook clears the user's but not the
+    household's). Subscription.modify on a canceled sub raises
+    InvalidRequestError — that's a predictable class, not a hiccup, so we fall
+    through to the trial-extension path instead of alerting the founder.
+
+    The outcome (which path, sub id or new trial date, coupon_applied) is logged
+    to digest_quality_events kind='retention_offer_accepted'.
+
+    Fail-soft is the whole point: the customer was already promised a free year
+    on screen. On ANY Stripe/DB error we do NOT delete the account, still let the
+    caller flash success, and fire a founder alert so Alix can apply the free
+    year manually the same day. The promise is kept either by the API or by hand.
     """
     if db is None:
         return
+
+    import json as _json
+    from datetime import datetime, timedelta
+
+    detail = {'coupon_applied': False}
     try:
-        import json as _json
+        import billing
+        user = db.get_user(user_id) or {}
+        user_email = user.get('email') or ''
+        hh_id = user.get('household_id')
+        household = db.fetch_household(hh_id) if hh_id else None
+
+        sub_id = None
+        if household and household.get('stripe_subscription_id'):
+            sub_id = household['stripe_subscription_id']
+        if not sub_id:
+            sub_id = user.get('stripe_subscription_id')
+
+        def _extend_trial(path='trial_extension', note=None):
+            # A free year for a non-subscriber means a year of trial: extend
+            # users.trial_ends_at by 365 days from max(now, current).
+            raw = user.get('trial_ends_at')
+            now = datetime.now()  # matches auth.py's trial_ends_at grant convention
+            current = None
+            if raw:
+                try:
+                    current = datetime.fromisoformat(raw) if isinstance(raw, str) else raw
+                except (ValueError, TypeError):
+                    current = None
+            base = max(now, current) if current else now
+            new_end = base + timedelta(days=365)
+            db.update_user_billing(user_id, trial_ends_at=new_end.isoformat())
+            d = {'coupon_applied': True, 'path': path,
+                 'trial_ends_at': new_end.isoformat()}
+            if note:
+                d['note'] = note
+            return d
+
+        if sub_id:
+            # Cadence-aware: 'once' zeroes ONE invoice (a year on annual, only
+            # a MONTH on monthly), so monthly subs get the repeating-12 coupon.
+            cadence = billing._resolve_current_cadence(sub_id)
+            coupon_id = billing.ensure_retention_coupon(cadence)
+            try:
+                billing.stripe.Subscription.modify(sub_id, coupon=coupon_id)
+                detail = {'coupon_applied': True, 'path': 'subscription',
+                          'cadence': cadence, 'sub_id': sub_id,
+                          'coupon_id': coupon_id}
+            except billing.stripe.error.InvalidRequestError as e:
+                # Dead/canceled sub id (churned household rows keep theirs) —
+                # predictable, not a hiccup: grant the year as a trial
+                # extension instead of paging the founder.
+                detail = _extend_trial(
+                    path='trial_extension_stale_sub',
+                    note=f'sub {sub_id} rejected coupon: {e}')
+        else:
+            detail = _extend_trial()
+    except Exception as e:                            # noqa: BLE001 — fail-soft
+        # NEVER let a Stripe/DB hiccup delete the account or drop the promise.
+        # Alert the founder so the free year is granted by hand today.
+        detail = {'coupon_applied': False, 'error': str(e)}
+        try:
+            from notifications import send_alert_email
+            send_alert_email(
+                'URGENT: retention coupon failed to apply',
+                f'User {user_id} accepted the free-year retention offer but the '
+                f'coupon/trial-extension could NOT be applied ({e}). The account '
+                f'was NOT deleted and the customer was told their free year is on '
+                f'us. Apply it manually in Stripe (coupon '
+                f'{getattr(__import__("billing"), "RETENTION_COUPON_ID", "dailynest-retention-free-year")}) '
+                f'or extend their trial TODAY — the promise must be kept.')
+        except Exception as note_e:
+            print(f"[deletion-flow] retention failure alert also failed: {note_e}")
+
+    # Log the outcome either way (success or failure). Fail-soft on the log too.
+    try:
         db.log_quality_event(
             user_id=user_id,
             kind='retention_offer_accepted',
-            detail=_json.dumps({'coupon_applied': False,
-                                'note': 'stub — real Stripe coupon pending advisor-hub sign-off'}),
+            detail=_json.dumps(detail),
             severity='info')
     except Exception as e:                            # noqa: BLE001 — fail-soft
         print(f"[deletion-flow] retention-accept log skipped (non-fatal): {e}")

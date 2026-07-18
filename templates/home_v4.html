@@ -495,12 +495,10 @@
         </a>
         {# Past digests + Hidden items were orphaned by the old home. They had
            no row and would vanish the day this shipped. Both live here now.
-           Past digests links to the most recent digest view (no standalone
-           archive route yet); the row is suppressed until the first send.
-           No count shown: the row links to only the single most-recent digest,
-           so a count would over-promise an archive that doesn't exist yet. #}
+           Past digests links to the /digests archive (all sent digests, newest
+           first); the row is suppressed until the first send. No count shown. #}
         {% if latest_digest_id %}
-        <a href="{{ url_for('view_digest', digest_id=latest_digest_id) }}" class="home4-row nav">
+        <a href="{{ url_for('digests_archive') }}" class="home4-row nav">
             <span class="home4-row-label">Past digests</span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>

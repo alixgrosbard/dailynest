@@ -25,6 +25,45 @@ STRIPE_REFERRAL_COUPON_ID = os.environ.get('STRIPE_REFERRAL_COUPON_ID', '')  # o
 
 stripe.api_key = STRIPE_SECRET_KEY
 
+# Fixed ids for the retention coupons, created idempotently at runtime by
+# ensure_retention_coupon() so no Render env var or dashboard step is needed.
+# The grant must be CADENCE-AWARE: a 100%-off duration='once' coupon zeroes
+# exactly ONE invoice — a free year on annual billing, but only a free MONTH
+# on monthly billing. Monthly subs therefore get a repeating 12-month coupon.
+# (Don't use repeating for annual: a renewal ~12 months out can land after the
+# repeating window closes.)
+RETENTION_COUPON_ID = 'dailynest-retention-free-year'
+RETENTION_COUPON_MONTHLY_ID = 'dailynest-retention-free-year-monthly'
+
+
+def ensure_retention_coupon(cadence: str = 'annual') -> str:
+    """Return the retention coupon id for this billing cadence, creating it in
+    Stripe if absent.
+
+    annual  → duration='once', 100%-off: the next annual invoice is $0.
+    monthly → duration='repeating', duration_in_months=12, 100%-off: the next
+              12 monthly invoices are $0. Either way: a real free year.
+
+    Idempotent: creating a coupon with a fixed id that already exists raises
+    InvalidRequestError; we swallow the 'already exists' case and return the
+    fixed id either way, so callers never need a Render env var or a manual
+    dashboard step.
+    """
+    if cadence == 'monthly':
+        coupon_id = RETENTION_COUPON_MONTHLY_ID
+        kwargs = {'duration': 'repeating', 'duration_in_months': 12,
+                  'name': 'DailyNest retention: one year on us (monthly)'}
+    else:
+        coupon_id = RETENTION_COUPON_ID
+        kwargs = {'duration': 'once',
+                  'name': 'DailyNest retention: one year on us'}
+    try:
+        stripe.Coupon.create(id=coupon_id, percent_off=100, **kwargs)
+    except stripe.error.InvalidRequestError as e:
+        if 'already exists' not in str(e).lower():
+            raise
+    return coupon_id
+
 
 def upgrade_to_household(household_id, db=None):
     """Transition a household to the household billing tier.

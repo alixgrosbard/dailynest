@@ -49,16 +49,18 @@ def _accept_rows(temp_db, uid):
 
 # ---------------------------------------------------------------- flag / helpers
 
-def test_flag_off_by_default(monkeypatch):
+def test_flag_on_by_default(monkeypatch):
+    """LIVE by default (2026-07-18): unset means ON now that the coupon is real."""
     monkeypatch.delenv('DELETION_FLOW_ENABLED', raising=False)
-    assert deletion_flow.deletion_flow_enabled() is False
+    assert deletion_flow.deletion_flow_enabled() is True
 
 
-def test_flag_on_variants(monkeypatch):
-    for v in ('1', 'true', 'YES', 'on'):
+def test_flag_house_killswitch_idiom(monkeypatch):
+    # ON for unset / anything-but-off; only explicit off values turn it off.
+    for v in ('1', 'true', 'YES', 'on', 'anything'):
         monkeypatch.setenv('DELETION_FLOW_ENABLED', v)
         assert deletion_flow.deletion_flow_enabled() is True
-    for v in ('0', 'false', '', 'no'):
+    for v in ('0', 'false', 'no', 'off', 'OFF'):
         monkeypatch.setenv('DELETION_FLOW_ENABLED', v)
         assert deletion_flow.deletion_flow_enabled() is False
 
@@ -87,7 +89,7 @@ def test_flag_off_flow_route_404s(app, temp_db, monkeypatch):
     import web_server as ws
     from flask import session
     from werkzeug.exceptions import NotFound
-    monkeypatch.delenv('DELETION_FLOW_ENABLED', raising=False)
+    monkeypatch.setenv('DELETION_FLOW_ENABLED', '0')
     uid = _make_user(temp_db)
     with app.test_request_context('/account/delete-flow'):
         session['user_id'] = uid
@@ -100,7 +102,7 @@ def test_flag_off_settings_danger_zone_posts_to_account_delete(app, monkeypatch)
     at /account/delete, not the new flow link. Renders the settings danger-zone
     Jinja branch in isolation (the full page pulls Stripe/household state)."""
     from flask import render_template_string
-    monkeypatch.delenv('DELETION_FLOW_ENABLED', raising=False)
+    monkeypatch.setenv('DELETION_FLOW_ENABLED', '0')
     from deletion_flow import deletion_flow_enabled
     snippet = (
         '{% if deletion_flow_enabled %}'
@@ -275,6 +277,7 @@ def test_offer_accept_does_not_delete_and_logs(app, temp_db, monkeypatch):
     from flask import session
     monkeypatch.setenv('DELETION_FLOW_ENABLED', '1')
     uid = _make_user(temp_db, email='stay@example.com', gid='g-df-stay')
+    # No subscription on file → trial-extension path (no Stripe network).
     with app.test_request_context('/account/delete-flow', method='POST',
                                   data={'step': '2', 'accept': '1'}):
         session['user_id'] = uid
@@ -282,14 +285,177 @@ def test_offer_accept_does_not_delete_and_logs(app, temp_db, monkeypatch):
     # Account is NOT deleted.
     with temp_db._connection() as conn:
         assert conn.execute("SELECT 1 FROM users WHERE id = ?", (uid,)).fetchone() is not None
-    # Acceptance is logged (stub — coupon_applied False).
+    # Acceptance is logged, and the free year was really granted.
     rows = _accept_rows(temp_db, uid)
     assert len(rows) == 1
     detail = json.loads(rows[0][0])
-    assert detail['coupon_applied'] is False
+    assert detail['coupon_applied'] is True
+    assert detail['path'] == 'trial_extension'
     # Redirects back to the dashboard (Response with a Location).
     assert resp.status_code in (301, 302)
     assert '/dashboard' in resp.headers['Location']
+
+
+# --------------------------------------- apply_retention_coupon: the real paths
+
+def test_retention_subholder_modifies_subscription(temp_db, monkeypatch):
+    """A user with a subscription gets the coupon applied to it via
+    stripe.Subscription.modify — no network, Stripe fully mocked."""
+    import billing
+    uid = _make_user(temp_db, email='sub@example.com', gid='g-df-sub')
+    temp_db.update_user_billing(uid, stripe_subscription_id='sub_ABC')
+    calls = {}
+    monkeypatch.setattr(billing, '_resolve_current_cadence', lambda _sid: 'annual')
+    monkeypatch.setattr(billing, 'ensure_retention_coupon',
+                        lambda cadence='annual': 'dailynest-retention-free-year')
+
+    def _fake_modify(sub_id, **kwargs):
+        calls['sub_id'] = sub_id
+        calls['coupon'] = kwargs.get('coupon')
+        return {'id': sub_id}
+    monkeypatch.setattr(billing.stripe.Subscription, 'modify', _fake_modify)
+
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+
+    assert calls['sub_id'] == 'sub_ABC'
+    assert calls['coupon'] == 'dailynest-retention-free-year'
+    rows = _accept_rows(temp_db, uid)
+    detail = json.loads(rows[0][0])
+    assert detail['coupon_applied'] is True
+    assert detail['path'] == 'subscription'
+    assert detail['sub_id'] == 'sub_ABC'
+
+
+def test_retention_monthly_sub_gets_repeating_12_coupon(temp_db, monkeypatch):
+    """Cadence-aware grant (principal-gate blocker): a MONTHLY subscriber must
+    get the repeating 12-month coupon — a 'once' coupon would zero only one
+    monthly invoice, granting a free month against a promised free year."""
+    import billing
+    uid = _make_user(temp_db, email='monthly@example.com', gid='g-df-mo')
+    temp_db.update_user_billing(uid, stripe_subscription_id='sub_MO')
+    calls = {}
+    monkeypatch.setattr(billing, '_resolve_current_cadence', lambda _sid: 'monthly')
+    monkeypatch.setattr(billing.stripe.Coupon, 'create',
+                        lambda **kwargs: calls.update(create=kwargs))
+    monkeypatch.setattr(billing.stripe.Subscription, 'modify',
+                        lambda sub_id, **kw: calls.update(sub_id=sub_id,
+                                                          coupon=kw.get('coupon')))
+
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+
+    # The monthly coupon was created with repeating/12 and applied.
+    assert calls['create']['duration'] == 'repeating'
+    assert calls['create']['duration_in_months'] == 12
+    assert calls['create']['percent_off'] == 100
+    assert calls['coupon'] == 'dailynest-retention-free-year-monthly'
+    detail = json.loads(_accept_rows(temp_db, uid)[0][0])
+    assert detail['coupon_applied'] is True
+    assert detail['cadence'] == 'monthly'
+
+
+def test_retention_stale_sub_falls_through_to_trial_extension(temp_db, monkeypatch):
+    """Stale-sub class (principal-gate): a churned household row can keep a dead
+    stripe_subscription_id — Subscription.modify raises InvalidRequestError on a
+    canceled sub. That's predictable, so the grant falls through to a 365-day
+    trial extension instead of paging the founder."""
+    from datetime import datetime, timedelta
+    import billing
+    import notifications
+    uid = _make_user(temp_db, email='stale@example.com', gid='g-df-stale')
+    temp_db.update_user_billing(uid, stripe_subscription_id='sub_DEAD')
+
+    monkeypatch.setattr(billing, '_resolve_current_cadence', lambda _sid: 'annual')
+    monkeypatch.setattr(billing, 'ensure_retention_coupon',
+                        lambda cadence='annual': 'dailynest-retention-free-year')
+
+    def _canceled(sub_id, **kwargs):
+        raise billing.stripe.error.InvalidRequestError(
+            'This subscription has been canceled.', param='coupon')
+    monkeypatch.setattr(billing.stripe.Subscription, 'modify', _canceled)
+
+    alerts = {}
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda subject, body, recipient=None: alerts.update(
+                            subject=subject))
+
+    before = datetime.now()
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+
+    # No founder page — this path self-heals.
+    assert alerts == {}
+    # The year was granted as a trial extension.
+    user = temp_db.get_user(uid)
+    new_end = datetime.fromisoformat(user['trial_ends_at'])
+    assert new_end >= before + timedelta(days=364)
+    detail = json.loads(_accept_rows(temp_db, uid)[0][0])
+    assert detail['coupon_applied'] is True
+    assert detail['path'] == 'trial_extension_stale_sub'
+
+
+def test_retention_trial_user_extends_trial_365d(temp_db, monkeypatch):
+    """A trial/expired user with no subscription gets trial_ends_at pushed out a
+    full year from max(now, current trial end)."""
+    from datetime import datetime, timedelta
+    uid = _make_user(temp_db, email='trial@example.com', gid='g-df-trial')
+    base = datetime(2026, 8, 1, 12, 0, 0)
+    temp_db.update_user_billing(uid, trial_ends_at=base.isoformat())
+
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+
+    user = temp_db.get_user(uid)
+    new_end = datetime.fromisoformat(user['trial_ends_at'])
+    assert abs((new_end - (base + timedelta(days=365))).total_seconds()) < 2
+    detail = json.loads(_accept_rows(temp_db, uid)[0][0])
+    assert detail['coupon_applied'] is True
+    assert detail['path'] == 'trial_extension'
+
+
+def test_retention_already_exists_coupon_falls_through(monkeypatch):
+    """ensure_retention_coupon swallows the 'already exists' InvalidRequestError
+    and returns the fixed id (idempotent create)."""
+    import billing
+
+    def _raise_exists(**kwargs):
+        raise billing.stripe.error.InvalidRequestError(
+            'Coupon dailynest-retention-free-year already exists.', param='id')
+    monkeypatch.setattr(billing.stripe.Coupon, 'create', _raise_exists)
+    assert billing.ensure_retention_coupon() == 'dailynest-retention-free-year'
+    assert billing.ensure_retention_coupon('monthly') == \
+        'dailynest-retention-free-year-monthly'
+
+
+def test_retention_stripe_failure_keeps_account_and_alerts(temp_db, monkeypatch):
+    """On a Stripe error the account is NOT deleted, the founder is alerted, and
+    the acceptance is still logged (coupon_applied False + error)."""
+    import billing
+    import notifications
+    uid = _make_user(temp_db, email='boom@example.com', gid='g-df-boom')
+    temp_db.update_user_billing(uid, stripe_subscription_id='sub_BOOM')
+
+    monkeypatch.setattr(billing, '_resolve_current_cadence', lambda _sid: 'annual')
+    monkeypatch.setattr(billing, 'ensure_retention_coupon',
+                        lambda cadence='annual': 'dailynest-retention-free-year')
+
+    def _boom(sub_id, **kwargs):
+        raise billing.stripe.error.APIConnectionError('stripe down')
+    monkeypatch.setattr(billing.stripe.Subscription, 'modify', _boom)
+
+    alerts = {}
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda subject, body, recipient=None: alerts.update(
+                            subject=subject, body=body))
+
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+
+    # Account untouched.
+    with temp_db._connection() as conn:
+        assert conn.execute("SELECT 1 FROM users WHERE id = ?", (uid,)).fetchone() is not None
+    # Founder alerted.
+    assert 'retention coupon failed' in alerts.get('subject', '').lower()
+    # Still logged, marked not-applied with the error.
+    detail = json.loads(_accept_rows(temp_db, uid)[0][0])
+    assert detail['coupon_applied'] is False
+    assert 'error' in detail
 
 
 def test_offer_decline_proceeds_to_step3(app, temp_db, monkeypatch):
