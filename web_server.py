@@ -28727,7 +28727,10 @@ _KNOWN_FLAGS = (
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
-    ('DELETION_FLOW_ENABLED', 'bool', None),
+    # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went
+    # real): unset = ON, =0 turns it off. Keep this in sync with
+    # deletion_flow.deletion_flow_enabled or the readout lies.
+    ('DELETION_FLOW_ENABLED', 'killsw', None),
     ('PRESEND_AUTOFIX_ENABLED', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
