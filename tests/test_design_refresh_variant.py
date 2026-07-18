@@ -439,16 +439,20 @@ def test_new_layout_trio_value_restores_allowlist(monkeypatch):
     assert ds.new_layout_enabled(None) is False
 
 
-def test_todo_surface_stays_founder_scoped_after_fleet_flip(monkeypatch):
-    """FOUNDER 2026-07-15: the layout goes fleet-wide but 'On your list'
-    does NOT — its gate is independent and stays allowlist-only."""
+def test_todo_surface_fleet_wide_with_independent_kill_switch(monkeypatch):
+    """FOUNDER 2026-07-19: 'Ramp to do list ... to all users' — the to-do
+    surface is now fleet-wide like the layout, but the gates stay INDEPENDENT:
+    TODO_SURFACE=0 rolls back the to-do surface alone, layout unaffected."""
     monkeypatch.delenv('DIGEST_NEW_LAYOUT', raising=False)
     monkeypatch.delenv('TODO_SURFACE', raising=False)
     import digest_sender as ds
     from todo_promotion import todo_surface_enabled
     assert ds.new_layout_enabled('zrousou@gmail.com') is True
-    assert todo_surface_enabled('zrousou@gmail.com') is False
+    assert todo_surface_enabled('zrousou@gmail.com') is True
     assert todo_surface_enabled('alixgrosbard@gmail.com') is True
+    monkeypatch.setenv('TODO_SURFACE', '0')
+    assert todo_surface_enabled('alixgrosbard@gmail.com') is False
+    assert ds.new_layout_enabled('alixgrosbard@gmail.com') is True
 
 
 def test_new_layout_kill_switch_beats_allowlist(monkeypatch):

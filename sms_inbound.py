@@ -1,0 +1,591 @@
+"""INBOUND SMS — a parent texts our number a flyer photo (or plain text) and it
+lands in their digest. Phase 1 of the two-way SMS surface.
+
+Ships DARK behind SMS_INBOUND_ENABLED (default OFF, read at CALL TIME so a
+Render flip takes effect on the next webhook with no redeploy — house idiom,
+same as forward_in.forward_in_enabled) AND the existing SMS pilot user gate
+(sms_moments.user_in_pilot). Both must pass for any processing.
+
+The web route (web_server.py POST /webhooks/twilio/sms) is a thin shell: it
+validates the Twilio signature (fail-closed 403) and returns 404 when the flag
+is off, then hands the parsed form params to process_inbound_sms() here.
+Everything unit-testable lives in this module so tests can drive the whole path
+without a live request or network.
+
+The cardinal sin is a wrong date. So the one new behavior is CONFIRM-BEFORE-ADD:
+we only auto-commit when the parser produced at least one item with a date that
+is grounded in the text the parent sent (date_provenance.date_in_source). If
+everything is dateless, reads like a question, or OCR came back thin, we persist
+NOTHING to the digest, hold the parsed payload keyed by MessageSid, and ask
+"Want me to add this to your Digest? Reply YES." A plain YES commits the held
+payload verbatim — dates are never re-inferred.
+
+Safety posture (mirrors forward_in):
+  - Fail-CLOSED on auth: the route rejects a bad/absent signature with 403.
+  - Fail-SILENT on sender matching: an unknown or un-opted-in number is
+    dropped with a 200 and NO reply. We never confirm to a stranger whether a
+    number is a customer.
+  - Fail-OPEN on processing: any extraction/OCR/persist error is swallowed;
+    the inbound is still marked processed so a Twilio retry doesn't pile up.
+"""
+
+import os
+import json
+
+import date_provenance
+import sms_moments
+import sms_service
+from forward_in import (ingest_synthetic_email, _resolve_state_owner,
+                        _user_active, _mark_processed, _obfuscate)
+
+
+# Provenance prefix on the source_email_id for every SMS-ingested item, and the
+# processed_emails marker we dedupe MessageSids + count the daily cap against.
+SMS_PREFIX = 'sms-'
+
+# Per-user texts accepted per 24h. A parent snapping a stack of flyers is fine;
+# this is only a runaway guard. Same spirit as forward_in's MAX_FORWARDS_PER_DAY.
+MAX_TEXTS_PER_DAY = 30
+
+# Only one media attachment is read in Phase 1.
+MAX_MEDIA = 1
+# Reject an image whose declared/actual size exceeds this (bytes). Checked
+# against Content-Length BEFORE download and re-checked while streaming.
+MAX_MEDIA_BYTES = 5 * 1024 * 1024
+
+# ---- Reply copy (house voice: no em-dashes, no exclamation points) --------
+REPLY_ADDED = "Added: {title}."                         # single item
+REPLY_ADDED_PLUS = "Added: {title}. Plus {n} more."     # multiple
+REPLY_CONFIRM = ("Thanks for sending. Want me to add this to your Digest? "
+                 "Reply YES.")
+REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a photo or the "
+                     "details and I will take care of it.")
+REPLY_AUDIO = ("Voice notes are coming soon. For now, text me the words or a "
+               "photo.")
+REPLY_TOO_MANY_MEDIA = ("I can only read one attachment for now. Send them one "
+                        "at a time and I will get each.")
+REPLY_RATE_LIMITED = ("That is a lot of texts today. I will pick back up "
+                      "tomorrow.")
+
+AUDIO_CONTENT_PREFIX = 'audio/'
+
+
+def sms_inbound_enabled() -> bool:
+    """OFF by default. Flip SMS_INBOUND_ENABLED=1/true/yes/on in Render once the
+    Twilio inbound webhook is pointed at /webhooks/twilio/sms. Read at CALL
+    TIME so the flip needs no redeploy."""
+    v = (os.environ.get('SMS_INBOUND_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+def _texts_today(db, user_id: str) -> int:
+    """Count SMS ingests this user accepted in the last 24h (processed_emails
+    rows carrying SMS_PREFIX). Mirrors forward_in._forwards_today but scoped to
+    the sms- marker so it never collides with the forward cap."""
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT COUNT(*) FROM processed_emails "
+                "WHERE user_id = ? AND email_id LIKE ? "
+                "AND processed_at >= datetime('now', '-1 day')",
+                (user_id, SMS_PREFIX + '%'))
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+    except Exception:
+        return 0
+
+
+def _is_yes(text: str) -> bool:
+    """A plain YES (case/whitespace-insensitive). Only a bare affirmation
+    commits a held payload — 'yes please add the thing' is NOT a bare YES, so
+    it flows through as a fresh message instead of silently committing."""
+    return (text or '').strip().lower() in ('yes', 'y', 'yes.', 'yes!')
+
+
+def _looks_like_question(text: str) -> bool:
+    """A caption that reads like a question is never confident enough to
+    auto-add — even if the parser happened to find a date, the parent is asking
+    us something, not handing us an item. Conservative: a trailing '?' only."""
+    return (text or '').strip().endswith('?')
+
+
+def _grounded(date_str: str, received_iso: str, body_text: str) -> bool:
+    """FAIL-CLOSED wrapper around date_provenance.date_in_source for the SMS
+    auto-commit gate (principal gate 2026-07-19). date_in_source is fail-OPEN
+    by design for its digest use; here an unverifiable date must mean ASK,
+    never commit: empty date, empty anchor timestamp, or any error => False."""
+    try:
+        d = (date_str or '').strip()
+        if not d or not (received_iso or '').strip() or not (body_text or '').strip():
+            return False
+        return bool(date_provenance.date_in_source(d, received_iso, body_text))
+    except Exception:
+        return False
+
+
+def _split_grounded(parsed: dict, body_text: str, received_iso: str):
+    """Split the parsed payload PER ITEM (principal gate 2026-07-19: a single
+    grounded date must not sweep ungrounded siblings into an auto-commit).
+    Returns (grounded, held) — two payload dicts in the parser's shape.
+    Events/actions with a grounded date go to `grounded`; everything else
+    (dateless items, unverifiable dates) goes to `held` for the YES flow.
+    Any unexpected error routes the WHOLE payload to held (ask, never guess)."""
+    try:
+        g = {'events': [], 'action_items': []}
+        h = {'events': [], 'action_items': []}
+        for ev in (parsed.get('events') or []):
+            (g if _grounded(ev.get('date'), received_iso, body_text)
+             else h)['events'].append(ev)
+        for it in (parsed.get('action_items') or []):
+            (g if _grounded(it.get('deadline'), received_iso, body_text)
+             else h)['action_items'].append(it)
+        for k, v in parsed.items():
+            if k not in ('events', 'action_items'):
+                g[k] = v
+        return g, h
+    except Exception:
+        return {'events': [], 'action_items': []}, dict(parsed or {})
+
+
+def _lead_title(parsed: dict) -> str:
+    """The single item we name in the confirmation reply (never enumerate all —
+    the digest carries the rest). Events lead; else the first action task."""
+    for ev in (parsed.get('events') or []):
+        t = (ev.get('title') or '').strip()
+        if t:
+            return t
+    for it in (parsed.get('action_items') or []):
+        t = (it.get('task') or '').strip()
+        if t:
+            return t
+    return 'your item'
+
+
+def _count_items(parsed: dict) -> int:
+    return len(parsed.get('events') or []) + len(parsed.get('action_items') or [])
+
+
+def _added_reply(parsed: dict) -> str:
+    n = _count_items(parsed)
+    title = _lead_title(parsed)
+    if n <= 1:
+        return REPLY_ADDED.format(title=title)
+    return REPLY_ADDED_PLUS.format(title=title, n=n - 1)
+
+
+def _reply(send_sms, user, body, log, result):
+    """Send one reply via send_sms(force=True) so a direct response isn't
+    swallowed by quiet hours. Still flag/opt-out checked inside send_sms.
+    Fail-soft: a send error never breaks the webhook."""
+    if not send_sms or not body:
+        return
+    try:
+        send_sms(user.get('phone'), body, force=True)
+        result['replied'] = True
+        result['reply_body'] = body
+    except Exception as e:                            # noqa: BLE001
+        if log:
+            log(f"reply send failed (non-fatal): {type(e).__name__}: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Main entry
+# ---------------------------------------------------------------------------
+
+def process_inbound_sms(params: dict, db, *,
+                        parser_factory=None,
+                        fetch_media=None,
+                        ocr=None,
+                        send_sms=None,
+                        log=None) -> dict:
+    """Process ONE inbound (already signature-verified) Twilio SMS.
+
+    `params` is the Twilio form POST (From, Body, MessageSid, NumMedia,
+    MediaUrl0, MediaContentType0, ...).
+
+    Injectable seams keep this network-free in tests:
+      parser_factory(user, db) -> object with .parse_emails([email]) -> dict
+      fetch_media(url, content_type) -> (bytes, content_type) or None
+      ocr(image_bytes, content_type) -> str | None
+      send_sms(to, body, force=True) -> None
+      log(str) -> None
+
+    Never raises. Returns a compact result dict for the route to log / tests to
+    assert.
+    """
+    log = log or (lambda m: print(f"[sms-inbound] {m}"))
+    if send_sms is None:
+        send_sms = lambda to, body, force=True: sms_service.send_sms(
+            to, body, db=db, force=force)
+    result = {'status': None, 'user_id': None, 'events': 0, 'actions': 0,
+              'replied': False, 'reply_body': None}
+
+    params = params or {}
+    from_phone = (params.get('From') or '').strip()
+    body_text = (params.get('Body') or '').strip()
+    message_sid = (params.get('MessageSid') or params.get('SmsSid') or '').strip()
+
+    # ---- SENDER MATCHING (fail-closed, silent) -------------------------------
+    # An unknown number, or a known number without consent, is dropped with NO
+    # reply — never confirm existence to a stranger.
+    user = None
+    try:
+        if from_phone:
+            user = db.get_user_by_phone(from_phone)
+    except Exception as e:
+        log(f"sender lookup failed: {type(e).__name__}: {e}")
+        user = None
+
+    if (not user or not _user_active(user)
+            or not (user.get('sms_opted_in_at'))):
+        log(f"no opted-in user for sender {_obfuscate(from_phone)} — silent drop")
+        result['status'] = 'no_match'
+        return result
+
+    # Opt-out ledger: a number that texted STOP is dropped silently too (STOP
+    # itself is handled by Twilio Advanced Opt-Out + our own ledger elsewhere).
+    try:
+        if db.is_phone_opted_out(from_phone):
+            log(f"sender {_obfuscate(from_phone)} is opted out — silent drop")
+            result['status'] = 'opted_out'
+            return result
+    except Exception:
+        # Fail-closed: if we can't confirm consent, drop silently.
+        result['status'] = 'opted_out'
+        return result
+
+    result['user_id'] = user.get('id')
+    # Beta gate (open beta returns True; a closed-beta rollback re-scopes here).
+    if not sms_moments.user_in_pilot(user.get('email')):
+        log(f"user {_obfuscate(from_phone)} not in SMS pilot — silent drop")
+        result['status'] = 'not_in_pilot'
+        return result
+
+    owner_uid = _resolve_state_owner(db, user)
+
+    # ---- IDEMPOTENCY (MessageSid dedupe) -------------------------------------
+    # A Twilio retry of the same inbound must be a no-op. Marker mirrors
+    # forward_in's fwd- scheme; also feeds the daily cap count.
+    sms_id = SMS_PREFIX + (message_sid or 'nomsgid')
+    try:
+        if message_sid and db.is_email_processed(sms_id, owner_uid):
+            log(f"duplicate MessageSid — no-op")
+            result['status'] = 'duplicate'
+            return result
+    except Exception:
+        pass
+
+    # ---- PLAIN 'YES' commits the held payload --------------------------------
+    if _is_yes(body_text):
+        return _handle_yes(db, user, owner_uid, message_sid, sms_id,
+                           send_sms, log, result)
+
+    # ---- RATE LIMIT (principal gate 2026-07-19: BEFORE media/OCR — the
+    # runaway guard must guard the most expensive step) -----------------------
+    used = _texts_today(db, owner_uid)
+    if used >= MAX_TEXTS_PER_DAY:
+        log(f"user {owner_uid} hit daily SMS cap ({used}) — processing nothing")
+        _reply(send_sms, user, REPLY_RATE_LIMITED, log, result)
+        result['status'] = 'rate_limited'
+        return result
+
+    # ---- EARLY IDEMPOTENCY MARK (principal gate 2026-07-19): Twilio's ~15s
+    # webhook timeout retries while OCR/parse are still running; marking the
+    # MessageSid processed BEFORE the slow work makes every retry a no-op.
+    # _mark_processed is idempotent, so the later per-path marks are harmless.
+    _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
+
+    # ---- MEDIA ---------------------------------------------------------------
+    try:
+        num_media = int((params.get('NumMedia') or '0').strip() or '0')
+    except (TypeError, ValueError):
+        num_media = 0
+
+    ocr_text = None
+    if num_media > MAX_MEDIA:
+        # Politely say we read only one; process the caption text if any, but
+        # do NOT touch the extra attachments.
+        _reply(send_sms, user, REPLY_TOO_MANY_MEDIA, log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
+        result['status'] = 'too_many_media'
+        return result
+
+    if num_media == 1:
+        media_ctype = (params.get('MediaContentType0') or '').split(';')[0].strip().lower()
+        if media_ctype.startswith(AUDIO_CONTENT_PREFIX):
+            _reply(send_sms, user, REPLY_AUDIO, log, result)
+            _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
+            result['status'] = 'audio_unsupported'
+            return result
+        media_url = (params.get('MediaUrl0') or '').strip()
+        ocr_text = _ocr_media(media_url, media_ctype, fetch_media, ocr, log)
+
+    # Nothing to work with (no caption, no OCR text): ask before adding.
+    combined_text = '\n\n'.join(t for t in (body_text, ocr_text) if t).strip()
+    if not combined_text:
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
+        result['status'] = 'confirm_asked'
+        return result
+
+    # ---- PARSE ---------------------------------------------------------------
+    # Synthetic email dict, same shape forward_in builds (subject 'Text from
+    # you', body = caption + OCR text, id = sms-<MessageSid> marker).
+    email_for_parser = {
+        'id': sms_id,
+        'gmail_id': sms_id,
+        'subject': 'Text from you',
+        'body': combined_text,
+        'sender': from_phone,
+        'source_sender': from_phone,
+    }
+
+    received_iso = _received_iso(user)
+    try:
+        parsed = _parse_only(db, user, email_for_parser, parser_factory) or {}
+    except Exception as e:
+        # Fail-open: a parse error becomes the confirm ask, and the inbound is
+        # marked processed so Twilio doesn't retry it.
+        log(f"parse error (fail-open, asking): {type(e).__name__}: {e}")
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
+        result['status'] = 'confirm_asked'
+        return result
+
+    # ---- CONFIDENCE GATE -----------------------------------------------------
+    # ---- PER-ITEM CONFIDENCE GATE (principal gate 2026-07-19) ---------------
+    # A question-shaped caption holds EVERYTHING; otherwise items split
+    # individually: grounded dates commit, everything else parks for YES. A
+    # single grounded date never sweeps ungrounded siblings into the commit.
+    if _looks_like_question(body_text):
+        grounded, held = {'events': [], 'action_items': []}, parsed
+    else:
+        grounded, held = _split_grounded(parsed, combined_text, received_iso)
+    has_grounded = bool(grounded.get('events') or grounded.get('action_items'))
+    has_held = bool(held.get('events') or held.get('action_items'))
+
+    if has_held:
+        # Park the ungrounded remainder for a later YES (whole payload when
+        # nothing was grounded).
+        payload = json.dumps({'email': email_for_parser, 'parsed': held},
+                             separators=(',', ':'))
+        db.add_sms_pending_confirm(message_sid or sms_id, user['id'],
+                                   owner_uid, payload)
+
+    if not has_grounded:
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        result['status'] = 'confirm_asked'
+        return result
+
+    # ---- COMMIT (grounded items only) ----------------------------------------
+    try:
+        # Commit the ALREADY-parsed grounded items (via a canned parser) so
+        # extraction ran exactly once — committed items are byte-identical to
+        # what the gate inspected, so no date can drift on a re-parse.
+        events, actions = ingest_synthetic_email(
+            db, user, owner_uid, email_for_parser, sms_id,
+            parser_factory=(lambda u, d: _CannedParser(grounded)),
+            log=log)
+    except Exception as e:
+        log(f"ingest error (fail-open, asking): {type(e).__name__}: {e}")
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        result['status'] = 'confirm_asked'
+        return result
+
+    result['events'], result['actions'] = events, actions
+
+    if events or actions:
+        if has_held:
+            _reply(send_sms, user,
+                   _added_reply(grounded) +
+                   " Some items had no clear date. Reply YES to add those too.",
+                   log, result)
+        else:
+            _reply(send_sms, user, _added_reply(grounded), log, result)
+        result['status'] = 'added'
+    else:
+        # Grounded date but nothing persisted (all past-dated / deduped):
+        # ask rather than claim we added something.
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        result['status'] = 'confirm_asked'
+    return result
+
+
+# ---------------------------------------------------------------------------
+# YES handler
+# ---------------------------------------------------------------------------
+
+def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result):
+    """A bare YES: commit the newest un-consumed pending payload for this user
+    via the SAME ingest path. Dates are committed verbatim — never re-inferred
+    or upgraded. Nothing pending gets a graceful nudge."""
+    pending = None
+    try:
+        pending = db.get_newest_pending_confirm(user['id'])
+    except Exception as e:
+        log(f"pending lookup failed: {type(e).__name__}: {e}")
+        pending = None
+
+    if not pending:
+        _reply(send_sms, user, REPLY_YES_NOTHING, log, result)
+        result['status'] = 'yes_nothing_pending'
+        return result
+
+    try:
+        held = json.loads(pending.get('payload') or '{}')
+    except Exception:
+        held = {}
+    email_dict = held.get('email') or {}
+    parsed = held.get('parsed') or {}
+    held_source = email_dict.get('id') or sms_id
+
+    try:
+        events, actions = ingest_synthetic_email(
+            db, user, owner_uid, email_dict, held_source,
+            parser_factory=(lambda u, d: _CannedParser(parsed)),
+            log=log)
+    except Exception as e:
+        log(f"YES ingest error (fail-open): {type(e).__name__}: {e}")
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        result['status'] = 'yes_ingest_error'
+        return result
+
+    db.mark_pending_confirm_consumed(pending.get('id'))
+    result['events'], result['actions'] = events, actions
+    # Mark THIS YES message processed for idempotency.
+    _mark_processed(db, owner_uid, sms_id, 'YES', user.get('phone'))
+
+    if events or actions:
+        _reply(send_sms, user, _added_reply(parsed), log, result)
+        result['status'] = 'yes_added'
+    else:
+        _reply(send_sms, user, REPLY_YES_NOTHING, log, result)
+        result['status'] = 'yes_nothing_added'
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Media fetch (real path; tests inject fetch_media)
+# ---------------------------------------------------------------------------
+
+def _ocr_media(media_url, media_ctype, fetch_media, ocr, log):
+    """Download the one media attachment and OCR it. Returns extracted text or
+    None. All failures return None (the caller falls back to the confirm ask).
+    fetch_media + ocr are injectable seams so tests never hit the network."""
+    if not media_url:
+        return None
+    try:
+        fetched = (fetch_media or _default_fetch_media)(media_url, media_ctype)
+    except Exception as e:
+        log(f"media fetch failed: {type(e).__name__}: {e}")
+        return None
+    if not fetched:
+        return None
+    image_bytes, ctype = fetched
+    if not image_bytes:
+        return None
+    try:
+        return (ocr or _default_ocr)(image_bytes, ctype or media_ctype)
+    except Exception as e:
+        log(f"OCR failed: {type(e).__name__}: {e}")
+        return None
+
+
+def _default_fetch_media(media_url, media_ctype):
+    """Fetch a Twilio MediaUrl0 with HTTP basic auth (account SID/token), follow
+    the 302 to S3, enforce the content-type allowlist + 5MB cap (Content-Length
+    pre-check AND streamed re-check). Returns (bytes, content_type) or None.
+    Only reached on the real path — tests inject fetch_media.
+
+    Host allowlist (principal gate 2026-07-19, defense-in-depth): we only ever
+    GET api.twilio.com with our account credentials. MediaUrl0 is covered by
+    the webhook HMAC and requests strips auth on cross-host redirects, but the
+    host check removes the SSRF/credential-exfil class outright even if
+    signature validation were ever weakened."""
+    import requests
+    import sms_media
+    from urllib.parse import urlparse
+    try:
+        p = urlparse(media_url)
+        if p.scheme != 'https' or p.hostname != 'api.twilio.com':
+            return None
+    except Exception:
+        return None
+    sid = os.environ.get('TWILIO_ACCOUNT_SID')
+    token = os.environ.get('TWILIO_AUTH_TOKEN')
+    if not sid or not token:
+        return None
+    try:
+        with requests.get(media_url, auth=(sid, token), stream=True,
+                          timeout=30, allow_redirects=True) as resp:
+            if resp.status_code != 200:
+                return None
+            ctype = (resp.headers.get('Content-Type') or media_ctype or '')
+            ctype = ctype.split(';')[0].strip().lower()
+            if ctype not in sms_media.SUPPORTED_IMAGE_TYPES:
+                return None
+            # Pre-check declared size.
+            clen = resp.headers.get('Content-Length')
+            if clen and clen.isdigit() and int(clen) > MAX_MEDIA_BYTES:
+                return None
+            chunks = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_MEDIA_BYTES:
+                    return None   # streamed re-check: over cap, bail
+                chunks.append(chunk)
+            return b''.join(chunks), ctype
+    except Exception:
+        return None
+
+
+def _default_ocr(image_bytes, content_type):
+    import sms_media
+    return sms_media.ocr_image(image_bytes, content_type)
+
+
+# ---------------------------------------------------------------------------
+# Parser plumbing
+# ---------------------------------------------------------------------------
+
+class _CannedParser:
+    """Wraps an already-parsed dict so ingest_synthetic_email can persist it
+    without re-calling Claude. Used to commit exactly what the confidence gate
+    (or the held YES payload) saw — no second extraction, no date drift."""
+
+    def __init__(self, parsed):
+        self._parsed = parsed or {}
+
+    def parse_emails(self, emails):
+        return self._parsed
+
+
+def _parse_only(db, user, email_for_parser, parser_factory):
+    """Run extraction ONCE to inspect confidence, without persisting. On the
+    real path builds the same ClaudeParser forward_in uses; tests inject
+    parser_factory."""
+    if parser_factory is not None:
+        parser = parser_factory(user, db)
+    else:
+        from forward_in import _default_parser
+        user_tz = user.get('timezone') or 'America/New_York'
+        parser = _default_parser(db, user, user_tz)
+    return parser.parse_emails([email_for_parser]) or {}
+
+
+def _received_iso(user):
+    """Today's date in the user's tz, as the 'email date' anchor for the
+    date_provenance proximity check (an SMS has no envelope date)."""
+    try:
+        from time_utils import today_iso
+        return today_iso(user.get('timezone') or 'America/New_York')
+    except Exception:
+        return ''

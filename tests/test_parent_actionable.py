@@ -111,7 +111,9 @@ class TestStrictUndatedFilter:
         assert 'Arielle Cooper' not in html                       # NULL hidden
 
     def test_gate_off_discards_byte_identical(self, tmp_path, monkeypatch):
-        monkeypatch.delenv('TODO_SURFACE', raising=False)
+        # Fleet ramp 2026-07-19: unset now means ON; gate-off is the explicit
+        # kill switch. This test guards the rollback path.
+        monkeypatch.setenv('TODO_SURFACE', '0')
         monkeypatch.delenv('TODO_LIST_ENABLED', raising=False)
         s = _make_sender_with_user(tmp_path, email='someone@example.com')  # gate OFF
         actions = [
@@ -259,7 +261,9 @@ class TestRestateDedupeThroughRender:
         assert 'themed outfit' not in html.lower()    # restating to-do suppressed
 
     def test_gate_off_skips_dedupe(self, tmp_path, monkeypatch):
-        monkeypatch.delenv('TODO_SURFACE', raising=False)
+        # Fleet ramp 2026-07-19: unset now means ON; gate-off is the explicit
+        # kill switch. This test guards the rollback path.
+        monkeypatch.setenv('TODO_SURFACE', '0')
         monkeypatch.delenv('TODO_LIST_ENABLED', raising=False)
         s = _make_sender_with_user(tmp_path, email='someone@example.com')  # gate OFF
         html = s._generate_html_v2(self._parsed(), email_count=2)
@@ -361,7 +365,9 @@ class TestUndatedCapThroughRender:
         assert 'if interested' not in html                       # soft overflowed
 
     def test_gate_off_unchanged_discards_all(self, tmp_path, monkeypatch):
-        monkeypatch.delenv('TODO_SURFACE', raising=False)
+        # Fleet ramp 2026-07-19: unset now means ON; gate-off is the explicit
+        # kill switch. This test guards the rollback path.
+        monkeypatch.setenv('TODO_SURFACE', '0')
         monkeypatch.delenv('TODO_LIST_ENABLED', raising=False)
         s = _make_sender_with_user(tmp_path, email='someone@example.com')  # gate OFF
         tasks = _MONEY + _MEDICAL + _REGISTRATION

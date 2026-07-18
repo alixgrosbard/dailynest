@@ -127,6 +127,10 @@ class TestCascadeVerdicts:
 
     def test_tier6_promotions_drop(self, scanner_with_db):
         s, db, uid = scanner_with_db
+        # First-contact guard (finding #3): a promo sender is only Tier-6
+        # dropped once the user has prior capture_log history for the domain.
+        # Seed that history so this pins the STEADY-STATE drop behavior.
+        s._seen_domains_cache = {'boutique.com'}
         with patch.object(ss_mod, '_promotions_hard_suppress_enabled',
                           return_value=True), \
              patch.object(s, '_user_in_promotions_allowlist',

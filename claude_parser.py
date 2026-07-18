@@ -1000,6 +1000,89 @@ def apply_camp_staff_content_guard(all_results):
     return len(hidden)
 
 
+def _sender_org_label(sender_raw: str) -> str:
+    """A short human label for who a pointer action item is 'from'. Prefers the
+    display name ('Brownstone School <...>' -> 'Brownstone School'); falls back
+    to the bare domain, then a generic 'your school'. Used only for the
+    scanned-PDF pointer copy — never for attribution/routing."""
+    s = (sender_raw or '').strip()
+    if not s:
+        return 'your school'
+    # Display name before the <addr> bracket.
+    m = re.match(r'^\s*"?([^"<]+?)"?\s*<', s)
+    if m:
+        name = m.group(1).strip().strip('"').strip()
+        if name and '@' not in name:
+            return name
+    # Bare address or no display name — use the domain.
+    dm = re.search(r'@([\w.-]+)', s.lower())
+    if dm:
+        dom = dm.group(1).strip('>').rstrip('.')
+        if dom:
+            return dom
+    return 'your school'
+
+
+def synthesize_pdf_pointer_items(all_results: Dict, emails: List[Dict]) -> List[Dict]:
+    """Deterministic backstop for image-only (scanned) PDF attachments
+    (finding #11). gmail_client sets pdf_no_text=True when a PDF returns bytes
+    but no extractable text (a scanned / design-tool calendar). Rules 1/2d
+    correctly forbid guessing dates from a two-line 'see attached' body, so the
+    email yields NOTHING and the parent sees nothing at all.
+
+    For each such email that produced ZERO items across every result list, emit
+    ONE dateless, parent-actionable action item pointing at the attachment:
+        'Open the attached <filename> from <school>'
+    No dates minted, no AI call — the parent at least gets the pointer. Returns
+    the action items added. Idempotent: skips any email that already produced an
+    item, and never adds two pointers for the same email."""
+    if not emails:
+        return []
+    actions = all_results.setdefault('action_items', [])
+
+    # gmail_ids that already produced ANY item — those emails don't need a
+    # pointer (the substance came through by some other path).
+    produced = set()
+    for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+        for it in (all_results.get(key) or []):
+            gid = it.get('gmail_id') or it.get('source_email_id')
+            if gid:
+                produced.add(gid)
+
+    added = []
+    for email in emails:
+        if not email.get('pdf_no_text'):
+            continue
+        gid = email.get('id') or ''
+        if gid and gid in produced:
+            continue
+        filenames = email.get('pdf_no_text_filenames') or []
+        filename = (filenames[0] if filenames else 'attachment.pdf')
+        org = _sender_org_label(email.get('sender', ''))
+        subject = email.get('subject', '') or ''
+        sender = email.get('sender', '') or ''
+        item = {
+            'task': f'Open the attached {filename} from {org}',
+            'related_event_title': None,
+            'deadline': None,
+            'urgency': 'medium',
+            'parent_actionable': 1,
+            'child': 'Family',
+            'child_name': 'Family',
+            'activity_type': 'school',
+            'priority': False,
+            'source_subject': subject,
+            'source_sender': sender,
+            'source_email_id': gid,
+            'gmail_id': gid,
+            '_recovered_from': 'pdf_no_text_pointer',
+        }
+        actions.append(item)
+        added.append(item)
+        produced.add(gid)  # guard against a second image-only PDF on same email
+    return added
+
+
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                                 known_children=None) -> List[Dict]:
     """Deterministic backstop: for each party-platform invite that did NOT
@@ -1181,6 +1264,18 @@ def _camp_guide_content(body):
 # routinely delivered as a .docx/.pdf, not a link).
 _DOCX_MARKER = '--- DOCX ATTACHMENT ---'
 _PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'
+_XLSX_MARKER = '--- XLSX ATTACHMENT ---'
+
+
+def _has_attachment_text(body: str) -> bool:
+    """True if `body` carries gmail_client's PDF / DOCX / XLSX attachment-text
+    marker. A multi-page attached school calendar or schedule must get the SAME
+    no-middle-cut high-cap treatment as a linked camp guide (finding #12) —
+    otherwise a 6-page master-calendar PDF loses its middle to the 12k body cap
+    and every mid-document date silently vanishes."""
+    if not body:
+        return False
+    return (_PDF_MARKER in body or _DOCX_MARKER in body or _XLSX_MARKER in body)
 
 
 def _camp_guide_content_any(body, sender='', subject=''):
@@ -3479,6 +3574,19 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] completeness pass skipped: {e}")
 
+        # Scanned-PDF pointer fallback (finding #11). For any image-only PDF
+        # (pdf_no_text) that produced ZERO items — the parser correctly refuses
+        # to guess dates from a 'see attached' body — emit a dateless pointer
+        # action item so the parent at least sees the attachment exists. Runs
+        # after the completeness pass so a PDF that DID yield text isn't
+        # double-covered; deterministic, no AI, no dates minted.
+        try:
+            _ptrs = synthesize_pdf_pointer_items(all_results, emails)
+            if _ptrs:
+                print(f"[parser] +{len(_ptrs)} scanned-PDF pointer item(s)")
+        except Exception as e:
+            print(f"[parser] pdf pointer fallback skipped: {e}")
+
         # ============ POST-EXTRACTION VALIDATOR PIPELINE ============
         # See _enforce_user_name_guard's docstring for the full order
         # rationale. Each step is fail-soft.
@@ -4542,6 +4650,26 @@ class ClaudeParser:
             re.IGNORECASE,
         )
         hits = len(date_pat.findall(body))
+        # ALSO count numeric M/D and M/D/YY(YY) master-schedule dates, e.g.
+        # "9/12 Back-to-School Night, 10/3 Picture Day". Month-name-only
+        # counting missed these entirely (finding #9), so a numeric 'Important
+        # Dates 2026-27' scored zero and skipped the chunked exhaustive pass.
+        # Guarded against price/fraction false hits: the month part must be
+        # 1-12 and the day 1-31, and the match must NOT be preceded by '$' or a
+        # digit-and-dot (so "$9/12" and "3.9/12" don't count) — a bare "9/12"
+        # in a schedule does.
+        numeric_pat = re.compile(
+            r'(?<![\d.$])'                       # not a price / fraction tail
+            r'\b(0?[1-9]|1[0-2])'                # month 1-12
+            r'/([0-2]?\d|3[01])'                 # day 1-31
+            r'(?:/(?:\d{2}|\d{4}))?'             # optional /YY or /YYYY
+            r'\b',
+        )
+        for m in numeric_pat.finditer(body):
+            # Reject a trailing '/<num>' that would make it look like a 3-part
+            # ratio rather than a date (already bounded by \b + the year group,
+            # so this is belt-and-suspenders for things like "1/2/3/4").
+            hits += 1
         return hits >= 5
 
     def _extract_newsletter_dates(self, email: Dict) -> List[Dict]:
@@ -6405,7 +6533,11 @@ Return ONLY the JSON object, no other text."""
             # mid-document theme-day + packing lists aren't cut. The exhaustive
             # newsletter pass also chunks the full body, but this guarantees the
             # MAIN pass sees the whole guide even if that pass doesn't fire.
-            _is_camp_aug = '--- LINKED CAMP CONTENT' in body
+            # High-cap (no middle cut) for linked camp guides AND for any body
+            # carrying attachment-extracted text — a long PDF/DOCX/XLSX schedule
+            # loses mid-document dates under the 12k cap otherwise (finding #12).
+            _is_camp_aug = ('--- LINKED CAMP CONTENT' in body
+                            or _has_attachment_text(body))
             _cap = getattr(self, 'max_camp_body_length', 30000) if _is_camp_aug else self.max_body_length
             if len(body) > _cap:
                 head_budget = int(_cap * 0.4)

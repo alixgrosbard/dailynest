@@ -65,20 +65,18 @@ TODO_SURFACE_FOUNDER_ALLOWLIST = frozenset({
 def todo_surface_enabled(user_email=None):
     """Is the dated-to-do surface ON for this user?
 
-    Default OFF. ON when the env var TODO_SURFACE is truthy (fleet ramp) OR the
-    user is in TODO_SURFACE_FOUNDER_ALLOWLIST. An explicit off-value
-    (0/false/no/off) is the kill switch and wins over the allowlist, so a single
-    Render env-var flip rolls the whole feature back (founder included). Read at
-    call time so a flip takes effect on the next run with no redeploy. Fail-open:
-    on any error returns False = today's promotion behavior (the item still
-    shows, as an event)."""
+    FLEET-WIDE since 2026-07-19 (founder: "Ramp to do list ... to all users",
+    after 18 days as her own canary). TODO_SURFACE is now a KILL SWITCH: an
+    explicit off-value (0/false/no/off) rolls the feature back fleet-wide
+    (founder included), read at call time, no redeploy. The founder allowlist
+    constant stays parked as the documented one-flip rollback to canary-only
+    (restore the membership check on the final return). Fail-open on error
+    returns False = the item still shows, as an event."""
     try:
         v = (os.environ.get('TODO_SURFACE') or '').strip().lower()
         if v in ('0', 'false', 'no', 'off'):
             return False
-        if v in ('1', 'true', 'yes', 'on'):
-            return True
-        return (user_email or '').strip().lower() in TODO_SURFACE_FOUNDER_ALLOWLIST
+        return True
     except Exception:
         return False
 

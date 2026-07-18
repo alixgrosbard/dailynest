@@ -164,13 +164,15 @@ def _capture_log_enabled() -> bool:
 # to the AI classifier. Add to this list only after observing the new
 # false-negative pattern in production telemetry.
 import re as _re_promo_subject
+# PURE-RETAIL tells. Each alternation here is retail on its own — no kid/school/
+# camp email uses this phrasing — so a single match suppresses. Discount math,
+# BOGO, sitewide, shop/buy-now, new-collection, clearance, rewards-bait, VIP.
 _SUBJECT_PROMO_REGEX = _re_promo_subject.compile(
     r'(?:\b\d{1,3}\s*%\s*off\b)'                             # 20% off / 60 % off
     r'|(?:\b(?:up\s+to|extra)\s+\d{1,3}\s*%\b)'              # up to 50% / extra 25%
     r'|(?:\bbogo\b)'                                         # BOGO
     r'|(?:\bsitewide\b)'                                     # sitewide sale
     r'|(?:\bsale\s+(?:ends?|just\s+got)\b)'                  # sale ends / sale just got better
-    r'|(?:\b(?:last|final)\s+(?:day|chance|hours?)\b)'       # last day / final hours
     r'|(?:\b\$\d+\s*off\b)'                                  # $20 off
     r'|(?:\bsave\s*\$\d+\b)'                                 # save $50
     r'|(?:\blimited[\s\-]time\s+offer\b)'                    # limited-time offer
@@ -180,8 +182,7 @@ _SUBJECT_PROMO_REGEX = _re_promo_subject.compile(
     r'|(?:\b(?:shop|buy|order)\s+now\b)'                     # shop now / buy now
     r'|(?:\bnew\s+collection\b)'                             # new collection
     r'|(?:\blimited\s+(?:quantity|stock|edition)\b)'         # limited quantity/stock/edition
-    r'|(?:\bfree\s+(?:shipping|gift|trial)\b)'               # free shipping / free gift / free trial
-    r'|(?:\b(?:hurry|don\'?t\s+miss\s+out)\b)'               # hurry / don't miss out
+    r'|(?:\bfree\s+(?:shipping|gift)\b)'                     # free shipping / free gift
     r'|(?:\b\d+\s*%\s+(?:off|discount)\b)'                   # 30% discount
     r'|(?:\bclearance\b)'                                    # clearance
     r'|(?:\bgift\s*card\s+(?:earned|sent|available)\b)'      # rewards-bait
@@ -189,13 +190,59 @@ _SUBJECT_PROMO_REGEX = _re_promo_subject.compile(
     _re_promo_subject.IGNORECASE,
 )
 
+# URGENCY tells that ALSO fire on real September school deadlines (finding #4):
+# 'Final day to turn in emergency contact forms', 'Last chance: fall soccer
+# sign-ups close tonight', 'Free trial week - fall classes now open'. The
+# 2026-06-28 adversarial review condemned exactly this tell set when it removed
+# the parallel Tier 6.7 subject path. So these suppress ONLY when a retail
+# co-signal (below) appears in the SAME subject — otherwise they route to the AI.
+_SUBJECT_URGENCY_REGEX = _re_promo_subject.compile(
+    r'(?:\b(?:last|final)\s+(?:day|chance|hours?)\b)'        # last day / final hours
+    r'|(?:\bfree\s+trial\b)'                                 # free trial
+    r'|(?:\b(?:hurry|don\'?t\s+miss\s+out)\b)',              # hurry / don't miss out
+    _re_promo_subject.IGNORECASE,
+)
+
+# Retail co-signal: an explicit commerce word. Used to qualify the urgency
+# tells above so 'last chance' on a forms deadline stays, while 'last chance:
+# 40% off sitewide' still drops. Kept narrow and retail-specific on purpose.
+_SUBJECT_RETAIL_SIGNAL_REGEX = _re_promo_subject.compile(
+    r'(?:\b\d{1,3}\s*%\s*(?:off|discount)\b)'
+    r'|(?:\b\$\d+\s*off\b)'
+    r'|(?:\bsave\s*\$\d+\b)'
+    r'|(?:\bbogo\b)'
+    r'|(?:\bsitewide\b)'
+    r'|(?:\bclearance\b)'
+    r'|(?:\b(?:on\s+)?sale\b)'
+    r'|(?:\bshop\b)'
+    r'|(?:\bcoupon\b)'
+    r'|(?:\bpromo\s*code\b)'
+    r'|(?:\bdeal\b)',
+    _re_promo_subject.IGNORECASE,
+)
+
+
+# Forward-prefix on a subject line ('Fwd: ...', 'FW: ...', 'Fw: ...'). Marks a
+# parent's explicit hand-off of a school email from their own inbox, whitelisted
+# past _exclude_own_emails's SENT-label / self-sender drop.
+_re_fwd_prefix = _re_promo_subject.compile(r'^\s*(?:fwd|fw)\s*:', _re_promo_subject.IGNORECASE)
+
 
 def _subject_looks_promo(subject: str) -> bool:
     """True if the subject line carries an unambiguous marketing tell.
-    See _SUBJECT_PROMO_REGEX above for the tuned pattern set."""
+
+    Two-track (finding #4): a PURE-RETAIL tell (_SUBJECT_PROMO_REGEX) matches on
+    its own. An URGENCY tell (last-day / free-trial / hurry) that also fires on
+    real September school deadlines only counts when a retail co-signal appears
+    in the same subject — otherwise it falls through to the AI classifier."""
     if not subject:
         return False
-    return bool(_SUBJECT_PROMO_REGEX.search(subject))
+    if _SUBJECT_PROMO_REGEX.search(subject):
+        return True
+    if (_SUBJECT_URGENCY_REGEX.search(subject)
+            and _SUBJECT_RETAIL_SIGNAL_REGEX.search(subject)):
+        return True
+    return False
 
 
 # Camp-recall tier (2026-06-07): high-value "important dates" camp vocabulary.
@@ -1206,6 +1253,51 @@ Return ONLY the JSON, no other text."""
         self._promotions_allowlist_cache = out
         return out
 
+    def _seen_capture_log_domains(self) -> set:
+        """Set of sender domains this user has ANY prior capture_log history
+        for. Cached for the lifetime of one scan run. Used by the Tier 6/6.5
+        first-contact guard: a domain absent from this set is a first-touch
+        sender and must be routed to the AI once rather than dropped pre-AI on
+        a promotions signal (finding #3 — the new-school onboarding stream).
+        Fail-open: on any error return an empty set, which makes EVERY domain
+        look first-contact and so exempts all of them from the promo drop (the
+        safe direction — errs toward showing, never toward silent drops)."""
+        if hasattr(self, '_seen_domains_cache'):
+            return self._seen_domains_cache
+        out = set()
+        try:
+            if self.user_id and self.db and hasattr(
+                    self.db, 'get_capture_log_sender_domains'):
+                out = self.db.get_capture_log_sender_domains(self.user_id) or set()
+        except Exception as e:
+            print(f"[PromotionsSuppress] seen-domains lookup failed: {e}")
+            out = set()
+        self._seen_domains_cache = out
+        return out
+
+    def _promo_drop_exempt(self, domain: str) -> bool:
+        """True if a promotions hard-suppress (Tier 6/6.5) must NOT drop this
+        sender, for reasons independent of the promo signal itself:
+          - personal-domain sender (gmail/yahoo/etc.) — a bulk send from a
+            consumer address is a class-parent / room-parent list, not retail.
+          - first-contact sender — zero prior capture_log history for this
+            user, so the tier's 'every positive tier above already rejected it'
+            safety argument is null by construction. Route to the AI once; its
+            verdict then creates the history a future scan can rely on.
+        Fail-open: any error returns True (exempt = keep = route to AI)."""
+        try:
+            from sender_utils import is_personal_domain
+            if domain and is_personal_domain(domain):
+                return True
+        except Exception:
+            return True
+        try:
+            if domain and domain not in self._seen_capture_log_domains():
+                return True
+        except Exception:
+            return True
+        return False
+
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
         """
         Tier dispatch. First match wins. Re-ordered May 9 2026 so
@@ -1895,7 +1987,15 @@ Return ONLY the JSON, no other text."""
                     and self._user_in_promotions_allowlist()
                     and not email.get('_skip_bypass')):
                 labels = email.get('labelIds') or []
-                if 'CATEGORY_PROMOTIONS' in labels:
+                # First-contact + personal-domain guard (finding #3/#4). A
+                # domain we've never scanned for this user, or any consumer
+                # email provider, is routed to the AI instead of being dropped
+                # here — the tier's implicit safety net (every positive tier
+                # above already rejected it) does not hold for a never-seen
+                # new-school sender, and a bulk send from gmail/yahoo is a
+                # class-parent list, not retail.
+                _promo_exempt = self._promo_drop_exempt(domain)
+                if 'CATEGORY_PROMOTIONS' in labels and not _promo_exempt:
                     print(
                         f"[PromotionsSuppress] "
                         f"user_id={(self.user_id or '')[:8]} "
@@ -1928,7 +2028,8 @@ Return ONLY the JSON, no other text."""
                 # only difference is the signal source. Separate
                 # classification outcome so we can audit each tier's
                 # contribution independently.
-                if _subject_looks_promo(email.get('subject') or ''):
+                if (_subject_looks_promo(email.get('subject') or '')
+                        and not _promo_exempt):
                     print(
                         f"[PromotionsSuppressSubject] "
                         f"user_id={(self.user_id or '')[:8]} "
@@ -2018,6 +2119,12 @@ Return ONLY the JSON, no other text."""
             if not (self.user_id and self.db):
                 return 0
             verdicts = dict(getattr(self, '_capture_verdicts', {}) or {})
+            # Own-email exclusions recorded before the pre-filter ran. Merge
+            # first so a pre-filter verdict for the same id (there shouldn't be
+            # one — excluded emails never reach the pre-filter) still wins.
+            own = getattr(self, '_own_email_verdicts', {}) or {}
+            for eid, v in own.items():
+                verdicts.setdefault(eid, v)
             pending_ai = getattr(self, '_capture_pending_ai', {}) or {}
             kid_set = set(kid_related_ids or [])
             for eid, (snd, subj) in pending_ai.items():
@@ -2264,6 +2371,13 @@ Return ONLY the JSON, no other text."""
           [Scanner] Excluded own email: from=... subject=... reason=...
         """
         self_email = self._self_email_normalized()
+        # Own-email exclusions happen BEFORE _keyword_pre_filter builds
+        # self._capture_verdicts, so stash them separately; _flush_capture_log
+        # merges this in. Every exclusion now leaves a capture_log trace
+        # (verdict 'dropped', tier 'own_email') so the recall net + watchdog
+        # can see a parent's self-forwarded flyer that we dropped (finding #7 /
+        # composition pair). Was previously zero-trace.
+        self._own_email_verdicts = {}
         kept = []
         for email in emails:
             sender_raw = email.get('sender', '') or ''
@@ -2271,6 +2385,17 @@ Return ONLY the JSON, no other text."""
             sender_lower = sender_raw.lower()
             subject_lower = subject_raw.lower()
             labels = email.get('labelIds') or []
+
+            # Self-forward whitelist: a parent forwarding a school flyer from
+            # their own inbox (subject 'Fwd: ...' / 'FW: ...') is an EXPLICIT
+            # hand-off — the one case where a SENT-label / self-sender email is
+            # something we should process, not a feedback loop. Only the
+            # SENT/self reasons are overridden; DailyNest/ParentOS brand markers
+            # and dev-preview markers still exclude (those are our own sends
+            # regardless of a Fwd: prefix).
+            is_self_forward = bool(
+                _re_fwd_prefix.match(subject_raw.strip())
+            )
 
             reason = None
             if 'dailynest' in subject_lower or 'daily nest' in subject_lower:
@@ -2280,9 +2405,9 @@ Return ONLY the JSON, no other text."""
             elif 'parentos' in subject_lower or 'parentos' in sender_lower:
                 reason = 'parentos_legacy'
             elif 'SENT' in labels:
-                reason = 'sent_label'
+                reason = None if is_self_forward else 'sent_label'
             elif self_email and self._normalize_email(sender_raw) == self_email:
-                reason = 'self_sender'
+                reason = None if is_self_forward else 'self_sender'
             elif any(m in subject_lower for m in self._DEV_MARKER_SUBJECTS):
                 reason = 'dev_marker_subject'
 
@@ -2292,7 +2417,21 @@ Return ONLY the JSON, no other text."""
                     f"from={sender_raw[:60]!r} "
                     f"subject={subject_raw[:80]!r} reason={reason}"
                 )
+                try:
+                    self._own_email_verdicts[email.get('id')] = (
+                        'dropped', 'own_email', reason,
+                        sender_raw, subject_raw,
+                    )
+                except Exception:
+                    pass
                 continue
+            if is_self_forward and ('SENT' in labels or (
+                    self_email
+                    and self._normalize_email(sender_raw) == self_email)):
+                print(
+                    f"[Scanner] Kept self-forward (explicit hand-off): "
+                    f"subject={subject_raw[:80]!r}"
+                )
             kept.append(email)
         return kept
 

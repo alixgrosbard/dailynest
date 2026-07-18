@@ -5989,6 +5989,64 @@ def email_inbound():
     return {'ok': True}
 
 
+@app.route('/webhooks/twilio/sms', methods=['POST'])
+def twilio_sms_inbound():
+    """INBOUND SMS receiver. Twilio POSTs form-encoded params (From, Body,
+    MessageSid, NumMedia, MediaUrl0, ...) when a parent texts our number. We
+    validate the X-Twilio-Signature (fail-closed 403), then hand the params to
+    sms_inbound for opted-in-sender matching + the confirm-before-add pipeline.
+    See sms_inbound.py.
+
+    Dark by default: when SMS_INBOUND_ENABLED is off this route 404s (the number
+    isn't wired up yet, so there's nothing to acknowledge). Once on, an
+    unrecognized/un-opted-in sender is dropped SILENTLY with a 200 (we never
+    confirm to a stranger whether a number is a customer).
+    """
+    import sms_inbound
+    import sms_service
+
+    # Flag off -> 404 (endpoint invisible while dark).
+    if not sms_inbound.sms_inbound_enabled():
+        return {'error': 'not found'}, 404
+
+    # Twilio signs over the full public URL + sorted POST params. Behind
+    # Render's proxy request.url can carry the internal http scheme; rebuild
+    # from the forwarded proto/host so the HMAC matches what Twilio computed.
+    params = request.form.to_dict()
+    proto = request.headers.get('X-Forwarded-Proto', '') or request.scheme
+    host = request.headers.get('X-Forwarded-Host', '') or request.host
+    url = f"{proto}://{host}{request.full_path}" if request.query_string \
+        else f"{proto}://{host}{request.path}"
+    signature = request.headers.get('X-Twilio-Signature', '')
+
+    if not sms_service.validate_twilio_signature(url, params, signature):
+        # Try the raw request.url as a fallback (local/dev where no proxy
+        # headers are present and the scheme already matches).
+        if not sms_service.validate_twilio_signature(
+                request.url, params, signature):
+            return {'error': 'signature verification failed'}, 403
+
+    # Principal gate 2026-07-19: OCR + parse can take 20-60s; Twilio's webhook
+    # timeout is ~15s and the app runs ONE gunicorn worker. Process off-thread
+    # and ACK immediately — the early MessageSid mark inside process_inbound_sms
+    # makes any Twilio retry a no-op, and the worker never wedges behind a
+    # photo (the launch-night wedge class).
+    def _process_async():
+        try:
+            db = Database()
+            result = sms_inbound.process_inbound_sms(params, db)
+            print(f"[sms-inbound] processed: {result}")
+        except Exception as e:
+            # process_inbound_sms is designed not to raise; final backstop.
+            print(f"[sms-inbound] unexpected error (swallowed): {type(e).__name__}: {e}")
+    threading.Thread(target=_process_async, daemon=True,
+                     name='sms-inbound').start()
+    # 200 with an empty TwiML response — Twilio expects XML; an empty
+    # <Response/> means "no auto-reply" (we send our own via the REST API).
+    return ('<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
+            200, {'Content-Type': 'text/xml'})
+
+
 @app.route('/trigger-digest', methods=['POST'])
 @onboarding_required
 def trigger_digest():
@@ -29111,6 +29169,7 @@ _KNOWN_FLAGS = (
     ('SUBJECT_LEAD_ENABLED', 'killsw', None),
     ('LUP_FILTERING_ENABLED', 'killsw', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
+    ('TODO_SURFACE', 'killsw', None),
     # surface kill switches (fleet-wide since 2026-07-15; =0 restores old UI).
     # NOTE: DIGEST_NEW_LAYOUT also accepts the special value 'trio' (pilot
     # allowlist only) — if 'set' is true here, check the raw value in Render
@@ -29122,6 +29181,7 @@ _KNOWN_FLAGS = (
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
+    ('SMS_INBOUND_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went

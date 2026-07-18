@@ -88,6 +88,31 @@ ACTIVITY_PLATFORM_DOMAINS = [
 ]
 
 
+# Consumer / personal email providers. A bulk send from one of these is a
+# class-parent thread, a coach's personal account, or a room-parent Mailchimp
+# list — never a retailer. The scanner's promotions hard-suppress (Tier 6/6.5)
+# exempts these so a personal-domain blast is routed to the AI instead of being
+# dropped pre-AI on a CATEGORY_PROMOTIONS label or a promo-shaped subject.
+# Kept distinct from smart_scanner.PERSONAL_DOMAINS (the narrower dismiss-rule
+# scope) so each rule tunes independently; this is the fuller consumer set.
+PERSONAL_EMAIL_DOMAINS = frozenset({
+    'gmail.com', 'yahoo.com', 'hotmail.com', 'icloud.com', 'aol.com',
+    'outlook.com', 'live.com', 'me.com', 'msn.com', 'ymail.com',
+    'comcast.net', 'verizon.net', 'sbcglobal.net',
+})
+
+
+def is_personal_domain(domain: str) -> bool:
+    """True if `domain` is a consumer email provider (gmail/yahoo/etc.).
+    Matches the exact domain or any subdomain of it."""
+    domain = (domain or '').lower().strip('>').strip()
+    if not domain:
+        return False
+    if domain in PERSONAL_EMAIL_DOMAINS:
+        return True
+    return any(domain.endswith('.' + p) for p in PERSONAL_EMAIL_DOMAINS)
+
+
 def extract_domain(sender: str) -> str:
     """
     Pull the lowercase domain out of any reasonable sender string.

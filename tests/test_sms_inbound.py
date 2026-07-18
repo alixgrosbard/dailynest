@@ -1,0 +1,525 @@
+"""INBOUND SMS — a parent texts our number a flyer photo (or plain text) and it
+lands in their digest. Phase 1.
+
+All network is mocked: no real Twilio, no real Anthropic. The parser is injected
+via parser_factory; media download via fetch_media; OCR via ocr; outbound
+replies via send_sms. Uses the real temp_db so the confirm-before-add hold, the
+processed-email dedup, and the household-owner routing exercise real SQL.
+
+Covers the seams the architect's plan names:
+  - signature fail-closed 403 (route)
+  - flag-off 404 (route)
+  - unknown number silent drop
+  - opted-out number drop
+  - confident-dated photo commits + reply shape (lead + Plus N more, no enumeration)
+  - dateless text does NOT auto-mint -> confirm ask
+  - YES commits the held payload
+  - YES with nothing pending -> graceful reply
+  - duplicate MessageSid -> no-op
+  - audio -> coming-soon reply
+  - partner text lands under the household owner
+"""
+
+import os
+import sys
+import base64
+import hashlib
+import hmac
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import sms_inbound
+import sms_media
+import sms_service
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+PHONE = '+12025550100'
+STRANGER = '+19995550000'
+_TODAY_ANCHOR = '2026-07-18'   # used only for the grounded-date fixtures
+
+
+class _FakeParser:
+    """Injectable parser: returns a fixed parse result, records what it saw."""
+    def __init__(self, result):
+        self._result = result
+        self.seen = []
+
+    def parse_emails(self, emails):
+        self.seen.extend(emails)
+        return self._result
+
+
+class _SmsSink:
+    """Captures outbound replies (to, body, force)."""
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, to, body, force=True):
+        self.calls.append((to, body, force))
+
+    @property
+    def bodies(self):
+        return [c[1] for c in self.calls]
+
+
+def _opted_in_user(db, phone=PHONE, email='parent@example.com', active=True):
+    uid = db.create_user(email=email, google_id='g-' + email,
+                         display_name='Test Parent')
+    if not active:
+        db.update_user(uid, is_active=0)
+    # Explicit consent: phone + sms_opted_in_at.
+    db.set_user_sms_optin(uid, phone)
+    return uid
+
+
+def _params(from_phone=PHONE, body='', message_sid='SM123', num_media=0,
+            media_url='', media_ctype=''):
+    p = {'From': from_phone, 'Body': body, 'MessageSid': message_sid,
+         'NumMedia': str(num_media)}
+    if num_media >= 1:
+        p['MediaUrl0'] = media_url or 'https://api.twilio.com/media/abc'
+        p['MediaContentType0'] = media_ctype or 'image/jpeg'
+    return p
+
+
+# A flyer whose text carries an explicit, grounded date (Aug 14).
+_DATED_BODY = 'Back to School Night is August 14. See you there.'
+_DATED_PARSE = {
+    'events': [{'title': 'Back to School Night', 'date': '2026-08-14',
+                'child': 'Jack'}],
+    'action_items': [],
+}
+
+
+# ===========================================================================
+# 1. Sender matching
+# ===========================================================================
+
+def test_unknown_number_silent_drop(temp_db):
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(from_phone=STRANGER, body=_DATED_BODY), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'no_match'
+    assert parser.seen == []            # never parsed a stranger's text
+    assert sink.calls == []             # never replied to a stranger
+
+
+def test_known_number_without_consent_silent_drop(temp_db):
+    # Phone set but NOT opted in (no sms_opted_in_at).
+    uid = temp_db.create_user(email='p@example.com', google_id='g-p',
+                              display_name='P')
+    temp_db.update_user(uid, phone=PHONE)
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body=_DATED_BODY), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'no_match'
+    assert sink.calls == []
+
+
+def test_opted_out_number_drop(temp_db):
+    _opted_in_user(temp_db)
+    temp_db.add_sms_optout(PHONE)       # STOP on the ledger
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body=_DATED_BODY), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'opted_out'
+    assert sink.calls == []
+
+
+# ===========================================================================
+# 2. Confident-dated photo commits + reply shape
+# ===========================================================================
+
+def test_confident_dated_photo_commits_single(temp_db):
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+
+    def _fetch(url, ctype):
+        return (b'\xff\xd8fakejpeg', 'image/jpeg')
+
+    def _ocr(image_bytes, ctype):
+        return _DATED_BODY
+
+    result = sms_inbound.process_inbound_sms(
+        _params(num_media=1), temp_db,
+        parser_factory=lambda u, d: parser,
+        fetch_media=_fetch, ocr=_ocr, send_sms=sink)
+
+    assert result['status'] == 'added'
+    assert result['events'] == 1
+    # Reply names the lead item, no "Plus N more" for a single item.
+    assert sink.bodies == ['Added: Back to School Night.']
+    # It persisted under the user with the sms- source marker.
+    with temp_db._connection() as conn:
+        rows = [r[0] for r in conn.execute(
+            "SELECT source_email_id FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchall()]
+    assert any((r or '').startswith('sms-') for r in rows)
+
+
+def test_confident_dated_multi_item_reply_shape(temp_db):
+    _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [{'title': 'Field Day', 'date': '2026-08-14', 'child': 'Jack'},
+                   {'title': 'Picture Day', 'date': '2026-08-15', 'child': 'Jack'}],
+        'action_items': [{'task': 'Sign the slip', 'deadline': '2026-08-14',
+                          'urgency': 'high'}],
+    })
+    sink = _SmsSink()
+    body = ('Field Day is August 14. Picture Day is August 15. '
+            'Sign the slip by August 14.')
+    result = sms_inbound.process_inbound_sms(
+        _params(body=body), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'
+    # Lead item named, the rest COUNTED not enumerated.
+    assert sink.bodies == ['Added: Field Day. Plus 2 more.']
+    assert 'Picture Day' not in sink.bodies[0]
+    assert 'Sign the slip' not in sink.bodies[0]
+
+
+# ===========================================================================
+# 3. Dateless text does NOT auto-mint -> confirm ask -> YES commits
+# ===========================================================================
+
+def test_dateless_text_asks_before_adding(temp_db):
+    uid = _opted_in_user(temp_db)
+    # 'pajama day friday' — parser abstains on the date (dateless event).
+    parser = _FakeParser({
+        'events': [{'title': 'Pajama Day', 'date': '', 'child': 'Jack'}],
+        'action_items': [],
+    })
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='pajama day friday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+
+    assert result['status'] == 'confirm_asked'
+    assert sink.bodies == [sms_inbound.REPLY_CONFIRM]
+    # NOTHING was persisted to the digest.
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 0
+    # But a pending-confirm hold was parked.
+    held = temp_db.get_newest_pending_confirm(uid)
+    assert held is not None
+    assert held['status'] == 'pending'
+
+
+def test_yes_commits_held_payload(temp_db):
+    uid = _opted_in_user(temp_db)
+    # Hold a dated payload directly (simulating a prior ambiguous text the
+    # parent is now confirming). ingest re-persists it verbatim.
+    import json
+    payload = json.dumps({
+        'email': {'id': 'sms-SMOLD', 'gmail_id': 'sms-SMOLD',
+                  'subject': 'Text from you', 'body': 'Bake sale next week',
+                  'sender': PHONE, 'source_sender': PHONE},
+        'parsed': {'events': [{'title': 'Bake Sale', 'date': '2099-08-20',
+                               'child': 'Jack'}],
+                   'action_items': []},
+    })
+    temp_db.add_sms_pending_confirm('SMOLD', uid, uid, payload)
+
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='YES', message_sid='SMYES'), temp_db, send_sms=sink)
+
+    assert result['status'] == 'yes_added'
+    assert result['events'] == 1
+    assert sink.bodies == ['Added: Bake Sale.']
+    # Hold consumed so a second YES can't re-add it.
+    assert temp_db.get_newest_pending_confirm(uid) is None
+
+
+def test_yes_with_nothing_pending_is_graceful(temp_db):
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='yes', message_sid='SMYES2'), temp_db, send_sms=sink)
+    assert result['status'] == 'yes_nothing_pending'
+    assert sink.bodies == [sms_inbound.REPLY_YES_NOTHING]
+
+
+# ===========================================================================
+# 4. Idempotency, media edge cases
+# ===========================================================================
+
+def test_duplicate_message_sid_is_noop(temp_db):
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    p = _params(body=_DATED_BODY, message_sid='SMDUP')
+    first = sms_inbound.process_inbound_sms(
+        p, temp_db, parser_factory=lambda u, d: parser, send_sms=sink)
+    assert first['status'] == 'added'
+
+    # Same MessageSid again — no-op, no second persist, no second reply.
+    parser2 = _FakeParser(_DATED_PARSE)
+    sink2 = _SmsSink()
+    second = sms_inbound.process_inbound_sms(
+        p, temp_db, parser_factory=lambda u, d: parser2, send_sms=sink2)
+    assert second['status'] == 'duplicate'
+    assert parser2.seen == []
+    assert sink2.calls == []
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 1                       # only the first landed
+
+
+def test_audio_gets_coming_soon_reply(temp_db):
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(num_media=1, media_ctype='audio/amr'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'audio_unsupported'
+    assert sink.bodies == [sms_inbound.REPLY_AUDIO]
+    assert parser.seen == []            # never OCR'd or parsed an audio note
+
+
+def test_multiple_media_politely_refuses(temp_db):
+    _opted_in_user(temp_db)
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(num_media=2), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'too_many_media'
+    assert sink.bodies == [sms_inbound.REPLY_TOO_MANY_MEDIA]
+
+
+# ===========================================================================
+# 5. Household routing — a partner's text lands under the household owner
+# ===========================================================================
+
+def test_partner_text_lands_under_household_owner(temp_db):
+    primary = temp_db.create_user(email='primary@example.com',
+                                  google_id='g-primary',
+                                  display_name='Primary')
+    partner = temp_db.create_user(email='partner@example.com',
+                                  google_id='g-partner',
+                                  display_name='Partner')
+    # Put the partner into the primary's household as role='partner'.
+    prim = temp_db.get_user(primary)
+    temp_db.update_user(partner, household_id=prim['household_id'],
+                        role='partner')
+    temp_db.set_user_sms_optin(partner, PHONE)
+
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body=_DATED_BODY), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'
+    # The event is stored under the PRIMARY (household owner), not the partner.
+    with temp_db._connection() as conn:
+        prim_rows = conn.execute(
+            "SELECT COUNT(*) FROM pending_events WHERE user_id = ?",
+            (primary,)).fetchone()[0]
+        partner_rows = conn.execute(
+            "SELECT COUNT(*) FROM pending_events WHERE user_id = ?",
+            (partner,)).fetchone()[0]
+    assert prim_rows == 1
+    assert partner_rows == 0
+
+
+# ===========================================================================
+# 6. Question caption is never auto-added even with a grounded date
+# ===========================================================================
+
+def test_question_caption_asks_before_adding(temp_db):
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser(_DATED_PARSE)
+    sink = _SmsSink()
+    # Parser found a grounded date, but the parent is ASKING, not handing us an item.
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Is Back to School Night on August 14?'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'confirm_asked'
+    assert sink.bodies == [sms_inbound.REPLY_CONFIRM]
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 0
+
+
+# ===========================================================================
+# 7. Route-level: flag-off 404, signature fail-closed 403
+# ===========================================================================
+
+def _twilio_sign(token, url, params):
+    data = url
+    for key in sorted(params.keys()):
+        data += key + (params[key] if params[key] is not None else '')
+    mac = hmac.new(token.encode('utf-8'), data.encode('utf-8'), hashlib.sha1)
+    return base64.b64encode(mac.digest()).decode('utf-8')
+
+
+def test_route_flag_off_returns_404(client, monkeypatch):
+    monkeypatch.delenv('SMS_INBOUND_ENABLED', raising=False)
+    resp = client.post('/webhooks/twilio/sms', data=_params(body='hi'))
+    assert resp.status_code == 404
+
+
+def test_route_bad_signature_returns_403(client, monkeypatch):
+    monkeypatch.setenv('SMS_INBOUND_ENABLED', '1')
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'ACtest')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'faketoken')
+    resp = client.post('/webhooks/twilio/sms', data=_params(body='hi'),
+                       headers={'X-Twilio-Signature': 'not-a-valid-sig'})
+    assert resp.status_code == 403
+
+
+def test_route_valid_signature_passes_verification(client, monkeypatch):
+    # A correctly-signed request clears verification (unknown sender then gets a
+    # silent 200, proving the signature gate opened without processing).
+    token = 'faketoken'
+    monkeypatch.setenv('SMS_INBOUND_ENABLED', '1')
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'ACtest')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', token)
+    params = _params(from_phone=STRANGER, body='hi')
+    # The route rebuilds the URL from forwarded headers; match that here.
+    url = 'https://localhost/webhooks/twilio/sms'
+    sig = _twilio_sign(token, url, params)
+    resp = client.post(
+        '/webhooks/twilio/sms', data=params,
+        headers={'X-Twilio-Signature': sig,
+                 'X-Forwarded-Proto': 'https',
+                 'X-Forwarded-Host': 'localhost'})
+    assert resp.status_code == 200
+    assert resp.headers.get('Content-Type', '').startswith('text/xml')
+
+
+# ===========================================================================
+# 8. OCR module (sms_media) — injectable anthropic client, network-free
+# ===========================================================================
+
+class _FakeBlock:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeResponse:
+    def __init__(self, text):
+        self.content = [_FakeBlock(text)]
+
+
+class _FakeAnthropic:
+    def __init__(self, text):
+        self._text = text
+        self.messages = self
+
+    def create(self, **kwargs):
+        self._last = kwargs
+        return _FakeResponse(self._text)
+
+
+def test_ocr_returns_transcribed_text():
+    client = _FakeAnthropic('Bake sale Friday August 22')
+    out = sms_media.ocr_image(b'\xff\xd8jpeg', 'image/jpeg', client=client)
+    assert out == 'Bake sale Friday August 22'
+    # It sent an image content block with the right media_type.
+    content = client._last['messages'][0]['content']
+    assert content[0]['type'] == 'image'
+    assert content[0]['source']['media_type'] == 'image/jpeg'
+
+
+def test_ocr_none_response_maps_to_none():
+    client = _FakeAnthropic('NONE')
+    assert sms_media.ocr_image(b'\xff\xd8jpeg', 'image/jpeg', client=client) is None
+
+
+def test_ocr_unsupported_content_type_returns_none():
+    client = _FakeAnthropic('should not be called')
+    assert sms_media.ocr_image(b'data', 'application/pdf', client=client) is None
+
+
+def test_ocr_empty_bytes_returns_none():
+    assert sms_media.ocr_image(b'', 'image/png') is None
+
+
+# ===========================================================================
+# Principal-gate fixes (2026-07-19): per-item split, fail-closed grounding,
+# host allowlist, early idempotency mark.
+# ===========================================================================
+
+def test_mixed_payload_commits_grounded_holds_ungrounded(temp_db):
+    """One grounded event + one dateless action: the event commits, the action
+    parks for YES, and the reply says both things without enumerating."""
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [{'title': 'Back to School Night', 'date': '2026-08-14',
+                    'child': 'Jack'}],
+        'action_items': [{'task': 'Buy a red folder', 'deadline': None}],
+    })
+    sink = _SmsSink()
+    body = 'Back to School Night is August 14. Also buy a red folder.'
+    result = sms_inbound.process_inbound_sms(
+        _params(body=body), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'
+    assert result['events'] == 1 and result['actions'] == 0
+    assert sink.bodies[0].startswith('Added: Back to School Night.')
+    assert 'Reply YES to add those too' in sink.bodies[0]
+    assert 'red folder' not in sink.bodies[0]
+    # The dateless action is parked, not persisted.
+    held = temp_db.get_newest_pending_confirm(uid)
+    assert held is not None
+    import json as _j
+    parked = _j.loads(held['payload'])['parsed']
+    assert parked['action_items'][0]['task'] == 'Buy a red folder'
+    assert parked['events'] == []
+
+
+def test_grounded_is_fail_closed_on_empty_anchor():
+    """date_provenance is fail-open for the digest; the SMS gate must be
+    fail-closed: no anchor timestamp means ASK, never commit."""
+    assert sms_inbound._grounded('2026-08-14', '', 'August 14 party') is False
+    assert sms_inbound._grounded('', '2026-07-19T12:00:00', 'x') is False
+    assert sms_inbound._grounded('2026-08-14', '2026-07-19T12:00:00', '') is False
+
+
+def test_media_fetch_rejects_non_twilio_hosts(monkeypatch):
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'AC1')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'tok')
+    assert sms_inbound._default_fetch_media(
+        'https://evil.example.com/media/abc', 'image/jpeg') is None
+    assert sms_inbound._default_fetch_media(
+        'http://api.twilio.com/media/abc', 'image/jpeg') is None  # not https
+
+
+def test_message_sid_marked_before_slow_work(temp_db):
+    """Early idempotency mark: by the time the parser runs, the MessageSid is
+    already recorded, so a Twilio retry mid-processing is a no-op."""
+    uid = _opted_in_user(temp_db)
+    seen = {}
+
+    class _Probe:
+        def parse_emails(self, emails, **kw):
+            seen['processed_during_parse'] = temp_db.is_email_processed(
+                'sms-SMRACE', uid)
+            return {'events': [], 'action_items': []}
+
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='hello there', message_sid='SMRACE'), temp_db,
+        parser_factory=lambda u, d: _Probe(), send_sms=sink)
+    assert seen.get('processed_during_parse') is True

@@ -272,6 +272,9 @@ class GmailClient:
                 'pdf_extraction_failed': bool(pdf_status['errored']),
                 # PDF returned bytes but no text (image-only — would need OCR).
                 'pdf_no_text': bool(pdf_status['empty']),
+                # Filenames of the image-only PDFs, so the parser can emit a
+                # deterministic 'open the attached <filename>' pointer.
+                'pdf_no_text_filenames': list(pdf_status.get('empty_filenames') or []),
             }
 
         except HttpError as error:
@@ -323,7 +326,8 @@ class GmailClient:
         read" — the distinction that was missing when school newsletters
         silently vanished (Sarah Shugar 1S Update, 2026-06-07).
         """
-        result = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0}
+        result = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0,
+                  'empty_filenames': []}
         try:
             from pypdf import PdfReader
         except ImportError:
@@ -364,6 +368,11 @@ class GmailClient:
                     chunks.append(f"[{filename}]\n" + '\n\n'.join(pages_text))
                 else:
                     result['empty'] += 1
+                    # Remember the filename of an image-only (no-text) PDF so
+                    # the parser can emit a deterministic 'open the attached
+                    # <filename>' pointer (finding #11) instead of nothing.
+                    result['empty_filenames'].append(
+                        part.get('filename') or 'attachment.pdf')
             except Exception as e:
                 print(f"[Gmail] PDF extraction failed for one part: {e}")
                 result['errored'] += 1

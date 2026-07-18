@@ -332,7 +332,7 @@ def process_inbound_payload(payload: dict, db, *,
     }
 
     try:
-        events, actions = _run_pipeline(
+        events, actions = ingest_synthetic_email(
             db, user, owner_uid, email_for_parser, fwd_id,
             parser_factory=parser_factory, log=log)
     except Exception as e:
@@ -446,12 +446,19 @@ def _safe_send(send_confirmation, to_email, kind, detail, log, result):
         log(f"confirmation send failed (non-fatal): {type(e).__name__}: {e}")
 
 
-def _run_pipeline(db, user, owner_uid, email_for_parser, fwd_id,
-                  parser_factory=None, log=None):
-    """Parse the one forwarded email and persist its events + actions to the
-    household state owner, mirroring reparse_emails_for_user's persist loop
-    (past-date skip, memory_type coercion, activity normalization, dedup via the
-    add_* methods). Returns (events_persisted, actions_persisted)."""
+def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
+                           parser_factory=None, log=None):
+    """Parse ONE synthetic email (a forward, or an SMS turned into an email
+    dict) and persist its events + actions to the household state owner,
+    mirroring reparse_emails_for_user's persist loop (past-date skip,
+    memory_type coercion, activity normalization, dedup via the add_* methods).
+    Returns (events_persisted, actions_persisted).
+
+    This is the ONE shared ingest path. Both /email/inbound (forward-in) and the
+    Twilio SMS webhook build an email dict and hand it here, so extraction +
+    persistence stay identical across channels. `source_id` is the provenance
+    marker used as the fallback source_email_id when the parser doesn't echo
+    one back (fwd-<uuid> for forwards, sms-<MessageSid> for texts)."""
     from main import _normalize_activity_type
     from time_utils import today_iso
 
@@ -481,7 +488,7 @@ def _run_pipeline(db, user, owner_uid, email_for_parser, fwd_id,
                 description=event.get('description') or '',
                 all_day=event.get('all_day', True),
                 child_name=event.get('child'),
-                source_email_id=event.get('gmail_id') or fwd_id,
+                source_email_id=event.get('gmail_id') or source_id,
                 source_subject=(event.get('source_subject_full')
                                 or event.get('source_subject') or ''),
                 source_sender=event.get('source_sender') or '',
@@ -494,7 +501,7 @@ def _run_pipeline(db, user, owner_uid, email_for_parser, fwd_id,
             events_persisted += 1
         except Exception as pe:
             if log:
-                log(f"persist event failed fwd={fwd_id}: {type(pe).__name__}: {pe}")
+                log(f"persist event failed src={source_id}: {type(pe).__name__}: {pe}")
 
     actions_persisted = 0
     for item in parsed.get('action_items', []):
@@ -506,7 +513,7 @@ def _run_pipeline(db, user, owner_uid, email_for_parser, fwd_id,
                 item_id=uuid.uuid4().hex, task=task, user_id=owner_uid,
                 deadline=item.get('deadline'), urgency=item.get('urgency', 'low'),
                 child_name=item.get('child'),
-                source_email_id=item.get('gmail_id') or fwd_id,
+                source_email_id=item.get('gmail_id') or source_id,
                 source_subject=item.get('source_subject_full') or '',
                 item_type='action',
                 activity_type=_normalize_activity_type(item.get('activity_type')),
@@ -517,7 +524,7 @@ def _run_pipeline(db, user, owner_uid, email_for_parser, fwd_id,
             actions_persisted += 1
         except Exception as pa:
             if log:
-                log(f"persist action failed fwd={fwd_id}: {type(pa).__name__}: {pa}")
+                log(f"persist action failed src={source_id}: {type(pa).__name__}: {pa}")
 
     return events_persisted, actions_persisted
 

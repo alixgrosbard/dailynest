@@ -21,6 +21,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from todo_promotion import promote_dated_todos_to_events
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _legacy_promotion_path(monkeypatch):
+    """These tests pin the PRE-surface promotion behavior, which since the
+    2026-07-19 fleet ramp only runs under the TODO_SURFACE=0 kill switch
+    (the documented rollback path). Keep them: they guard the rollback."""
+    monkeypatch.setenv('TODO_SURFACE', '0')
+
 
 def _data(actions, events=None):
     return {'events': list(events or []), 'action_items': list(actions)}

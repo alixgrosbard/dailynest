@@ -47,10 +47,11 @@ def test_gate_founder_on_by_default(monkeypatch):
     assert FOUNDER in TODO_SURFACE_FOUNDER_ALLOWLIST
 
 
-def test_gate_non_founder_off_by_default(monkeypatch):
+def test_gate_fleet_wide_on_by_default(monkeypatch):
+    # Ramped 2026-07-19 (founder go): unset env = ON for everyone.
     monkeypatch.delenv('TODO_SURFACE', raising=False)
-    assert todo_surface_enabled(NON_FOUNDER) is False
-    assert todo_surface_enabled(None) is False
+    assert todo_surface_enabled(NON_FOUNDER) is True
+    assert todo_surface_enabled(None) is True
 
 
 def test_gate_env_ramps_fleet(monkeypatch):
@@ -86,9 +87,10 @@ def test_gate_fail_open_to_false(monkeypatch):
 # PART 2 — gated promotion
 # ===========================================================================
 
-def test_gate_off_dated_todo_still_becomes_event_byte_identical():
-    # No env, non-founder -> gate OFF -> exact pre-flag behavior: dated to-do
-    # is promoted to an event.
+def test_gate_off_dated_todo_still_becomes_event_byte_identical(monkeypatch):
+    # Kill switch (=0) -> exact pre-surface behavior: dated to-do
+    # is promoted to an event. This is the rollback path.
+    monkeypatch.setenv('TODO_SURFACE', '0')
     d = _data([{'task': 'Return the Take-Home Folder', 'deadline': '2026-06-08',
                 'urgency': 'medium', 'child': 'Jack', 'gmail_id': 'm1'}])
     n = promote_dated_todos_to_events(d, user_email=NON_FOUNDER)
@@ -97,9 +99,10 @@ def test_gate_off_dated_todo_still_becomes_event_byte_identical():
     assert d['events'][0]['_promoted_from_todo'] is True
 
 
-def test_gate_off_default_no_email_byte_identical():
-    # Existing call shape (no user_email) -> gate OFF -> promotes (protects the
-    # current test_todo_promotion.py contract).
+def test_gate_off_default_no_email_byte_identical(monkeypatch):
+    # Kill switch (=0), no user_email -> promotes (legacy contract preserved
+    # under rollback).
+    monkeypatch.setenv('TODO_SURFACE', '0')
     d = _data([{'task': 'Send the permission slip', 'deadline': '2026-06-09'}])
     assert promote_dated_todos_to_events(d) == 1
 

@@ -3277,6 +3277,34 @@ class Database:
                 )
             """)
 
+            # Inbound-SMS confirm-before-add hold (SMS inbound Phase 1). When a
+            # parent texts us something we're NOT confident enough to auto-add
+            # (dateless items, a question, thin OCR), we persist NOTHING to the
+            # digest and instead park the parsed payload here keyed by the
+            # Twilio MessageSid, then ask "Want me to add this? Reply YES". A
+            # plain YES from that number commits the newest un-consumed pending
+            # payload via the same ingest path. Rows expire 48h after creation
+            # (checked at read time; a daily sweep is nice-to-have, not needed
+            # for correctness). status: 'pending' -> 'consumed'. No wrong-date
+            # risk: the held payload is committed verbatim, dates never re-inferred.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sms_pending_confirms (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    message_sid TEXT NOT NULL,
+                    user_id     TEXT NOT NULL,
+                    owner_uid   TEXT NOT NULL,
+                    payload     TEXT NOT NULL,   -- JSON: the parsed events/actions to commit
+                    status      TEXT NOT NULL DEFAULT 'pending',  -- 'pending' | 'consumed'
+                    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    consumed_at TIMESTAMP,
+                    UNIQUE(message_sid)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sms_pending_user_status "
+                "ON sms_pending_confirms(user_id, status, created_at)"
+            )
+
             # Future pilot columns on users. Nullable; unused until the
             # per-user pilot ships. phone is E.164; sms_opted_in_at records
             # explicit web-form consent for toll-free verification records.
@@ -3396,6 +3424,22 @@ class Database:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_phone(self, phone: str) -> Optional[Dict]:
+        """Get a user by their verified E.164 phone (exact match). Feeds inbound
+        SMS sender-matching: only a number stored on a users row can be a known
+        sender. Does NOT check the consent stamp — the caller enforces
+        sms_opted_in_at so an unknown-but-stored number still can't be texted
+        back without consent. Returns None on empty input or no match."""
+        phone = (phone or '').strip()
+        if not phone:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users WHERE phone = ?", (phone,))
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -13019,6 +13063,34 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_capture_log_sender_domains(self, user_id: str) -> set:
+        """Every distinct sender DOMAIN that appears in this user's capture_log
+        (any verdict, over the retained window). The scanner uses this as the
+        'have we ever seen this sender' set for the Tier 6/6.5 first-contact
+        guard: a domain absent here has zero prior scan history for the user and
+        must be routed to the AI once (never dropped pre-AI on a promo signal).
+
+        capture_log stores the full `sender` string, not a domain column, so we
+        pull distinct senders and reduce them to domains via sender_utils. The
+        table is pruned to ~30 days, so 'zero history' is scoped to that window —
+        which matches the intent: a September first-touch from a new-school
+        sender has nothing here even if the school mailed once last spring."""
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            return set()
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT sender FROM capture_log WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        out = set()
+        for r in rows:
+            d = extract_domain((r[0] or ''))
+            if d:
+                out.add(d)
+        return out
+
     def get_capture_log_for_user(self, user_id: str, verdict: str = None,
                                  limit: int = 200) -> List[Dict]:
         """Return capture log rows for a user, newest first.
@@ -14488,6 +14560,66 @@ class Database:
         except Exception as e:                        # noqa: BLE001
             print(f"[sms-moment] last-digest lookup failed (non-fatal): {e}")
             return None
+
+    # ---- Inbound-SMS confirm-before-add hold (SMS inbound Phase 1) ----
+
+    def add_sms_pending_confirm(self, message_sid: str, user_id: str,
+                                owner_uid: str, payload: str) -> bool:
+        """Park a parsed-but-unconfirmed SMS payload keyed by MessageSid.
+        Idempotent on message_sid (UNIQUE) so a Twilio retry of the same
+        inbound doesn't create a second hold. Returns True if THIS call
+        inserted the row, False if it already existed or on error."""
+        message_sid = (message_sid or '').strip()
+        if not message_sid or not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO sms_pending_confirms "
+                    "(message_sid, user_id, owner_uid, payload) "
+                    "VALUES (?, ?, ?, ?)",
+                    (message_sid, user_id, owner_uid, payload or ''))
+                return cur.rowcount == 1
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-inbound] pending-confirm insert failed (non-fatal): {e}")
+            return False
+
+    def get_newest_pending_confirm(self, user_id: str,
+                                   max_age_hours: int = 48) -> Optional[Dict]:
+        """The newest still-pending (un-consumed, un-expired) confirm hold for
+        a user, or None. Expiry is enforced here at read time: a payload older
+        than max_age_hours is treated as gone (a stale YES commits nothing).
+        Used when a plain 'YES' arrives — we commit the most recent thing they
+        sent."""
+        if not user_id:
+            return None
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                row = conn.execute(
+                    "SELECT * FROM sms_pending_confirms "
+                    "WHERE user_id = ? AND status = 'pending' "
+                    "AND created_at >= datetime('now', ?) "
+                    "ORDER BY id DESC LIMIT 1",
+                    (user_id, f'-{int(max_age_hours)} hours')).fetchone()
+            return dict(row) if row else None
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-inbound] pending-confirm read failed (non-fatal): {e}")
+            return None
+
+    def mark_pending_confirm_consumed(self, confirm_id: int) -> bool:
+        """Flip a confirm hold to 'consumed' after its payload is committed, so
+        a second YES can't re-add the same items. Returns True on the write."""
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    "UPDATE sms_pending_confirms SET status = 'consumed', "
+                    "consumed_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (int(confirm_id),))
+            return True
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms-inbound] pending-confirm consume failed (non-fatal): {e}")
+            return False
 
     def get_moment_candidate_events(self, user_id: str,
                                     date_str: str) -> List[Dict]:
