@@ -1867,10 +1867,22 @@ class Database:
             try:
                 cursor.execute("SELECT household_id FROM users LIMIT 1")
             except sqlite3.OperationalError:
-                cursor.execute("ALTER TABLE users ADD COLUMN household_id TEXT")
-                cursor.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'primary'")
-                cursor.execute("ALTER TABLE users ADD COLUMN invited_by_user_id TEXT")
-                cursor.execute("ALTER TABLE users ADD COLUMN invite_accepted_at TIMESTAMP")
+                # Probe-then-ALTER is not atomic: two threads creating
+                # Database() concurrently can both pass the probe and the
+                # second ALTER dies with "duplicate column name" (first
+                # surfaced by the CI runner's slower machines, 2026-07-17).
+                # Make the ALTERs themselves idempotent under the race.
+                for _ddl in (
+                    "ALTER TABLE users ADD COLUMN household_id TEXT",
+                    "ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'primary'",
+                    "ALTER TABLE users ADD COLUMN invited_by_user_id TEXT",
+                    "ALTER TABLE users ADD COLUMN invite_accepted_at TIMESTAMP",
+                ):
+                    try:
+                        cursor.execute(_ddl)
+                    except sqlite3.OperationalError as _dup:
+                        if 'duplicate column' not in str(_dup).lower():
+                            raise
                 conn.commit()
                 print("[DB Migration] Added household membership columns to users")
 
@@ -1897,7 +1909,12 @@ class Database:
                 try:
                     cursor.execute(f"SELECT household_id FROM {_table} LIMIT 1")
                 except sqlite3.OperationalError:
-                    cursor.execute(f"ALTER TABLE {_table} ADD COLUMN household_id TEXT")
+                    try:
+                        cursor.execute(f"ALTER TABLE {_table} ADD COLUMN household_id TEXT")
+                    except sqlite3.OperationalError as _dup:
+                        # Concurrent _init_db race (see users guard above).
+                        if 'duplicate column' not in str(_dup).lower():
+                            raise
                 # idempotent index for the new lookup column
                 try:
                     cursor.execute(
