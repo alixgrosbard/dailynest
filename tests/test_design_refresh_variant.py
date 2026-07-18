@@ -641,14 +641,12 @@ def test_quiet_digest_composes_proof_line_with_no_strip():
 def test_title_cap_75_char_magnus_title_compresses_cleanly():
     s = _sender('new')
     title = ('Magnus needs to bring his signed permission slip and lunch '
-             'money by Friday')                       # > 60 chars
-    assert len(title) > 60
+             'money by Friday')
+    # Founder directive 2026-07-19 (two cut-off reports in one spot check):
+    # cap raised 60 -> 120 so sentence-length tasks render WHOLE; anything
+    # still cut must end with an ellipsis. This title fits: byte-identical.
     out = s._v2_new_title_cap(title)
-    assert len(out) <= 60
-    assert '…' not in out and '...' not in out        # no ellipsis
-    assert out.startswith('Magnus needs to bring')    # first clause kept
-    # Ends on a whole word (no dangling connector, no mid-word cut).
-    assert not out.endswith(' and') and not out.endswith(' by')
+    assert out == title
 
 
 def test_title_cap_58_char_title_unchanged():
@@ -691,15 +689,17 @@ def test_title_cap_never_ends_on_dangling_word():
     s = _sender('new')
     t = ("Confirm school transfer to Riverside School is fully processed "
          "and review the enrollment paperwork in the portal")
+    # 2026-07-19: under the 120 cap this renders WHOLE — the strongest
+    # possible fix for the original mid-thought complaint. The dangling-word
+    # guard still applies to titles that exceed the cap (see the long-title
+    # ellipsis test in test_founder_spotcheck_20260719.py).
     capped = s._v2_new_title_cap(t)
-    assert len(capped) <= 60
-    assert not capped.lower().endswith((' is', ' fully', ' to', ' and', ' the'))
-    assert capped == 'Confirm school transfer to Riverside School'
+    assert capped == t
 
 
 def test_title_cap_leaves_solid_endings_alone():
     s = _sender('new')
     t = 'Pay the Faubion Middle School band fee via Presto Assistant today ok'
     capped = s._v2_new_title_cap(t)
-    assert len(capped) <= 60
-    assert not capped.lower().endswith((' via', ' the', ' to'))
+    # Fits the 120 cap: unchanged.
+    assert capped == t

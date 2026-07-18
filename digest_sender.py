@@ -5678,6 +5678,26 @@ class DigestSender:
                 except Exception:
                     continue
                 _mark(d, _kid_of(e))
+            # STORED week items (founder bug report 2026-07-19): the digest's
+            # actual body renders pending_events loaded into 'coming_up'
+            # (start_time/child_name field names) — the strip originally read
+            # only same-morning parses, so it almost never appeared. The
+            # week's REAL items must draw bars too.
+            for cu in (parsed_data.get('coming_up') or []):
+                if not isinstance(cu, dict):
+                    continue
+                if cu.get('dismissed_at') or cu.get('hidden_at'):
+                    continue
+                if (cu.get('memory_type') or '') == 'schedule_change':
+                    continue
+                raw = (cu.get('start_time') or cu.get('date') or '')[:10]
+                if not raw:
+                    continue
+                try:
+                    d = datetime.strptime(raw, '%Y-%m-%d').date()
+                except Exception:
+                    continue
+                _mark(d, _kid_of(cu))
             for a in (parsed_data.get('action_items') or []):
                 if not isinstance(a, dict):
                     continue
@@ -5801,7 +5821,12 @@ class DigestSender:
         )
 
     # --- Title render guarantee (item 5) ---
-    _NEW_TITLE_SOFT_CAP = 60
+    # Founder spot-check 2026-07-19: 60 chars cut real tasks mid-thought in
+    # 2 of her 4 sampled digests ('...which week(s) Riley', '...who can
+    # come'). The layout wraps two lines cleanly, so titles get room; the cap
+    # survives only as a runaway guard, and any cut now shows an ellipsis so
+    # it can never masquerade as a complete sentence.
+    _NEW_TITLE_SOFT_CAP = 120
 
     def _v2_new_title_cap(self, title: str) -> str:
         """Soft 60-char cap on new-variant item + to-do titles at render time.
@@ -5842,9 +5867,13 @@ class DigestSender:
                 }
                 _words = capped.split()
                 while (len(_words) > 3
-                       and _words[-1].lower().strip(',;:') in _tail_stop):
+                       and _words[-1].lower().strip(',;:()') in _tail_stop):
                     _words.pop()
                 capped = ' '.join(_words)
+            if capped and capped != t:
+                # A cut title must LOOK cut (founder 2026-07-19): no more
+                # truncations masquerading as complete sentences.
+                capped = capped.rstrip(' ,;:-(') + '...'
             return capped or t
         except Exception:
             return title
