@@ -819,7 +819,7 @@ def test_status_line_clear_until_for_both_kids(app, temp_db, monkeypatch):
     _insert_event(temp_db, uid, 'Water Day', day, child_name='Jack,Lucie',
                   created_at=_now_str(-1))
     html = _render_dashboard(app, uid)
-    assert 'Clear until' in html
+    assert 'Nothing until' in html
     assert 'for both kids.' in html
 
 

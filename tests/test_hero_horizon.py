@@ -60,7 +60,7 @@ FTD = [{'title': 'Favorite Team Day', 'date': '2026-07-09', 'child': 'Jack,Lucie
 
 def test_founder_case_hero_and_narrative():
     s = _sender()  # today = Mon 2026-07-06; Favorite Team Day = Thu 2026-07-09
-    assert _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Clear until Thursday'
+    assert _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Nothing until Thursday'
     narr = _narr(_sender(), FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW)
     assert narr == "Next up: Jack & Lucie's Favorite Team Day. Nothing needs you before then."
 
@@ -78,7 +78,7 @@ def test_within_week_uses_weekday():
     s = _sender()
     # day-after-tomorrow (Wed) — within 6 days
     tw = [{'title': 'Recital', 'date': '2026-07-08', 'child': 'Mia'}]
-    assert _hero(s, tw, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Clear until Wednesday'
+    assert _hero(s, tw, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Nothing until Wednesday'
 
 
 def test_beyond_six_days_uses_clear_this_week_and_dates_narrative():
@@ -92,7 +92,7 @@ def test_beyond_six_days_uses_clear_this_week_and_dates_narrative():
 def test_coming_up_item_counts_as_future():
     s = _sender()
     cu = [{'title': 'Book Fair', 'start_time': '2026-07-10', 'child': 'Family'}]
-    assert _hero(s, [], DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW, coming_up=cu) == 'Clear until Friday'
+    assert _hero(s, [], DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW, coming_up=cu) == 'Nothing until Friday'
     narr = _narr(_sender(), [], DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW, coming_up=cu)
     # Family item -> no possessive.
     assert narr == "Next up: Book Fair. Nothing needs you before then."
@@ -124,7 +124,7 @@ def test_populated_today_unchanged():
 
 def test_tomorrow_empty_evening_uses_countdown():
     s = _sender(today=(2026, 7, 6, 20, 0), evening=True)
-    assert _hero(s, FTD, DIGEST_STATE_TOMORROW_EMPTY) == 'Clear until Thursday'
+    assert _hero(s, FTD, DIGEST_STATE_TOMORROW_EMPTY) == 'Nothing until Thursday'
 
 
 # ---- gating ---------------------------------------------------------------
@@ -134,7 +134,7 @@ def test_fleet_non_cohort_gets_countdown(monkeypatch):
     # contradictory empty copy is gone unless the kill switch is off.
     monkeypatch.delenv('HERO_HORIZON_ENABLED', raising=False)
     s = _sender(email='someone@else.com')
-    assert _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Clear until Thursday'
+    assert _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW) == 'Nothing until Thursday'
     assert _narr(_sender(email='someone@else.com'), FTD,
                  DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW).startswith('Next up:')
 
@@ -152,7 +152,7 @@ def test_coherence_guard_forces_countdown_when_future_exists():
     # item flips it to the countdown form.
     s = _sender()
     hero = _hero(s, FTD, DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW)
-    assert hero.startswith('Clear until')
+    assert hero.startswith('Nothing until')
 
 
 def test_no_emdash_or_exclamation():

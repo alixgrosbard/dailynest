@@ -373,7 +373,7 @@ def test_c7_empty_today_future_item_no_all_clear(prod_flags, db):
     body = _visible_text(html)
     assert 'Nothing on the radar' not in body
     assert 'All clear' not in body
-    assert 'Clear until' in body                  # the coherent countdown copy
+    assert 'Nothing until' in body                  # the coherent countdown copy
 
 
 def test_c7_subject_count_never_exceeds_rendered_rows(prod_flags, db):

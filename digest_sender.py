@@ -15490,7 +15490,10 @@ class DigestSender:
                     and _horizon_imperative_start(raw_title)):
                 poss = ''
             if 0 < delta <= 6:
-                hero = f"Clear until {d.strftime('%A')}"
+                # "Nothing until Wednesday" (the next item IS on Wednesday,
+                # so "Clear until Wednesday" reads as if Wednesday is also
+                # clear — ambiguous boundary wording fixed 2026-07-18).
+                hero = f"Nothing until {d.strftime('%A')}"
                 narrative = (f"Next up: {poss}{core}. "
                              f"Nothing needs you before then.")
             else:
