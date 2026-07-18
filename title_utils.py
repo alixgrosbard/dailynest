@@ -145,6 +145,11 @@ def strip_trailing_time_ref(title: str) -> str:
         return (out + '.') if had_trailing_period and out and not out.endswith('.') else out
 
     patterns = (
+        # Most-specific first: combined "on Tuesday July 29" form. Arises when
+        # the source email or the parser embeds weekday + month + day together;
+        # strip_trailing_time_ref previously left this intact because the two
+        # simpler patterns below each match only half of it.
+        r'\s+on\s+' + WEEKDAY + r'\s+' + MONTH + r'\s+\d{1,2}(?:st|nd|rd|th)?\s*$',
         r'\s+on\s+' + WEEKDAY + r'\s*$',
         r'\s+on\s+' + MONTH + r'\s+\d{1,2}(?:st|nd|rd|th)?\s*$',
         r'\s+' + DEMONSTRATIVE + r'\s+' + WEEKDAY + r'\s*$',

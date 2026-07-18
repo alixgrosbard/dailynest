@@ -7126,6 +7126,23 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             it[date_field] = new_date.strftime('%Y-%m-%d') + time_suffix
             it['_routing_source'] = 'weekday_sanity'
             it['low_confidence'] = True
+            # Strip the now-stale date reference from title/task text.
+            # After the date correction the embedded day name or month/day is
+            # inconsistent with the corrected date field (e.g. "on Tuesday July 29"
+            # when the item moved to July 28). strip_trailing_time_ref removes
+            # trailing "on Tuesday", "on July 29", or "on Tuesday July 29" so the
+            # title reads cleanly; the corrected date is rendered from the field.
+            try:
+                from title_utils import strip_trailing_time_ref as _sttr
+                for _fld in ('title', 'task'):
+                    if it.get(_fld):
+                        _cleaned = _sttr(it[_fld])
+                        if _cleaned != it[_fld]:
+                            print(f"[parser] weekday-sanity title-strip: "
+                                  f"'{it[_fld][:60]}' -> '{_cleaned[:60]}'")
+                            it[_fld] = _cleaned
+            except Exception as _ts_err:
+                print(f"[parser] weekday-sanity title-strip skipped: {_ts_err}")
             print(f"[parser] weekday-sanity override: '{(it.get('title') or it.get('task') or '')[:60]}' "
                    f"{d[:10]} ({parsed_dt.strftime('%a')}) -> {it[date_field][:10]} ({target_name})")
         return items

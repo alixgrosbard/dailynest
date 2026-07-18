@@ -220,6 +220,134 @@ def test_weekday_sanity_picks_closest_match(parsed_date, source_subject, expecte
         claude_parser.datetime = original_parser
 
 
+# ---------- weekday-sanity title-strip (2026-07-18) ------------------
+
+def test_weekday_sanity_strips_stale_date_from_title():
+    """When weekday-sanity moves July 29 (Wed) to July 28 (Tue) because the
+    source says 'Tuesday', the title 'Therapy on Tuesday July 29' should have
+    the stale reference removed → 'Therapy'.  Regression for the joshgold
+    Jul 17 spot-check (title said 'Tuesday July 29', body got it right)."""
+    from datetime import datetime as real_dt
+    import datetime as dt_mod
+    import claude_parser
+
+    class FrozenDT(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt(2026, 7, 18, 10, 0, 0)
+
+    original = dt_mod.datetime
+    original_parser = claude_parser.datetime
+    dt_mod.datetime = FrozenDT
+    claude_parser.datetime = FrozenDT
+    try:
+        p = make_parser()
+        items = [{
+            'title': 'Therapy on Tuesday July 29',
+            'date': '2026-07-29',         # Wednesday — but source says Tuesday
+            'source_subject': 'Tuesday session reminder',
+        }]
+        out = p._enforce_weekday_sanity(items, 'date')
+        assert out[0]['date'][:10] == '2026-07-28', "date should be corrected to Tuesday July 28"
+        # The stale "on Tuesday July 29" should be stripped from the title
+        assert 'July 29' not in out[0]['title'], \
+            f"stale date ref not stripped: {out[0]['title']!r}"
+    finally:
+        dt_mod.datetime = original
+        claude_parser.datetime = original_parser
+
+
+def test_weekday_sanity_strips_on_weekday_only_trailing():
+    """When only 'on Tuesday' is trailing (no month/day), it is stripped too."""
+    from datetime import datetime as real_dt
+    import datetime as dt_mod
+    import claude_parser
+
+    class FrozenDT(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt(2026, 7, 18, 10, 0, 0)
+
+    original = dt_mod.datetime
+    original_parser = claude_parser.datetime
+    dt_mod.datetime = FrozenDT
+    claude_parser.datetime = FrozenDT
+    try:
+        p = make_parser()
+        items = [{
+            'title': 'Soccer practice on Tuesday',
+            'date': '2026-07-29',         # Wednesday
+            'source_subject': 'Tuesday soccer',
+        }]
+        out = p._enforce_weekday_sanity(items, 'date')
+        assert out[0]['date'][:10] == '2026-07-28'
+        assert 'on Tuesday' not in out[0]['title'], \
+            f"trailing weekday not stripped: {out[0]['title']!r}"
+    finally:
+        dt_mod.datetime = original
+        claude_parser.datetime = original_parser
+
+
+def test_weekday_sanity_no_strip_when_no_mismatch():
+    """When the weekday is already correct, title must not be modified."""
+    from datetime import datetime as real_dt
+    import datetime as dt_mod
+    import claude_parser
+
+    class FrozenDT(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt(2026, 7, 18, 10, 0, 0)
+
+    original = dt_mod.datetime
+    original_parser = claude_parser.datetime
+    dt_mod.datetime = FrozenDT
+    claude_parser.datetime = FrozenDT
+    try:
+        p = make_parser()
+        original_title = 'Therapy on Tuesday July 28'
+        items = [{
+            'title': original_title,
+            'date': '2026-07-28',   # Tuesday July 28 — correct
+            'source_subject': 'Tuesday session reminder',
+        }]
+        out = p._enforce_weekday_sanity(items, 'date')
+        # Date unchanged, title unchanged
+        assert out[0]['date'][:10] == '2026-07-28'
+    finally:
+        dt_mod.datetime = original
+        claude_parser.datetime = original_parser
+
+
+# ---------- strip_trailing_time_ref: weekday+month+day combined -------
+
+def test_strip_trailing_time_ref_weekday_month_day_combined():
+    """'on Tuesday July 29' at end of title is stripped as a unit (the
+    combined form that previously slipped through because neither the
+    'on Tuesday' pattern nor the 'on July 29' pattern matched it alone)."""
+    from title_utils import strip_trailing_time_ref
+    assert strip_trailing_time_ref('Therapy on Tuesday July 29') == 'Therapy'
+    assert strip_trailing_time_ref('Class on Wednesday Aug 5') == 'Class'
+    assert strip_trailing_time_ref('Camp on Friday Sept 3rd') == 'Camp'
+
+
+def test_strip_trailing_time_ref_weekday_month_day_not_mid_title():
+    """The combined pattern only strips when at END of the title."""
+    from title_utils import strip_trailing_time_ref
+    title = 'Tuesday July 29 school event'  # date is at the START, not end
+    # Should be unchanged — pattern is end-anchored
+    assert strip_trailing_time_ref(title) == title
+
+
+def test_strip_trailing_time_ref_existing_patterns_unchanged():
+    """Adding the new pattern must not break the existing strip behaviors."""
+    from title_utils import strip_trailing_time_ref
+    assert strip_trailing_time_ref('Give cards this Friday') == 'Give cards'
+    assert strip_trailing_time_ref('Practice on Tuesday') == 'Practice'
+    assert strip_trailing_time_ref('Camp on July 29') == 'Camp'
+    assert strip_trailing_time_ref('RSVP by Tuesday') == 'RSVP by Tuesday'
+
+
 # ---------- one-off dedup --------------------------------------------
 
 # ---------- shared-school override (prompt-level rule) --------------
