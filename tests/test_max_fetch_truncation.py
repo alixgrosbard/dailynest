@@ -46,6 +46,12 @@ def _wire_list(service, total):
     calls = {'i': 0}
 
     def _list(userId, q, maxResults, pageToken=None):
+        # The Social-exclusion telemetry count issues its own one-shot
+        # positive 'category:social' list; it must NOT consume a page.
+        if 'category:social' in q and '-category:social' not in q:
+            resp = MagicMock()
+            resp.execute.return_value = {'resultSizeEstimate': 0}
+            return resp
         resp = MagicMock()
         resp.execute.return_value = pages[calls['i']]
         calls['i'] += 1

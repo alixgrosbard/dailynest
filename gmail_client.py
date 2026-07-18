@@ -605,53 +605,159 @@ class GmailClient:
         for part in payload.get('parts', []) or []:
             self._collect_xlsx_parts(part, out)
 
-    def _extract_image_attachments(self, payload: Dict, message_id: str) -> str:
-        """B-30: OCR text from image attachments. Schedule screenshots,
-        flyers, registration forms. Tesseract is best-effort — flyer
-        OCR may be poor. Empty result is fine; we degrade gracefully.
+    # Size window for inline-image OCR. Below 30KB is almost always a logo,
+    # tracking pixel, social icon or signature glyph — never a flyer worth an
+    # OCR call. Above 5MB is a photo attachment territory we don't want to pay
+    # vision tokens on inline. Cap the number of inline images per email so a
+    # gallery-style newsletter can't fan out into many vision calls.
+    _INLINE_IMG_MIN_BYTES = 30 * 1024
+    _INLINE_IMG_MAX_BYTES = 5 * 1024 * 1024
+    _INLINE_IMG_MAX_PER_EMAIL = 2
+    _INLINE_OCR_MIME = ('image/jpeg', 'image/png')
 
-        IGNORES embedded inline images that are part of the HTML body
-        (signatures, logos) by skipping parts with Content-ID headers
-        but no filename suggesting an attachment.
-        """
+    @staticmethod
+    def _inline_image_ocr_enabled() -> bool:
+        """OFF by default. Inline-image OCR routes each qualifying body image
+        through a Claude vision call (sms_media.ocr_image) — a real token cost
+        per scanned image — so it ships dark. Flip on with
+        GMAIL_INLINE_IMAGE_OCR_ENABLED=1/true/yes/on. Read at call time so a
+        Render env flip takes effect on the next scan, no redeploy."""
+        v = os.environ.get('GMAIL_INLINE_IMAGE_OCR_ENABLED', '')
+        return v.strip().lower() in ('1', 'true', 'yes', 'on')
+
+    def _ocr_image_bytes(self, raw: bytes, content_type: str,
+                         allow_vision: bool = False) -> str:
+        """OCR raw image bytes to text, fail-open to '' on any error.
+
+        A local tesseract is always tried first as a free fast path (dev boxes /
+        CI). It is a no-op in prod: Render's pip-only Python runtime does not
+        ship the tesseract system binary, so image OCR has silently returned ''
+        there (confirmed: docs/CODE_QUALITY_AUDIT_2026-05-29.md, render.yaml).
+
+        Claude vision (sms_media.ocr_image) is the engine that DOES run on
+        Render, but it costs tokens per image, so it only runs when
+        allow_vision=True — which the callers set from
+        GMAIL_INLINE_IMAGE_OCR_ENABLED. With the flag OFF, behavior and cost are
+        byte-identical to today's prod (tesseract-only → '' when absent). The
+        vision flip is a deliberate, cost-estimated decision, not a side effect
+        of this bugfix."""
+        raw = raw or b''
+        if not raw:
+            return ''
+        # Free local fast path when tesseract actually exists (always tried).
         try:
             import pytesseract
             from PIL import Image
-        except ImportError:
+            import io as _io
+            img = Image.open(_io.BytesIO(raw))
+            text = (pytesseract.image_to_string(img) or '').strip()
+            if text:
+                return text
+        except Exception:
+            pass  # not installed / failed → maybe fall through to vision
+        # Vision path (works on Render) — gated so prod cost is opt-in.
+        if not allow_vision:
             return ''
-        import io
+        try:
+            import sms_media
+            text = sms_media.ocr_image(raw, content_type or 'image/png')
+            return (text or '').strip()
+        except Exception as e:
+            print(f"[Gmail] vision OCR failed for one part: {type(e).__name__}")
+            return ''
+
+    def _extract_image_attachments(self, payload: Dict, message_id: str) -> str:
+        """B-30: OCR text from image attachments (schedule screenshots, flyers,
+        registration forms). Plus, when GMAIL_INLINE_IMAGE_OCR_ENABLED is on,
+        inline body <img> flyers (a Meet-the-Teacher flyer whose date lives only
+        inside the image). OCR is best-effort — empty result is fine, we degrade
+        gracefully. Every per-part failure is logged and skipped so one bad part
+        never swallows the rest.
+        """
+        import io  # noqa: F401 (kept for parity / any downstream use)
+        # The vision fallback (the only OCR engine that runs on Render) is
+        # opt-in via the same flag for BOTH attachment and inline paths, so with
+        # the flag OFF prod behavior + cost are byte-identical to today
+        # (tesseract-only → '' when the binary is absent). Read once.
+        allow_vision = self._inline_image_ocr_enabled()
+
         parts: List[Dict] = []
         self._collect_image_parts(payload, parts)
-        if not parts:
+
+        inline_parts: List[Dict] = []
+        if allow_vision:
+            self._collect_inline_image_parts(payload, inline_parts)
+            # Cap inline images per email to bound vision cost.
+            inline_parts = inline_parts[:self._INLINE_IMG_MAX_PER_EMAIL]
+
+        if not parts and not inline_parts:
             return ''
+
         chunks: List[str] = []
-        MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20 MB — anything larger we skip
+        MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20 MB — attachments larger we skip
+        # Attachments first, then inline flyers.
         for part in parts:
             try:
                 body = part.get('body', {}) or {}
                 size = body.get('size') or 0
                 if size and size > MAX_IMAGE_SIZE:
                     continue
-                attachment_id = body.get('attachmentId')
-                data = body.get('data')
-                if attachment_id and not data:
-                    att = self.service.users().messages().attachments().get(
-                        userId='me', messageId=message_id, id=attachment_id,
-                    ).execute()
-                    data = att.get('data')
+                data = self._part_image_data(part, message_id)
                 if not data:
                     continue
                 raw = base64.urlsafe_b64decode(data)
-                img = Image.open(io.BytesIO(raw))
-                text = pytesseract.image_to_string(img) or ''
-                text = text.strip()
+                ctype = (part.get('mimeType') or 'image/png').lower()
+                text = self._ocr_image_bytes(raw, ctype, allow_vision=allow_vision)
                 if text:
                     filename = part.get('filename') or 'image.png'
                     chunks.append(f'[{filename}]\n{text}')
             except Exception as e:
                 print(f"[Gmail] image OCR failed for one part: {e}")
                 continue
+
+        for part in inline_parts:
+            try:
+                body = part.get('body', {}) or {}
+                size = body.get('size') or 0
+                # Size window: skip logos/pixels (< 30KB) and huge images.
+                if size and (size < self._INLINE_IMG_MIN_BYTES
+                             or size > self._INLINE_IMG_MAX_BYTES):
+                    continue
+                data = self._part_image_data(part, message_id)
+                if not data:
+                    continue
+                raw = base64.urlsafe_b64decode(data)
+                # Enforce the byte window again once we know the true size (the
+                # part 'size' header can be missing/approximate).
+                if (len(raw) < self._INLINE_IMG_MIN_BYTES
+                        or len(raw) > self._INLINE_IMG_MAX_BYTES):
+                    continue
+                ctype = (part.get('mimeType') or 'image/png').lower()
+                text = self._ocr_image_bytes(raw, ctype, allow_vision=allow_vision)
+                if text:
+                    chunks.append(f'[inline image]\n{text}')
+            except Exception as e:
+                print(f"[Gmail] inline image OCR failed for one part: {e}")
+                continue
+
         return '\n\n'.join(chunks)
+
+    def _part_image_data(self, part: Dict, message_id: str):
+        """Return base64 image data for a part, fetching the attachment body
+        when only an attachmentId is present. Fail-open to None."""
+        try:
+            body = part.get('body', {}) or {}
+            data = body.get('data')
+            attachment_id = body.get('attachmentId')
+            if attachment_id and not data:
+                att = self.service.users().messages().attachments().get(
+                    userId='me', messageId=message_id, id=attachment_id,
+                ).execute()
+                data = att.get('data')
+            return data
+        except Exception as e:
+            print(f"[Gmail] image data fetch failed for one part: {e}")
+            return None
 
     def _collect_image_parts(self, payload: Dict, out: List[Dict]):
         """Match image/* MIME types. Skips inline images (those carry
@@ -672,6 +778,25 @@ class GmailClient:
             return
         for part in payload.get('parts', []) or []:
             self._collect_image_parts(part, out)
+
+    def _collect_inline_image_parts(self, payload: Dict, out: List[Dict]):
+        """Collect INLINE body image parts — the ones _collect_image_parts
+        deliberately skips (no filename, embedded in the HTML). These are the
+        image-only flyers where the date lives inside the image. Restricted to
+        image/jpeg|png so we don't OCR gifs/logos, and to parts that carry
+        actual bytes (a data blob or an attachmentId). Size gating happens at
+        OCR time so this stays a cheap structural walk."""
+        if not isinstance(payload, dict):
+            return
+        mime_type = (payload.get('mimeType') or '').lower()
+        filename = (payload.get('filename') or '').lower()
+        if mime_type in self._INLINE_OCR_MIME and not filename:
+            body = payload.get('body', {}) or {}
+            if body.get('data') or body.get('attachmentId'):
+                out.append(payload)
+                return
+        for part in payload.get('parts', []) or []:
+            self._collect_inline_image_parts(part, out)
 
     def _collect_ics_parts(self, payload: Dict, out: List[Dict]):
         """B-27: recursively walk MIME parts collecting any
@@ -725,6 +850,15 @@ class GmailClient:
                 h = html2text.HTML2Text()
                 h.ignore_links = False
                 h.ignore_images = True
+                # body_width=0 disables html2text's default 78-char line
+                # wrap, which shreds week-grid calendar tables: a single
+                # "Tuesday | September 9 | Back-to-School Night..." row wraps
+                # mid-cell so the date lands lines away from its event text,
+                # and the parser then either drops the date or mis-dates the
+                # event. pad_tables keeps each row a coherent pipe-delimited
+                # line so day/date/event stay associated.
+                h.body_width = 0
+                h.pad_tables = True
                 html_text = h.handle(html_body)
             elif 'parts' in part:
                 # Nested multipart — recurse and treat the result as an

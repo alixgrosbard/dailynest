@@ -1,0 +1,626 @@
+"""September simulation harness — Track 3 of docs/SEPTEMBER_READINESS_PLAN.md.
+
+Replays a user's REAL historical school emails (e.g. last August/September)
+through TODAY'S extraction pipeline in a strictly READ-ONLY shadow mode and
+grades the output with an AI pass. This turns "we think we're ready for
+September" into a measured hit-rate.
+
+SAFETY CONTRACT (audited before any real run). Every property is structural,
+not aspirational:
+
+  1. ZERO writes to real state. Extraction runs against a SHADOW Database
+     instance backed by a fresh throwaway SQLite file (never DATABASE_PATH).
+     The shadow DB is seeded with a COPY of the target user's children /
+     watched_senders / priorities, read once from the real DB. The scanner
+     and parser are handed the shadow DB, so every write they make
+     (learned_senders upserts, mark_email_processed, capture_log, signal
+     logging, A1 outcome logs) lands in the throwaway file and is discarded.
+     The real DB file is opened read-only exactly once, for the seed copy.
+
+  2. Gmail is READ-ONLY and DATE-SCOPED. We reuse the scanner's own query
+     builder (_build_scan_query) and append a `before:` operator so the fetch
+     is bounded to [start, end). We only ever call messages.list / .get /
+     attachments.get — never messages.modify, so no label is touched and
+     nothing is marked read. (Verified: gmail_client._get_email_details and
+     _fetch_email_metadata use format=full/metadata gets only.)
+
+  3. NEVER calls SmartScanner.scan() (the method that persists to the real
+     digest path). It calls only the write-free read helpers
+     (_fetch_email_metadata-equivalent, _keyword_pre_filter, _classify_emails,
+     _fetch_full_emails) and ClaudeParser._parse_batch — the same seam the
+     existing dry_run_synthesis harness uses.
+
+  4. Sends NOTHING. No digest is built, no email/SMS/drip/notification.
+
+  5. Bounded. Caps the number of emails graded (default 200) and grades in
+     small batches.
+
+The endpoint that drives this (/admin/september-sim) adds the 202 + daemon
+thread + result-file + poll plumbing and the key gate. This module is the
+pure engine; it takes injectable seams (fetch_metadata, fetch_full,
+grade_batch) so tests run fully offline.
+"""
+
+import hashlib
+import json
+import os
+import tempfile
+import uuid
+from datetime import datetime, timezone
+
+# Discrepancy classes the AI grader emits. WRONG_DATE is the cardinal sin.
+DISCREPANCY_CLASSES = (
+    'OK', 'MISSED_EVENT', 'WRONG_DATE', 'WRONG_KID',
+    'MISSED_TASK', 'EXTRA_ITEM',
+)
+
+# Hard cap on emails graded per run, so a wide window can't saturate the
+# single web worker or blow the AI budget. The endpoint enforces this too.
+MAX_EMAILS_PER_RUN = 200
+
+# How many emails to send to the grader per AI call. Matches the parser's
+# batch_size idiom (bounded synchronous Claude calls).
+GRADE_BATCH_SIZE = 10
+
+
+# ----------------------------------------------------------------------------
+# Date-window Gmail query construction
+# ----------------------------------------------------------------------------
+
+def _to_epoch(date_str):
+    """Parse a YYYY-MM-DD date string to a UTC epoch second (midnight UTC).
+
+    Gmail's after:/before: operators accept unix timestamps and are
+    inclusive-after / exclusive-before at second granularity. We interpret
+    the requested window as [start 00:00 UTC, end 00:00 UTC) — callers pass
+    the day AFTER the last day they want included as `end` (documented on the
+    endpoint) OR we add a day here. To keep the contract simple and explicit,
+    `end` is treated as exclusive midnight, so pass end = last_day + 1 to
+    include the last day. build_window_query documents this.
+    """
+    dt = datetime.strptime(date_str, '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    return int(dt.timestamp())
+
+
+def build_window_query(start_date, end_date, query_builder):
+    """Build a Gmail search query bounded to [start_date, end_date).
+
+    `query_builder` is SmartScanner._build_scan_query (passed in so this stays
+    testable and so we reuse the exact same -category:social / invite-domain
+    carve-out the live scan uses). We append a `before:` clause to bound the
+    top of the window — the live builder only emits `after:`.
+
+    start_date / end_date are 'YYYY-MM-DD'. The window is inclusive of
+    start_date and EXCLUSIVE of end_date (so to cover Aug 15 – Sep 30
+    inclusive, pass start='2025-08-15', end='2025-10-01').
+    """
+    after_ts = _to_epoch(start_date)
+    before_ts = _to_epoch(end_date)
+    if before_ts <= after_ts:
+        raise ValueError(
+            f"end_date ({end_date}) must be after start_date ({start_date})"
+        )
+    base = query_builder(after_ts)
+    # base is 'after:<ts> (-category:social OR from:...)'. Append the upper
+    # bound. Gmail ANDs space-separated clauses.
+    return f"{base} before:{before_ts}"
+
+
+# ----------------------------------------------------------------------------
+# Shadow DB — structural write isolation
+# ----------------------------------------------------------------------------
+
+def _seed_shadow_db(real_db, user_id, shadow_path):
+    """Build a fresh throwaway Database at `shadow_path` seeded with a COPY of
+    the target user's children / watched_senders / priorities read from the
+    REAL db. Returns (shadow_db, shadow_user_id).
+
+    The real DB is only READ here. The shadow DB is a brand-new file that has
+    never held real state; every downstream write (scanner learned-sender
+    upserts, parser bindings, capture_log) lands here and is thrown away.
+    """
+    from database import Database
+
+    real_user = real_db.get_user(user_id)
+    if not real_user:
+        raise ValueError(f"User {user_id} not found in real DB")
+
+    shadow_db = Database(db_path=shadow_path)
+
+    # Recreate the user row (new id in the shadow DB so nothing collides).
+    shadow_user_id = shadow_db.create_user(
+        email=real_user.get('email') or f'sim-{uuid.uuid4().hex}@example.com',
+        google_id=f'sim-{uuid.uuid4().hex}',
+        display_name=real_user.get('display_name'),
+    )
+
+    # Copy priorities / watch keywords / skip topics (they live on the users
+    # row and drive both scanner pre-filter and parser prompt context).
+    prefs = real_db.get_user_priorities(user_id) or {}
+    shadow_db.set_user_priorities(
+        shadow_user_id,
+        priorities=prefs.get('priorities') or [],
+        watch_keywords=prefs.get('watch_keywords') or [],
+        skip_topics=prefs.get('skip_topics') or [],
+    )
+
+    # Copy children (name/school/grade/keywords/activities/camp etc.), the
+    # attribution + school-token + kid-name tiers all key on these.
+    for child in (real_db.get_user_children(user_id) or []):
+        if not child.get('name'):
+            continue
+        try:
+            shadow_db.add_child(
+                user_id=shadow_user_id,
+                name=child.get('name'),
+                school=child.get('school'),
+                class_identifier=child.get('class_identifier'),
+                keywords=child.get('keywords') or None,
+                allergies=child.get('allergies') or None,
+                activities=child.get('activities') or None,
+                nicknames=child.get('nicknames') or None,
+                grade=child.get('grade'),
+                camp=child.get('camp'),
+                programs=child.get('programs') or None,
+            )
+        except Exception as e:
+            print(f"[sim] seed child {child.get('name')!r} skipped: {e}")
+
+    # Copy watched senders (feed the scanner's sender-pattern matching).
+    for ws in (real_db.get_user_watched_senders(user_id) or []):
+        pat = ws.get('sender_pattern')
+        if not pat:
+            continue
+        try:
+            shadow_db.add_watched_sender(
+                shadow_user_id, pat, label=ws.get('label'))
+        except Exception as e:
+            print(f"[sim] seed watched-sender {pat!r} skipped: {e}")
+
+    return shadow_db, shadow_user_id
+
+
+def _hash_file(path):
+    """SHA-256 of a file's bytes, or None if it doesn't exist. Used by tests
+    to prove the real DB is byte-identical before/after a sim run."""
+    try:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(65536), b''):
+                h.update(chunk)
+        return h.hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+# ----------------------------------------------------------------------------
+# AI grading pass
+# ----------------------------------------------------------------------------
+
+_GRADE_SYSTEM = """You are grading a school-email assistant's extraction \
+quality. For each email below you are given the raw email (subject, sender, \
+body) and WHAT THE ASSISTANT EXTRACTED (dated events with a child + date, and \
+parent action items/tasks with a deadline).
+
+For each email:
+1. First, independently list the dated events and parent tasks a PERFECT \
+assistant would extract from that email (only real, dated, actionable school \
+items — ignore marketing, generic newsletters with no date/task, and pure FYI).
+2. Compare your ideal list to what the assistant extracted.
+3. Classify each discrepancy as exactly one of:
+   - OK: the item was extracted correctly (right date, right kid).
+   - MISSED_EVENT: a dated event a perfect assistant would extract was not \
+extracted at all.
+   - WRONG_DATE: an event/task was extracted but with the wrong date. THIS IS \
+THE MOST SERIOUS ERROR.
+   - WRONG_KID: an event/task was extracted with the wrong child attribution.
+   - MISSED_TASK: a parent task/deadline that should have been extracted was \
+not.
+   - EXTRA_ITEM: the assistant extracted something that is NOT a real dated \
+event or task (a hallucination or noise).
+
+Return ONLY valid JSON, no prose, in this exact shape:
+{"emails": [
+  {"email_index": <int, 1-based within this batch>,
+   "ideal_events": [{"title": str, "date": "YYYY-MM-DD or ''", "kid": str}],
+   "ideal_tasks": [{"task": str, "deadline": "YYYY-MM-DD or ''", "kid": str}],
+   "findings": [{"class": "OK|MISSED_EVENT|WRONG_DATE|WRONG_KID|MISSED_TASK|EXTRA_ITEM",
+                 "detail": str}]}
+]}
+If an email has no real school items and the assistant extracted none, return \
+a single finding {"class": "OK", "detail": "correctly empty"}.
+"""
+
+
+def _default_grade_batch(entries, model, client=None):
+    """AI grader for one batch of graded-email entries. Injectable so tests
+    pass a fake. `entries` is a list of dicts:
+        {'subject','sender','body','extracted': {'events':[...],'actions':[...]}}
+    Returns the parsed JSON dict {'emails': [...]} from the model.
+
+    Mirrors claude_parser's call idiom: anthropic.Anthropic(timeout=...),
+    messages.create, strip code fences, json.loads.
+    """
+    import anthropic
+    if client is None:
+        client = anthropic.Anthropic(timeout=120.0)
+
+    lines = []
+    for i, e in enumerate(entries, 1):
+        body = (e.get('body') or '')[:6000]
+        extracted = json.dumps(e.get('extracted') or {}, ensure_ascii=False)
+        lines.append(
+            f"=== EMAIL {i} ===\n"
+            f"Subject: {e.get('subject') or ''}\n"
+            f"Sender: {e.get('sender') or ''}\n"
+            f"Body:\n{body}\n\n"
+            f"ASSISTANT EXTRACTED: {extracted}\n"
+        )
+    prompt = _GRADE_SYSTEM + "\n\n" + "\n".join(lines)
+
+    response = client.messages.create(
+        model=model,
+        max_tokens=4000,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='september_sim_grader', model=model)
+    except Exception:
+        pass
+    text = response.content[0].text.strip()
+    if text.startswith('```'):
+        parts = text.split('\n')
+        end_idx = -1
+        for i, ln in enumerate(parts[1:], 1):
+            if ln.strip() == '```':
+                end_idx = i
+                break
+        text = '\n'.join(parts[1:end_idx]) if end_idx > 0 else '\n'.join(parts[1:])
+    return json.loads(text)
+
+
+# ----------------------------------------------------------------------------
+# The run
+# ----------------------------------------------------------------------------
+
+def _extracted_for_email(events, actions, gmail_id):
+    """Slice the parser's flat event/action lists down to just the items that
+    came from one source email (matched on gmail_id stamped by
+    _stamp_source_ids). Returns {'events': [...], 'actions': [...]}."""
+    evs = [
+        {'title': ev.get('title'), 'date': ev.get('date'),
+         'kid': ev.get('child')}
+        for ev in events if ev.get('gmail_id') == gmail_id
+    ]
+    acts = [
+        {'task': a.get('task'), 'deadline': a.get('deadline'),
+         'kid': a.get('child')}
+        for a in actions if a.get('gmail_id') == gmail_id
+    ]
+    return {'events': evs, 'actions': acts}
+
+
+def run_september_sim(user_id, start_date, end_date,
+                      real_db=None,
+                      fetch_metadata=None,
+                      fetch_full=None,
+                      classify_fn=None,
+                      parse_fn=None,
+                      grade_batch=None,
+                      max_emails=MAX_EMAILS_PER_RUN,
+                      shadow_dir=None):
+    """Replay the user's emails in [start_date, end_date) through today's
+    pipeline in read-only shadow mode and grade the output.
+
+    Injectable seams (all default to the real implementation, all overridable
+    for offline tests):
+      - fetch_metadata(query, cap) -> list[metadata dict]   (Gmail list+get)
+      - fetch_full(scanner, ids)   -> list[full email dict] (Gmail full get)
+      - classify_fn(scanner, meta) -> (auto_ids, ai_ids, verdicts) (scanner AI)
+      - parse_fn(parser, chunk)    -> {'events':[],'action_items':[]} (parser AI)
+      - grade_batch(entries, model)-> {'emails': [...]}      (AI grader)
+
+    Returns the graded result dict (see the JSON shape assembled at the end).
+    Never writes to the real DB; never sends anything.
+    """
+    from database import Database
+    from smart_scanner import SmartScanner
+    from claude_parser import ClaudeParser
+    from main import load_config, _stamp_source_ids
+
+    config = load_config()
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+
+    if real_db is None:
+        real_db = Database()
+    real_db_path = str(real_db.db_path)
+    real_db_hash_before = _hash_file(real_db_path)
+
+    max_emails = min(int(max_emails or MAX_EMAILS_PER_RUN), MAX_EMAILS_PER_RUN)
+
+    # --- shadow DB (structural write isolation) ---------------------------
+    if shadow_dir is None:
+        shadow_dir = tempfile.mkdtemp(prefix='sim_shadow_')
+    shadow_path = os.path.join(shadow_dir, f'shadow_{uuid.uuid4().hex}.db')
+    shadow_db, shadow_user_id = _seed_shadow_db(real_db, user_id, shadow_path)
+
+    # --- build the read-only, date-scoped Gmail client --------------------
+    # The scanner is bound to the SHADOW db so any write it makes is thrown
+    # away. It's given a real Gmail client for the target user (reads only).
+    # When both Gmail seams AND both AI seams are injected (test path) we build
+    # NO real client — a stub with a .service attribute keeps the SmartScanner
+    # constructor happy without touching OAuth.
+    need_real_client = (fetch_metadata is None or fetch_full is None)
+    gmail_client = None
+    if need_real_client:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        creds = get_user_credentials(user_id)
+        if not creds:
+            raise ValueError(
+                f"No OAuth credentials for user {user_id} (re-auth needed)")
+        gmail_client = _build_gmail_client_from_creds(creds)
+    else:
+        class _StubClient:
+            service = None
+        gmail_client = _StubClient()
+
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=shadow_user_id, db=shadow_db)
+
+    query = build_window_query(start_date, end_date, scanner._build_scan_query)
+
+    # --- fetch metadata (date-scoped, read-only) --------------------------
+    if fetch_metadata is None:
+        def fetch_metadata(q, cap):
+            return _live_fetch_metadata(scanner, q, cap)
+    meta = fetch_metadata(query, max_emails) or []
+    meta = scanner._exclude_own_emails(meta)
+    total_in_window = len(meta)
+    meta = meta[:max_emails]
+
+    # --- scanner verdicts (write-free pre-filter + AI classify) -----------
+    if classify_fn is None:
+        def classify_fn(sc, metadata):
+            auto, remaining = sc._keyword_pre_filter(metadata)
+            v = dict(getattr(sc, '_capture_verdicts', None) or {})
+            ai = sc._classify_emails(remaining) if remaining else []
+            return list(auto), list(ai), v
+    auto_ids, ai_ids, verdicts = classify_fn(scanner, meta)
+    auto_ids, ai_ids = list(auto_ids), list(ai_ids)
+    verdicts = dict(verdicts or {})
+    captured_ids = list(set(auto_ids + ai_ids))
+
+    # Per-email scanner verdict record.
+    scanner_verdicts = []
+    ai_set = set(ai_ids)
+    auto_set = set(auto_ids)
+    for m in meta:
+        eid = m.get('id')
+        if eid in auto_set:
+            v = verdicts.get(eid)
+            tier = v[1] if v and len(v) >= 2 else 'auto_include'
+            scanner_verdicts.append({
+                'id': eid, 'subject': m.get('subject'),
+                'sender': m.get('sender'),
+                'verdict': 'captured', 'tier': tier})
+        elif eid in ai_set:
+            scanner_verdicts.append({
+                'id': eid, 'subject': m.get('subject'),
+                'sender': m.get('sender'),
+                'verdict': 'captured', 'tier': 'ai_classifier'})
+        else:
+            v = verdicts.get(eid)
+            tier = v[1] if v and len(v) >= 2 else 'ai_dropped'
+            scanner_verdicts.append({
+                'id': eid, 'subject': m.get('subject'),
+                'sender': m.get('sender'),
+                'verdict': 'dropped', 'tier': tier})
+
+    # --- fetch full bodies for captured emails (read-only) ----------------
+    if fetch_full is None:
+        def fetch_full(sc, ids):
+            return sc._fetch_full_emails(ids)
+    kid_emails = fetch_full(scanner, captured_ids) or []
+
+    # --- extraction (write-free _parse_batch, source ids stamped) ---------
+    known_children = [c for c in shadow_db.get_user_children(shadow_user_id)
+                      if c.get('name')]
+    prefs = shadow_db.get_user_priorities(shadow_user_id) or {}
+    real_user = real_db.get_user(user_id) or {}
+    user_name = ((real_user.get('display_name') or '').split()[0]
+                 if real_user.get('display_name') else None)
+    parser = ClaudeParser(
+        model=model, user_name=user_name,
+        priorities=prefs.get('priorities'),
+        watch_keywords=prefs.get('watch_keywords'),
+        skip_topics=prefs.get('skip_topics'),
+        known_children=known_children,
+        user_id=shadow_user_id, db=shadow_db,
+        timezone=(real_user.get('timezone') or 'America/New_York'),
+    )
+    if parse_fn is None:
+        def parse_fn(p, chunk):
+            return p._parse_batch(chunk) or {}
+    bsize = getattr(parser, 'batch_size', 10) or 10
+    events, actions = [], []
+    for i in range(0, len(kid_emails), bsize):
+        chunk = kid_emails[i:i + bsize]
+        try:
+            b = parse_fn(parser, chunk) or {}
+        except Exception as e:
+            print(f"[sim] parse batch {i // bsize} failed: {e}")
+            continue
+        _stamp_source_ids(b, chunk)
+        events.extend(b.get('events') or [])
+        actions.extend(b.get('action_items') or [])
+
+    # --- AI grading pass (batched) ----------------------------------------
+    if grade_batch is None:
+        def grade_batch(entries, mdl):
+            return _default_grade_batch(entries, mdl)
+
+    graded_emails = []
+    grade_entries = []
+    for em in kid_emails:
+        gid = em.get('id')
+        grade_entries.append({
+            'id': gid,
+            'subject': em.get('subject'),
+            'sender': em.get('sender'),
+            'body': em.get('body'),
+            'extracted': _extracted_for_email(events, actions, gid),
+        })
+
+    for i in range(0, len(grade_entries), GRADE_BATCH_SIZE):
+        chunk = grade_entries[i:i + GRADE_BATCH_SIZE]
+        try:
+            result = grade_batch(chunk, model) or {}
+        except Exception as e:
+            print(f"[sim] grade batch {i // GRADE_BATCH_SIZE} failed: {e}")
+            result = {}
+        by_index = {}
+        for row in (result.get('emails') or []):
+            try:
+                idx = int(row.get('email_index'))
+            except (TypeError, ValueError):
+                continue
+            by_index[idx] = row
+        for j, entry in enumerate(chunk, 1):
+            row = by_index.get(j) or {}
+            graded_emails.append({
+                'id': entry['id'],
+                'subject': entry['subject'],
+                'sender': entry['sender'],
+                'extracted': entry['extracted'],
+                'ideal_events': row.get('ideal_events') or [],
+                'ideal_tasks': row.get('ideal_tasks') or [],
+                'findings': row.get('findings') or [],
+            })
+
+    summary = _aggregate(graded_emails, scanner_verdicts)
+
+    # --- prove the real DB was never touched ------------------------------
+    real_db_hash_after = _hash_file(real_db_path)
+    real_db_untouched = (real_db_hash_before == real_db_hash_after)
+
+    return {
+        'user_id': user_id,
+        'window': {'start': start_date, 'end_exclusive': end_date},
+        'model': model,
+        'generated_at': datetime.now(timezone.utc).isoformat(),
+        'counts': {
+            'in_window': total_in_window,
+            'considered': len(meta),
+            'captured': len(captured_ids),
+            'dropped': len(meta) - len(captured_ids),
+            'extracted_events': len(events),
+            'extracted_actions': len(actions),
+            'graded_emails': len(graded_emails),
+            'max_emails_cap': max_emails,
+        },
+        'summary': summary,
+        'scanner_verdicts': scanner_verdicts,
+        'graded_emails': graded_emails,
+        'safety': {
+            'real_db_path': real_db_path,
+            'real_db_untouched': real_db_untouched,
+            'real_db_hash_before': real_db_hash_before,
+            'real_db_hash_after': real_db_hash_after,
+            'shadow_db_path': shadow_path,
+        },
+    }
+
+
+def _live_fetch_metadata(scanner, query, cap):
+    """Read-only, date-scoped metadata fetch mirroring
+    SmartScanner._fetch_email_metadata but with OUR window query (which
+    carries both after: and before:). List + per-message metadata get only —
+    no modify, nothing marked read. Bounded by `cap`."""
+    messages = []
+    page_token = None
+    fetch_limit = min(int(cap), MAX_EMAILS_PER_RUN) + 50
+    while len(messages) < fetch_limit:
+        resp = scanner.service.users().messages().list(
+            userId='me', q=query, maxResults=200, pageToken=page_token,
+        ).execute()
+        messages.extend(resp.get('messages', []) or [])
+        page_token = resp.get('nextPageToken')
+        if not page_token:
+            break
+    # Oldest-first: the September window's earliest mail is exactly what we
+    # care about, and Gmail returns newest-first, so keep the oldest tail.
+    if len(messages) > cap:
+        messages = messages[-cap:]
+
+    metadata = []
+    for msg in messages:
+        try:
+            message = scanner.service.users().messages().get(
+                userId='me', id=msg['id'], format='metadata',
+                metadataHeaders=['From', 'Subject', 'Date'],
+            ).execute()
+            headers = message.get('payload', {}).get('headers', [])
+            sender = subject = date = ''
+            for header in headers:
+                name = header.get('name', '').lower()
+                if name == 'from':
+                    sender = header.get('value', '')
+                elif name == 'subject':
+                    subject = header.get('value', '')
+                elif name == 'date':
+                    date = header.get('value', '')
+            metadata.append({
+                'id': msg['id'], 'sender': sender, 'subject': subject,
+                'date': date,
+                'snippet': message.get('snippet', '')[:200],
+                'labelIds': message.get('labelIds') or [],
+            })
+        except Exception:
+            continue
+    return metadata
+
+
+def _aggregate(graded_emails, scanner_verdicts):
+    """Roll per-email findings into an aggregate hit-rate + per-class counts."""
+    class_counts = {c: 0 for c in DISCREPANCY_CLASSES}
+    wrong_date_emails = []
+    for ge in graded_emails:
+        for f in (ge.get('findings') or []):
+            cls = f.get('class')
+            if cls in class_counts:
+                class_counts[cls] += 1
+            if cls == 'WRONG_DATE':
+                wrong_date_emails.append({
+                    'id': ge.get('id'),
+                    'subject': ge.get('subject'),
+                    'detail': f.get('detail'),
+                })
+
+    # should_have = every ideal event + task the grader named across all
+    # graded emails. correct = OK findings. This is a coarse hit-rate; the
+    # per-class counts are the actionable signal.
+    should_have = sum(
+        len(ge.get('ideal_events') or []) + len(ge.get('ideal_tasks') or [])
+        for ge in graded_emails)
+    correct = class_counts['OK']
+    misses = (class_counts['MISSED_EVENT'] + class_counts['WRONG_DATE']
+              + class_counts['WRONG_KID'] + class_counts['MISSED_TASK'])
+    denom = correct + misses
+    hit_rate = round(correct / denom, 4) if denom else None
+
+    captured = sum(1 for v in scanner_verdicts if v['verdict'] == 'captured')
+    dropped = sum(1 for v in scanner_verdicts if v['verdict'] == 'dropped')
+
+    return {
+        'hit_rate': hit_rate,
+        'correct': correct,
+        'misses': misses,
+        'should_have_ideal_items': should_have,
+        'by_class': class_counts,
+        'wrong_date_count': class_counts['WRONG_DATE'],
+        'wrong_date_emails': wrong_date_emails,
+        'scanner_captured': captured,
+        'scanner_dropped': dropped,
+    }

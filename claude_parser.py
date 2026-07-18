@@ -1083,6 +1083,136 @@ def synthesize_pdf_pointer_items(all_results: Dict, emails: List[Dict]) -> List[
     return added
 
 
+# School-communication platforms whose emails ("Ms. Rivera posted...", "New
+# message in Band", "You have a new post in ClassDojo") name a post/event but
+# park the actual date BEHIND a portal login. The scanner recognizes these as
+# kid-related and ingests them, but the link fetcher can't follow an auth-gated
+# portal URL, so a portal post with the date only behind the login yields
+# NOTHING — ingested, then silently zeroed (September audit portal-post pair).
+# Roots are matched against the last two domain labels, mirroring
+# attribution_rules._CAMP_PLATFORM_ROOTS.
+_PORTAL_PLATFORM_ROOTS = frozenset({
+    'parentsquare.com', 'classdojo.com', 'seesaw.me', 'classtag.com',
+    'talkingpoints.org', 'konstella.com', 'bloomz.net', 'band.us',
+    'remind.com', 'brightwheel.com',
+})
+
+# A friendly display name for the "Open <platform> ..." pointer copy.
+_PORTAL_PLATFORM_LABELS = {
+    'parentsquare.com': 'ParentSquare', 'classdojo.com': 'ClassDojo',
+    'seesaw.me': 'Seesaw', 'classtag.com': 'ClassTag',
+    'talkingpoints.org': 'TalkingPoints', 'konstella.com': 'Konstella',
+    'bloomz.net': 'Bloomz', 'band.us': 'Band', 'remind.com': 'Remind',
+    'brightwheel.com': 'Brightwheel',
+}
+
+
+def _portal_platform_for_sender(sender_raw: str):
+    """Return (root, label) when the sender domain is a recognized school
+    portal platform, else (None, None). Matches on the registered domain (last
+    two labels) so 'notifications.parentsquare.com' resolves to
+    'parentsquare.com'."""
+    dm = re.search(r'@([\w.-]+)', (sender_raw or '').lower())
+    if not dm:
+        return (None, None)
+    domain = dm.group(1).strip('>').rstrip('.')
+    parts = domain.split('.')
+    if len(parts) < 2:
+        return (None, None)
+    root = '.'.join(parts[-2:])
+    if root in _PORTAL_PLATFORM_ROOTS:
+        return (root, _PORTAL_PLATFORM_LABELS.get(root, root))
+    return (None, None)
+
+
+def _portal_post_title(subject: str) -> str:
+    """Extract the post/event title a portal email names in its subject.
+    Portal subjects follow shapes like 'Ms. Rivera posted Back-to-School Night'
+    or 'New post: Picture Day order forms'. Strip the leading 'X posted' /
+    'New post:' framing so the pointer reads 'Open ParentSquare to see:
+    Back-to-School Night'. Falls back to the whole subject when no framing is
+    recognized. NEVER mints a date — this is title text only."""
+    s = (subject or '').strip()
+    if not s:
+        return ''
+    # "<name> posted <title>" / "<name> shared <title>"
+    m = re.search(r'\b(?:posted|shared|added|sent)\s+(.+)$', s, re.IGNORECASE)
+    if m and m.group(1).strip():
+        return m.group(1).strip().rstrip(':')
+    # "New post: <title>" / "New message: <title>" / "New update: <title>"
+    m = re.match(r'^\s*new\s+\w+\s*[:\-]\s*(.+)$', s, re.IGNORECASE)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    return s
+
+
+def synthesize_portal_pointer_items(all_results: Dict, emails: List[Dict]) -> List[Dict]:
+    """Deterministic backstop for school-portal posts whose date lives behind a
+    login (September audit portal-post pair). Mirrors
+    synthesize_pdf_pointer_items: for each email FROM a recognized portal
+    platform that produced ZERO items AND has NO date anywhere in the body
+    (date_reader finds none — so extraction was right to emit nothing rather
+    than mint a date), emit ONE dateless, parent-actionable pointer:
+        'Open <platform> to see: <post title>'
+    No dates minted, no AI call. Idempotent: skips any email that already
+    produced an item, and never adds two pointers for the same email. When the
+    body DOES carry a date, we do nothing — the normal extraction path owns it,
+    so a portal email with an in-body date still uses STEP 1."""
+    if not emails:
+        return []
+    actions = all_results.setdefault('action_items', [])
+
+    produced = set()
+    for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
+        for it in (all_results.get(key) or []):
+            gid = it.get('gmail_id') or it.get('source_email_id')
+            if gid:
+                produced.add(gid)
+
+    added = []
+    for email in emails:
+        gid = email.get('id') or ''
+        if gid and gid in produced:
+            continue
+        root, label = _portal_platform_for_sender(email.get('sender', ''))
+        if not root:
+            continue
+        subject = email.get('subject', '') or ''
+        body = email.get('body', '') or ''
+        # If there's a real date in the body, extraction owns it — do NOT emit a
+        # pointer. find_dates never invents a date, so this stays conservative.
+        try:
+            if date_reader.find_dates(f"{subject}\n{body}"):
+                continue
+        except Exception:
+            # Fail-open toward the pointer: a date-reader error shouldn't cost
+            # the parent the only signal they'd get from this email.
+            pass
+        title = _portal_post_title(subject)
+        task = (f'Open {label} to see: {title}' if title
+                else f'Open {label} to see a new post')
+        item = {
+            'task': task,
+            'related_event_title': None,
+            'deadline': None,
+            'urgency': 'medium',
+            'parent_actionable': 1,
+            'child': 'Family',
+            'child_name': 'Family',
+            'activity_type': 'school',
+            'priority': False,
+            'source_subject': subject,
+            'source_sender': email.get('sender', '') or '',
+            'source_email_id': gid,
+            'gmail_id': gid,
+            '_recovered_from': 'portal_post_pointer',
+        }
+        actions.append(item)
+        added.append(item)
+        produced.add(gid)
+    return added
+
+
 def recover_party_invite_events(all_results: Dict, emails: List[Dict],
                                 known_children=None) -> List[Dict]:
     """Deterministic backstop: for each party-platform invite that did NOT
@@ -3587,6 +3717,20 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] pdf pointer fallback skipped: {e}")
 
+        # Portal-post pointer fallback (September audit portal-post pair). For a
+        # school-portal email (ParentSquare/ClassDojo/Seesaw/etc.) that named a
+        # post but parked its date behind the login — so extraction correctly
+        # produced ZERO items and there's no date in the body — emit a dateless
+        # 'Open <platform> to see: <post title>' pointer. Same deterministic,
+        # no-date-minting shape as the scanned-PDF pointer; a portal email WITH
+        # an in-body date is left to the normal STEP-1 extraction path.
+        try:
+            _pptrs = synthesize_portal_pointer_items(all_results, emails)
+            if _pptrs:
+                print(f"[parser] +{len(_pptrs)} portal-post pointer item(s)")
+        except Exception as e:
+            print(f"[parser] portal pointer fallback skipped: {e}")
+
         # ============ POST-EXTRACTION VALIDATOR PIPELINE ============
         # See _enforce_user_name_guard's docstring for the full order
         # rationale. Each step is fail-soft.
@@ -5513,6 +5657,17 @@ STRICT RULES:
    bodies all had a "** When" block with the date, but the parser emitted
    only the "Open Paperless Post invitation to RSVP" action item and
    missed the events entirely. Don't do that — STEP 1 always runs first.
+
+   STEP 2 ALSO APPLIES TO SCHOOL-PORTAL POSTS (ParentSquare, ClassDojo,
+   Seesaw, ClassTag, TalkingPoints, Band, Konstella, Bloomz, Remind,
+   Brightwheel). These platforms email "Ms. Rivera posted Back-to-School
+   Night — sign in to view" where the actual date lives behind a login the
+   parser can't follow. SAME two-step decision: if the body carries an
+   explicit date (STEP 1), extract the real event; if it does NOT, do NOT
+   guess a date — emit a dateless action item
+   "Open <platform> to see: <post title>" (urgency medium, deadline null,
+   source_subject set). A deterministic backstop also emits this pointer, so
+   never mint a date for a portal post whose date is behind the login.
 
 2j. REMINDER / RSVP-FOLLOWUP / CONFIRMATION / UPDATE / CLARIFICATION EMAILS.
    These are follow-ups to invitations the parent already received. The

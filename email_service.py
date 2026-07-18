@@ -916,6 +916,45 @@ def _join_names(names):
     return ", ".join(names[:-1]) + f", and {names[-1]}"
 
 
+def _possessive(name: str) -> str:
+    """Possessive of a first name in house copy style: names ending in s still
+    get 's ('Silas' -> 'Silas's'), everyone else gets 's ('Jack' -> 'Jack's')."""
+    name = (name or '').strip()
+    if not name:
+        return name
+    return name + "'s"
+
+
+def _fall_check_subject(kid_lines) -> str:
+    """Personalize the fall-check subject with the kids' first names:
+    'Quick check: Jack and Lucie's info for fall'. Dedup (case-insensitive),
+    preserve roster order, and cap at 3 names -> 4+ falls back to the generic
+    subject (reads like a mail merge otherwise). Empty names -> generic. Names
+    of all-unknown-grade kids still count (they're named in the ask sentence).
+    Only the LAST name in the join takes the possessive: 'Jack and Lucie's',
+    'Jack, Lucie, and Silas's'."""
+    names = []
+    seen = set()
+    for k in (kid_lines or []):
+        name = (k.get('first_name') or k.get('name') or '').strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(name)
+    if not names or len(names) > 3:
+        return FALL_CHECK_SUBJECT
+    if len(names) == 1:
+        joined = _possessive(names[0])
+    elif len(names) == 2:
+        joined = f"{names[0]} and {_possessive(names[1])}"
+    else:
+        joined = ", ".join(names[:-1]) + f", and {_possessive(names[-1])}"
+    return f"Quick check: {joined} info for fall"
+
+
 def _esc(s: str) -> str:
     """Minimal HTML escaping for the kid sentences (names/schools are
     user-supplied)."""
@@ -1103,8 +1142,8 @@ def send_grade_advance_email(to_email: str, first_name: str, kid_lines,
 FALL_CHECK_SUBJECT = "Quick check: your kids' grades and schools for fall"
 
 FALL_CHECK_INTRO = (
-    "School's coming. Before the flood of September emails starts, let's "
-    "make sure we have your kids right:")
+    "School's coming, and September is our busiest season. This quick check "
+    "makes sure every school email lands under the right kid:")
 
 
 def build_fall_check_email(first_name: str, kid_lines,
@@ -1121,7 +1160,7 @@ def build_fall_check_email(first_name: str, kid_lines,
     no exclamation points."""
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else 'there'
-    subject = FALL_CHECK_SUBJECT
+    subject = _fall_check_subject(kid_lines)
 
     surfaces = _render_grade_kid_surfaces(kid_lines)
     # Founder-requested closing (2026-07-19): reply OR the dashboard (the new
@@ -1693,8 +1732,8 @@ def build_sms_beta_announcement_html(user):
             "instead of you. Soon you can forward it to save@dailynest.io "
             "or text it to us and it lands in your digest like any other "
             "email.")
-        + _para("Thanks for being an early user!")
-        + _para("The DailyNest team")
+        + _para("Thanks for being an early user.")
+        + _para("Alix")
     )
     return _branded_shell(content, unsubscribe_url=unsub_url)
 
@@ -1749,7 +1788,7 @@ def build_summer_camp_email(user):
             "Your regular classes and activities? We pick those up as usual, "
             "nothing to add. This is just about summer camps and programs."
         )
-        + _para("The DailyNest team")
+        + _para("Alix")
     )
     html = _branded_shell(content, unsubscribe_url=unsub_url)
 
@@ -1772,7 +1811,7 @@ def build_summer_camp_email(user):
         "Still stuck? Just reply and we'll sort it out.\n\n"
         "Your regular classes and activities? We pick those up as usual, nothing "
         "to add. This is just about summer camps and programs.\n\n"
-        "The DailyNest team\n\n"
+        "Alix\n\n"
         f"Unsubscribe: {unsub_url}"
     )
     return html, text
@@ -1837,14 +1876,14 @@ def _build_forward_in_confirmation(kind: str, detail: dict):
                 "was nothing to add to your briefing. It's saved to your timeline "
                 "if you need it.")
 
-    text = f"{line}\n\nThe DailyNest team"
+    text = f"{line}\n\nAlix"
 
     html = (
         '<div style="font-family:Nunito,Arial,sans-serif;font-size:16px;'
         'color:#2D2A26;line-height:1.6;max-width:520px;margin:0 auto;'
         'padding:24px;">'
         f'<p style="margin:0 0 16px;">{line}</p>'
-        '<p style="margin:0;color:#8A8178;">The DailyNest team</p>'
+        '<p style="margin:0;color:#8A8178;">Alix</p>'
         '</div>'
     )
     return subject, html, text

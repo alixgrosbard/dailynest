@@ -2443,13 +2443,72 @@ Return ONLY the JSON, no other text."""
         'greenvelope.com', 'rsvpify.com',
     )
 
+    # School-community / class-communication platforms Gmail also files under
+    # Social (they look like social-network notifications to Gmail's classifier:
+    # "Ms. Rivera posted...", "You have a new message in Band"). September is
+    # exactly when parents get onboarded onto these, so their welcome/class-list
+    # mail was fetched by NOTHING — no capture_log row, invisible to every net
+    # (September audit, "Social-category exclusion" pair). Carved OUT so the
+    # cascade + AI can filter them instead of the query silently dropping them.
+    # We do NOT drop -category:social wholesale: retail Social-tab volume would
+    # swamp the AI tier. Kept consistent with the school-platform domains the
+    # cascade already recognizes (sender_utils.ACTIVITY_PLATFORM_DOMAINS +
+    # the school-comm platforms in _keyword_pre_filter); plus a few that are
+    # Social-filed but weren't in those lists (band.us, classtag, talkingpoints,
+    # parentsquare, konstella, bloomz). from: matches subdomains in Gmail search.
+    _SCHOOL_SOCIAL_FETCH_DOMAINS = (
+        'parentsquare.com', 'classdojo.com', 'classtag.com',
+        'talkingpoints.org', 'band.us', 'remind.com', 'seesaw.me',
+        'konstella.com', 'bloomz.net', 'brightwheel.com', 'membershiptoolkit.com',
+    )
+
+    @classmethod
+    def _social_fetch_carveout_domains(cls) -> tuple:
+        """The full set of domains carved out of the -category:social exclusion:
+        party-invite platforms + school-community platforms. Deduped, stable
+        order. Kept as a method so the visibility count query below and the
+        fetch query stay in lockstep."""
+        seen = []
+        for d in (*cls._INVITE_FETCH_DOMAINS, *cls._SCHOOL_SOCIAL_FETCH_DOMAINS):
+            if d not in seen:
+                seen.append(d)
+        return tuple(seen)
+
     @classmethod
     def _build_scan_query(cls, after_timestamp) -> str:
-        """Gmail query: in-window AND (not Social OR from a known invite
-        platform). Keeps Social-tab social-media noise out while still
-        fetching party invites Gmail filed under Social."""
-        invite_from = ' OR '.join(f'from:{d}' for d in cls._INVITE_FETCH_DOMAINS)
-        return f"after:{after_timestamp} (-category:social OR {invite_from})"
+        """Gmail query: in-window AND (not Social OR from a carved-out platform).
+        Keeps Social-tab social-media noise out while still fetching party
+        invites AND school-community-platform mail Gmail filed under Social."""
+        carve_from = ' OR '.join(
+            f'from:{d}' for d in cls._social_fetch_carveout_domains())
+        return f"after:{after_timestamp} (-category:social OR {carve_from})"
+
+    def _log_social_excluded_count(self, after_timestamp) -> None:
+        """Visibility for the Social-category blind spot: count how much mail
+        the -category:social exclusion still drops (Social mail NOT matching the
+        carve-out). One cheap resultSizeEstimate list call, fail-open — this is
+        telemetry, it must never affect the scan. A single per-scan summary
+        print; per-email rows would explode volume on a heavy Social tab."""
+        try:
+            carve_from = ' OR '.join(
+                f'from:{d}' for d in self._social_fetch_carveout_domains())
+            # Social mail we are NOT fetching = in Social, and NOT from a
+            # carved-out platform.
+            q = f"after:{after_timestamp} category:social -({carve_from})"
+            resp = self.service.users().messages().list(
+                userId='me', q=q, maxResults=1,
+            ).execute()
+            est = resp.get('resultSizeEstimate', 0)
+            print(
+                f"[Scanner] social-excluded user={(self.user_id or '')[:8]} "
+                f"est={est} (Social-tab mail dropped pre-classification; "
+                f"school/invite platforms are carved out and fetched)"
+            )
+        except Exception as e:
+            try:
+                print(f"[Scanner] social-excluded count failed (non-fatal): {e}")
+            except Exception:
+                pass
 
     def _fetch_email_metadata(self, hours_back: int) -> List[Dict]:
         """Fetch just metadata (sender, subject, snippet) for classification."""
@@ -2474,6 +2533,9 @@ Return ONLY the JSON, no other text."""
         # the cap can be raised safely.)
         MAX_FETCH = 400
         query = self._build_scan_query(after_timestamp)
+        # Telemetry only (fail-open): how much Social-tab mail the exclusion
+        # still drops after the school/invite carve-out.
+        self._log_social_excluded_count(after_timestamp)
         # A catch-up / recovery scan asks for a window materially wider than
         # the normal 24h daily scan (scheduler catch_up, /admin/forget-emails
         # re-parse, initial backfill all pass a large hours_back). For those,

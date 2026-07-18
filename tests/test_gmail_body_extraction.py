@@ -95,3 +95,70 @@ def test_substantial_plaintext_is_kept_not_regressed():
     html = "<html><body><p>" + full_plain + "</p></body></html>"
     body = _client()._extract_body(_multipart(full_plain, html))
     assert body == full_plain
+
+
+# --- Week-grid calendar linearization (FIX 3, September audit) ---------------
+#
+# html2text's default body_width=78 wraps long lines, which shreds a week-grid
+# calendar table so a "Tuesday | September 9 | Back-to-School Night..." row
+# wraps mid-cell and the date lands lines away from its event text. The parser
+# then drops the date or mis-dates the event (a confidently WRONG-dated item is
+# arguably worse than a drop). body_width=0 + pad_tables=True keeps each row a
+# coherent line.
+
+# A vertical day / date / event grid with cells long enough to trigger the
+# default 78-char wrap. Only reachable via text/html (no plain part) so the
+# extractor uses the html2text path under test.
+WEEK_GRID_HTML = """<html><body>
+<h2>Room 204 — Week of September 8</h2>
+<table border="1">
+<tr><td>Tuesday</td><td>September 9</td><td>Back-to-School Night at 6:30 PM in
+the auditorium. Please review the fall reading packet beforehand and bring any
+questions you have for Ms. Rivera about the year ahead.</td></tr>
+<tr><td>Thursday</td><td>September 11</td><td>Picture Day. Order forms went home
+Monday; return the sealed envelope with exact payment before the first bell.</td></tr>
+<tr><td>Friday</td><td>September 12</td><td>Field trip to the Botanical Garden.
+Signed permission slip and a bag lunch are due at drop-off, no exceptions.</td></tr>
+</table>
+</body></html>"""
+
+
+def _line_with(body, needle):
+    for ln in body.splitlines():
+        if needle in ln:
+            return ln
+    return ''
+
+
+def test_week_grid_date_stays_with_its_event_row():
+    """Each date must land on the SAME line as its weekday and event text, so
+    the parser can associate them. Under the old body_width=78 wrap these
+    separated across lines."""
+    body = _client()._extract_body(_multipart(None, WEEK_GRID_HTML))
+    # Tuesday's row: weekday, date, and event all on one line.
+    row = _line_with(body, 'September 9')
+    assert 'Tuesday' in row, f"weekday split from date: {row!r}"
+    assert 'Back-to-School Night' in row, f"event split from date: {row!r}"
+    # Thursday's row likewise.
+    row2 = _line_with(body, 'September 11')
+    assert 'Thursday' in row2 and 'Picture Day' in row2, f"row shredded: {row2!r}"
+    # Friday's row likewise.
+    row3 = _line_with(body, 'September 12')
+    assert 'Friday' in row3 and 'Botanical Garden' in row3, f"row shredded: {row3!r}"
+
+
+def test_non_table_email_not_reflowed_onto_one_line():
+    """body_width=0 must not collapse a normal prose newsletter's paragraphs —
+    only table rows should become long coherent lines. A plain <p> newsletter
+    keeps its content intact and readable."""
+    html = ("<html><body>"
+            "<h1>Fall Newsletter</h1>"
+            "<p>Welcome back, families. Our first event is Back-to-School Night "
+            "on September 9 at 6:30 PM in the auditorium.</p>"
+            "<p>Picture Day is September 11. Order forms come home Monday.</p>"
+            "</body></html>")
+    body = _client()._extract_body(_multipart(None, html))
+    assert 'September 9' in body
+    assert 'Picture Day is September 11' in body
+    # No pipe-delimited table artifacts leaked into prose output.
+    assert '|---' not in body

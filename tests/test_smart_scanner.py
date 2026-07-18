@@ -163,10 +163,24 @@ class TestFetchMetadataPagination:
         must follow nextPageToken, not stop at page 1 — else a Sunday newsletter
         buried past the first page is never scanned (Samantha R. / Dalton)."""
         msgs = scanner.service.users.return_value.messages.return_value
-        msgs.list.return_value.execute.side_effect = [
+        pages = [
             {"messages": [{"id": "a"}], "nextPageToken": "tok"},
             {"messages": [{"id": "b"}]},  # no token -> last page
         ]
+        state = {"i": 0}
+
+        def _list(userId, q, maxResults, pageToken=None):
+            # The Social-exclusion telemetry count issues its own one-shot
+            # 'category:social' list (positive, not the '-category:social'
+            # exclusion the fetch query uses); it must not consume a page.
+            resp = MagicMock()
+            if 'category:social' in q and '-category:social' not in q:
+                resp.execute.return_value = {'resultSizeEstimate': 0}
+                return resp
+            resp.execute.return_value = pages[state["i"]]
+            state["i"] += 1
+            return resp
+        msgs.list.side_effect = _list
 
         def _meta(**kw):
             m = MagicMock()

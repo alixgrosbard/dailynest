@@ -59,12 +59,12 @@ REPLY_ADDED_PLUS = "Added: {title}. Plus {n} more."     # multiple
 REPLY_CONFIRM = ("Thanks for sending. Want me to add this to your Digest? "
                  "Reply YES.")
 REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a photo or the "
-                     "details and I will take care of it.")
+                     "details and I'll take care of it.")
 REPLY_AUDIO = ("Voice notes are coming soon. For now, text me the words or a "
                "photo.")
 REPLY_TOO_MANY_MEDIA = ("I can only read one attachment for now. Send them one "
-                        "at a time and I will get each.")
-REPLY_RATE_LIMITED = ("That is a lot of texts today. I will pick back up "
+                        "at a time and I'll get each.")
+REPLY_RATE_LIMITED = ("That's a lot of texts today. I'll pick back up "
                       "tomorrow.")
 
 AUDIO_CONTENT_PREFIX = 'audio/'

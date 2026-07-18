@@ -1,235 +1,91 @@
-# DailyNest - Your Family Command Center
+# DailyNest
 
-A Python app that automatically parses school and activity emails and sends you a daily digest with action items, events, and schedule changes.
+DailyNest is a Gmail-powered "school inbox digest" for working parents of kids aged 5 to 12. A parent connects their Gmail, DailyNest scans for school and activity email, uses Claude to pull out events, action items, and schedule changes, flags what actually needs a parent's attention, and sends one clean summary email on the parent's own schedule. It is a hosted subscription product ($240/year, 14-day free trial) live at dailynest.io, not a script you run on your laptop.
 
-## Features
+The product is built around a household rather than a single account. Every customer belongs to a household, and two parents can pair their inboxes so events, action items, kids, and dismissals are shared across both. Beyond the daily digest, DailyNest learns which kinds of items a user dismisses and quietly stops surfacing them (always visible and reversible), runs a founder-facing Chief of Staff briefing and content pipeline, and accepts email and photos from parents through two additional inbound doors described below.
 
-- **Gmail Integration**: Scans your Gmail for school-related emails
-- **Smart Filtering**: Catches emails by sender, subject keywords, or body content
-- **AI-Powered Parsing**: Uses Claude to extract events, action items, schedule changes, and things to bring
-- **Child Attribution**: Identifies which child each item is for (Jack, Lucie, or both)
-- **Beautiful Digest**: Sends a formatted HTML email at 7pm with everything organized by urgency
-- **Calendar Integration**: One-click "Add to Calendar" buttons with confirmation pages
-- **Duplicate Prevention**: Won't process the same email twice
+## Architecture
 
-## Quick Start
+The core pipeline is one direction: mail comes in, gets classified and parsed, and goes out as a digest.
 
-### 1. Install Dependencies
+```
+                  ┌─ Gmail scan (per-user OAuth, scheduled)
+  inbound doors ──┼─ Forward-in (parent forwards a school email to their address)
+                  └─ SMS / MMS (parent texts a flyer photo; OCR'd)
+                             │
+                             ▼
+        smart_scanner.py  ── is this kid-related? (tiered rules + Claude)
+                             │
+                             ▼
+        claude_parser.py  ── extract events / action items / schedule changes,
+                             attribute to the right child
+                             │
+                             ▼
+        database.py       ── pending_events, action_items, dismissals (SQLite)
+                             │
+                             ▼
+        digest_sender.py  ── build HTML digest, apply LUP filtering + hide-with-reason
+                             │
+                             ▼
+        email_service.py  ── send via Resend, to the parent + any co-parent/nanny recipients
+```
+
+Two extra inbound doors feed the same scanner/parser path as a scanned Gmail message:
+
+- **Forward-in**: a parent forwards a school email to their own account; a Resend inbound webhook (`POST /webhooks/forward-in`, signature-verified) runs it through `forward_in.py` into the shared synthetic-email ingest.
+- **SMS/MMS**: a parent texts a photo of a paper flyer to the DailyNest number; a Twilio webhook (`POST /webhooks/twilio/sms`) OCRs the image via `sms_media.py` and hands it to `sms_inbound.py`, which reuses the same ingest.
+
+Alongside the pipeline: APScheduler runs per-user digest jobs inside the web process, and a set of Render cron jobs drive the Chief of Staff briefing, blog drafter, LUP aggregator, regression checks, sender bindings, and watchdogs by calling admin HTTP endpoints on the web service.
+
+## File map
+
+The essentials. See `CLAUDE.md` for the full table and every database table.
+
+| File | What it does |
+|---|---|
+| `web_server.py` | All Flask routes: dashboard, onboarding, admin, billing, blog, webhooks. Very long (~22k lines) but flat and grep-able. |
+| `main.py` | Per-user digest pipeline entry point (`run_digest_for_user`). |
+| `database.py` | All SQLite schema and access methods. Migrations live inline in `_init_db()`. |
+| `scheduler.py` | APScheduler setup and per-user digest jobs. |
+| `smart_scanner.py` | First-pass classifier: is this email kid-related? |
+| `claude_parser.py` | Email to structured events / action items / schedule changes. |
+| `digest_sender.py` | Builds digest HTML, applies LUP filtering, calls send. |
+| `email_service.py` | Resend API wrapper (`sendgrid_send` is a misleading alias, it is Resend). |
+| `forward_in.py` | Forward-in inbound webhook ingest. |
+| `sms_inbound.py` / `sms_media.py` | SMS/MMS inbound orchestration and image OCR. |
+| `billing.py` | Stripe checkout, subscription status, webhook handler. |
+| `auth.py` / `token_manager.py` | Google OAuth flow and encrypted per-user token storage. |
+| `learned_patterns.py` / `lup_aggregator.py` | Learned User Patterns (the dismiss-learning system). See `LUP.md`. |
+| `briefing_generator.py` | Chief of Staff briefing engine. See `CHIEF_OF_STAFF.md`. |
+| `render.yaml` | Documents every Render service (web + crons). |
+
+## Running the tests
+
+The suite is fully mocked (no secrets, no network). `tests/conftest.py` stubs the Google, Anthropic, and cryptography SDKs.
 
 ```bash
-cd dailynest
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
+python3 -m pytest tests/ -q --tb=short
 ```
 
-### 2. Set Up Google Cloud Credentials (Gmail + Calendar)
+The GitHub Actions workflow (`.github/workflows/tests.yml`) runs the same command on every push and pull request. The standing rule is zero new failing test names: about 65 known-red tests are quarantined as `@pytest.mark.xfail(strict=False)` (listed in `docs/qa/QUARANTINED_TESTS.md`), and any push that turns a currently-passing test red fails the job. It runs on Python 3.11.6 to match `render.yaml`.
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a new project (or select existing)
-3. Enable these APIs:
-   - Gmail API
-   - Google Calendar API
-4. Configure OAuth consent screen:
-   - User type: External
-   - Add your email as a test user
-   - Scopes needed:
-     - `https://www.googleapis.com/auth/gmail.readonly`
-     - `https://www.googleapis.com/auth/gmail.send`
-     - `https://www.googleapis.com/auth/calendar`
-5. Create OAuth 2.0 credentials:
-   - Application type: Desktop app
-   - Download the JSON file
-   - Rename it to `credentials.json`
-   - Move it to `dailynest/credentials/credentials.json`
+## Deploy model
 
-### 3. Set Up Anthropic API Key
+DailyNest runs on Render: one web service (`gunicorn web_server:app`, single worker, persistent disk at `/var/data` holding the SQLite DB) plus several cron services. There is no staging environment.
 
-Get your API key from [Anthropic Console](https://console.anthropic.com/)
+`git push` to `main` auto-deploys the web service. Because that restart kills every in-flight scan, parse, and digest build on the single worker, pushes follow `docs/DEPLOY_PROTOCOL.md`:
 
-```bash
-export ANTHROPIC_API_KEY="your-api-key-here"
-```
+- **Blackout windows**: never push 6:30 to 8:30 AM or 6:30 to 8:30 PM Eastern. Check the clock as its own step before every push.
+- **Batch to the top of the hour** and check `/admin/health` for in-flight scan/digest jobs before pushing.
+- **CI is a gate, not a suggestion.** Confirm the run's conclusion after every push; a push that turns `main` red is the next thing to fix.
 
-Or add it to your shell profile (`~/.bashrc`, `~/.zshrc`, etc.)
+Long admin endpoints that iterate all users must paginate or accept a per-user scope so they don't monopolize the single worker.
 
-### 4. Configure DailyNest
+## Where to go for depth
 
-Edit `config.yaml`:
-
-```yaml
-# Set your email address
-user_email: "your-actual-email@gmail.com"
-
-# The watched senders are pre-configured for your schools
-# Add any additional teacher emails here
-
-# Adjust digest time if needed (default: 7pm ET)
-digest:
-  send_time: "19:00"
-  timezone: "America/New_York"
-```
-
-### 5. First Run - Authorize Gmail
-
-```bash
-python main.py --test
-```
-
-This will:
-1. Open a browser window for Google OAuth (first time only)
-2. Run with sample test emails
-3. Generate a preview of the digest
-
-Check `data/digest_preview.html` to see what the email will look like!
-
-### 6. Run for Real
-
-```bash
-# Run digest now (scans real Gmail)
-python main.py
-
-# Or run with scheduler (sends at 7pm daily)
-python main.py --schedule
-```
-
-## Running Options
-
-```bash
-# Run digest immediately
-python main.py
-
-# Test with sample emails (no Gmail needed)
-python main.py --test
-
-# Run scheduler only (background, sends at configured time)
-python main.py --schedule
-
-# Run web server only (for calendar confirmations)
-python main.py --server
-
-# Run both scheduler and web server together (recommended for production)
-python main.py --server-bg
-```
-
-## Setting Up Daily Runs
-
-### Option A: Using the Built-in Scheduler
-
-```bash
-# This runs continuously and sends the digest at 7pm ET daily
-python main.py --server-bg
-```
-
-Keep this running in a terminal, or use a process manager like `pm2` or `systemd`.
-
-### Option B: Using Cron (Linux/Mac)
-
-```bash
-# Edit crontab
-crontab -e
-
-# Add this line (runs at 7pm ET every day)
-0 19 * * * cd /path/to/dailynest && /path/to/venv/bin/python main.py >> /path/to/dailynest/logs/cron.log 2>&1
-```
-
-### Option C: Using Task Scheduler (Windows)
-
-1. Open Task Scheduler
-2. Create Basic Task
-3. Trigger: Daily at 7:00 PM
-4. Action: Start a program
-5. Program: `C:\path\to\venv\Scripts\python.exe`
-6. Arguments: `main.py`
-7. Start in: `C:\path\to\dailynest`
-
-## Calendar Confirmation Links
-
-When you click "Add to Calendar" in the digest email:
-
-1. The link goes to your DailyNest web server
-2. You see a confirmation page with event details
-3. Click "Add to Calendar" to actually add it
-4. The event appears in your Google Calendar
-
-**For this to work**, the web server must be running:
-
-```bash
-# Local (computer must be on)
-python main.py --server
-
-# Or combined with scheduler
-python main.py --server-bg
-```
-
-**For remote access** (clicking from your phone):
-- Deploy to a server (see "Deployment" section below)
-- Or use a tunnel like ngrok: `ngrok http 5000`
-- Update `base_url` in config.yaml to your public URL
-
-## Deployment
-
-DailyNest runs on **Render**. The full live setup (web service + 3 cron services) is documented in `render.yaml` and in `CLAUDE.md`.
-
-In short:
-- Web service: `gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240` on a 1GB persistent disk at `/var/data` (SQLite lives there).
-- Cron services: `dailynest-briefing` (hourly), `dailynest-blog-drafter` (weekly), `dailynest-publish-reminder` (daily). All call HTTP endpoints on the web service.
-- All env vars (`ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_ID`, `STRIPE_SECRET_KEY`, etc.) are set in the Render dashboard, not in source.
-
-`git push` to `main` triggers an auto-deploy on Render. There is no staging environment.
-
-If you're rebuilding from scratch, `render.yaml` documents every service and env var the project needs.
-
-## File Structure
-
-```
-dailynest/
-├── config.yaml           # Your configuration (edit this!)
-├── requirements.txt      # Python dependencies
-├── main.py              # Main orchestrator
-├── gmail_client.py      # Gmail API integration
-├── claude_parser.py     # Claude AI parsing
-├── calendar_client.py   # Google Calendar integration
-├── digest_sender.py     # Email digest generator
-├── web_server.py        # Flask server for calendar confirmations
-├── database.py          # SQLite for tracking processed emails
-├── sample_emails.py     # Test emails for development
-├── credentials/         # Your Google OAuth credentials (gitignored)
-│   ├── credentials.json # Download from Google Cloud Console
-│   └── token.json       # Generated after first OAuth
-└── data/                # Database and logs (gitignored)
-    └── dailynest.db      # SQLite database
-```
-
-## Troubleshooting
-
-### "credentials.json not found"
-Download OAuth credentials from Google Cloud Console and save to `credentials/credentials.json`
-
-### "ANTHROPIC_API_KEY not set"
-Export your API key: `export ANTHROPIC_API_KEY="your-key"`
-
-### "No emails found"
-- Check that watched senders in config.yaml match actual sender addresses
-- Try broadening the `scan_hours` setting
-- Check Gmail to verify you have emails from those senders
-
-### "Calendar links don't work"
-- Make sure the web server is running (`python main.py --server`)
-- Check that `base_url` in config.yaml matches where the server is running
-- For mobile access, you need a public URL (deploy or use ngrok)
-
-### OAuth errors
-- Delete `credentials/token.json` and re-authorize
-- Make sure your email is added as a test user in Google Cloud Console
-
-## Privacy & Security
-
-- All data stays on your machine (or your server)
-- Emails are processed locally, only sent to Claude API for parsing
-- No data is stored externally except in Google Calendar (when you confirm events)
-- The SQLite database only stores email IDs and event details locally
-
-## License
-
-MIT - Use freely for your family!
+- `CLAUDE.md` — the orientation map: full file table, every DB table, the household model, env vars, Render services, conventions.
+- `LUP.md` — Learned User Patterns (the dismiss-learning system), end to end.
+- `CHIEF_OF_STAFF.md` — the founder-facing hourly briefing and content pipeline.
+- `docs/DEPLOY_PROTOCOL.md` — the push rules above, in full, with the incidents that produced them.
+- `docs/SEPTEMBER_READINESS_PLAN.md` — the plan for the September back-to-school volume spike, the highest-stakes window of the year.

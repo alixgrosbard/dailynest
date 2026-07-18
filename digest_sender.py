@@ -8349,8 +8349,8 @@ class DigestSender:
             out += (
                 '<div style="font-family:Nunito,-apple-system,sans-serif;'
                 'font-size:12px;line-height:1.4;color:#E8726A;font-weight:700;'
-                'margin:5px 0 0 0;">You’d hidden this. Showing it because '
-                'it’s coming up.</div>'
+                "margin:5px 0 0 0;\">You'd hidden this. Showing it because "
+                "it's coming up.</div>"
             )
         # Prefer the synthesized grounded why; otherwise fall back to the
         # parser's stored description ("1-2 concrete sentences pulled from the

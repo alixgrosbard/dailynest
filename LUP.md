@@ -139,7 +139,7 @@ Promotion gates (all must be true):
 | Baseline multiplier | `weighted_within_rate ≥ 2× user's overall dismiss rate` | This feature must dismiss at twice the user's baseline. Prevents promoting users who just dismiss everything. |
 | No positive engagement | `positive_count == 0` for this feature | If user *also* engages positively with this feature (e.g., adds to calendar), don't filter. |
 | Cool-down | `≥ 3 days at Observed` (Candidate), `≥ 6 days at Observed` (Active) | Day-1 noise damper. Lower than original 7/14 because other protections cover the safety case. |
-| Sparse-user floor | User has `≥ 10` total dismisses | Sparse users get no promotion — too little overall data to trust patterns. |
+| Sparse-user floor | User has `≥ 5` total dismisses (lowered 2026-05-23 from 10) | Sparse users get no promotion — too little overall data to trust patterns. |
 
 Demotion (Candidate or Active → Observed):
 - Rate dropped below 70% (`HYSTERESIS_RATE`)
