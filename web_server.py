@@ -2960,15 +2960,12 @@ def dashboard():
     # first-name greeting) built inline here.
     force_home_v4 = request.args.get('home_v4') in ('1', 'true', 'yes', 'on')
     if _home_v4_enabled() or force_home_v4:
-        # Greeting: "Morning/Afternoon/Evening, {first name}." The name renders
-        # in the blue-italic signature pattern in the template.
-        greet_hour = datetime.now().hour
-        if greet_hour < 12:
-            greeting_word = 'Morning'
-        elif greet_hour < 18:
-            greeting_word = 'Afternoon'
-        else:
-            greeting_word = 'Evening'
+        # Greeting: "Hi, {first name}." Founder call 2026-07-19: no
+        # time-of-day words on the dashboard — the old Morning/Afternoon/
+        # Evening used the SERVER clock (UTC on Render), so it read wrong for
+        # most of every user's day, and a per-user-timezone version is one
+        # more place to be wrong. A neutral greeting can't be stale.
+        greeting_word = 'Hi'
         greeting_name = (
             (user.get('display_name') or '').strip().split()[0]
             if (user.get('display_name') or '').strip()
