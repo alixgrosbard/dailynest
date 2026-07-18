@@ -3326,6 +3326,25 @@ def _build_on_deck_items(db, user_id):
     now_iso = now.isoformat()
     base_url = 'https://dailynest.io'
 
+    # Dashboard hygiene (2026-07-17 coverage audit): this surface rendered
+    # RAW stored titles/tasks while the email got entity repair, dash
+    # softening, and stale-dayword resolution — the same item read clean in
+    # email and dirty on the dashboard ("Field trip tomorrow" stored last
+    # week still said "tomorrow" here). Same three transforms, anchored to
+    # each row's own date. Fail-open to the raw text.
+    def _web_clean(text, row_date_iso=''):
+        try:
+            from digest_sender import (
+                DigestSender as _DS, _soften_dashes as _soft,
+                _unescape_entities as _unesc)
+            t = _soft(_unesc((text or '').strip()))
+            if row_date_iso:
+                t = _DS._resolve_relative_daywords_pure(
+                    t, row_date_iso, now.strftime('%Y-%m-%d'))
+            return t
+        except Exception:
+            return text or ''
+
     items = []
 
     try:
@@ -3381,7 +3400,7 @@ def _build_on_deck_items(db, user_id):
                 items.append({
                     'sort_key': row['start_time'],
                     'when_label': _format_when(row['start_time'], row['all_day']),
-                    'item_text': row['title'] or '',
+                    'item_text': _web_clean(row['title'], row['start_time'] or ''),
                     'kid_name': _format_kid_tag(row['child_name']),
                     'raw_child_name': row['child_name'] or '',
                     'is_assigned': is_assigned,
@@ -3455,7 +3474,7 @@ def _build_on_deck_items(db, user_id):
                 items.append({
                     'sort_key': row['deadline'],
                     'when_label': _format_when(row['deadline'], True),
-                    'item_text': row['task'] or '',
+                    'item_text': _web_clean(row['task'], row['deadline'] or ''),
                     'kid_name': _format_kid_tag(row['child_name']),
                     'raw_child_name': row['child_name'] or '',
                     'is_assigned': is_assigned,
@@ -8032,11 +8051,24 @@ def hidden_items_review_route():
     """
     user_id = (request.args.get('u') or '').strip()
     token = (request.args.get('t') or '').strip()
-    if not user_id or not token:
-        return render_template_string(NOT_FOUND_TEMPLATE), 404
 
     from digest_sender import verify_hidden_review_token, signed_unhide_url
-    if not verify_hidden_review_token(user_id, token):
+    if user_id and token:
+        # Email-tap path: signed token, no session needed (unchanged).
+        if not verify_hidden_review_token(user_id, token):
+            return render_template_string(NOT_FOUND_TEMPLATE), 404
+    elif 'user_id' in session:
+        # Logged-in path (2026-07-17 fix): the member home's "Hidden items"
+        # row linked here with no token and fail-closed into the
+        # Event-Not-Found 404 (founder screenshot). A live session is at
+        # least as strong an auth as the emailed token — serve the session
+        # user's own household state.
+        _db_auth = Database()
+        _u = _db_auth.get_user(session['user_id'])
+        if not _u:
+            return render_template_string(NOT_FOUND_TEMPLATE), 404
+        user_id = _resolve_state_owner_uid(_db_auth, _u)
+    else:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
 
     db = Database()
@@ -29251,8 +29283,35 @@ def kid_timeline(name):
     from digest_sender import signed_email_url, signed_picker_url, signed_track_url, _gcal_url
     base_url = request.url_root.rstrip('/')
 
+    # Timeline hygiene (2026-07-17 coverage audit): this permanent archival
+    # surface rendered raw stored titles/details — em-dashes, literal
+    # double-escaped entities, and stale relative day-words persisted
+    # forever (the one surface where a defect never ages out). Same
+    # transforms the digest runs, anchored to each row's own item_date.
+    # Fail-open to the raw text.
+    def _tl_clean(text, row_date_iso=''):
+        try:
+            from digest_sender import (
+                DigestSender as _DS, _soften_dashes as _soft,
+                _unescape_entities as _unesc)
+            t = _soft(_unesc((text or '').strip()))
+            if row_date_iso:
+                t = _DS._resolve_relative_daywords_pure(
+                    t, row_date_iso, datetime.now().strftime('%Y-%m-%d'))
+            return t
+        except Exception:
+            return text or ''
+
     def _attach_row_affordances(rows, allow_picker):
         for r in rows:
+            try:
+                _rd = (r.get('item_date') or '')[:10]
+                if r.get('title'):
+                    r['title'] = _tl_clean(r.get('title'), _rd)
+                if r.get('detail'):
+                    r['detail'] = _tl_clean(r.get('detail'), _rd)
+            except Exception:
+                pass
             gid = r.get('source_email_id')
             row_item_id = str(r.get('id') or r.get('event_id') or '')
             if gid:

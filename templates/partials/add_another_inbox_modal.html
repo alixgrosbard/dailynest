@@ -119,7 +119,17 @@
     width: 90%;
     font-family: Nunito, sans-serif;
     color: var(--text, #1A1A1F);
-    position: relative;
+    /* Explicit centering (2026-07-17 fix): `position: relative` here used to
+       override the browser's built-in dialog centering (fixed + auto margins),
+       so the modal rendered wherever the partial sat in normal page flow —
+       top-left on the member home (founder screenshot). The close button's
+       absolute positioning anchors to the dialog either way. */
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    height: fit-content;
+    max-height: 90vh;
+    overflow-y: auto;
     box-shadow: 0 12px 48px rgba(26, 26, 31, 0.18);
 }
 .dn-modal::backdrop { background: rgba(26, 26, 31, 0.4); }

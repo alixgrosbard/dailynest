@@ -24,16 +24,17 @@ def _make_user(temp_db, email='ondeck@example.com', gid='g-ondeck-1'):
     return uid
 
 
-def _tomorrow_iso(hour=10):
-    return (datetime.now() + timedelta(days=1)).replace(
+def _tomorrow_iso(hour=10, days=1):
+    return (datetime.now() + timedelta(days=days)).replace(
         hour=hour, minute=0, second=0, microsecond=0).isoformat()
 
 
-def _seed_event(temp_db, uid, title, hidden_reason=None, dismissed=False):
+def _seed_event(temp_db, uid, title, hidden_reason=None, dismissed=False,
+                days_ahead=1):
     import uuid
     event_id = str(uuid.uuid4())
     temp_db.add_pending_event(
-        event_id, title, _tomorrow_iso(), child_name='Family',
+        event_id, title, _tomorrow_iso(days=days_ahead), child_name='Family',
         source_email_id='g-src-1', user_id=uid)
     if hidden_reason:
         temp_db.mark_event_hidden(uid, event_id, hidden_reason)
@@ -91,3 +92,44 @@ def test_hidden_actions_stay_off_the_dashboard(temp_db):
     titles = [i['item_text'] for i in ws._build_on_deck_items(temp_db, uid)]
     assert any('Real permission slip' in t for t in titles)
     assert not any('Hidden marketing task' in t for t in titles)
+
+
+def test_family_timeline_suppresses_hidden_twins(temp_db):
+    """FOUNDER 2026-07-17: a judge-hidden adult concerto still rendered on the
+    Family Timeline. child_history has no hidden column (rows are mirrored at
+    parse time, before the judge hides the source item), so get_child_history
+    resolves hidden-ness through the source tables at read time."""
+    import uuid
+    uid = _make_user(temp_db, email='timeline@example.com', gid='g-tl-1')
+
+    def _history_row(title):
+        with temp_db._connection() as conn:
+            conn.cursor().execute(
+                "INSERT INTO child_history (id, user_id, child_name, item_type,"
+                " title, item_date) VALUES (?, ?, 'Family', 'event', ?, '2026-07-18')",
+                (str(uuid.uuid4()), uid, title))
+            conn.commit()
+
+    # A hidden concerto: source event hidden, no visible twin -> suppressed.
+    _seed_event(temp_db, uid, 'Bruch Violin Concerto',
+                hidden_reason='judge_relevance')
+    _history_row('Bruch Violin Concerto')
+    # A normal visible event -> stays.
+    _seed_event(temp_db, uid, 'Water Day (Week 3)')
+    _history_row('Water Day (Week 3)')
+    # Precision guard: hidden wrong-dated twin PLUS a visible fresh twin with
+    # the same title on a DIFFERENT date (that's what a date-conflict twin
+    # is; same title + same date would collapse in the event dedup index) ->
+    # the memory is legitimate, stays.
+    _seed_event(temp_db, uid, 'Wacky Day', hidden_reason='superseded_by_fresher',
+                days_ahead=2)
+    _seed_event(temp_db, uid, 'Wacky Day', days_ahead=1)
+    _history_row('Wacky Day')
+
+    titles = [r['title'] for r in temp_db.get_child_history(uid, limit=50)]
+    assert 'Bruch Violin Concerto' not in titles
+    assert 'Water Day (Week 3)' in titles
+    assert 'Wacky Day' in titles
+
+    stats = temp_db.get_history_stats(uid)
+    assert stats['total'] == 2  # concerto excluded from counts too

@@ -468,11 +468,14 @@
         </a>
         {# Texting: two-way SMS thread, arriving this summer. Founder's chosen
            status word is "In Beta" (not "Coming soon", not "Off"). The blurb
-           below spells out both directions + the per-person toggle. #}
-        <a href="{{ url_for('settings') }}" class="home4-row">
+           below spells out both directions + the per-person toggle.
+           STATIC row (no link, no chevron) as of 2026-07-17 — it used to
+           link to generic /settings, which has nothing texting-related for a
+           customer to do yet (founder: "it just sends you to the Settings
+           page"). It becomes a link when the SMS opt-in page ships. #}
+        <div class="home4-row" style="cursor: default;">
             <span class="home4-row-label">Texting <span class="home4-beta">In Beta</span></span>
-            <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
-        </a>
+        </div>
     </div>
     <div class="home4-smsblurb">
         <div class="t">One number, both directions.</div>

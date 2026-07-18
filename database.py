@@ -10989,6 +10989,30 @@ class Database:
             'rows_deleted': deleted,
         }
 
+    # Timeline hidden-twin suppression (2026-07-17, founder screenshot: a
+    # judge-hidden adult concerto still rendered on the Family Timeline).
+    # House class rule: every consumer surface filters like the digest. But
+    # child_history rows were mirrored at parse time, BEFORE the judge/date-
+    # reconcile hid their source items, and the table has no hidden column —
+    # so the filter must resolve hidden-ness through the source tables at
+    # read time. A history row is suppressed when its title matches a
+    # currently-HIDDEN event/action for the same user AND no VISIBLE item
+    # with that title exists (precision guard: if a visible twin exists the
+    # memory is legitimate and stays). Dismissed items are deliberately NOT
+    # suppressed — a dismissed event still happened and belongs to memory.
+    _HISTORY_HIDDEN_TWIN_FILTER = (
+        " AND NOT ("
+        " (EXISTS (SELECT 1 FROM pending_events ph WHERE ph.user_id = child_history.user_id"
+        "   AND ph.title = child_history.title AND ph.hidden_at IS NOT NULL)"
+        "  OR EXISTS (SELECT 1 FROM action_items ah WHERE ah.user_id = child_history.user_id"
+        "   AND ah.task = child_history.title AND ah.hidden_at IS NOT NULL))"
+        " AND NOT EXISTS (SELECT 1 FROM pending_events pv WHERE pv.user_id = child_history.user_id"
+        "   AND pv.title = child_history.title AND pv.hidden_at IS NULL AND pv.dismissed_at IS NULL)"
+        " AND NOT EXISTS (SELECT 1 FROM action_items av WHERE av.user_id = child_history.user_id"
+        "   AND av.task = child_history.title AND av.hidden_at IS NULL AND av.dismissed_at IS NULL)"
+        " )"
+    )
+
     def get_child_history(self, user_id: str, child_name: str = None,
                           search: str = None, limit: int = 50, offset: int = 0,
                           exclude_undated_actions: bool = False,
@@ -11012,7 +11036,8 @@ class Database:
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            query = "SELECT * FROM child_history WHERE user_id = ?"
+            query = ("SELECT * FROM child_history WHERE user_id = ?"
+                     + self._HISTORY_HIDDEN_TWIN_FILTER)
             params: list = [user_id]
 
             if child_name:
@@ -11435,17 +11460,18 @@ class Database:
         """
         # Shared filter so the counts line up 1:1 with the rendered list.
         undated_action = "NOT (item_type = 'action' AND (item_date IS NULL OR item_date = ''))"
+        hidden_twin = self._HISTORY_HIDDEN_TWIN_FILTER
         with self._connection() as conn:
             cursor = conn.cursor()
 
             cursor.execute(
-                f"SELECT child_name, COUNT(*) as cnt FROM child_history WHERE user_id = ? AND {undated_action} GROUP BY child_name ORDER BY cnt DESC",
+                f"SELECT child_name, COUNT(*) as cnt FROM child_history WHERE user_id = ? AND {undated_action}{hidden_twin} GROUP BY child_name ORDER BY cnt DESC",
                 (user_id,)
             )
             by_child = {row[0]: row[1] for row in cursor.fetchall()}
 
             cursor.execute(
-                f"SELECT item_type, COUNT(*) as cnt FROM child_history WHERE user_id = ? AND {undated_action} GROUP BY item_type ORDER BY cnt DESC",
+                f"SELECT item_type, COUNT(*) as cnt FROM child_history WHERE user_id = ? AND {undated_action}{hidden_twin} GROUP BY item_type ORDER BY cnt DESC",
                 (user_id,)
             )
             by_type = {row[0]: row[1] for row in cursor.fetchall()}
