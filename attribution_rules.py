@@ -1140,9 +1140,11 @@ def _registered_names_in_text(text, first_names):
 
 # Text fields that can carry a kid's name, across every item type. We scan
 # whichever are present on a given item (events: title/description; actions:
-# task/description; schedule_changes: change/description; party-style items may
-# carry 'honoree'). Reused, not per-type, so the rule stays one code path.
-_NAME_BEARING_FIELDS = ('title', 'task', 'change', 'description', 'honoree')
+# task/description; schedule_changes: change/description; brings: item —
+# added 2026-07-17 coverage audit, "Bring Lucie's cleats" was unroutable;
+# party-style items may carry 'honoree'). Reused, not per-type, so the rule
+# stays one code path.
+_NAME_BEARING_FIELDS = ('title', 'task', 'change', 'item', 'description', 'honoree')
 
 # CM-3 (2026-07-06): the GENERIC-FILL path (filling a blank/Family item that
 # names a kid) excludes ONLY 'description' — the prose field where a name shows
@@ -1153,7 +1155,7 @@ _NAME_BEARING_FIELDS = ('title', 'task', 'change', 'description', 'honoree')
 # incidental names on a genuinely-Family item ("...siblings Ari and Isabelle
 # also attend..."). The confident-override path keeps the full
 # _NAME_BEARING_FIELDS set (description included), unchanged.
-_GENERIC_FILL_FIELDS = ('title', 'task', 'change', 'honoree')
+_GENERIC_FILL_FIELDS = ('title', 'task', 'change', 'item', 'honoree')
 
 
 def apply_explicit_name_attribution(parsed_data, known_children,
@@ -1204,7 +1206,7 @@ def apply_explicit_name_attribution(parsed_data, known_children,
             return 0
         registered_lowers = {lf for lf, _ in first_names}
         changed = 0
-        for key in ('events', 'action_items', 'schedule_changes', 'coming_up'):
+        for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring', 'coming_up'):
             items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
             if not items:
                 continue
@@ -1341,7 +1343,7 @@ def resolve_title_body_kid_mismatch(parsed_data, known_children):
             return 0
         registered_lowers = {lf for lf, _ in first_names}
         changed = 0
-        for key in ('events', 'action_items', 'schedule_changes', 'coming_up'):
+        for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring', 'coming_up'):
             items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
             if not items:
                 continue

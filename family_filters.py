@@ -584,7 +584,11 @@ _MODEL = 'claude-sonnet-4-6'
 
 
 def _title_of(item: Dict, item_kind: str) -> str:
-    return str(item.get('title') or item.get('task') or item.get('item') or '').strip()
+    # 'change' added 2026-07-17 (coverage audit): schedule changes carry
+    # their text there — without it every guard in this module silently
+    # no-opped on schedule-change items ('' -> keep).
+    return str(item.get('title') or item.get('task') or item.get('item')
+               or item.get('change') or '').strip()
 
 
 def _is_family_attributed(item: Dict) -> bool:

@@ -702,7 +702,14 @@ def apply_grade_mismatch_guard(
                 norm_kid_grades[name] = tok
     named_failopen = _named_failopen_enabled()
 
-    title_field = 'title' if item_kind == 'event' else 'task'
+    # 2026-07-17 coverage audit: schedule changes carry their text in
+    # 'change' — before this, a "5th Grade Early Dismissal" schedule change
+    # reached a 1st-grade-only family untouched while the same text as an
+    # event or action was filtered.
+    if item_kind == 'schedule_change':
+        title_field = 'change'
+    else:
+        title_field = 'title' if item_kind == 'event' else 'task'
     kept: List[Dict] = []
     filtered: List[Dict] = []
 

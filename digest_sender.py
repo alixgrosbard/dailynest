@@ -2473,8 +2473,11 @@ class DigestSender:
                 html=base_html,
                 text_body=base_text,
                 # Stamp the subject here so a released hold threads like a
-                # normal day's digest.
-                subject=self._thread_unique_subject(base_subject),
+                # normal day's digest. force=True: held digests never write
+                # digest_history, so the repeat check can't see a prior
+                # held day — unconditional stamping is the only way two
+                # consecutive same-subject holds stay in separate threads.
+                subject=self._thread_unique_subject(base_subject, force=True),
                 parsed_data=parsed_data,
                 recipients=list(to_emails),
                 base_url=self.base_url,
@@ -2791,7 +2794,8 @@ class DigestSender:
             else:
                 return f"DailyNest | {today} | All quiet"
 
-    def _thread_unique_subject(self, subject: str, stamp: str = None) -> str:
+    def _thread_unique_subject(self, subject: str, stamp: str = None,
+                               force: bool = False) -> str:
         """Keep each day's digest in its OWN email thread — stamping the date
         ONLY when today's subject would repeat a recent one.
 
@@ -2819,8 +2823,13 @@ class DigestSender:
                 stamp = self._v2_now_local().strftime('%b %-d')
             except Exception:
                 stamp = datetime.now().strftime('%b %-d')
+        # force=True: skip the repeat check and always stamp. Used by the
+        # safety-gate call site — held digests never write digest_history,
+        # so two consecutive same-subject holds would BOTH see an empty
+        # recent list, both skip the stamp, and thread together in Gmail
+        # (red-team finding on the 28aa96d conditional stamp, 2026-07-17).
         _always = (os.environ.get('SUBJECT_STAMP_ALWAYS') or '').strip().lower()
-        if _always not in ('1', 'true', 'yes', 'on'):
+        if not force and _always not in ('1', 'true', 'yes', 'on'):
             try:
                 recent = (self.db.get_recent_digest_subjects(self.user_id)
                           if (self.db and self.user_id
@@ -3491,6 +3500,23 @@ class DigestSender:
             lbl = self._text_kid_label(child)
             return f"{lbl} | " if lbl else ""
 
+        # Text-part hygiene (2026-07-17 coverage audit): this path emitted
+        # RAW stored text while the HTML part got entity repair, dash
+        # softening, and stale-dayword resolution — so phone previews,
+        # watches, and screen readers saw "Central&#x27;s picnic tomorrow —"
+        # verbatim. Same three deterministic transforms the HTML part runs,
+        # per line, anchored to each item's own date. Fail-open per field.
+        def _text_clean(text, row_date_iso=''):
+            try:
+                t = _soften_dashes(_unescape_entities((text or '').strip()))
+                if row_date_iso:
+                    t = DigestSender._resolve_relative_daywords_pure(
+                        t, row_date_iso,
+                        self._v2_now_local().strftime('%Y-%m-%d'))
+                return t
+            except Exception:
+                return text or ''
+
         _changes = parsed_data.get('schedule_changes', [])
         if _changes:
             # Highest-priority block gets a section header in the text part too,
@@ -3499,23 +3525,27 @@ class DigestSender:
             # dropped as redundant.
             lines.append("SCHEDULE CHANGES")
             for change in _changes:
-                lines.append(f"  {_pfx(change.get('child'))}{change.get('change') or ''}")
+                lines.append(f"  {_pfx(change.get('child'))}"
+                             f"{_text_clean(change.get('change'), change.get('date') or '')}")
                 if change.get('new_time'):
                     lines.append(f"    New time: {change.get('new_time')}")
             lines.append("")
 
         for event in parsed_data.get('events', []):
-            lines.append(f"  {_pfx(event.get('child'))}EVENT: {event.get('title') or 'Event'}")
+            _ev_title = _text_clean(event.get('title'), event.get('date') or '') or 'Event'
+            lines.append(f"  {_pfx(event.get('child'))}EVENT: {_ev_title}")
             _raw_d = (event.get('date') or '').strip()
             if _raw_d:
                 lines.append(f"    {self._format_date(_raw_d)}")
 
         for item in parsed_data.get('action_items', []):
             urgency = '[!] ' if item.get('urgency') == 'high' else ''
-            lines.append(f"  {_pfx(item.get('child'))}{urgency}{item.get('task') or ''}")
+            _task = _text_clean(item.get('task'), item.get('deadline') or '')
+            lines.append(f"  {_pfx(item.get('child'))}{urgency}{_task}")
 
         for item in parsed_data.get('items_to_bring', []):
-            lines.append(f"  {_pfx(item.get('child'))}BRING: {item.get('item') or ''}")
+            _bring = _text_clean(item.get('item'), item.get('date_needed') or '')
+            lines.append(f"  {_pfx(item.get('child'))}BRING: {_bring}")
 
         for reminder in parsed_data.get('reminders', []):
             lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
@@ -3525,7 +3555,8 @@ class DigestSender:
             lines.append("")
             lines.append("COMING UP")
             for event in coming_up:
-                title = (event.get('title') or 'Event').strip()
+                title = _text_clean(event.get('title'),
+                                    event.get('start_time') or '') or 'Event'
                 date = self._format_date(event.get('start_time', ''))
                 child = event.get('child_name') or ''
                 child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
@@ -16494,6 +16525,18 @@ class DigestSender:
         for sc in schedule_changes:
             change = (sc.get('change') or '').strip()
             date_iso = (sc.get('date') or '')[:10]
+            # Banner hygiene (2026-07-17 coverage audit): this block emitted
+            # the raw stored change with none of the standard transforms —
+            # a literal double-escaped entity or a stale "tomorrow" rendered
+            # verbatim in the highest-trust alert box. Entity repair + the
+            # same dayword resolver titles/tasks/descriptions run through,
+            # anchored to the change's own date. Dash softening arrives via
+            # the whole-email final pass. Fail-open.
+            try:
+                change = _unescape_entities(change)
+                change = self._v2_resolve_relative_daywords(change, date_iso)
+            except Exception as _sch_e:
+                print(f"[v2 SC] hygiene skipped (non-fatal): {_sch_e}")
             date_label = self._v2_format_date(date_iso) if date_iso else ''
             kid = sc.get('child') or 'Family'
             # SCHEDULE_CHANGE_TRUNCATION_GUARD (default OFF, read at call
@@ -17050,7 +17093,16 @@ class DigestSender:
         sc_today = [s for s in schedule_changes if (s.get('date') or '')[:10] == today_str]
         sc_today = _eligible(sc_today, 'change')
         if sc_today:
+            # Subject hygiene (2026-07-17 coverage audit): this branch shipped
+            # the raw stored change text — an em-dash, a literal double-escaped
+            # entity, or a stale "tomorrow" went straight into the subject line
+            # on exactly the highest-urgency days. Same sanitize bundle the
+            # event/action branches below already run, plus the dayword
+            # resolver anchored to the change's own date.
             text = (sc_today[0].get('change') or '').strip()
+            text = self._v2_sanitize_title(text)
+            text = self._v2_resolve_relative_daywords(
+                text, sc_today[0].get('date') or '')
             return f"DailyNest: {truncate_at_word(text, 90)}"
 
         # 2. Today's most urgent action. Time-aware filter (founder) so the
@@ -17103,7 +17155,11 @@ class DigestSender:
         if upcoming:
             ev = upcoming[0]
             raw_title = (ev.get('title') or '').strip()
-            title = self._v2_strip_trailing_date(raw_title)
+            # Subject hygiene (2026-07-17 coverage audit): branches 4/5 shipped
+            # sanitize-free while 2/3 sanitized — an em-dash or literal entity
+            # in a stored title reached the subject on quiet days.
+            title = self._v2_sanitize_title(
+                self._v2_strip_trailing_date(raw_title))
             iso = (ev.get('date') or '')[:10]
             try:
                 ev_dt = datetime.strptime(iso, '%Y-%m-%d')
@@ -17115,7 +17171,8 @@ class DigestSender:
         actions_nodl = _eligible(actions, 'task')
         if actions_nodl:
             raw_task = (actions_nodl[0].get('task') or '').strip()
-            task = self._v2_strip_trailing_date(raw_task)
+            task = self._v2_sanitize_title(
+                self._v2_strip_trailing_date(raw_task))
             return f"DailyNest: {truncate_at_word(task, 90)}"
 
         return "DailyNest: Quiet day."

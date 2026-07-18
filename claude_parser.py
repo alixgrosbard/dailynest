@@ -386,6 +386,46 @@ def _grade_level_attribution_veto_enabled() -> bool:
     return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
 
 
+def _sc_split_persistable_hidden(filtered, kept):
+    """Cardinal-rule guard for FILTERED schedule changes (principal review
+    2026-07-17): main.py's _hidden_events persistence loop skips undated and
+    past-dated rows, and the Hidden footer is DB-backed — so an undated
+    filtered SC would be removed from render AND never persisted: a silent
+    delete. Schedule changes are the ONE item kind that renders while
+    undated (the banner's near-term gate keeps empty dates), so unlike
+    events/actions this loss is real. Rule: only a today-or-future-dated SC
+    may move to the hidden sidecar; undated/past ones go BACK to the render
+    list with their filter mark cleared (visible beats vanished). Returns
+    the sidecar-safe subset; mutates `kept` in place with the returned-to-
+    render rows."""
+    from datetime import date as _sc_d
+    today = _sc_d.today().strftime('%Y-%m-%d')
+    to_hide = []
+    for it in (filtered or []):
+        d = (it.get('date') or '').strip()[:10]
+        if d and d >= today:
+            it.setdefault('title', (it.get('change') or '').strip())
+            to_hide.append(it)
+        else:
+            it.pop('_filter_reason', None)
+            kept.append(it)
+    return to_hide
+
+
+def _sc_marketing_hide_enabled() -> bool:
+    """Default-OFF flag (SC_MARKETING_HIDE). On = the B-19 marketing-sender
+    hide extends to schedule_changes — the one item kind it always skipped
+    (apply_marketing=False since V8), so a vendor blast parsed as a schedule
+    change ("Early dismissal — SALE ends Friday") rendered in the
+    highest-trust alert block. Default OFF because a wrongly-hidden REAL
+    schedule change is a missed alert (the cardinal sin's cousin), and the
+    B-13/945 incident showed school newsletters ride bulk-mail domains;
+    the hide is recoverable (Hidden footer) but soak before flipping. Read
+    at call time. OFF = byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('SC_MARKETING_HIDE', default_on=False)
+
+
 def _relative_day_normalization_enabled() -> bool:
     """Default-OFF flag (RELATIVE_DAY_NORMALIZATION). On = a deterministic
     post-extraction pass rewrites stale-prone relative-day words ("today",
@@ -462,6 +502,7 @@ def normalize_relative_day_words(parsed_data, date_lookup) -> int:
             'action_items': ('task',),
             'schedule_changes': ('change',),
             'items_to_bring': ('item', 'notes'),
+            'coming_up': ('title',),
         }
         for key, fields in fields_by_key.items():
             for it in (parsed_data.get(key) or []):
@@ -3563,13 +3604,30 @@ class ClaudeParser:
                     all_results['items_to_bring'], registered_grades,
                     item_kind='action', kid_grades=kid_grades
                 )
+                # 2026-07-17 coverage audit: schedule changes were the one
+                # item kind this guard skipped — a "5th Grade Early
+                # Dismissal" change reached a 1st-grade-only family in the
+                # highest-visibility block. Same guard, text in 'change';
+                # filtered rows join _hidden_events (they persist through
+                # pending_events) with title stamped from the change text
+                # so the sidecar persistence renders them normally.
+                kept_sc, hidden_sc = apply_grade_mismatch_guard(
+                    all_results.get('schedule_changes') or [],
+                    registered_grades,
+                    item_kind='schedule_change', kid_grades=kid_grades
+                )
+                # Cardinal-rule guard: undated/past filtered SCs return to
+                # render (the sidecar can't persist them -> silent delete).
+                hidden_sc = _sc_split_persistable_hidden(hidden_sc, kept_sc)
                 all_results['events'] = kept_events
                 all_results['action_items'] = kept_actions
                 all_results['items_to_bring'] = kept_brings
+                all_results['schedule_changes'] = kept_sc
                 # Sidecar lists used by main.py to persist filtered items
                 # with hidden_at + hidden_reason so they show up in the
                 # digest's "We hid the following items..." footer.
                 all_results.setdefault('_hidden_events', []).extend(hidden_events)
+                all_results.setdefault('_hidden_events', []).extend(hidden_sc)
                 all_results.setdefault('_hidden_actions', []).extend(hidden_actions)
                 all_results.setdefault('_hidden_brings', []).extend(hidden_brings)
         except Exception as e:
@@ -3585,10 +3643,14 @@ class ClaudeParser:
         #       recoverable in the Hidden footer — never a silent delete.
         try:
             from family_filters import apply_legal_boilerplate_guard
+            # schedule_changes added 2026-07-17 (coverage audit): their text
+            # lives in 'change' (now readable by the guard) and filtered rows
+            # persist through _hidden_events with title stamped from change.
             for _lb_key, _lb_kind, _lb_sidecar in (
                 ('events', 'event', '_hidden_events'),
                 ('action_items', 'action', '_hidden_actions'),
                 ('items_to_bring', 'action', '_hidden_brings'),
+                ('schedule_changes', 'schedule_change', '_hidden_events'),
             ):
                 _lb_lst = all_results.get(_lb_key)
                 if not (isinstance(_lb_lst, list) and _lb_lst):
@@ -3596,10 +3658,16 @@ class ClaudeParser:
                 _lb_kept, _lb_filtered = apply_legal_boilerplate_guard(
                     _lb_lst, item_kind=_lb_kind)
                 if _lb_filtered:
+                    if _lb_key == 'schedule_changes':
+                        # Cardinal-rule guard: undated/past filtered SCs
+                        # return to render (sidecar can't persist them).
+                        _lb_filtered = _sc_split_persistable_hidden(
+                            _lb_filtered, _lb_kept)
                     all_results[_lb_key] = _lb_kept
                     all_results.setdefault(_lb_sidecar, []).extend(_lb_filtered)
-                    print(f"[parser] legal-boilerplate hid "
-                          f"{len(_lb_filtered)} {_lb_key} row(s)")
+                    if _lb_filtered:
+                        print(f"[parser] legal-boilerplate hid "
+                              f"{len(_lb_filtered)} {_lb_key} row(s)")
         except Exception as e:
             print(f"[parser] legal-boilerplate guard failed: {e}")
 
@@ -3620,6 +3688,7 @@ class ClaudeParser:
                     ('events', 'event', '_hidden_events'),
                     ('action_items', 'action', '_hidden_actions'),
                     ('items_to_bring', 'action', '_hidden_brings'),
+                    ('schedule_changes', 'schedule_change', '_hidden_events'),
                 ):
                     _fp_lst = all_results.get(_fp_key)
                     if not (isinstance(_fp_lst, list) and _fp_lst):
@@ -3627,10 +3696,16 @@ class ClaudeParser:
                     _fp_kept, _fp_filtered = apply_conditional_fineprint_guard(
                         _fp_lst, item_kind=_fp_kind)
                     if _fp_filtered:
+                        if _fp_key == 'schedule_changes':
+                            # Cardinal-rule guard: undated/past filtered SCs
+                            # return to render (sidecar can't persist them).
+                            _fp_filtered = _sc_split_persistable_hidden(
+                                _fp_filtered, _fp_kept)
                         all_results[_fp_key] = _fp_kept
                         all_results.setdefault(_fp_sidecar, []).extend(_fp_filtered)
-                        print(f"[parser] fineprint-boilerplate hid "
-                              f"{len(_fp_filtered)} {_fp_key} row(s)")
+                        if _fp_filtered:
+                            print(f"[parser] fineprint-boilerplate hid "
+                                  f"{len(_fp_filtered)} {_fp_key} row(s)")
         except Exception as e:
             print(f"[parser] fineprint-boilerplate guard failed: {e}")
 
@@ -3691,14 +3766,17 @@ class ClaudeParser:
                 single_kid_school_keep=_kid_keep,
             )
             # V8 (2026-05-29 audit): schedule_changes also need the all-school
-            # reroute (their text is in 'change'), or an "early dismissal for
-            # all grades" stays tagged to one kid's pill. apply_marketing=False
-            # because schedule_changes are never moved to the hidden sidecar.
+            # reroute (their text is in 'change'). apply_marketing was
+            # hardcoded False since V8 — the one item kind the B-19 hide
+            # skipped, so vendor blasts parsed as schedule changes rendered
+            # in the alert block (2026-07-17 coverage audit). Now follows
+            # SC_MARKETING_HIDE (default OFF; flagged rows move to the
+            # hidden sidecar below, same as events).
             sc_rerouted, _sc_marketing = apply_attribution_rules(
                 all_results.get('schedule_changes') or [], 'schedule_change',
                 sender_lookup=_ev_sender,
                 children_list=self.known_children or [],
-                apply_marketing=False,
+                apply_marketing=_sc_marketing_hide_enabled(),
                 single_kid_school_keep=_kid_keep,
             )
             if ev_rerouted or ac_rerouted or br_rerouted or sc_rerouted or ev_marketing or ac_marketing or br_marketing:
@@ -4037,26 +4115,31 @@ class ClaudeParser:
             # Marketing-flagged items move to the hidden sidecars so they
             # render in the 'We hid the following items...' footer with an
             # Add button (transparency mechanism + parent can recover).
-            for src, dst in (
-                (all_results.get('events', []), '_hidden_events'),
-                (all_results.get('action_items', []), '_hidden_actions'),
-                (all_results.get('items_to_bring', []), '_hidden_brings'),
+            # schedule_changes join 2026-07-17 (only marked when
+            # SC_MARKETING_HIDE is on, so this loop is inert for them
+            # otherwise); their sidecar rows persist via _hidden_events
+            # with title stamped from the change text.
+            for key, dst in (
+                ('events', '_hidden_events'),
+                ('action_items', '_hidden_actions'),
+                ('items_to_bring', '_hidden_brings'),
+                ('schedule_changes', '_hidden_events'),
             ):
                 kept = []
                 hidden = []
-                for it in src:
+                for it in (all_results.get(key) or []):
                     if it.get('_filter_reason') == 'marketing_sender':
                         hidden.append(it)
                     else:
                         kept.append(it)
+                if key == 'schedule_changes' and hidden:
+                    # Cardinal-rule guard: undated/past filtered SCs return
+                    # to render (the sidecar can't persist them -> silent
+                    # delete).
+                    hidden = _sc_split_persistable_hidden(hidden, kept)
                 if hidden:
                     all_results.setdefault(dst, []).extend(hidden)
-                if dst == '_hidden_events':
-                    all_results['events'] = kept
-                elif dst == '_hidden_actions':
-                    all_results['action_items'] = kept
-                elif dst == '_hidden_brings':
-                    all_results['items_to_bring'] = kept
+                all_results[key] = kept
         except Exception as e:
             print(f"[parser] attribution rules pass failed: {e}")
 
