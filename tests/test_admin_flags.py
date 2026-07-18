@@ -82,3 +82,77 @@ def test_no_raw_values_echoed(client, monkeypatch):
     monkeypatch.setenv('HOSTNOTE_DESC_GUARD', 'some-secret-looking-string')
     resp = client.get('/admin/flags?key=test-admin-key-only')
     assert 'some-secret-looking-string' not in resp.get_data(as_text=True)
+
+
+# ------------------------- /admin/add-event (manual event insert, 2026-07-18)
+
+def _seed_add(temp_db):
+    uid = temp_db.create_user('add@example.com', 'g-add-1', 'Add')
+    temp_db.update_user(uid, onboarding_complete=1, is_active=1)
+    temp_db.add_child(uid, 'Jack', school='X')
+    temp_db.add_child(uid, 'Lucie', school='X')
+    return uid
+
+
+def test_add_event_dry_run_inserts_nothing(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Ramapo Spirit Day'
+                   '&date=2026-07-23&child=jack,lucie')
+    d = r.get_json()
+    assert d['dry_run'] is True
+    assert d['would_add']['child'] == 'Jack,Lucie'
+    with temp_db._connection() as conn:
+        n = conn.execute("SELECT count(*) FROM pending_events "
+                         "WHERE user_id=?", (uid,)).fetchone()[0]
+    assert n == 0
+
+
+def test_add_event_execute_inserts_and_audits(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Ramapo Spirit Day'
+                   '&date=2026-07-23&child=Jack,Lucie&execute=1')
+    d = r.get_json()
+    assert d['dry_run'] is False and d['inserted_id']
+    with temp_db._connection() as conn:
+        row = conn.execute("SELECT title, child_name, start_time FROM "
+                           "pending_events WHERE user_id=?", (uid,)).fetchone()
+        audit = conn.execute("SELECT count(*) FROM digest_quality_events "
+                             "WHERE kind='admin_edit' AND user_id=?",
+                             (uid,)).fetchone()[0]
+    assert row[0] == 'Ramapo Spirit Day' and row[1] == 'Jack,Lucie'
+    assert row[2].startswith('2026-07-23')
+    assert audit == 1
+
+
+def test_add_event_rejects_unregistered_kid(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=X&date=2026-07-23'
+                   '&child=Spencer&execute=1')
+    assert r.status_code == 400
+
+
+def test_add_event_rejects_bad_date(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=X&date=July 23')
+    assert r.status_code == 400
+
+
+def test_add_event_dedups_against_existing(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    for _ in range(2):
+        client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Ramapo Spirit Day'
+                   '&date=2026-07-23&child=Jack,Lucie&execute=1')
+    with temp_db._connection() as conn:
+        n = conn.execute("SELECT count(*) FROM pending_events "
+                         "WHERE user_id=?", (uid,)).fetchone()[0]
+    assert n == 1

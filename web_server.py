@@ -28793,6 +28793,93 @@ def admin_qc_status():
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/add-event')
+def admin_add_event():
+    """Manual single-EVENT insert — the missing sibling of /admin/edit-item
+    and /admin/hide-item. Born 2026-07-18: the '2026 Theme Days' master email
+    was never scanned for any Ramapo family and every rescan attempt died to
+    service restarts, so a known-correct event (Ramapo Spirit Day, Thu Jul
+    23) could not be given to a customer by ANY existing tool. Deterministic
+    repair for when the correct row is already known.
+
+    Guardrails: child= must resolve to a registered kid's first name (comma
+    list allowed) or Family/Unknown — same roster rule as edit-item's
+    reassignment. Goes through db.add_pending_event, so canonicalization +
+    the fuzzy same-day dedup apply (inserting an existing event is a no-op).
+    Audited into digest_quality_events kind='admin_edit'. Dry by default.
+
+    Usage:
+      /admin/add-event?key=...&user=<email>&title=...&date=YYYY-MM-DD
+        [&child=Jack,Lucie] [&description=...] [&source_subject=...]
+        [&execute=1]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    user_email = (request.args.get('user') or '').strip().lower()
+    title = (request.args.get('title') or '').strip()[:300]
+    date = (request.args.get('date') or '').strip()
+    child = (request.args.get('child') or '').strip()
+    description = (request.args.get('description') or '').strip()[:1000]
+    source_subject = (request.args.get('source_subject') or '').strip()[:200]
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not user_email or not title or not date:
+        return {'error': 'need user=<email>, title=, date=YYYY-MM-DD'}, 400
+    import re as _re_ae
+    if not _re_ae.match(r'^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2})?$', date):
+        return {'error': 'date must be YYYY-MM-DD or YYYY-MM-DD HH:MM'}, 400
+    db = Database()
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user for {user_email}'}, 404
+    uid = user['id']
+    if child:
+        _generic = {'family': 'Family', 'unknown': 'Unknown'}
+        roster = {}
+        for c in (db.get_user_children(uid) or []):
+            first = ((c.get('name') or '').strip().split() or [''])[0]
+            if first:
+                roster[first.lower()] = first
+        resolved = []
+        for name in child.split(','):
+            low = name.strip().lower()
+            if not low:
+                continue
+            if low in _generic:
+                resolved.append(_generic[low])
+            elif low in roster:
+                resolved.append(roster[low])
+            else:
+                return {'error': f'{name.strip()!r} is not a registered kid '
+                                 f'for {user_email} (or Family/Unknown)'}, 400
+        child = ','.join(resolved)
+    payload = {'user': user_email, 'title': title, 'date': date,
+               'child': child or 'Family', 'description': description}
+    if not execute:
+        return {'dry_run': True, 'would_add': payload,
+                'note': 'add &execute=1 to insert'}
+    import uuid as _uuid_ae
+    new_id = db.add_pending_event(
+        event_id=str(_uuid_ae.uuid4()), title=title, start_time=date,
+        description=description or None, all_day=(' ' not in date),
+        child_name=child or 'Family', user_id=uid,
+        source_subject=source_subject or 'admin manual add',
+        source_sender='admin manual add', memory_type='durable')
+    try:
+        import json as _json_ae
+        db.log_quality_event(
+            user_id=uid, user_email=user_email, kind='admin_edit',
+            severity='info',
+            detail=_json_ae.dumps({'kind': 'event', 'op': 'admin_add',
+                                   'id': new_id, 'new': payload})[:2000])
+    except Exception as _e:
+        print(f"[admin-add] audit log failed (non-fatal): {_e}")
+    return {'dry_run': False, 'inserted_id': new_id,
+            'deduped_to_existing': new_id is None, 'added': payload}
+
+
 # Known quality/behavior flags, single registry for /admin/flags. kind:
 #   'bool'   — truthy env check (1/true/yes/on), default OFF unless noted
 #   'killsw' — kill switch: default ON unless set to an off-value
