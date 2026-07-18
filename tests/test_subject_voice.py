@@ -224,6 +224,36 @@ def test_far_future_quiet_next_up_carries_explicit_date():
 
 
 # --------------------------------------------------------------------------- #
+#  Soonest-date-only future voice (founder anchor 2026-07-18)
+# --------------------------------------------------------------------------- #
+# The subject sold "Theme Day on Thursday, Aug 13" (26 days out) while the
+# body narrative said "Next up: Magic Show on July 29" — the first COMPOSABLE
+# future item won regardless of date. The future bucket now composes only
+# items on the EARLIEST upcoming date; if those fit no template, the voice
+# bows out (quiet line / mechanical lever), which always names the soonest.
+
+def test_far_theme_day_never_beats_nearer_uncomposable_event():
+    now = _dt.datetime(2026, 7, 18, 7, 0)
+    s = sv.compose_subject_voice(
+        [_item(text='Ramapo Camp Office: Magic Show (Week 5)',
+               child_name='Jack, Lucie', date='2026-07-29'),
+         _item(text='Ramapo Camp Office: Theme Day, Tie-Dye Day (Week 7)',
+               child_name='Jack, Lucie', date='2026-08-13')],
+        ['Jack', 'Lucie'], now)
+    assert s == 'All clear today. Next up: Magic Show Wednesday, Jul 29'
+    assert 'Aug 13' not in s
+
+
+def test_soonest_theme_day_still_composes():
+    now = _dt.datetime(2026, 7, 18, 7, 0)
+    s = sv.compose_subject_voice(
+        [_item(text='Tie-Dye Day', child_name='Jack, Lucie',
+               date='2026-07-21')],
+        ['Jack', 'Lucie'], now)
+    assert s == 'Jack & Lucie have Tie-dye Day on Tuesday'
+
+
+# --------------------------------------------------------------------------- #
 #  Kid-slot rules
 # --------------------------------------------------------------------------- #
 

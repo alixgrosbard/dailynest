@@ -654,6 +654,13 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     today_ann = [a for a in annotated if a[0][0] == 'today']
     tomorrow_ann = [a for a in annotated if a[0][0] == 'tomorrow']
     future_ann = [a for a in annotated if a[0][0] == 'future']
+    # SOONEST-FIRST (founder anchor 2026-07-18): future candidates arrived in
+    # BODY order, so the first COMPOSABLE event won even when a nearer one
+    # existed — her subject sold "Theme Day on Thursday, Aug 13" (26 days
+    # out) while the body's own narrative said "Next up: Magic Show on July
+    # 29". The subject must agree with the body: compose the soonest date
+    # first. Stable sort keeps body order within one day.
+    future_ann.sort(key=lambda a: ((a[1].get('date') or '')[:10]))
 
     # --- TODAY -----------------------------------------------------------
     # When today has any item, the voice must lead with a TODAY item (or bow
@@ -685,7 +692,21 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     # Soonest first (tomorrow before future); within a day, events before
     # deadlines. A future theme/first-day/appointment still gets its own
     # sentence ("Jack & Lucie have Favorite Team Day on Friday").
-    for seq, _when in ((tomorrow_ann, 'tomorrow'), (future_ann, None)):
+    # SOONEST-DATE ONLY (founder anchor 2026-07-18): the future bucket is
+    # restricted to items on the EARLIEST upcoming date. Before this, the
+    # first COMPOSABLE item won — a theme day 26 days out beat a Magic Show
+    # 11 days out (which fits no template), so the subject sold Aug 13 while
+    # the body narrative said "Next up: ... July 29". If the soonest date's
+    # items don't compose, bow out (None) — the mechanical lever names the
+    # soonest item, agreeing with the body — or fall to the quiet line
+    # below, which is also soonest-first now.
+    if future_ann:
+        _first_d = (future_ann[0][1].get('date') or '')[:10]
+        future_compose = [a for a in future_ann
+                          if (a[1].get('date') or '')[:10] == _first_d]
+    else:
+        future_compose = future_ann
+    for seq, _when in ((tomorrow_ann, 'tomorrow'), (future_compose, None)):
         results = _compose_list(seq)
         for typ, sent in results:
             if typ in _EVENT_TYPES:

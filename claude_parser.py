@@ -386,6 +386,169 @@ def _grade_level_attribution_veto_enabled() -> bool:
     return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
 
 
+_STOPWORDS_TWIN = frozenset(
+    'a an the for to of in on at with and or your our my his her their child '
+    'kid please bring send pack wear dress remember camp school'.split())
+
+
+def dedup_bring_action_twins(parsed_data) -> int:
+    """SAME-EMAIL action/bring twin dedup (founder anchor 2026-07-18,
+    jpkafenbaum): one teacher message ("For Tuesday, please bring in a white
+    t-shirt for tie-dye") emitted BOTH an action ("Send Julian to camp with
+    a white t-shirt for tie-dye activity") AND an items_to_bring row ("White
+    t-shirt for tie-dye activity") — two near-identical digest rows. The
+    B-16 persist-time dedup can't catch it (different item_type). Rule: drop
+    an items_to_bring row whose CONTENT tokens (stopwords removed, >=2
+    tokens) are a subset of a same-source-email action's tokens — the action
+    fully carries the information, so nothing is lost (cardinal-rule safe).
+    Live + deterministic, mirrors the existing dedup-pass precedent. Returns
+    rows dropped; fail-open leaves parsed_data untouched."""
+    try:
+        actions = parsed_data.get('action_items') or []
+        brings = parsed_data.get('items_to_bring') or []
+        if not actions or not brings:
+            return 0
+
+        def _tokens(text):
+            import re as _re_t
+            return {w for w in _re_t.findall(r"[a-z0-9'-]+",
+                                             (text or '').lower())
+                    if w not in _STOPWORDS_TWIN}
+
+        action_tokens_by_src = {}
+        for a in actions:
+            if not isinstance(a, dict):
+                continue
+            src = str(a.get('gmail_id') or a.get('source_email_id') or '')
+            if src:
+                action_tokens_by_src.setdefault(src, []).append(
+                    _tokens(a.get('task')))
+        kept, dropped = [], 0
+        for b in brings:
+            if not isinstance(b, dict):
+                kept.append(b)
+                continue
+            src = str(b.get('gmail_id') or b.get('source_email_id') or '')
+            btoks = _tokens(b.get('item'))
+            if (src and len(btoks) >= 2
+                    and any(btoks <= at
+                            for at in action_tokens_by_src.get(src, []))):
+                dropped += 1
+                print(f"[twin-dedup] dropped bring twin "
+                      f"{(b.get('item') or '')[:50]!r} (action carries it)")
+                continue
+            kept.append(b)
+        if dropped:
+            parsed_data['items_to_bring'] = kept
+        return dropped
+    except Exception as _e:
+        print(f"[twin-dedup] skipped (non-fatal): {_e}")
+        return 0
+
+
+def _theme_event_synthesis_enabled() -> bool:
+    """Default-OFF flag (THEME_EVENT_SYNTHESIS). Read at call time."""
+    from user_config import env_flag
+    return env_flag('THEME_EVENT_SYNTHESIS', default_on=False)
+
+
+# Camp/school theme-day occasions. CONTENT-keyed on purpose: every prior fix
+# for this class keyed on the CAMP'S sender (camp folds, camp-prep subject),
+# so the same instruction arriving via a teacher-messaging app (Remini,
+# ClassDojo) was invisible to all of them — the founder's 2026-07-18 anchor.
+_THEME_OCCASION_RE = re.compile(
+    r'\b('
+    r'tie[\s-]?dye|spirit\s+day|wacky|crazy\s+(?:hair|hat|sock)|pajama|pj\b|'
+    r'twin\s+day|colou?r\s+war|costume|dress[\s-]?up|super\s*hero|jersey\s+day|'
+    r'beach\s+day|neon|hawaiian|camouflage|camp\s+olympics|olympics|'
+    r'green\s*[\s-]out|team\s+colou?r|favou?rite\s+team|field\s+day'
+    r')\b', re.I)
+
+_GEAR_VERB_RE = re.compile(
+    r'\b(bring|send|wear|dress|pack)\b', re.I)
+
+
+def _theme_title(match_text: str) -> str:
+    """'tie-dye' -> 'Tie-Dye Day'; 'camp olympics' -> 'Camp Olympics'."""
+    t = re.sub(r'\s+', ' ', (match_text or '').strip().lower())
+    words = [w.capitalize() if not w.isupper() else w
+             for w in re.split(r'([\s-])', t)]
+    label = ''.join(words)
+    if not re.search(r'\b(day|olympics|out|war)\b', t):
+        label += ' Day'
+    return label
+
+
+def synthesize_theme_events(parsed_data) -> int:
+    """THEME_EVENT_SYNTHESIS (default OFF) — event-led presentation for
+    gear/theme instructions (founder, 2026-07-18: "shouldn't it say the
+    event 'Tie-Dye Day' with 'send Julian in a white t-shirt' as the
+    context?"). When a DATED action or bring names a theme occasion plus a
+    gear verb, and NO event on that date already carries the theme: mint the
+    theme EVENT (task text as its description) and point the task's
+    related_event_title at it, so the existing linked-attach render nests
+    the task under the event instead of floating it as a bare to-do row.
+    High-precision: dated + gear verb + theme token, one event per
+    (theme, date, kid). Fail-open."""
+    try:
+        events = parsed_data.setdefault('events', [])
+        minted = 0
+        for key, text_field, date_field in (
+                ('action_items', 'task', 'deadline'),
+                ('items_to_bring', 'item', 'date_needed')):
+            for it in (parsed_data.get(key) or []):
+                if not isinstance(it, dict):
+                    continue
+                text = (it.get(text_field) or '').strip()
+                date = ((it.get(date_field) or '').strip())[:10]
+                if not text or not date:
+                    continue
+                m = _THEME_OCCASION_RE.search(text)
+                if not m or not _GEAR_VERB_RE.search(text):
+                    continue
+                theme_low = re.sub(r'\s+', ' ', m.group(1).lower())
+                title = _theme_title(m.group(1))
+                kid = (it.get('child') or it.get('child_name') or 'Family')
+                existing = None
+                for e in events:
+                    if not isinstance(e, dict):
+                        continue
+                    if ((e.get('date') or '')[:10] == date
+                            and _THEME_OCCASION_RE.search(e.get('title') or '')):
+                        existing = e
+                        break
+                if existing is None:
+                    events.append({
+                        'title': title,
+                        'date': date,
+                        'all_day': True,
+                        'description': text,
+                        'child': kid,
+                        'gmail_id': it.get('gmail_id', ''),
+                        'source_subject': it.get('source_subject', ''),
+                        'source_subject_full': (it.get('source_subject_full')
+                                                or it.get('source_subject', '')),
+                        'source_sender': it.get('source_sender', ''),
+                        'thread_id': it.get('thread_id', ''),
+                        '_extracted_via': 'theme_event_synthesis',
+                        '_synthesized_theme_event': True,
+                    })
+                    minted += 1
+                    target_title = title
+                else:
+                    target_title = existing.get('title') or title
+                # Nest the task under the theme event via the existing
+                # linked-attach machinery (actions only — brings have their
+                # own attach helper keyed on word overlap).
+                if key == 'action_items' and not it.get('related_event_title'):
+                    it['related_event_title'] = target_title
+                _ = theme_low  # (kid-scoped multi-mint deliberately not done: one event per date)
+        return minted
+    except Exception as _e:
+        print(f"[theme-synthesis] skipped (non-fatal): {_e}")
+        return 0
+
+
 def _sc_split_persistable_hidden(filtered, kept):
     """Cardinal-rule guard for FILTERED schedule changes (principal review
     2026-07-17): main.py's _hidden_events persistence loop skips undated and
@@ -4063,6 +4226,30 @@ class ClaudeParser:
                         print(f"[parser] title/body mismatch: {fixed} item(s) corrected")
             except Exception as _mm_e:
                 print(f"[parser] title/body mismatch skipped (non-fatal): {_mm_e}")
+
+            # Same-email action/bring twin dedup (live, deterministic —
+            # founder anchor 2026-07-18: one teacher message emitted both an
+            # action and a bring for the same white t-shirt). Runs before
+            # theme synthesis + promotion so neither pass sees the twin.
+            try:
+                _tw = dedup_bring_action_twins(all_results)
+                if _tw:
+                    print(f"[parser] twin-dedup: {_tw} bring twin(s) dropped")
+            except Exception as _tw_e:
+                print(f"[parser] twin-dedup skipped (non-fatal): {_tw_e}")
+
+            # THEME_EVENT_SYNTHESIS (default OFF): event-led presentation
+            # for dated gear/theme instructions — mint the theme event, nest
+            # the task under it. Runs BEFORE S4b promotion so the task
+            # attaches instead of floating as a bare dated to-do. Fail-open.
+            try:
+                if _theme_event_synthesis_enabled():
+                    _th = synthesize_theme_events(all_results)
+                    if _th:
+                        print(f"[parser] theme-synthesis: {_th} theme "
+                              f"event(s) minted from gear tasks")
+            except Exception as _th_e:
+                print(f"[parser] theme-synthesis skipped (non-fatal): {_th_e}")
 
             # S4b: surface important dated to-dos AS events. The v2 digest shows
             # events, not to-dos, so a dated, non-trivial action ("Return the

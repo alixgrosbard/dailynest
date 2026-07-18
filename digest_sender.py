@@ -10408,11 +10408,37 @@ class DigestSender:
         source_url = self._v2_source_url(gmail_id)
         action_id = action_dict.get('_action_id') or ''
 
-        # Primary tier (blue 700, 11px): Edit, Dismiss, assignee chip.
+        # Primary tier (blue 700, 11px): + Calendar, Edit, Dismiss, assignee chip.
         # Secondary tier (mute 600, 10px): See email.
         # Mark done removed 2026-05-12 (zero clicks across all users in 30d).
         primary_links = []
         secondary_links = []
+
+        # + Calendar for DATED to-dos (founder bug report 2026-07-18: jp's
+        # "Send Julian to camp with a white t-shirt" rows had no + Calendar
+        # while the sibling event row did). Same all-day gcal link the
+        # dashboard's On Deck builder already generates for dated actions —
+        # the digest action row was the one surface missing it. Fail-open.
+        if deadline:
+            try:
+                cal_url = _gcal_url(
+                    title=task, start=deadline, end=None, description=None,
+                    all_day=(' ' not in deadline and 'T' not in deadline),
+                    child_name=kid if (kid or '').lower() not in
+                    ('family', '', 'unknown', 'both') else None,
+                )
+                if cal_url:
+                    tracked_cal = signed_track_url(
+                        self.base_url, self.user_id, 'action', action_id,
+                        'add_to_calendar', cal_url, source='digest',
+                    ) if action_id else cal_url
+                    primary_links.append(
+                        f'<a href="{tracked_cal}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:11px;font-weight:700;color:#4A7AE5;text-decoration:none;'
+                        f'letter-spacing:0.3px;">+ Calendar</a>'
+                    )
+            except Exception as e:
+                print(f"[v2 action-cal] render failed (non-fatal): {e}")
 
         if action_id and self._fix_it_enabled:
             try:

@@ -18422,6 +18422,11 @@ def admin_deep_rescan():
 
     user_arg = (request.args.get('user') or '').strip()
     sender = (request.args.get('sender') or '').strip()
+    # &subject= (2026-07-18): narrow the Gmail query to one email. Born after
+    # unscoped 21-message rescans repeatedly crashed the single-worker
+    # service mid-parse (memory) — scoping to the one target message makes
+    # the rescan small enough to finish and cheap enough to retry.
+    subject_filter = (request.args.get('subject') or '').strip()
     if not user_arg:
         return {'error': 'missing required param: user'}, 400
     if not sender:
@@ -18470,6 +18475,9 @@ def admin_deep_rescan():
     # bare domain (horacemann.org) or an address; `newer_than:Nd` bounds the
     # window. Fetch a page of IDs, then hydrate metadata for the dry-run list.
     gmail_query = f'from:{sender} newer_than:{days}d'
+    if subject_filter:
+        _subj_q = subject_filter.replace('"', '')
+        gmail_query += f' subject:"{_subj_q}"'
     try:
         listing = gmail_client.service.users().messages().list(
             userId='me', q=gmail_query,
