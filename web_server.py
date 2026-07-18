@@ -28609,6 +28609,118 @@ def admin_qc_status():
         return {'error': str(e)}, 500
 
 
+# Known quality/behavior flags, single registry for /admin/flags. kind:
+#   'bool'   — truthy env check (1/true/yes/on), default OFF unless noted
+#   'killsw' — kill switch: default ON unless set to an off-value
+#   'int'    — numeric with a default
+# chain: effective only when the named sibling flag is also effective
+# (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
+# "on" in Render while doing nothing).
+_KNOWN_FLAGS = (
+    # extraction / parser
+    ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
+    ('RELATIVE_DAY_NORMALIZATION', 'bool', None),
+    ('CAMP_MILESTONE_PROMPT', 'bool', None),
+    ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
+    ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
+    ('DATE_PROVENANCE_ENABLED', 'bool', None),
+    ('CONTENT_QUALITY_FIXES', 'bool', None),
+    ('SC_MARKETING_HIDE', 'bool', None),
+    # attribution
+    ('EXPLICIT_NAME_ATTRIBUTION', 'bool', None),
+    ('NAMED_KID_ATTR_OVERRIDE', 'bool', 'EXPLICIT_NAME_ATTRIBUTION'),
+    ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
+    ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
+    ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
+    ('CAMP_WIDE_KIDS', 'bool', None),
+    ('SHARED_CAMP_FANOUT', 'bool', None),
+    # render
+    ('PROGRAM_PREFIX_ENABLED', 'bool', None),
+    ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
+    ('UNKNOWN_PILLLESS_ENFORCED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
+    ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
+    ('HOSTNOTE_DESC_GUARD', 'bool', None),
+    ('QUIET_SUMMARY_COHERENCE', 'bool', None),
+    ('NARRATIVE_POST_FILTER_GROUNDING', 'bool', None),
+    ('FACT_PRESERVING_TRUNCATION', 'bool', None),
+    ('HIDE_AUTHORITY_ENABLED', 'bool', None),
+    ('SUBJECT_STAMP_ALWAYS', 'bool', None),
+    ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
+    # kill switches (default ON)
+    ('SUBJECT_VOICE_ENABLED', 'killsw', None),
+    ('HERO_HORIZON_ENABLED', 'killsw', None),
+    ('DIGEST_SAFETY_GATE_ENABLED', 'killsw', None),
+    ('MONEY_LEAD_GUARD', 'killsw', None),
+    ('MARKETING_CONTENT_GUARD', 'killsw', None),
+    ('CAMP_DETECTION_ENABLED', 'killsw', None),
+    ('SUBJECT_LEAD_ENABLED', 'killsw', None),
+    ('LUP_FILTERING_ENABLED', 'killsw', None),
+    # scanner
+    ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
+    ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
+    ('REFERRAL_FLOW_ENABLED', 'bool', None),
+    ('FORWARD_IN_ENABLED', 'bool', None),
+    ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
+    ('DELETION_FLOW_ENABLED', 'bool', None),
+    ('PRESEND_AUTOFIX_ENABLED', 'bool', None),
+    # numeric
+    ('JUDGE_MAX_PER_LIST', 'int', None),
+)
+
+
+@app.route('/admin/flags')
+def admin_flags():
+    """READ-ONLY: the effective state of every known quality flag as THIS
+    running process sees it. Ends the recurring failure where sessions
+    diagnose against guessed flag state (2026-07-17: 'dark flag' diagnosed
+    three times for flags that were already set in Render, and once the
+    other way). Booleans only — no raw values are echoed, so nothing
+    sensitive can leak. `effective` resolves chained gates: a flag can be
+    SET but ineffective when its parent flag is off.
+
+    Usage: /admin/flags?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    _TRUTHY = ('1', 'true', 'yes', 'on')
+    _OFFISH = ('0', 'false', 'no', 'off')
+
+    def _on(name, kind):
+        raw = (os.environ.get(name) or '').strip().lower()
+        if kind == 'killsw':
+            return raw not in _OFFISH
+        return raw in _TRUTHY
+
+    out = {}
+    state = {}
+    for name, kind, chain in _KNOWN_FLAGS:
+        raw_set = name in os.environ
+        if kind == 'int':
+            try:
+                val = int((os.environ.get(name) or '').strip())
+            except (TypeError, ValueError):
+                val = None
+            state[name] = {'set': raw_set, 'value': val}
+            continue
+        on = _on(name, kind)
+        state[name] = {'set': raw_set, 'on': on, 'effective': on,
+                       'default': 'on' if kind == 'killsw' else 'off'}
+    # Chain resolution (second pass so parents are computed first).
+    for name, kind, chain in _KNOWN_FLAGS:
+        if chain and name in state and chain in state:
+            eff = bool(state[name].get('on')) and bool(
+                state[chain].get('effective'))
+            state[name]['effective'] = eff
+            state[name]['chained_to'] = chain
+    out['flags'] = state
+    out['note'] = ('effective=false while set=true means the flag is '
+                   'chained to a parent that is off')
+    return out
+
+
 @app.route('/admin/health')
 def admin_health():
     """One-page health check: scheduler, tokens, API keys, and per-user status.
