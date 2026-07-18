@@ -3754,18 +3754,24 @@ class ClaudeParser:
                     _nm = (c.get('name') or '').strip()
                     if _nm:
                         kid_grades[_nm] = g
+            # Sibling-rescue school proof: name -> school (digit-grade
+            # rescues require same-school; entry-program grades don't).
+            kid_schools = {
+                (c.get('name') or '').strip(): (c.get('school') or '').strip()
+                for c in (self.known_children or [])
+                if (c.get('name') or '').strip()}
             if registered_grades:
                 kept_events, hidden_events = apply_grade_mismatch_guard(
                     all_results['events'], registered_grades,
-                    item_kind='event', kid_grades=kid_grades
+                    item_kind='event', kid_grades=kid_grades, kid_schools=kid_schools
                 )
                 kept_actions, hidden_actions = apply_grade_mismatch_guard(
                     all_results['action_items'], registered_grades,
-                    item_kind='action', kid_grades=kid_grades
+                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools
                 )
                 kept_brings, hidden_brings = apply_grade_mismatch_guard(
                     all_results['items_to_bring'], registered_grades,
-                    item_kind='action', kid_grades=kid_grades
+                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools
                 )
                 # 2026-07-17 coverage audit: schedule changes were the one
                 # item kind this guard skipped — a "5th Grade Early
@@ -3777,7 +3783,7 @@ class ClaudeParser:
                 kept_sc, hidden_sc = apply_grade_mismatch_guard(
                     all_results.get('schedule_changes') or [],
                     registered_grades,
-                    item_kind='schedule_change', kid_grades=kid_grades
+                    item_kind='schedule_change', kid_grades=kid_grades, kid_schools=kid_schools
                 )
                 # Cardinal-rule guard: undated/past filtered SCs return to
                 # render (the sidecar can't persist them -> silent delete).

@@ -23218,6 +23218,116 @@ def admin_edit_item():
     return {'dry_run': False, 'user': user_email, 'kind': kind, 'id': item_id,
             'applied': changes, 'old': {k: row_d.get(k) for k in changes}}
 
+
+@app.route('/admin/grade-rescue-sweep')
+def admin_grade_rescue_sweep():
+    """Fleet repair for the sibling-grade hide class (2026-07-18, Lucie pre-K
+    incident): rows hidden with hidden_reason='grade_mismatch' whose title
+    names a grade that a REGISTERED SIBLING is actually in. Those hides were
+    wrong attributions, not wrong events — unhide them and reattribute to the
+    matching kid(s), exactly what grade_utils' sibling rescue now does at
+    parse time for new mail. Dismissed rows are never touched.
+
+    Usage (dry by default — reports what it would repair):
+      /admin/grade-rescue-sweep?key=... [&user=<email>] [&execute=1]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import json as _json
+    from grade_utils import (_all_grades_in_title, _normalize_grade_token_rescue,
+                             _ENTRY_LEVEL_TOKENS)
+    only_email = (request.args.get('user') or '').strip().lower()
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        users = [dict(r) for r in conn.execute(
+            "SELECT id, email FROM users WHERE is_active = 1").fetchall()]
+    if only_email:
+        users = [u for u in users if (u.get('email') or '').lower() == only_email]
+    report = []
+    total = 0
+    for u in users:
+        uid = u['id']
+        kids = db.get_user_children(uid)
+        kid_tokens = []
+        kid_school = {}
+        for c in kids:
+            g = (c.get('current_grade') or '').strip()
+            if not g and c.get('grade') not in (None, ''):
+                g = str(c.get('grade')).strip()
+            tok = _normalize_grade_token_rescue(g) if g else None
+            nm = (c.get('name') or '').strip()
+            if nm:
+                kid_school[nm.lower()] = (c.get('school') or '').strip().lower()
+            if nm and tok:
+                kid_tokens.append((nm, tok))
+        if not kid_tokens:
+            continue
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            evs = [dict(r) for r in conn.execute(
+                "SELECT event_id AS id, title, child_name FROM pending_events "
+                "WHERE user_id=? AND hidden_reason='grade_mismatch' "
+                "AND hidden_at IS NOT NULL AND dismissed_at IS NULL",
+                (uid,)).fetchall()]
+            acs = [dict(r) for r in conn.execute(
+                "SELECT item_id AS id, task AS title, child_name FROM action_items "
+                "WHERE user_id=? AND hidden_reason='grade_mismatch' "
+                "AND hidden_at IS NOT NULL AND dismissed_at IS NULL",
+                (uid,)).fetchall()]
+        repairs = []
+        for kind, rows in (('event', evs), ('action', acs)):
+            for r in rows:
+                grades_named = set(_all_grades_in_title(r.get('title') or ''))
+                if not grades_named:
+                    continue
+                attributed = (r.get('child_name') or '').strip()
+                attr_school = kid_school.get(attributed.lower(), '')
+                # Same boundary as the parse-time rescue: entry-program
+                # grades unconditionally; digit grades need same-school proof.
+                matches = sorted({
+                    nm for nm, tok in kid_tokens
+                    if tok in grades_named and (
+                        tok in _ENTRY_LEVEL_TOKENS
+                        or (attr_school
+                            and kid_school.get(nm.lower(), '') == attr_school))})
+                if not matches or matches == [attributed]:
+                    continue
+                new_attr = ','.join(matches)
+                repairs.append({'kind': kind, 'id': r['id'],
+                                'title': (r.get('title') or '')[:80],
+                                'old_child': attributed, 'new_child': new_attr})
+                if execute:
+                    if kind == 'event':
+                        db.unhide_event(uid, r['id'])
+                        tbl, idc = 'pending_events', 'event_id'
+                    else:
+                        db.unhide_action(uid, r['id'])
+                        tbl, idc = 'action_items', 'item_id'
+                    with db._connection() as conn:
+                        conn.execute(
+                            f"UPDATE {tbl} SET child_name=? WHERE user_id=? "
+                            f"AND {idc}=?", (new_attr, uid, r['id']))
+                        conn.commit()
+                    try:
+                        db.log_quality_event(
+                            user_id=uid, user_email=u.get('email'),
+                            kind='admin_unhide', severity='info',
+                            detail=_json.dumps({'sweep': 'grade_sibling_rescue',
+                                                **repairs[-1]})[:2000])
+                    except Exception as _e:
+                        print(f"[grade-rescue-sweep] audit failed: {_e}")
+        if repairs:
+            total += len(repairs)
+            report.append({'user': u.get('email'), 'repairs': repairs})
+    return {'dry_run': not execute, 'users_affected': len(report),
+            'total_repairs': total, 'report': report}
+
+
 @app.route('/admin/hide-item')
 def admin_hide_item():
     """Generic single-row hide — the mirror of /admin/unhide-item. Recoverably
@@ -28729,6 +28839,7 @@ _KNOWN_FLAGS = (
     ('CAMP_DETECTION_ENABLED', 'killsw', None),
     ('SUBJECT_LEAD_ENABLED', 'killsw', None),
     ('LUP_FILTERING_ENABLED', 'killsw', None),
+    ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
     # scanner
     ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),

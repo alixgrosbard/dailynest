@@ -191,6 +191,46 @@ def _normalize_grade_token(raw: Optional[str]) -> Optional[str]:
     return None
 
 
+# Entry-program grade tokens: enrollment-class events for the family's
+# youngest. Safe to sibling-rescue WITHOUT same-school proof — while digit
+# grades collide across schools (the Samantha R. anchor: a Dalton "1st Grade"
+# notice must NOT hop to the ECFS 1st-grader), a family receiving pre-K/K
+# onboarding mail almost always has exactly the rising kid it names, and
+# hiding it buries a phase-in schedule (the Lucie incident).
+_ENTRY_LEVEL_TOKENS = frozenset({'pre-k', 'kindergarten', 'nursery'})
+
+
+def _sibling_rescue_enabled() -> bool:
+    """Kill switch for the sibling-grade rescue (2026-07-18, Lucie pre-K
+    incident). House kill-switch idiom: unset = ON, GRADE_SIBLING_RESCUE_ENABLED
+    set to 0/false/no/off turns it off. Read at call time."""
+    v = (os.environ.get('GRADE_SIBLING_RESCUE_ENABLED') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
+def _normalize_grade_token_rescue(raw) -> Optional[str]:
+    """Like _normalize_grade_token, but ALSO parses the legacy negative
+    INTEGER grades (-1 pre-k, -2 nursery) that the main normalizer
+    deliberately leaves None.
+
+    The main normalizer's None keeps the hide-guard from ACTIVATING for
+    pre-school-only families — that stays. But the same None made pre-K
+    kids invisible to matching: ECFS's "Pre-K Transition" schedule was
+    attributed to 1st-grader Jack, mismatched HIS grade, and got hidden
+    while pre-K Lucie sat registered in the same family. This variant is
+    used ONLY to match a title's grade to a registered sibling for
+    rescue — never to activate the guard."""
+    tok = _normalize_grade_token(str(raw) if raw is not None else None)
+    if tok:
+        return tok
+    s = str(raw).strip().lower() if raw is not None else ''
+    if s == '-1':
+        return 'pre-k'
+    if s == '-2':
+        return 'nursery'
+    return None
+
+
 def _endpoint_rank(tok: str) -> Optional[int]:
     """Rank of a grade-range endpoint: K=0, pre-k=-1, digit N=N. None otherwise."""
     t = (tok or '').strip().lower()
@@ -634,6 +674,7 @@ def apply_grade_mismatch_guard(
     registered_grades: Iterable[str],
     item_kind: str = 'event',
     kid_grades: Optional[Dict[str, str]] = None,
+    kid_schools: Optional[Dict[str, str]] = None,
 ):
     """When an item's title (events) or task (actions) names a grade
     that doesn't match ANY registered grade, FILTER THE ITEM OUT of
@@ -701,6 +742,20 @@ def apply_grade_mismatch_guard(
             if name and tok:
                 norm_kid_grades[name] = tok
     named_failopen = _named_failopen_enabled()
+
+    # Sibling-rescue map: every registered kid's DISPLAY name -> rescue token.
+    # Uses the rescue normalizer (parses legacy -1/-2 ints too) so pre-K and
+    # nursery kids are matchable. Used only to reattribute — never to hide.
+    rescue_kid_tokens = []
+    if kid_grades:
+        for raw_name, raw_grade in kid_grades.items():
+            disp = (raw_name or '').strip()
+            tok = _normalize_grade_token_rescue(raw_grade)
+            if disp and tok:
+                rescue_kid_tokens.append((disp, tok))
+    norm_kid_schools = {
+        (n or '').strip().lower(): (s or '').strip().lower()
+        for n, s in (kid_schools or {}).items()}
 
     # 2026-07-17 coverage audit: schedule changes carry their text in
     # 'change' — before this, a "5th Grade Early Dismissal" schedule change
@@ -793,6 +848,43 @@ def apply_grade_mismatch_guard(
             )
             kept.append(it)
             continue
+        # Sibling-grade rescue (2026-07-18, Lucie pre-K incident): the named
+        # grade misses the ATTRIBUTED kid but IS a registered sibling's grade.
+        # That means the attribution was wrong, not the event — reattribute to
+        # the matching kid(s) and KEEP. Hiding here buried Lucie's entire
+        # pre-K phase-in schedule under Jack's pill.
+        if rescue_kid_tokens and _sibling_rescue_enabled():
+            attributed_disp = (it.get('child_name') or it.get('child') or '').strip()
+            attributed_school = norm_kid_schools.get(attributed_disp.lower(), '')
+
+            def _rescuable(disp, tok):
+                if tok not in grades_named:
+                    return False
+                # Entry-program grades rescue unconditionally; digit grades
+                # only with same-school proof (Samantha R. anchor: no
+                # cross-school hop for a "1st Grade" notice).
+                if tok in _ENTRY_LEVEL_TOKENS:
+                    return True
+                sib_school = norm_kid_schools.get(disp.strip().lower(), '')
+                return bool(sib_school and attributed_school
+                            and sib_school == attributed_school)
+
+            matches = sorted({disp for disp, tok in rescue_kid_tokens
+                              if _rescuable(disp, tok)})
+            if matches and matches != [attributed_disp]:
+                new_attr = ','.join(matches)
+                it['child_name'] = new_attr
+                if 'child' in it:
+                    it['child'] = new_attr
+                it['_routing_source'] = 'grade_sibling_rescue'
+                kept.append(it)
+                print(
+                    f"[grade sibling-rescue] reattributing {item_kind} "
+                    f"title={title!r} {attributed_disp!r} -> {new_attr!r} "
+                    f"(grade match {sorted(grades_named)})"
+                )
+                continue
+
         # All named grades miss the effective grade(s). Filter out.
         it['_filter_reason'] = 'grade_mismatch'
         filtered.append(it)
