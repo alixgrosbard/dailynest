@@ -24854,10 +24854,14 @@ def admin_set_child_grade(email):
     legacy `grade` INTEGER). This endpoint lets us populate it for a customer
     who can't reach Settings. Matches the child by name (case-insensitive).
 
-    Query params: name (required), grade (required, free text like '1st').
+    Query params: name (required), grade (required, free text like '1st'),
+    confirm_season=1 (optional) — stamps grade_confirmed_at so the September
+    auto-advance batch treats this as the FALL grade and never bumps it again
+    (use whenever the value came from the parent as the new-year grade; see
+    the double-advance guard in update_child).
 
     Example:
-      /admin/set-child-grade/sam@x.com?key=$ADMIN_KEY&name=Benny&grade=1st
+      /admin/set-child-grade/sam@x.com?key=$ADMIN_KEY&name=Benny&grade=1st&confirm_season=1
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -24899,7 +24903,10 @@ def admin_set_child_grade(email):
         update_kwargs['grade'] = gint
     if not update_kwargs:
         return {'error': f'could not parse grade {grade!r}'}, 400
-    db.update_child(match['id'], **update_kwargs)
+    confirm_season = (request.args.get('confirm_season') or '').strip() in (
+        '1', 'true', 'yes')
+    db.update_child(match['id'], stamp_grade_confirmed=confirm_season,
+                    **update_kwargs)
     after = db.get_user_children(user['id'])
     after_match = next((c for c in after if c.get('id') == match['id']), {})
     return {

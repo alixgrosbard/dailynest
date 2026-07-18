@@ -928,16 +928,24 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
                               settings_url: str,
                               headline_lead: str = None,
                               headline_em: str = None,
-                              intro_line: str = None) -> str:
+                              intro_line: str = None,
+                              closing_line: str = None,
+                              cta_label: str = None,
+                              cta_url: str = None) -> str:
     """Branded shell mirroring _build_reauth_rescue_html (cream bg, Fraunces
     two-tone headline, blue pill CTA to Settings, unsubscribe footer). No
     preview card / pricing line. No em-dashes.
 
     headline_lead / headline_em / intro_line default to the September
     grade-advance copy; the early fall-check email passes its own so both
-    emails share this shell without duplicating chrome."""
+    emails share this shell without duplicating chrome. closing_line /
+    cta_label / cta_url likewise default to the Settings copy."""
     base_url = 'https://dailynest.io'
     safe_first = first_name or 'there'
+    closing_line = closing_line or \
+        "If anything's off, just reply to this email or fix it in Settings."
+    cta_label = cta_label or 'Open Settings &rarr;'
+    cta_url = cta_url or settings_url
     if headline_lead is None:
         headline_lead = "A new school year."
     if headline_em is None:
@@ -991,12 +999,12 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
         {unknown_para_html}
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
-          If anything's off, just reply to this email or fix it in Settings.
+          {closing_line}
         </p>
 
         <div style="margin:8px 0 30px 0;">
-          <a href="{settings_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
-            Open Settings &rarr;
+          <a href="{cta_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            {cta_label}
           </a>
         </div>
 
@@ -1020,7 +1028,10 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
 
 
 def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
-                              settings_url: str, intro: str = None) -> str:
+                              settings_url: str, intro: str = None,
+                              closing_line: str = None,
+                              cta_label_text: str = None,
+                              cta_url: str = None) -> str:
     """Plain-text fallback for the grade-advance email. No em-dashes.
 
     `intro` defaults to the September grade-advance opener; the early
@@ -1036,9 +1047,10 @@ def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
     if unknown_para_text:
         parts.append(unknown_para_text)
         parts.append("")
-    parts.append("If anything's off, just reply to this email or fix it in Settings.")
+    parts.append(closing_line or
+                 "If anything's off, just reply to this email or fix it in Settings.")
     parts.append("")
-    parts.append(f"Open Settings: {settings_url}")
+    parts.append(f"{cta_label_text or 'Open Settings'}: {cta_url or settings_url}")
     parts.append("")
     parts.append("--")
     parts.append("DailyNest")
@@ -1112,16 +1124,27 @@ def build_fall_check_email(first_name: str, kid_lines,
     subject = FALL_CHECK_SUBJECT
 
     surfaces = _render_grade_kid_surfaces(kid_lines)
+    # Founder-requested closing (2026-07-19): reply OR the dashboard (the new
+    # home shows each kid and links the editors), and an explicit ask to add
+    # any child we don't know about.
+    closing = ("If anything's off, or we're missing a child, just reply to "
+               "this email or update it from your dashboard.")
+    dash_url = 'https://dailynest.io/dashboard'
     html = _build_grade_advance_html(
         safe_first, surfaces['kid_block_html'], surfaces['unknown_para_html'],
         settings_url,
         headline_lead="Fall's almost here.",
         headline_em="Let's make sure we have your kids right.",
         intro_line=FALL_CHECK_INTRO,
+        closing_line=closing,
+        cta_label='Open your dashboard &rarr;',
+        cta_url=dash_url,
     )
     text = _build_grade_advance_text(
         safe_first, surfaces['text_lines'], surfaces['unknown_para_text'],
-        settings_url, intro=FALL_CHECK_INTRO)
+        settings_url, intro=FALL_CHECK_INTRO,
+        closing_line=closing, cta_label_text='Open your dashboard',
+        cta_url=dash_url)
     return subject, html, text
 
 
