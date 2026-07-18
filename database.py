@@ -470,9 +470,19 @@ class Database:
         finally:
             conn.close()
 
+    # Class fix (2026-07-17, surfaced by CI runs 1 and 2): _init_db's inline
+    # migrations use probe-then-ALTER, which is not atomic — two threads
+    # constructing Database() concurrently can both pass a probe and the
+    # second ALTER dies with "duplicate column name" (first household_id,
+    # then org — one lock ends the class instead of patching per column).
+    # Process-wide: gunicorn runs one worker, and cross-process init is a
+    # deploy-time one-off. Retires when the Alembic versioned migrations
+    # (Postgres project, in flight) replace this whole block.
+    _INIT_DB_LOCK = __import__('threading').Lock()
+
     def _init_db(self):
-        """Initialize database tables."""
-        with self._connection() as conn:
+        """Initialize database tables. Serialized process-wide (see lock)."""
+        with Database._INIT_DB_LOCK, self._connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             cursor = conn.cursor()
 
