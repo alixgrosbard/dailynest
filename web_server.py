@@ -22921,6 +22921,9 @@ def admin_edit_item():
       &title=<new title>            -> retitle (events + actions)
       &description=<new text>       -> set description (events only)
       &clear_description=1          -> blank the description (events only)
+      &child=<name>                 -> reassign kid attribution (events + actions;
+                                       must be a registered kid's first name or
+                                       Family/Unknown — never an arbitrary string)
       &execute=1                    -> apply
     """
     admin_key = request.args.get('key', '')
@@ -22934,6 +22937,7 @@ def admin_edit_item():
         '1', 'true', 'yes', 'on')
     new_title = request.args.get('title')
     new_desc = request.args.get('description')
+    new_child = (request.args.get('child') or '').strip()
     clear_desc = (request.args.get('clear_description') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
     if not user_email or kind not in ('event', 'action') or not item_id:
@@ -22945,6 +22949,25 @@ def admin_edit_item():
     if not user:
         return {'error': f'no user for {user_email}'}, 404
     uid = user['id']
+    # child= must resolve to a registered kid's first name (case-insensitive,
+    # roster casing wins) or a generic label — an arbitrary string would
+    # recreate the invented-name class this tool exists to repair.
+    if new_child:
+        _generic = {'family': 'Family', 'unknown': 'Unknown'}
+        low = new_child.lower()
+        if low in _generic:
+            new_child = _generic[low]
+        else:
+            _match = None
+            for c in (db.get_user_children(uid) or []):
+                first = ((c.get('name') or '').strip().split() or [''])[0]
+                if first and first.lower() == low:
+                    _match = first
+                    break
+            if not _match:
+                return {'error': f'{new_child!r} is not a registered kid for '
+                                 f'{user_email} (or Family/Unknown)'}, 400
+            new_child = _match
     import sqlite3 as _sq
     import json as _json
     with db._connection() as conn:
@@ -22965,6 +22988,8 @@ def admin_edit_item():
         changes = {}
         if new_title is not None and new_title.strip():
             changes['title'] = new_title.strip()[:300]
+        if new_child:
+            changes['child_name'] = new_child
         if kind == 'event':
             if clear_desc:
                 changes['description'] = ''
@@ -22972,7 +22997,8 @@ def admin_edit_item():
                 changes['description'] = new_desc.strip()[:1000]
         if not changes:
             return {'dry_run': True, 'row': row_d,
-                    'note': 'no edits supplied — pass title= / description= / clear_description=1'}
+                    'note': 'no edits supplied — pass title= / description= / '
+                            'clear_description=1 / child='}
         if not execute:
             return {'dry_run': True, 'row': row_d, 'would_change': changes,
                     'note': 'add &execute=1 to apply'}
@@ -22982,13 +23008,20 @@ def admin_edit_item():
                 sets.append('title = ?'); vals.append(changes['title'])
             if 'description' in changes:
                 sets.append('description = ?'); vals.append(changes['description'])
+            if 'child_name' in changes:
+                sets.append('child_name = ?'); vals.append(changes['child_name'])
             vals.extend([uid, item_id])
             cur.execute(f"UPDATE pending_events SET {', '.join(sets)} "
                         "WHERE user_id=? AND event_id=?", vals)
         else:
-            cur.execute("UPDATE action_items SET task = ? "
-                        "WHERE user_id=? AND item_id=?",
-                        (changes['title'], uid, item_id))
+            sets, vals = [], []
+            if 'title' in changes:
+                sets.append('task = ?'); vals.append(changes['title'])
+            if 'child_name' in changes:
+                sets.append('child_name = ?'); vals.append(changes['child_name'])
+            vals.extend([uid, item_id])
+            cur.execute(f"UPDATE action_items SET {', '.join(sets)} "
+                        "WHERE user_id=? AND item_id=?", vals)
         conn.commit()
     try:
         db.log_quality_event(

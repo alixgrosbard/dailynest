@@ -431,6 +431,18 @@ def test_general_fallback_no_match_uses_unknown_not_family():
     )
 
 
+def test_relative_day_prose_clause_in_rule_2a():
+    """Rule 2a must tell the model that relative-day WORDS (not just the
+    structured date) go stale — the 2026-07-17 air-quality incident: a
+    description saying 'Tomorrow (Fri Jul 17)' rendered ON Friday Jul 17.
+    Locks the clause against prompt regression."""
+    src = _load_parser_source()
+    assert 'NEVER carry "today", "tomorrow", or "tonight" into the output text' in src, \
+        'rule-2a prose clause missing — relative-day words would go stale again'
+    assert 'Red Day" rendered' in src or 'rendered\n     ON Friday Jul 17' in src, \
+        'the anchoring incident example is gone from rule 2a'
+
+
 def test_one_off_dedup_collapses_parent_teacher_conference():
     """Two PT-conference rows for same kid + same date with divergent
     wording (the bug spotted in real digests) must collapse to one."""

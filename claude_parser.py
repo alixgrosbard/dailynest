@@ -386,6 +386,105 @@ def _grade_level_attribution_veto_enabled() -> bool:
     return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
 
 
+def _relative_day_normalization_enabled() -> bool:
+    """Default-OFF flag (RELATIVE_DAY_NORMALIZATION). On = a deterministic
+    post-extraction pass rewrites stale-prone relative-day words ("today",
+    "tomorrow", "tonight") in extracted text fields to the absolute
+    weekday+date the EMAIL'S SEND DATE resolves them to. Backstop for the
+    rule-2a prose clause: the model is told not to copy these words, but a
+    miss ships text that goes stale the moment the digest renders on a later
+    day. Anchor (2026-07-17): jpkafenbaum's air-quality description said
+    "Tomorrow (Fri Jul 17) is forecast to be a Red Day" — extracted Thursday,
+    rendered Friday, so a today-alert read as a future one. Read at call time
+    so a Render env flip takes effect on the next parse with no redeploy.
+    OFF = byte-identical to today."""
+    from user_config import env_flag
+    return env_flag('RELATIVE_DAY_NORMALIZATION', default_on=False)
+
+
+# "Tomorrow (Fri Jul 17)" — relative word + a date-bearing parenthetical. The
+# parenthetical is the absolute truth; keep it, drop the stale word.
+_REL_DAY_PAREN_RE = re.compile(
+    r'\b(today|tomorrow|tonight)\s*\((?=[^)]*\d)([^)]+)\)', re.I)
+# A standalone relative-day word. Proper-noun guards handled in the callback
+# ("USA Today", "Today Show").
+_REL_DAY_WORD_RE = re.compile(
+    r'(?<![A-Za-z])(today|tomorrow|tonight)(?![A-Za-z])', re.I)
+
+
+def _normalize_relative_day_text(text: str, email_date):
+    """Rewrite relative-day words in one text field, anchored to the email's
+    send date. Returns (new_text, rewrite_count). Pure + deterministic."""
+    if not text or not email_date:
+        return text, 0
+    from datetime import timedelta as _td
+    count = 0
+
+    def _absolute(word: str) -> str:
+        low = word.lower()
+        if low == 'tomorrow':
+            d = email_date + _td(days=1)
+            return f"{d.strftime('%A, %b')} {d.day}"
+        if low == 'today':
+            return f"{email_date.strftime('%A, %b')} {email_date.day}"
+        return f"{email_date.strftime('%A')} night"  # tonight
+
+    def _paren_repl(m):
+        nonlocal count
+        count += 1
+        return m.group(2).strip()
+
+    def _word_repl(m):
+        nonlocal count
+        before = m.string[max(0, m.start(1) - 4):m.start(1)]
+        after = m.string[m.end(1):m.end(1) + 6]
+        # Proper-noun guards: "USA Today", "Today Show" are titles, not dates.
+        if before.upper().endswith('USA ') or after.lstrip().startswith('Show'):
+            return m.group(1)
+        count += 1
+        return _absolute(m.group(1))
+
+    out = _REL_DAY_PAREN_RE.sub(_paren_repl, text)
+    out = _REL_DAY_WORD_RE.sub(_word_repl, out)
+    return out, count
+
+
+def normalize_relative_day_words(parsed_data, date_lookup) -> int:
+    """The RELATIVE_DAY_NORMALIZATION pass. ``date_lookup`` maps gmail_id ->
+    the email's send date (a datetime.date). Items whose source email isn't
+    in the lookup are left untouched (no anchor, no rewrite). Mutates
+    parsed_data in place; returns the number of fields rewritten. Fail-open:
+    any exception leaves parsed_data untouched from that point on."""
+    try:
+        total = 0
+        fields_by_key = {
+            'events': ('title', 'description'),
+            'action_items': ('task',),
+            'schedule_changes': ('change',),
+            'items_to_bring': ('item', 'notes'),
+        }
+        for key, fields in fields_by_key.items():
+            for it in (parsed_data.get(key) or []):
+                if not isinstance(it, dict):
+                    continue
+                gid = str(it.get('gmail_id') or it.get('source_email_id') or '')
+                anchor = date_lookup.get(gid) if gid else None
+                if not anchor:
+                    continue
+                for f in fields:
+                    val = it.get(f)
+                    if not val or not isinstance(val, str):
+                        continue
+                    new_val, n = _normalize_relative_day_text(val, anchor)
+                    if n:
+                        it[f] = new_val
+                        total += n
+        return total
+    except Exception as _e:
+        print(f"[relative-day] normalization skipped (non-fatal): {_e}")
+        return 0
+
+
 def _camp_action_required_extraction_enabled() -> bool:
     """Default-OFF flag (CAMP_ACTION_REQUIRED_EXTRACTION). On = the
     action-required-only camp policy is enforced UPSTREAM at extraction so a
@@ -3815,6 +3914,34 @@ class ClaudeParser:
             except Exception as _ord_e:
                 print(f"[parser] ordinal-strip skipped (non-fatal): {_ord_e}")
 
+            # RELATIVE-DAY NORMALIZATION (default-OFF, RELATIVE_DAY_NORMALIZATION).
+            # Deterministic partner to rule 2a's prose clause: rewrite stale-prone
+            # "today"/"tomorrow"/"tonight" words the model copied into text fields
+            # to the absolute weekday+date anchored to the EMAIL'S send date.
+            # Anchor: jp's "Tomorrow (Fri Jul 17) is forecast to be a Red Day"
+            # description, extracted Thursday, rendered Friday. Fail-open.
+            try:
+                if _relative_day_normalization_enabled():
+                    _rd_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if not _gid:
+                            continue
+                        _raw_date = _e.get('date') or _e.get('internal_date') or ''
+                        if not _raw_date:
+                            continue
+                        try:
+                            from dateutil import parser as _rd_du
+                            _rd_lookup[_gid] = _rd_du.parse(str(_raw_date)).date()
+                        except Exception:
+                            continue
+                    _rd_count = normalize_relative_day_words(all_results, _rd_lookup)
+                    if _rd_count:
+                        print(f"[parser] relative-day: {_rd_count} stale-prone "
+                              f"word(s) rewritten to absolute dates")
+            except Exception as _rd_e:
+                print(f"[parser] relative-day skipped (non-fatal): {_rd_e}")
+
             # SHADOW telemetry (log-only, NO flag, NO render effect): count items
             # whose attributed kid's first name appears NOWHERE in the source
             # email. Measures the fleet-wide size of the invented-personalization
@@ -4621,6 +4748,14 @@ STRICT RULES:
      Saturday from the email's perspective is APR 25. Use Apr 25.
    - The TODAY'S DATE field at the top of this prompt is ONLY for filtering out past events from
      the output — it is NOT the anchor for relative phrases inside emails.
+   - The SAME anchoring applies to the WORDS you copy into title/task/description/change text:
+     NEVER carry "today", "tomorrow", or "tonight" into the output text. The digest is often READ
+     a day or more after the email was sent, so those words go stale and mislead — a real
+     incident: a description saying "Tomorrow (Fri Jul 17) is forecast to be a Red Day" rendered
+     ON Friday Jul 17, so the parent read a today-alert as a future one. Rewrite them to the
+     absolute form the email's send date resolves them to: "tomorrow" -> "Friday, Jul 17";
+     "today" -> that day's weekday+date; "tonight" -> "Thursday night". Keep all other wording
+     verbatim.
 
 2c. WEEKDAY SANITY CHECK — VERIFY BEFORE RETURNING.
    Before you finalize each event date, mentally verify: does the weekday name in the email match
