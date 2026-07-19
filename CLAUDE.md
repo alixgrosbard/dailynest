@@ -251,6 +251,11 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 
 ## Conventions worth knowing
 
+- **NO `git stash`, `git reset`, or tree-wide `git checkout --` in this shared
+  checkout, ever** (house rule 2026-07-19, after a stash-stack shift briefly
+  wiped another session's uncommitted work). Save state with LOCAL COMMITS on
+  the current branch; the hub owns history integration before any push.
+
 - **Migrations** live inline inside `database.py:_init_db()`. Pattern: `CREATE TABLE IF NOT EXISTS` + `try/except SELECT col` for column additions. Don't add a separate migrations framework.
 - **Per-user timezones:** the digest scheduler runs each user in their own `users.timezone`. The Chief of Staff briefing is the only thing pinned to `America/New_York` (it's the founder's view).
 - **Admin routes** all live in `web_server.py` and gate on `request.args.get('key') == os.environ.get('ADMIN_KEY', '')` (with an explicit empty-key check so a missing env var fails closed).
