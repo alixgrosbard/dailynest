@@ -642,11 +642,48 @@ def _live_fetch_metadata(scanner, query, cap):
     return metadata
 
 
+def _is_correctly_empty(ge):
+    """True when the grader judged this email as having no real school items
+    AND the assistant extracted none — i.e. a true negative. Signalled by the
+    grader emitting a single OK finding with no ideal events/tasks (see the
+    _GRADE_SYSTEM 'correctly empty' contract). We detect it structurally (no
+    ideal items + all findings OK) rather than string-matching the detail, so
+    a grader that omits the exact phrase still lands in the right bucket."""
+    if (ge.get('ideal_events') or []) or (ge.get('ideal_tasks') or []):
+        return False
+    findings = ge.get('findings') or []
+    if not findings:
+        return False
+    return all((f.get('class') == 'OK') for f in findings)
+
+
 def _aggregate(graded_emails, scanner_verdicts):
-    """Roll per-email findings into an aggregate hit-rate + per-class counts."""
+    """Roll per-email findings into two headline metrics + per-class counts.
+
+    Amendment C4a (founder-approved 2026-07-19) fixed two scoring holes:
+
+      1. Correctly-empty inflation. An email the grader marks 'correctly
+         empty' emits an OK finding but has zero ideal items. The old code
+         folded that OK into both the numerator AND the denominator of the
+         hit rate, so a window heavy on true negatives read as high accuracy
+         even if every real item was missed. Correctly-empty emails are now
+         counted separately (true_negatives) and excluded from the hit rate.
+
+      2. EXTRA_ITEM (a hallucination / noise item) charged NOTHING before —
+         it was omitted from the miss set. It now drives a separate
+         precision-style metric reported alongside the hit rate, per the
+         convergence plan's two-metric direction.
+
+    The headline hit rate's denominator is now `should_have` (the count of
+    ideal items the grader named across all NON-empty emails), matching what
+    the convergence plan means by 'did we catch what mattered'.
+    """
     class_counts = {c: 0 for c in DISCREPANCY_CLASSES}
     wrong_date_emails = []
+    true_negatives = 0
     for ge in graded_emails:
+        if _is_correctly_empty(ge):
+            true_negatives += 1
         for f in (ge.get('findings') or []):
             cls = f.get('class')
             if cls in class_counts:
@@ -658,26 +695,69 @@ def _aggregate(graded_emails, scanner_verdicts):
                     'detail': f.get('detail'),
                 })
 
+    # --- Recall / hit rate --------------------------------------------------
     # should_have = every ideal event + task the grader named across all
-    # graded emails. correct = OK findings. This is a coarse hit-rate; the
-    # per-class counts are the actionable signal.
+    # graded emails. Correctly-empty emails contribute zero ideal items, so
+    # they never touch this denominator. `hits` = OK findings on emails that
+    # actually had ideal items (i.e. excluding the correctly-empty OKs).
     should_have = sum(
         len(ge.get('ideal_events') or []) + len(ge.get('ideal_tasks') or [])
         for ge in graded_emails)
-    correct = class_counts['OK']
+    correctly_empty_ok = sum(
+        len(ge.get('findings') or [])
+        for ge in graded_emails if _is_correctly_empty(ge))
+    # OK findings that represent a real item hit (total OK minus the
+    # true-negative OKs). This is the numerator of the recall-style hit rate.
+    item_hits = class_counts['OK'] - correctly_empty_ok
     misses = (class_counts['MISSED_EVENT'] + class_counts['WRONG_DATE']
               + class_counts['WRONG_KID'] + class_counts['MISSED_TASK'])
-    denom = correct + misses
-    hit_rate = round(correct / denom, 4) if denom else None
+    hit_rate_v2 = (round(item_hits / should_have, 4)
+                   if should_have else None)
+
+    # --- Precision ----------------------------------------------------------
+    # Of the items the assistant SHOWED a parent, what share was fully right?
+    # surfaced = everything shown: real hits + wrong-dated + wrong-kid +
+    # hallucinated extras. MISSED_* are never shown, so they don't belong in a
+    # precision denom. The numerator is item_hits ONLY: a wrong-dated or
+    # wrong-kid item shown to a parent is a shown WRONG item, so it docks
+    # precision too (founder decision 2026-07-19). WRONG_DATE is the cardinal
+    # failure class in this product; giving it precision credit would flatter
+    # exactly the failure this scoreboard exists to expose. A WRONG_DATE thus
+    # charges BOTH metrics — a recall miss of the true item and a precision
+    # error on the shown one — which is correct and intentional.
+    extra_items = class_counts['EXTRA_ITEM']
+    surfaced = (item_hits + class_counts['WRONG_DATE']
+                + class_counts['WRONG_KID'] + extra_items)
+    precision = (round(item_hits / surfaced, 4)
+                 if surfaced else None)
+
+    # --- Deprecated legacy hit_rate -----------------------------------------
+    # Kept for JSON backward-compat only. DEPRECATED (Amendment C4a): its
+    # denominator was correct+misses, which (a) folded correctly-empty OKs
+    # into both sides, inflating windows heavy on true negatives, and (b)
+    # ignored should_have and EXTRA_ITEM entirely. Use hit_rate_v2 (recall)
+    # and precision instead. Do NOT reintroduce this as a headline number.
+    correct = class_counts['OK']
+    legacy_denom = correct + misses
+    hit_rate = round(correct / legacy_denom, 4) if legacy_denom else None
 
     captured = sum(1 for v in scanner_verdicts if v['verdict'] == 'captured')
     dropped = sum(1 for v in scanner_verdicts if v['verdict'] == 'dropped')
 
     return {
+        # Headline metrics (report BOTH — convergence plan two-metric rule).
+        'hit_rate_v2': hit_rate_v2,       # recall: item_hits / should_have
+        'precision': precision,           # 1 - extra/surfaced
+        'item_hits': item_hits,
+        'should_have_ideal_items': should_have,
+        'misses': misses,
+        'extra_items': extra_items,
+        'true_negatives': true_negatives,  # correctly-empty emails, reported
+        'surfaced_items': surfaced,
+        # Deprecated — see comment above. Kept for JSON backward-compat.
         'hit_rate': hit_rate,
         'correct': correct,
-        'misses': misses,
-        'should_have_ideal_items': should_have,
+        # Per-class detail is the actionable signal.
         'by_class': class_counts,
         'wrong_date_count': class_counts['WRONG_DATE'],
         'wrong_date_emails': wrong_date_emails,

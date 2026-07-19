@@ -382,3 +382,167 @@ def test_unknown_user_raises(real_db, tmp_path):
             grade_batch=_fake_grade_batch,
             shadow_dir=str(tmp_path / 'shadow'),
         )
+
+
+# ---------------------------------------------------------------------------
+# Scoring math (Amendment C4a) — pure _aggregate, no network, no DB
+# ---------------------------------------------------------------------------
+def _ge(ideal_events=None, ideal_tasks=None, findings=None, subject='s',
+        id='g'):
+    """Build a synthetic graded-email dict for _aggregate."""
+    return {
+        'id': id, 'subject': subject,
+        'ideal_events': ideal_events or [],
+        'ideal_tasks': ideal_tasks or [],
+        'findings': findings or [],
+    }
+
+
+def _ev(title='E', date='2025-09-12', kid='Family'):
+    return {'title': title, 'date': date, 'kid': kid}
+
+
+def _f(cls, detail='d'):
+    return {'class': cls, 'detail': detail}
+
+
+def test_correctly_empty_excluded_from_hit_rate():
+    """Defect 1: a correctly-empty email (OK finding, zero ideal items) must
+    NOT inflate the headline hit rate. One real email graded MISSED_EVENT +
+    three correctly-empty emails => recall 0/1 = 0.0, and the true negatives
+    are reported separately, not folded into the ratio."""
+    graded = [
+        _ge(ideal_events=[_ev()], findings=[_f('MISSED_EVENT')], id='real'),
+        _ge(findings=[_f('OK', 'correctly empty')], id='e1'),
+        _ge(findings=[_f('OK', 'correctly empty')], id='e2'),
+        _ge(findings=[_f('OK', 'correctly empty')], id='e3'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 1
+    assert s['item_hits'] == 0
+    assert s['hit_rate_v2'] == 0.0
+    assert s['true_negatives'] == 3
+    # The deprecated legacy metric shows the inflation bug it was replaced for:
+    # correct=3 (all the empty OKs) over denom=4 => 0.75, a misleading number.
+    assert s['hit_rate'] == 0.75
+
+
+def test_real_hit_counts_toward_recall():
+    """A genuine item hit (ideal item present, OK finding) counts as a hit."""
+    graded = [
+        _ge(ideal_events=[_ev()], findings=[_f('OK')], id='hit'),
+        _ge(ideal_events=[_ev()], findings=[_f('MISSED_EVENT')], id='miss'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 2
+    assert s['item_hits'] == 1
+    assert s['hit_rate_v2'] == 0.5
+    assert s['true_negatives'] == 0
+
+
+def test_extra_item_charges_precision_not_recall():
+    """Defect 2: EXTRA_ITEM (hallucination) must charge a precision-style
+    metric, and must NOT affect recall/should_have. One clean hit + one
+    EXTRA_ITEM => recall 1.0 (unaffected), precision 1/2 = 0.5."""
+    graded = [
+        _ge(ideal_events=[_ev()], findings=[_f('OK')], id='hit'),
+        _ge(findings=[_f('EXTRA_ITEM', 'hallucinated a fake event')],
+            id='extra'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 1
+    assert s['item_hits'] == 1
+    assert s['hit_rate_v2'] == 1.0        # recall unaffected by the extra
+    assert s['extra_items'] == 1
+    assert s['surfaced_items'] == 2       # 1 real hit + 1 extra
+    assert s['precision'] == 0.5
+
+
+def test_extra_item_is_not_a_true_negative():
+    """An email whose only finding is EXTRA_ITEM has no ideal items, but it is
+    NOT correctly-empty (the assistant surfaced noise), so it must not be
+    counted as a true negative."""
+    graded = [_ge(findings=[_f('EXTRA_ITEM')], id='x')]
+    s = sim_september._aggregate(graded, [])
+    assert s['true_negatives'] == 0
+    assert s['extra_items'] == 1
+
+
+def test_wrong_date_docks_both_metrics():
+    """WRONG_DATE is a recall miss (not an item_hit) AND a precision error (a
+    wrong item shown to a parent). Founder decision 2026-07-19: a wrong-dated
+    item charges BOTH metrics. Single wrong-dated item => recall 0/1 = 0.0 and
+    precision 0/1 = 0.0."""
+    graded = [
+        _ge(ideal_events=[_ev()], findings=[_f('WRONG_DATE')], id='wd'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['item_hits'] == 0
+    assert s['hit_rate_v2'] == 0.0
+    assert s['misses'] == 1
+    assert s['wrong_date_count'] == 1
+    # surfaced = item_hits(0) + wrong_date(1) + wrong_kid(0) + extra(0) = 1;
+    # numerator is item_hits(0), so precision is 0.0 — the item WAS shown, but
+    # with the wrong date, which is a shown-wrong item, not a clean hit.
+    assert s['surfaced_items'] == 1
+    assert s['precision'] == 0.0
+
+
+def test_wrong_dated_item_charges_recall_and_precision_together():
+    """Pin the intended double-charge explicitly: one clean hit plus one
+    wrong-dated item => recall 1/2 = 0.5 (the true item behind the wrong date
+    was missed) AND precision 1/2 = 0.5 (of two items shown, one was wrong).
+    The same WRONG_DATE finding dents both numbers at once."""
+    graded = [
+        _ge(ideal_events=[_ev(title='Right')], findings=[_f('OK')], id='hit'),
+        _ge(ideal_events=[_ev(title='Misdated')],
+            findings=[_f('WRONG_DATE')], id='wd'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['item_hits'] == 1
+    assert s['should_have_ideal_items'] == 2
+    assert s['hit_rate_v2'] == 0.5     # recall docked by the wrong date
+    assert s['surfaced_items'] == 2    # both items were shown
+    assert s['precision'] == 0.5       # precision docked by the SAME finding
+
+
+def test_empty_window_reports_none_not_zero():
+    """No graded emails at all => both headline rates are None (undefined),
+    not a misleading 0.0 or 1.0."""
+    s = sim_september._aggregate([], [])
+    assert s['hit_rate_v2'] is None
+    assert s['precision'] is None
+    assert s['should_have_ideal_items'] == 0
+    assert s['true_negatives'] == 0
+
+
+def test_all_correctly_empty_window_recall_none():
+    """A window that is ALL true negatives has no should-have items, so recall
+    is undefined (None) — it must NOT read as 1.0 just because nothing was
+    missed. The true-negative count carries the 'we correctly stayed quiet'
+    signal instead."""
+    graded = [
+        _ge(findings=[_f('OK', 'correctly empty')], id='e1'),
+        _ge(findings=[_f('OK', 'correctly empty')], id='e2'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['hit_rate_v2'] is None
+    assert s['true_negatives'] == 2
+    assert s['item_hits'] == 0
+    assert s['should_have_ideal_items'] == 0
+
+
+def test_multi_finding_email_not_true_negative_if_any_non_ok():
+    """An email with a mix of OK and a MISSED_TASK is not correctly-empty even
+    though one finding is OK. (Guards the structural _is_correctly_empty check
+    against counting partial hits as true negatives.)"""
+    graded = [
+        _ge(ideal_tasks=[{'task': 'RSVP', 'deadline': '2025-09-10',
+                          'kid': 'Jack'}],
+            findings=[_f('OK'), _f('MISSED_TASK')], id='mixed'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['true_negatives'] == 0
+    # One OK on an email that had ideal items counts as a real hit.
+    assert s['item_hits'] == 1
+    assert s['misses'] == 1
