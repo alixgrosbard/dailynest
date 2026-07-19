@@ -126,6 +126,83 @@ A6. DAILY GROUNDING, BUDGETED FOUNDER. The grounding/wrong-date check runs
     the founder's verification duty is a fixed small weekly sample, never
     the de facto full-time grader.
 
+## Amendment Set B: measurement architecture (BOUND, founder approval 2026-07-19)
+Seven items binding the scoreboard to what the family actually receives and
+giving grounding a place to prove out before it ramps. Founder said "go on B"
+on 2026-07-19; the set is BOUND. Each item is part of the plan and attaches to
+the phase named; the phases above are read as further amended. Set B and Set C
+compose: C4 (denominator honesty) and B1 (census scoring) are the same
+rendered-output basis approached from two sides, and B5 depends on B1.
+
+B1. CENSUS SCORING END-TO-END (attaches to Phase 1 MEASURE). The weekly number
+    is ultimately computed over the RENDERED digest for the FULL email census,
+    not a sampled or parse-stage proxy. Mechanism: the incumbent renderer emits
+    a render manifest (one row per rendered item: row id, final text, final
+    date, final kid, contributing source email ids), and a conservation check
+    asserts the manifest and the sent HTML agree (every manifest row appears in
+    the HTML, every operational HTML row traces to a manifest row). The grader
+    scores against the manifest, so the number reflects what the reader saw
+    after every hide, dedup, and cap. Composes with C4 (same rendered-output
+    basis); provenance: the ChatGPT-round review that first proposed scoring on
+    rendered output rather than `_parse_batch`.
+    Acceptance check: a weekly run produces a manifest whose conservation check
+    passes (no manifest row missing from HTML, no operational HTML row without a
+    manifest row), and the published number is computed from the manifest.
+
+B2. RELATIONAL DATE-OWNERSHIP GROUNDING (attaches to Phase 3 GROUND). A date
+    span must anchor to the SAME sentence or row as the event it dates and the
+    kid it belongs to, not merely appear somewhere in the email body. This
+    closes the "right date, wrong event" and "date borrowed from an unrelated
+    line" failures that a body-wide span search admits.
+    Acceptance check: a fixture where the correct date sits in a different
+    sentence/row from the event is NOT admitted on that date; admission
+    requires the span, the event, and the kid to share the same local unit.
+
+B3. DEPLOY-ONLY-ON-GREEN (attaches to Phase 4 ISOLATE). Render Auto-Deploy is
+    set to "After CI Checks Pass" so a red CI run cannot reach the customer
+    base. Status: founder-approved; the flip is pending Render connector
+    re-auth or the founder's manual click (card 4 of her checklist).
+    Acceptance check: with a deliberately failing CI run on a branch, Render
+    does NOT deploy that commit; a green run deploys as normal.
+
+B4. MINIMAL STAGING SERVICE + FRIENDLY CANARY (attaches to Phase 4 ISOLATE;
+    gate on the grounding ramp). A minimal staging instance of the web service
+    plus a friendly-canary cohort exists and receives changes BEFORE the
+    grounding gate ramps to the fleet. Status: approved; creation pending the
+    same Render re-auth as B3.
+    Acceptance check: the grounding gate's fleet ramp is blocked until a change
+    has soaked on staging and the friendly canary without a new wrong-date or
+    silent-drop report.
+
+B5. TWO METRICS PER FAILURE FAMILY (attaches to Phase 1 MEASURE). The weekly
+    report carries BOTH shipped-precision (of what we shipped, how much was
+    correct) and end-to-end-recall (of what the family should have received,
+    how much we shipped), cut per failure family (MISSED_EVENT / WRONG_DATE /
+    WRONG_KID / MISSED_TASK / EXTRA_ITEM). Partially landed by C4a (commit
+    42c2cf9, which added the aggregate precision + recall pair); the remaining
+    piece is the per-family cut AND moving both onto the B1 rendered-output
+    basis.
+    Acceptance check: the weekly report shows shipped-precision and
+    end-to-end-recall broken out by failure family, both computed from the B1
+    manifest, not parse output.
+
+B6. REPLAY USES STATE-AS-OF-DATE (attaches to Phase 1 MEASURE). When the
+    simulator replays a past day, it reconstructs the roster and settings as
+    they were ON that day (kids registered, grades, category toggles,
+    schedule, household membership), not today's state. A replay scored against
+    today's roster manufactures phantom misses and phantom hits.
+    Acceptance check: replaying a day before a kid was added does not score
+    that kid's items as missed, and replaying a day when a category was off
+    does not score its suppressed items as drops.
+
+B7. EVAL AS A SEPARATE CRON WORKER (attaches to Phase 1 MEASURE / Phase 4
+    ISOLATE). Grading runs in its own Render cron worker so the eval never
+    blocks or contends with the single web process that serves customers and
+    runs the digest scheduler.
+    Acceptance check: a full weekly grading run executes without holding the
+    web worker's request/scheduler slot; the web service's latency and
+    scheduler cadence are unaffected while grading runs.
+
 ## Amendment Set C — adopted from the external Brief E review (bound 2026-07-19)
 Six items the founder approved after the external Brief E review. Each is part
 of the plan and attaches to the phase named; the phases above are read as
