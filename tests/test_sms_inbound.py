@@ -573,3 +573,16 @@ def test_schedule_change_relative_dayword_holds_for_yes(temp_db):
     import json as _j
     parked = _j.loads(held['payload'])['parsed']
     assert parked['schedule_changes'][0]['change'] == 'Half day of camp'
+
+
+def test_plain_question_gets_honest_coming_soon(temp_db):
+    """A text-only QUESTION isn't an item: reply that answers are coming,
+    never the confirm-ask (founder plan-ahead review 2026-07-19)."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='What time is soccer on Saturday?'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'question_deferred'
+    assert "can't answer questions quite yet" in sink.bodies[0]

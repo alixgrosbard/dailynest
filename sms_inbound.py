@@ -68,6 +68,9 @@ REPLY_NOTHING_FOUND = ("Hmm, I couldn't find a date or to-do in that one. "
 REPLY_ALREADY = "Good news, that one's already in your Digest."
 REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a flyer or "
                      "the details and I'm on it.")
+REPLY_QUESTION = ("I can't answer questions quite yet, that's coming soon. "
+                  "For now, text me photos or details and I'll add them to "
+                  "your Digest.")
 REPLY_AUDIO = ("Voice notes are coming soon. For now, text me the words or "
                "a photo.")
 REPLY_TOO_MANY_MEDIA = ("One attachment at a time for me, please. Send the "
@@ -421,6 +424,14 @@ def process_inbound_sms(params: dict, db, *,
     # A question-shaped caption holds EVERYTHING; otherwise items split
     # individually: grounded dates commit, everything else parks for YES. A
     # single grounded date never sweeps ungrounded siblings into the commit.
+    if _looks_like_question(body_text) and not ocr_text:
+        # A plain-text QUESTION with no photo isn't an item at all — answer
+        # honestly instead of the confirm-ask (founder plan-ahead review
+        # 2026-07-19). A question CAPTION on a photo still holds the photo's
+        # items below.
+        _reply(send_sms, user, REPLY_QUESTION, log, result)
+        result['status'] = 'question_deferred'
+        return result
     if _looks_like_question(body_text):
         grounded, held = ({'events': [], 'action_items': [],
                            'schedule_changes': []}, parsed)
