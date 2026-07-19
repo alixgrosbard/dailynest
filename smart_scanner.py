@@ -154,6 +154,18 @@ def _capture_log_enabled() -> bool:
     return raw in ('1', 'true', 'yes', 'on')
 
 
+def _source_ledger_enabled() -> bool:
+    """Whether the scanner annotates each CAPTURED processed_emails row with its
+    terminal disposition + winning tier (Amendment C1 source disposition
+    ledger). Default OFF — ships dark. When ON, mark_email_processed also
+    writes disposition='captured' + the tier into new columns; this is pure
+    annotation of rows that already exist, so it never changes which emails are
+    deduped. SOURCE_LEDGER_ENABLED=1/true/yes/on to enable. Read at call time so
+    a Render env flip takes effect on the next scan, no redeploy."""
+    raw = os.environ.get('SOURCE_LEDGER_ENABLED', '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 # Tier 6.5 subject-line promo regex. Each alternation is a strong-enough
 # tell that a single match is sufficient to suppress an email that has
 # already been rejected by every positive auto-include tier above. Tuned
@@ -487,13 +499,37 @@ class SmartScanner:
         # every scan even when the same email re-appears in a later
         # window.
         if self.user_id and self.db:
+            # C1 source disposition ledger (dark by default). When on, annotate
+            # each CAPTURED row with the winning tier from this scan's verdicts
+            # so /admin/gap-report and the simulator can see WHY an email was
+            # kept. Pure annotation — does not change which rows exist, so the
+            # is_email_processed dedupe (and the recall_review / camp_lookback
+            # re-examination paths that key on it) is byte-identical. Fail-open.
+            _ledger_on = False
+            try:
+                _ledger_on = _source_ledger_enabled()
+            except Exception:
+                _ledger_on = False
+            _verdicts = getattr(self, '_capture_verdicts', None) or {}
             for em in kid_emails:
                 try:
+                    _disp = _disp_reason = None
+                    if _ledger_on:
+                        _v = _verdicts.get(em.get('id'))
+                        # verdict tuple: (verdict, tier, reason, sender, subject).
+                        # These are captured emails; record 'captured' + the tier
+                        # (falling back to a generic label if no verdict row, e.g.
+                        # an AI-tier email finalized after the pre-filter dict).
+                        _tier = (_v[1] if _v and len(_v) >= 2 else None) or 'captured'
+                        _disp = 'captured'
+                        _disp_reason = _tier
                     self.db.mark_email_processed(
                         email_id=em.get('id') or '',
                         subject=em.get('subject') or '',
                         sender=em.get('sender') or '',
                         user_id=self.user_id,
+                        disposition=_disp,
+                        disposition_reason=_disp_reason,
                     )
                 except Exception as e:
                     print(f"[SmartScanner] mark_email_processed failed for {em.get('id')}: {e}")

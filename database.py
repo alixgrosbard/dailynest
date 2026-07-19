@@ -1343,6 +1343,28 @@ class Database:
             # needs a fast (user_id, sender) lookup, and the entity-side
             # lookup needs source_email_id covered too.
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_processed_emails_user_sender ON processed_emails(user_id, sender)")
+
+            # C1 source disposition ledger (Amendment C1, 2026-07-19). Annotate
+            # each processed_emails row with WHY it landed here. processed_emails
+            # only ever holds CAPTURED emails (the scanner writes a row solely
+            # for kept mail — dropped mail is recorded in capture_log, not here,
+            # so that recall_review / camp_lookback can re-examine it on a later
+            # scan). These columns therefore describe the capture, not the drop:
+            # disposition is 'captured' with the winning tier in
+            # disposition_reason. Pure annotation of rows that already exist — no
+            # new rows, so dedupe semantics are byte-identical. Population is
+            # gated OFF by default via SOURCE_LEDGER_ENABLED (see smart_scanner).
+            for _c1_col, _c1_type in (
+                ('disposition', 'TEXT'),
+                ('disposition_reason', 'TEXT'),
+                ('disposition_at', 'TIMESTAMP'),
+            ):
+                try:
+                    cursor.execute(
+                        f"ALTER TABLE processed_emails ADD COLUMN {_c1_col} {_c1_type}")
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_pending_events_user ON pending_events(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_digest_history_user ON digest_history(user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_children_user ON children(user_id)")
@@ -5537,16 +5559,54 @@ class Database:
                 )
             return cursor.fetchone() is not None
 
-    def mark_email_processed(self, email_id: str, subject: str, sender: str, user_id: str = None):
-        """Mark an email as processed."""
+    def mark_email_processed(self, email_id: str, subject: str, sender: str,
+                             user_id: str = None, disposition: str = None,
+                             disposition_reason: str = None):
+        """Mark an email as processed (i.e. CAPTURED into the digest pipeline).
+
+        C1 source disposition ledger (Amendment C1): when `disposition` is
+        passed (scanner does so behind SOURCE_LEDGER_ENABLED), also record the
+        terminal disposition + reason + timestamp. This is pure annotation of
+        a captured row — it never changes which emails get a row, so dedupe
+        semantics (is_email_processed) are unaffected.
+
+        Uses ON CONFLICT DO UPDATE (not INSERT OR REPLACE) so a re-mark
+        preserves the existing ledger columns when the caller passes no
+        disposition — INSERT OR REPLACE deletes-and-reinserts, which would null
+        a disposition written on an earlier scan (e.g. after the flag is turned
+        off). When disposition IS passed, it overwrites the prior value."""
         with self._connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                """INSERT OR REPLACE INTO processed_emails
-                   (email_id, user_id, subject, sender, processed_at)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (email_id, user_id, subject, sender, datetime.now())
-            )
+            _now = datetime.now()
+            if disposition is None:
+                # Insert the row if new; on re-mark refresh subject/sender/
+                # processed_at but LEAVE the ledger columns as they were.
+                cursor.execute(
+                    """INSERT INTO processed_emails
+                       (email_id, user_id, subject, sender, processed_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(email_id, user_id) DO UPDATE SET
+                         subject=excluded.subject,
+                         sender=excluded.sender,
+                         processed_at=excluded.processed_at""",
+                    (email_id, user_id, subject, sender, _now)
+                )
+            else:
+                cursor.execute(
+                    """INSERT INTO processed_emails
+                       (email_id, user_id, subject, sender, processed_at,
+                        disposition, disposition_reason, disposition_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(email_id, user_id) DO UPDATE SET
+                         subject=excluded.subject,
+                         sender=excluded.sender,
+                         processed_at=excluded.processed_at,
+                         disposition=excluded.disposition,
+                         disposition_reason=excluded.disposition_reason,
+                         disposition_at=excluded.disposition_at""",
+                    (email_id, user_id, subject, sender, _now,
+                     disposition, disposition_reason, _now)
+                )
             conn.commit()
 
     def add_pending_event(self, event_id: str, title: str, start_time: str,
