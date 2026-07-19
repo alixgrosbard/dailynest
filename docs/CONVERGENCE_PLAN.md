@@ -91,14 +91,53 @@ after both prove out on the Phase-1 number.
 - **Stall clause:** if the number does not improve for two consecutive
   weeks, this plan itself goes under review with the founder.
 
+## AMENDMENTS — internal red-team 2026-07-19, BINDING
+The plan as first written was refuted on six seams. Each amendment below is
+part of the plan; the phases above are read as amended.
+
+A1. INDEPENDENT GRADER. The simulator's grader must run on a DIFFERENT
+    model family than the parser (Opus-class grader vs Sonnet parser), plus
+    a weekly founder-audited blind sub-sample; founder-vs-AI verdict
+    divergence is itself a tracked metric. The AI number is never the sole
+    gate. (Refuted: grader and reader were the same model — shared blind
+    spots reproduce "green suites, founder finds errors.")
+A2. TRAY HONESTY. Add a DEMOTED_TO_TRAY grading class (a truly-dated item
+    stripped to undated/tray = partial miss), a tray-rate metric with a cap
+    in the exit criteria, and EXTRA_ITEM (hallucinations) in the scored
+    denominator. (Refuted: the number rewarded shunting uncertainty to the
+    parent and didn't charge for made-up items.)
+A3. COVERAGE BEYOND HISTORY. The weekly number includes synthetic
+    adversarial fixtures (new-sender, image-PDF, numeric master schedule,
+    Social-platform mail); the grader receives the SAME body text the
+    parser saw, and parser-side truncation is flagged, never silently
+    scored OK. (Refuted: replayed history structurally cannot contain
+    new-sender September failures; the grader saw less text than the
+    parser.)
+A4. MECHANICAL MORATORIUM. The weekly report includes a live rule count
+    (automated count of tier/guard functions); any week-over-week increase
+    names the offsetting deletion or carries an explicit founder-signed
+    exception. (Refuted: rules were added the same day the moratorium was
+    adopted; an honor system already showed its failure mode.)
+A5. USEFULNESS CRITERION. A weekly founder usefulness rating on a fixed
+    small sample is exit criterion five — accuracy alone can be satisfied
+    by a sparse, noisy digest.
+A6. DAILY GROUNDING, BUDGETED FOUNDER. The grounding/wrong-date check runs
+    DAILY on live/shadow traffic (the weekly run is the full scoreboard);
+    the founder's verification duty is a fixed small weekly sample, never
+    the de facto full-time grader.
+
 ## Exit criteria — when the cycle is DECLARED broken
 
-All four, sustained:
-1. Phase-1 number ≥ 95% with WRONG_DATE = 0, four consecutive weekly runs.
-2. Zero new founder-reported or customer-reported wrong-date / silent-drop
+All six, sustained:
+1. Phase-1 number ≥ 95% with WRONG_DATE = 0, four consecutive weekly runs
+   (grader per A1, scoring per A2/A3).
+2. Tray-rate within the A2 cap for the same four runs.
+3. Zero new founder-reported or customer-reported wrong-date / silent-drop
    incidents for 30 days.
-3. Rule count reduced per Phase-2 target and frozen under the moratorium.
-4. Grounded extraction (Phase 3) enforced for 100% of shipped dated items.
+4. Rule count reduced per Phase-2 target and frozen under the A4 counter.
+5. Grounded extraction (Phase 3) enforced for 100% of shipped dated items.
+6. Founder usefulness rating (A5) at or above its agreed bar, four
+   consecutive weeks.
 
 Until then, the default assumption in every report is: the cycle is NOT
 broken, whatever was fixed this week.
