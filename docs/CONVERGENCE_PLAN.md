@@ -52,7 +52,18 @@ work except founder-ordered items and live incidents.
   cell closed or test-pinned.
 - Owner: hub + dedicated builder sessions; principal + red-team gates.
 
-### Phase 3 — GROUND (August, overlaps Phase 2)
+### Phase 3 — GROUND (SEQUENCED FIRST — architect review 2026-07-19)
+Ships BEFORE Phase 2, on the INCUMBENT pipeline: add `date_span` (quoted
+source text) to the existing extraction schema and promote
+date_provenance.date_in_source from advisory guard to hard ADMISSION GATE —
+no mechanically-verified span, no digest entry; the item routes to the
+confirm/ask tray. Kills the WRONG_DATE class this week without the rebuild
+risk (the Radar lesson: never build the new engine before the safety
+property is proven on the old one). Phase 2's triage consolidation follows
+as its own measured change; the full single-pass V2 (design on file) only
+after both prove out on the Phase-1 number.
+
+### Phase 3-original text (context)
 - Every extracted date and kid attribution must carry a SOURCE SPAN (the
   literal email text it derives from), mechanically validated
   (date_provenance generalized from advisory guard to admission
