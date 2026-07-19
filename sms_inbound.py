@@ -160,8 +160,17 @@ def _split_grounded(parsed: dict, body_text: str, received_iso: str):
         for sc in (parsed.get('schedule_changes') or []):
             (g if _grounded(sc.get('date'), received_iso, body_text)
              else h)['schedule_changes'].append(sc)
+        # items_to_bring: the 4th parser bucket (same vanish-class). Usually
+        # dateless -> held for YES; a dated one grounds like an action.
+        g['items_to_bring'] = []
+        h['items_to_bring'] = []
+        for it in (parsed.get('items_to_bring') or []):
+            (g if _grounded(it.get('deadline') or it.get('date'),
+                            received_iso, body_text)
+             else h)['items_to_bring'].append(it)
         for k, v in parsed.items():
-            if k not in ('events', 'action_items', 'schedule_changes'):
+            if k not in ('events', 'action_items', 'schedule_changes',
+                         'items_to_bring'):
                 g[k] = v
         return g, h
     except Exception:
@@ -191,9 +200,36 @@ def _count_items(parsed: dict) -> int:
     return len(parsed.get('events') or []) + len(parsed.get('action_items') or [])
 
 
+def _lead_date_label(parsed: dict) -> str:
+    """Human date for the LEAD item, e.g. 'Tuesday, July 21' (founder
+    2026-07-19: 'when you confirm what you're adding, please include the
+    date' — it also lets the parent catch a wrong date instantly, right in
+    the thread). Empty string when the lead item is dateless or unparseable
+    (never guess a date into the reply)."""
+    try:
+        from datetime import datetime as _dt
+        for bucket, field in (('events', 'date'),
+                              ('schedule_changes', 'date'),
+                              ('action_items', 'deadline')):
+            for it in (parsed.get(bucket) or []):
+                if (it.get('title') or it.get('change') or it.get('task')
+                        or '').strip():
+                    raw = (it.get(field) or '').strip()[:10]
+                    if not raw:
+                        return ''
+                    d = _dt.strptime(raw, '%Y-%m-%d')
+                    return f"{d.strftime('%A')}, {d.strftime('%B')} {d.day}"
+        return ''
+    except Exception:
+        return ''
+
+
 def _added_reply(parsed: dict) -> str:
     n = _count_items(parsed)
     title = _lead_title(parsed)
+    when = _lead_date_label(parsed)
+    if when:
+        title = f"{title} on {when}"
     if n <= 1:
         return REPLY_ADDED.format(title=title)
     return REPLY_ADDED_PLUS.format(title=title, n=n - 1)
@@ -391,9 +427,11 @@ def process_inbound_sms(params: dict, db, *,
     else:
         grounded, held = _split_grounded(parsed, combined_text, received_iso)
     has_grounded = bool(grounded.get('events') or grounded.get('action_items')
-                        or grounded.get('schedule_changes'))
+                        or grounded.get('schedule_changes')
+                        or grounded.get('items_to_bring'))
     has_held = bool(held.get('events') or held.get('action_items')
-                    or held.get('schedule_changes'))
+                    or held.get('schedule_changes')
+                    or held.get('items_to_bring'))
 
     if has_held:
         # Park the ungrounded remainder for a later YES (whole payload when

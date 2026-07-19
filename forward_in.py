@@ -550,7 +550,19 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
                 log(f"persist schedule_change failed src={source_id}: {type(pe).__name__}: {pe}")
 
     actions_persisted = 0
-    for item in parsed.get('action_items', []):
+    # items_to_bring persist as bring-type action rows (4th bucket; same
+    # vanish-class as schedule_changes — founder pilot 2026-07-19). Their
+    # text field is 'item', normalized into a task.
+    _bring_as_actions = []
+    for br in parsed.get('items_to_bring', []) or []:
+        txt = (br.get('item') or br.get('task') or '').strip()
+        if not txt:
+            continue
+        b2 = dict(br)
+        b2['task'] = txt if txt.lower().startswith(('bring', 'send', 'pack')) \
+            else f'Bring: {txt}'
+        _bring_as_actions.append(b2)
+    for item in list(parsed.get('action_items', [])) + _bring_as_actions:
         try:
             task = (item.get('task') or '').strip()
             if not task:

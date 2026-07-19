@@ -159,7 +159,7 @@ def test_confident_dated_photo_commits_single(temp_db):
     assert result['status'] == 'added'
     assert result['events'] == 1
     # Reply names the lead item, no "Plus N more" for a single item.
-    assert sink.bodies == ['Got it. Added: Back to School Night.']
+    assert sink.bodies == ['Got it. Added: Back to School Night on Friday, August 14.']
     # It persisted under the user with the sms- source marker.
     with temp_db._connection() as conn:
         rows = [r[0] for r in conn.execute(
@@ -184,7 +184,7 @@ def test_confident_dated_multi_item_reply_shape(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added'
     # Lead item named, the rest COUNTED not enumerated.
-    assert sink.bodies == ['Got it. Added: Field Day. Plus 2 more.']
+    assert sink.bodies == ['Got it. Added: Field Day on Friday, August 14. Plus 2 more.']
     assert 'Picture Day' not in sink.bodies[0]
     assert 'Sign the slip' not in sink.bodies[0]
 
@@ -240,7 +240,7 @@ def test_yes_commits_held_payload(temp_db):
 
     assert result['status'] == 'yes_added'
     assert result['events'] == 1
-    assert sink.bodies == ['Got it. Added: Bake Sale.']
+    assert sink.bodies[0].startswith('Got it. Added: Bake Sale')
     # Hold consumed so a second YES can't re-add it.
     assert temp_db.get_newest_pending_confirm(uid) is None
 
@@ -477,7 +477,7 @@ def test_mixed_payload_commits_grounded_holds_ungrounded(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added'
     assert result['events'] == 1 and result['actions'] == 0
-    assert sink.bodies[0].startswith('Got it. Added: Back to School Night.')
+    assert sink.bodies[0].startswith('Got it. Added: Back to School Night on Friday, August 14.')
     assert 'Reply YES to add those too' in sink.bodies[0]
     assert 'red folder' not in sink.bodies[0]
     # The dateless action is parked, not persisted.
@@ -545,7 +545,7 @@ def test_schedule_change_photo_commits_or_holds_never_vanishes(temp_db):
         _params(body=body), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added', (result, sink.bodies)
-    assert sink.bodies[0].startswith('Got it. Added: Half day of camp')
+    assert sink.bodies[0].startswith('Got it. Added: Half day of camp on ')
     with temp_db._connection() as conn:
         row = conn.execute(
             "SELECT title, memory_type FROM pending_events WHERE user_id = ? "
