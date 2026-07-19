@@ -23,7 +23,8 @@ PREVIEW_ONLY_STRINGS = [
     'even if only one of you ever signs up',
     'Reminder: early pick up tomorrow for Ethan',
     'Got it. Will add these dates to your Digest.',
-    'can text too',
+    'It texts you first.',
+    'You text it anything.',
     'Text with DailyNest',
 ]
 
@@ -59,8 +60,14 @@ class TestPreviewPage:
         body = client.get('/preview').get_data(as_text=True)
         assert 'Reminder: early pick up tomorrow for Ethan' in body
         assert 'Got it. Will add these dates to your Digest.' in body
-        assert 'Your briefing' in body
-        assert 'can text too' in body
+        assert 'It texts you first.' in body
+        assert 'You text it anything.' in body
+        assert 'No app to download' in body
+
+    def test_preview_texting_section_sits_above_pricing(self, client, app):
+        # Founder call: the texting demo moved above the pricing card.
+        body = client.get('/preview').get_data(as_text=True)
+        assert body.find('It texts you first.') < body.find('One membership.')
 
     def test_preview_drops_beta_framing(self, client, app):
         # Texting is live now: no beta pill in the texting section and no beta

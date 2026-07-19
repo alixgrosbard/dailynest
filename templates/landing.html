@@ -958,6 +958,52 @@
 {%- if not landing_v3 %}{{ faq_block }}{% endif %}
 <hr class="lp-divider">
 
+{%- if preview_r2 %}
+<!-- TEXT WITH DAILYNEST (preview) — promoted above pricing per founder -->
+<section class="lp-block">
+    <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
+        <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">It texts you first. <em>You text it anything.</em></h2>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, DailyNest sends a text, so tomorrow's early pickup never ambushes you at 2 p.m. And whatever you pick up out in the world, the flyer on the school door, the date the coach mentions at pickup, text it in and it lands in the right kid's briefing. No app to download. It's just a text.</p>
+    </div>
+    <div class="lp-txt-row">
+        <div class="lp-txt-mock">
+            <div class="lp-txt-label">8:00 PM, the night before</div>
+            <div class="lp-txt-thread">
+                <div class="lp-txt-contact">
+                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
+                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
+                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
+                </div>
+                <div class="lp-txt-bubble lp-txt-in">Reminder: early pick up tomorrow for Ethan</div>
+                <div class="lp-txt-bubble lp-txt-out">on it &#128077;</div>
+            </div>
+        </div>
+        <div class="lp-txt-mock">
+            <div class="lp-txt-label">Snap the flyer</div>
+            <div class="lp-txt-thread">
+                <div class="lp-txt-contact">
+                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
+                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
+                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
+                </div>
+                <div class="lp-txt-photo">
+                    <div class="lp-txt-photo-title">SPIRIT WEEK</div>
+                    <div class="lp-txt-photo-line" style="width: 90%; background: var(--coral-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 72%; background: var(--blue-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 84%; background: var(--coral-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 60%; background: var(--blue-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 78%; background: var(--cream-deep);"></div>
+                </div>
+                <div class="lp-txt-bubble lp-txt-out">Add these to the calendar</div>
+                <div class="lp-txt-bubble lp-txt-in">Got it. Will add these dates to your Digest.</div>
+            </div>
+        </div>
+    </div>
+</section>
+<hr class="lp-divider">
+{%- endif %}
+
 <!-- PRICING -->
 <section class="lp-block center">
     {% if hero_variant == 'mothers-day' %}
@@ -1114,52 +1160,14 @@
         </div>
     </div>
 </section>
+{%- if not preview_r2 %}
 <hr class="lp-divider">
 
 <!-- REMEMBER THE MOMENTS (v3) — timeline sub-beat demoted to its own compact
      section after pricing, before the FAQ. Old page keeps it inline in the
-     "What makes DailyNest different" section above. -->
+     "What makes DailyNest different" section above. On preview the texting
+     section replaces this and lives above pricing instead. -->
 <section class="lp-block">
-    {%- if preview_r2 %}
-    <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
-        <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Your briefing <em>can text too.</em></h2>
-    </div>
-    <div class="lp-txt-row">
-        <div class="lp-txt-mock">
-            <div class="lp-txt-label">8:00 PM, the night before</div>
-            <div class="lp-txt-thread">
-                <div class="lp-txt-contact">
-                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
-                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
-                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
-                </div>
-                <div class="lp-txt-bubble lp-txt-in">Reminder: early pick up tomorrow for Ethan</div>
-                <div class="lp-txt-bubble lp-txt-out">on it &#128077;</div>
-            </div>
-        </div>
-        <div class="lp-txt-mock">
-            <div class="lp-txt-label">Snap the flyer</div>
-            <div class="lp-txt-thread">
-                <div class="lp-txt-contact">
-                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
-                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
-                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
-                </div>
-                <div class="lp-txt-photo">
-                    <div class="lp-txt-photo-title">SPIRIT WEEK</div>
-                    <div class="lp-txt-photo-line" style="width: 90%; background: var(--coral-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 72%; background: var(--blue-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 84%; background: var(--coral-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 60%; background: var(--blue-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 78%; background: var(--cream-deep);"></div>
-                </div>
-                <div class="lp-txt-bubble lp-txt-out">Add these to the calendar</div>
-                <div class="lp-txt-bubble lp-txt-in">Got it. Will add these dates to your Digest.</div>
-            </div>
-        </div>
-    </div>
-    {%- else %}
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A timeline of <em>their year.</em></h2>
@@ -1211,8 +1219,8 @@
             </div>
         </div>
     </div>
-    {%- endif %}
 </section>
+{%- endif %}
 
 {{ faq_block }}
 {%- endif %}
