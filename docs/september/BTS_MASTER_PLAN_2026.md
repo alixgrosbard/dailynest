@@ -98,9 +98,9 @@ The 12-post contractor batch (`INSTAGRAM_BATCH_2026-09.md`) is the spine; it alr
 
 Referral email to the 37 paying customers, Aug 25, gate permitting. The engineering spine is built and dark (REFERRAL_FLOW_ENABLED). Lapsed-user personal notes Aug 26-28, gate permitting. No referral offer on Instagram before the email sends.
 
-## 11. Press (demoted)
+## 11. Press (re-promoted 2026-07-20, see PRESS_OUTREACH_2026-09.md)
 
-The "I let AI run my inbox for a month" essay stays in the pipeline and gets pitched opportunistically (Insider first, newsletter lane fallback), but nothing in this plan depends on it landing. Blog version cross-posts regardless.
+Full plan in `PRESS_OUTREACH_2026-09.md` (this folder): five tiers (warm contacts, back-to-school listicles, local TV, newsletters/podcasts, national long shots), agents draft every pitch into Alix's Gmail Drafts, her click is the only send. Listicle window Aug 4-8, TV window Aug 11-15. The essay remains the one-outlet-at-a-time exclusive. Nothing in the paid/referral timeline depends on press landing. Blog version cross-posts regardless.
 
 ## 12. Timeline
 

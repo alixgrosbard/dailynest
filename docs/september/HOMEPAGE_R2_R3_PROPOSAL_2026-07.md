@@ -76,8 +76,10 @@ Current h1 "Everything for your kids. *Finally in one place.*" claims organizati
 ## The parent quote (lead candidate, founder-drafted 2026-07-20)
 
 > "Other parenting apps needed me to type everything in. This is the first tool where I literally do nothing, and it still knows everything."
+>
+> — Lauren, Mom of 2, Los Angeles
 
-**INTEGRITY GATE, non-negotiable:** this is a draft. Before it appears anywhere on the site with attribution, a real customer must read it, edit it into her own words, and approve the final phrasing and her attribution. It ships in her words, not ours. Natural asks: Becky or Jordan (both already publicly quoted in the NY Post). If no customer signs off, it runs unattributed as positioning copy or not at all.
+**SIGN-OFF CONFIRMED (founder, 2026-07-19):** Alix reports the quote was reviewed and approved by the customer; attribution "Lauren, Mom of 2, Los Angeles." Cleared to appear on the site with that attribution. (Original integrity gate satisfied; keep a note of Lauren's approval in founder records in case it's ever asked about.)
 
 ## Explicitly not proposed
 - No accuracy-number claims yet (R1 waits for the scoreboard to prove the number).
