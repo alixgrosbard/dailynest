@@ -19170,6 +19170,20 @@ class DigestSender:
                 _gs_row_sink = []  # a failed render may have part-filled it
 
         sections = []
+        # Amendment C2: per-inbox health disclosure. When a paired household
+        # member's inbox could not be scanned this run, disclose it at the very
+        # top instead of shipping an all-clear digest. The helper is gated on
+        # INBOX_HEALTH_DISCLOSURE_ENABLED and returns '' when the flag is off or
+        # there are no failures, so per-user/solo sends and the flag-OFF fleet
+        # render nothing. Fail-open: any error yields '' and the digest ships.
+        try:
+            from inbox_health import build_disclosure_html as _dn_ihealth
+            _health_html = _dn_ihealth(
+                getattr(self, '_inbox_health_failures', None))
+            if _health_html:
+                sections.append(_health_html)
+        except Exception as _ih_e:
+            print(f"[inbox-health] disclosure render skipped (non-fatal): {_ih_e}")
         # Exact rendered Looking Ahead row strings, captured at render time for
         # the final-byte-budget pass (QA defect 5). Filled by whichever section
         # path (v3 or legacy) actually renders the section.

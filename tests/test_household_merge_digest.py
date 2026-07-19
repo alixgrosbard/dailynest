@@ -56,7 +56,7 @@ class TestCollectHouseholdRawEmails:
         monkeypatch.setattr(main, "_build_gmail_client_from_creds",
                             lambda creds: object())
 
-        merged, members, primary_uid = main._collect_household_raw_emails(hh_id, temp_db)
+        merged, members, primary_uid, _health = main._collect_household_raw_emails(hh_id, temp_db)
         assert len(merged) == 1
         assert len(members) == 1
         assert primary_uid == uid
@@ -96,7 +96,7 @@ class TestCollectHouseholdRawEmails:
         monkeypatch.setattr(main, "_build_gmail_client_from_creds",
                             lambda creds: object())
 
-        merged, members, primary_uid = main._collect_household_raw_emails(hh_id, temp_db)
+        merged, members, primary_uid, _health = main._collect_household_raw_emails(hh_id, temp_db)
         assert len(merged) == 1, (
             "Both inboxes had the same email; dedup_raw_emails should collapse to 1"
         )
@@ -145,7 +145,7 @@ class TestCollectHouseholdRawEmails:
         monkeypatch.setattr(main, "_build_gmail_client_from_creds",
                             lambda creds: object())
 
-        merged, _members, _primary = main._collect_household_raw_emails(hh_id, temp_db)
+        merged, _members, _primary, _health = main._collect_household_raw_emails(hh_id, temp_db)
         subjects = sorted([e['subject'] for e in merged])
         assert subjects == ['PTA meeting', 'Soccer practice'], (
             "Household should see the union of both inboxes, not the intersection"
@@ -184,7 +184,7 @@ class TestCollectHouseholdRawEmails:
         monkeypatch.setattr(main, "_build_gmail_client_from_creds",
                             lambda creds: object())
 
-        merged, _members, _primary = main._collect_household_raw_emails(hh_id, temp_db)
+        merged, _members, _primary, _health = main._collect_household_raw_emails(hh_id, temp_db)
         # Only primary's email; partner skipped silently (revoked).
         assert len(merged) == 1
         assert merged[0]['message_id'].endswith(u1)
@@ -220,7 +220,7 @@ class TestCollectHouseholdRawEmails:
         monkeypatch.setattr(main, "_build_gmail_client_from_creds",
                             lambda creds: object())
 
-        merged, _members, _primary = main._collect_household_raw_emails(hh_id, temp_db)
+        merged, _members, _primary, _health = main._collect_household_raw_emails(hh_id, temp_db)
         assert len(merged) == 1
         assert merged[0]['message_id'].endswith(u1)
 
@@ -266,6 +266,7 @@ class TestRunDigestForHouseholdMerged:
                 }],
                 temp_db.fetch_active_users_for_household(hh),
                 u1,
+                [],
             ),
         )
 

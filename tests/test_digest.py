@@ -1086,6 +1086,7 @@ class TestRunDigestForHousehold:
                   'sent_date': '2026-05-24', 'message_id': 'm1', 'body': 'b'}],
                 temp_db.fetch_active_users_for_household(hh),
                 u1,
+                [],
             ),
         )
         calls = []

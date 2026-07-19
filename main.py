@@ -331,12 +331,18 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     """Scan every active member's inbox and return the merged + deduped
     pool of kid-related raw emails for the household.
 
-    Returns a tuple (merged_emails, members, primary_user_id) where:
+    Returns a tuple (merged_emails, members, primary_user_id, health_failures)
+    where:
       - merged_emails is the deduped pool (list of raw email dicts)
       - members is the list of active member rows (primary first)
       - primary_user_id is the user_id of the primary member (used downstream
         as the "owning user" for kid lookups, learned-pattern writes,
         and digest_history attribution)
+      - health_failures is the per-member inbox-health list (Amendment C2):
+        one dict {'first_name', 'email', 'last_success_at'} per member whose
+        inbox could NOT be scanned this run. Populated only when
+        INBOX_HEALTH_DISCLOSURE_ENABLED is on; an empty list otherwise, so the
+        flag-OFF path is byte-identical to before.
 
     Per-member resilience: if one member's OAuth is revoked OR their
     scanner raises, that member is skipped silently and the loop continues
@@ -352,16 +358,40 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
     """
     from auth import get_user_credentials
     from claude_parser import dedup_raw_emails
+    from inbox_health import inbox_health_disclosure_enabled, first_name_for
 
     config = load_config()
 
     members = db.fetch_active_users_for_household(household_id)
     if not members:
-        return [], [], None
+        return [], [], None, []
 
     primary_user_id = members[0]['id']
     scan_hours = 168 if force_saturday_recap else config.get('scan_hours', 24)
     model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+
+    # Amendment C2: record which member inboxes we could not scan so the digest
+    # can disclose the coverage gap instead of shipping all-clear. Only built
+    # when the flag is on; stays empty otherwise (flag-OFF = prior behavior).
+    disclose_health = inbox_health_disclosure_enabled()
+    health_failures = []
+
+    def _note_inbox_failure(member_row):
+        if not disclose_health:
+            return
+        try:
+            # Cheapest existing "last worked" signal (no new schema): the token
+            # row's updated_at is stamped on every successful save/refresh.
+            tok = db.get_user_tokens(member_row['id']) or {}
+            last_ok = tok.get('updated_at')
+        except Exception:
+            last_ok = None
+        health_failures.append({
+            'first_name': first_name_for(
+                member_row.get('display_name'), member_row.get('email')),
+            'email': member_row.get('email'),
+            'last_success_at': last_ok,
+        })
 
     merged_raw_emails = []
     for member in members:
@@ -374,6 +404,7 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
                     f"{member.get('email')} has no/revoked OAuth creds; "
                     f"skipping their inbox"
                 )
+                _note_inbox_failure(member)
                 continue
             gmail_client = _build_gmail_client_from_creds(creds)
             scanner = SmartScanner(
@@ -398,6 +429,7 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
                 f"{member.get('email')}: {type(e).__name__}: {e}"
             )
             _tb.print_exc()
+            _note_inbox_failure(member)
             continue
 
     deduped = dedup_raw_emails(merged_raw_emails)
@@ -407,7 +439,7 @@ def _collect_household_raw_emails(household_id, db, force_saturday_recap=False):
             f"{len(merged_raw_emails)} → {len(deduped)} raw emails "
             f"across {len(members)} inboxes"
         )
-    return deduped, members, primary_user_id
+    return deduped, members, primary_user_id, health_failures
 
 
 def _merge_durable_open_actions(parsed_actions, durable_rows):
@@ -1687,7 +1719,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          _preloaded_emails: list = None, render_variant: str = 'prod',
                          subject_override: str = None,
                          force_unknown_pillless: bool = False,
-                         force_todo_surface: bool = False):
+                         force_todo_surface: bool = False,
+                         _inbox_health_failures: list = None):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -3647,6 +3680,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # TODO_SURFACE preview: the render-side 'Ongoing' gate also honors the
         # force (main.py's durable re-load above already did).
         sender._force_todo_surface = bool(force_todo_surface)
+        # Amendment C2 (per-inbox health disclosure): pass the household path's
+        # unscanned-member list to the renderer. The render helper is itself
+        # gated on INBOX_HEALTH_DISCLOSURE_ENABLED, so an empty/None list (every
+        # per-user + solo caller) and a flag-OFF fleet both render nothing.
+        sender._inbox_health_failures = _inbox_health_failures or []
         if subject_override:
             sender._subject_override = subject_override
         if force_saturday_recap:
@@ -4093,9 +4131,10 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         return None
 
     # Paired (2+ member) household → merge-then-extract path.
-    merged_emails, _members, primary_user_id = _collect_household_raw_emails(
-        household_id, db, force_saturday_recap=force_saturday_recap,
-    )
+    merged_emails, _members, primary_user_id, _health_failures = \
+        _collect_household_raw_emails(
+            household_id, db, force_saturday_recap=force_saturday_recap,
+        )
 
     # Resolve recipient list from the household roster (members +
     # digest_recipients) unless the caller forced a list.
@@ -4124,6 +4163,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         job_id=job_id,
         force_saturday_recap=force_saturday_recap,
         _preloaded_emails=merged_emails,
+        _inbox_health_failures=_health_failures,
     )
 
 
