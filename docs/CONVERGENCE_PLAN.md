@@ -126,6 +126,82 @@ A6. DAILY GROUNDING, BUDGETED FOUNDER. The grounding/wrong-date check runs
     the founder's verification duty is a fixed small weekly sample, never
     the de facto full-time grader.
 
+## Amendment Set C — adopted from the external Brief E review (bound 2026-07-19)
+Six items the founder approved after the external Brief E review. Each is part
+of the plan and attaches to the phase named; the phases above are read as
+further amended.
+
+C1. SOURCE DISPOSITION LEDGER (attaches to Phase 1 MEASURE). Every scanned
+    email records its terminal disposition and the reason for it BEFORE any
+    filter can drop it. Concretely: `disposition` + `reason` columns on
+    `processed_emails`, written at the scanner's existing sink points (not a
+    new state machine, no stage-event tables), and readable by
+    /admin/gap-report and the simulator. This turns "the email vanished
+    somewhere in the cascade" into a queryable fact.
+    Acceptance check: for a scanned window, every `processed_emails` row has a
+    non-null `disposition` + `reason`, and /admin/gap-report can list the
+    dropped emails with the rule that dropped each.
+
+C2. PER-INBOX HEALTH DISCLOSURE (small standalone build). When a paired
+    household member's Gmail token is dead or stale, the digest says so ("X's
+    inbox hasn't been checked since DATE") and drops all-clear framing. Today
+    `main.py:341-346` skips the member silently, so the household reads a
+    clean digest while half the inbox went unscanned.
+    Acceptance check: a household with one dead/stale member token produces a
+    digest that names the unchecked inbox and its last-checked date, and
+    suppresses any "you're all caught up" language.
+
+C3. FORWARD-IN GROUNDING PARITY (attaches to Phase 3 GROUND). Forwarded
+    emails (`forward_in.py` `ingest_synthetic_email`) pass the same
+    date-grounding gate the SMS channel already applies
+    (`sms_inbound.py` `_grounded` / `_split_grounded`). The Phase 3 admission
+    gate sits at a shared channel-agnostic point so no channel — inbox,
+    forward-in, or SMS — can bypass grounding.
+    Acceptance check: a forwarded email with an ungrounded date routes to the
+    confirm/ask tray, not the digest; the gate is invoked from one shared
+    function all three channels call.
+
+C4. SCOREBOARD DENOMINATOR HONESTY (attaches to Phase 1; must land BEFORE the
+    first published weekly number). (a) Correctly-empty captured emails must
+    not inflate the hit rate (`sim_september.py:276-277` + `:664-671` —
+    exclude correctly-empty OKs from the ratio, or use `should_have` as the
+    denominator). (b) The score is ultimately computed on the RENDERED digest
+    output, not `_parse_batch` output; this ties into the Amendment Set B
+    census scoring and depends on it landing.
+    Acceptance check: the weekly ratio does not move when a batch of
+    correctly-empty emails is added to the corpus, and the published number is
+    sourced from rendered-digest census, not raw parse output.
+
+C5. RESOLVER-GRADE DATE MATH (attaches to Phase 3). The admission gate
+    deterministically RESOLVES relative dates from the email's send date plus
+    timezone; it does not merely verify that a span or weekday word exists.
+    The weekday-proximity hole (`date_provenance.py:89-95` passes any date
+    within 10 days whose weekday word appears) is a known WRONG_DATE residue
+    the gate must close.
+    Acceptance check: a fixture where the resolved date and the
+    weekday-word-nearby date differ is graded WRONG_DATE unless the resolver
+    lands on the true date; the 10-day weekday-proximity pass no longer
+    admits a mismatched date.
+
+C6. JUDGE_RENDER_RECONCILE VERIFICATION. The `JUDGE_RENDER_RECONCILE` flag was
+    confirmed NOT SET in prod on 2026-07-19. Flipping it is a founder decision,
+    pending. Until it is set, the resurrection class at `main.py:3397-3414` is
+    LIVE and the plan treats it as an open WRONG_DATE / stale-item exposure,
+    not a closed one.
+    Acceptance check: the weekly report states the flag's prod value; while
+    unset, the resurrection class is listed as a live exposure, not silently
+    assumed handled.
+
+## Considered and rejected (Brief E)
+Recorded so future external reviews do not relitigate settled calls.
+
+- The claims-ledger rewrite, the 8-package restructure, and the pure-renderer
+  cutover were reviewed and rejected per the Radar precedent (playbook §5):
+  do not build the new engine before the safety property is proven on the old
+  one.
+- The household-upcharge kill and the AI-headline kill were rejected as
+  founder product calls, not engineering defects.
+
 ## Exit criteria — when the cycle is DECLARED broken
 
 All six, sustained:
