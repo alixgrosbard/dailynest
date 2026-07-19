@@ -5653,6 +5653,16 @@ class DigestSender:
             def _mark(date_obj, kid_name):
                 if date_obj < week_start or date_obj > week_end:
                     return
+                # Split comma-joined multi-kid values ("Bodie,Lyla") so each
+                # kid gets their own bar and legend entry. Without this split,
+                # "Bodie,Lyla" lands in legend_order verbatim and renders as
+                # visible text that fires the comma_jammed_names safety check.
+                if kid_name and ',' in kid_name:
+                    for _part in kid_name.split(','):
+                        _part = _part.strip()
+                        if _part:
+                            _mark(date_obj, _part)
+                    return
                 key = (kid_name or '').strip()
                 is_family = (not key or key.lower()
                              in ('family', 'unknown', 'both'))

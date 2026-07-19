@@ -1346,6 +1346,52 @@ def test_comma_jammed_does_not_fire_on_numbers(tmp):
     assert 'comma_jammed_names' not in _ids(gate.run_checks(html, {}))
 
 
+def test_week_strip_multi_kid_no_comma_jam(tmp):
+    """Week strip legend must not fire comma_jammed_names when a multi-kid
+    event carries child='Bodie,Lyla' (the comma-joined attribution format
+    used for school-wide notices that span siblings). Root: _mark() was
+    adding the unsplit composite to legend_order; fix splits it first."""
+    s, db, uid = _sender_with_db(tmp)
+    today = s._v2_now_local()
+    near = (today + timedelta(days=1)).strftime('%Y-%m-%d')
+    parsed = {
+        'summary': 'School-wide event.',
+        'events': [
+            {'title': 'Spring Picnic', 'date': near, 'child': 'Bodie,Lyla'},
+        ],
+        'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+    }
+    html = s._generate_html_v2(parsed, email_count=2)
+    findings = gate.run_checks(html, parsed)
+    assert 'comma_jammed_names' not in _ids(findings), (
+        'week strip legend must not render "Bodie,Lyla" as visible text')
+
+
+def test_week_strip_multi_kid_legend_shows_each_kid(tmp):
+    """Each sibling in a comma-joined child value gets their own legend dot
+    in the week strip, not a single fused 'Bodie,Lyla' entry."""
+    s, _db, _uid = _sender_with_db(tmp)
+    today = s._v2_now_local()
+    near = (today + timedelta(days=1)).strftime('%Y-%m-%d')
+    parsed = {
+        'summary': '',
+        'events': [
+            {'title': 'Field Day', 'date': near, 'child': 'Bodie,Lyla'},
+        ],
+        'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+    }
+    strip_html = s._v2_week_strip_html(parsed)
+    # The fused name must never appear as visible text.
+    visible = gate._visible_text(strip_html)
+    assert 'Bodie,Lyla' not in visible
+    assert 'bodie,lyla' not in visible.lower()
+    # Each individual name should appear in the legend.
+    assert 'Bodie' in visible or 'bodie' in visible.lower()
+    assert 'Lyla' in visible or 'lyla' in visible.lower()
+
+
 def test_subject_count_mismatch_alerts_when_claim_disagrees():
     # Body has 2 operational rows -> expected "+1 more"; subject claims +3.
     findings = gate.check_subject_count_mismatch(
