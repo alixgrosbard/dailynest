@@ -352,8 +352,11 @@ def test_question_caption_asks_before_adding(temp_db):
     result = sms_inbound.process_inbound_sms(
         _params(body='Is Back to School Night on August 14?'), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
-    assert result['status'] == 'confirm_asked'
-    assert sink.bodies == [sms_inbound.REPLY_CONFIRM]
+    # 2026-07-19: a text-only question now gets the honest answers-coming
+    # reply. The safety property this test guards is unchanged: a question
+    # NEVER auto-adds, even with a grounded date.
+    assert result['status'] == 'question_deferred'
+    assert sink.bodies == [sms_inbound.REPLY_QUESTION]
     with temp_db._connection() as conn:
         n = conn.execute(
             "SELECT COUNT(*) FROM pending_events WHERE user_id = ?",
