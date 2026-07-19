@@ -50,7 +50,10 @@ resolver's.
 ## The resolver algorithm
 
 Input: a parsed date string (what the AI emitted), the source text, an anchor
-date, a tz. Output: RESOLVED_ISO or NONE, plus the grounding class it used.
+date, a tz. Output: RESOLVED_ISO or NONE, plus a provenance TYPE (see "Provenance
+types" below) that decides admission. The resolution ladder here produces
+`explicit_source_span` when it grounds in this email's text; the other admissible
+types come from retrieval, calendar parse, or verified-anchor derivation.
 
 Resolution order, first match wins, all arithmetic in `tz`:
 
@@ -75,7 +78,44 @@ Year-boundary rule: pick the year making the date fall within [anchor, anchor +
 in a January email stays this year. Never resolve to a past date when a future
 one is available within the window.
 
-No class matches, or the text has no date reference at all: resolver returns NONE.
+No class matches, or the text has no date reference at all: resolver returns
+NONE, provenance type `unknown`.
+
+## Provenance types (admission is a type, not a boolean)
+
+Spans-only admission would raise precision but LOWER recall: it kills verified-
+anchor derivation. Concrete case: link/attachment retrieval fetches the
+authoritative camp start date, and dateless logistics items ("bring a change of
+clothes") legitimately attach to that verified anchor. A gate that admits only
+dates with an explicit span in THIS email's text strips those real items. So the
+resolver's admission decision carries a provenance TYPE, and admission is decided
+per type, not by a single boolean.
+
+Types:
+
+- `explicit_source_span`: a date literally present in this email's text
+  (resolution class 1 above, or a weekday/relative/ordinal reference resolved
+  against a trusted anchor and grounded in this email's own text).
+- `verified_link_or_attachment_span`: a date whose span lives in fetched link or
+  attachment content that retrieval already validated, not in the email body.
+- `derived_from_verified_anchor`: a date DERIVED from a verified anchor (e.g. a
+  logistics item inheriting the camp start date). Store the derivation on the item
+  so it stays inspectable: `_anchor_source_id` (the item/email the anchor came
+  from), `_anchor_span` (the anchor's own grounding text), and `_derivation_rule`
+  (the rule id that performed the attach). Admitted ONLY when the anchor itself has
+  span-grade provenance (`explicit_source_span` or `verified_link_or_attachment_span`).
+  Derivation chains of length > 1 are NOT allowed: an anchor may not itself be
+  `derived_from_verified_anchor`, so a derived date can never re-anchor another
+  derivation. One hop, always terminating in a span.
+- `calendar_source`: a date from a parsed `.ics` / calendar attachment.
+- `user_confirmed`: a date the parent confirmed via the tray (the confirm-before-
+  add YES, generalized). Terminal trust; never re-stripped.
+- `unknown`: no resolvable, verifiable provenance. The only type that routes to
+  Date-to-confirm.
+
+This keeps the gate deterministic and inspectable (every admitted date names how
+it was grounded, and a derived one carries its full anchor chain) without
+prohibiting the inference that legitimately lifts recall.
 
 ## Anchor date per channel (this closes the C3 hole)
 
@@ -98,18 +138,26 @@ number's failure-class breakdown.
 
 ## Resolver vs. span disagreement
 
-Two signals per item: the resolver's RESOLVED_ISO and the parsed date the AI
-emitted. Cases:
+Three signals per item: the resolver's RESOLVED_ISO, its provenance TYPE, and the
+parsed date the AI emitted. Cases:
 
-- Resolver NONE (no resolvable reference): strip to Date-to-confirm tray.
-  Breadcrumb `_date_stripped=True`, `_date_reason='unresolved'`.
-- Resolver resolves AND equals the parsed date: ADMIT dated. `_date_reason='resolved'`.
-- Resolver resolves AND disagrees with the parsed date: this is the WRONG_DATE
-  catch. Do NOT silently substitute the resolver's date (a resolver bug would then
-  manufacture its own wrong date). Strip to Date-to-confirm; breadcrumb
+- Type `unknown` (no resolvable, verifiable provenance): strip to Date-to-confirm
+  tray. Breadcrumb `_date_stripped=True`, `_date_reason='unresolved'`. This is the
+  ONLY type that routes to the tray on its own.
+- Any admissible type AND RESOLVED_ISO equals the parsed date: ADMIT dated.
+  `_date_reason='resolved'`, and record the provenance type + any derivation chain.
+- Any admissible type AND RESOLVED_ISO disagrees with the parsed date: this is the
+  WRONG_DATE catch. Do NOT silently substitute the resolver's date (a resolver bug
+  would then manufacture its own wrong date). Strip to Date-to-confirm; breadcrumb
   `_date_stripped=True`, `_date_reason='resolver_conflict'`, and carry both dates
   in `_date_conflict` for the ledger so the disagreement rate is measurable. The
   parent sees an undated item they can confirm, never a wrong day.
+
+A `derived_from_verified_anchor` item has no parsed-date-in-this-email to disagree
+with; it is admitted on the anchor's grade (checked per the type rules above),
+carrying its `_anchor_source_id` / `_anchor_span` / `_derivation_rule`. If the
+anchor is not span-grade, the derived item drops to `unknown` and routes to the
+tray, never admitted on a weak chain.
 
 Tray destination is the single shared surface the SMS channel already renders
 (digest "Date to confirm" block for inbox/forward, confirm-before-add for SMS).
@@ -145,12 +193,18 @@ Sequencing:
 Acceptance (from C5): a fixture where the resolved date and the weekday-word-nearby
 date differ grades WRONG_DATE unless the resolver lands on the true date; the 10-day
 proximity pass no longer admits a mismatched date. Add fixtures for each resolution
-class plus the forwarded-header anchor case and the resolver_conflict strip.
+class plus the forwarded-header anchor case and the resolver_conflict strip. Add a
+recall fixture: a dateless logistics item ("bring a change of clothes") attached to
+a `verified_link_or_attachment_span` camp anchor is ADMITTED as
+`derived_from_verified_anchor`, and the same item drops to the tray when its anchor
+is only `unknown`, proving the derivation gate is anchor-grade-checked, not blanket.
 
 ## Build order for tomorrow
 
-1. `date_resolver.py` with `resolve_and_admit` + the resolution ladder, unit-tested
-   against fixtures, no call-site wiring. Default-OFF flag.
+1. `date_resolver.py` with `resolve_and_admit` + the resolution ladder + the
+   provenance-type return, unit-tested against fixtures, no call-site wiring.
+   Default-OFF flag.
 2. Forwarded inner `Date:` extraction in `forward_in.py`, feeding the anchor.
-3. Shadow wiring at the three call sites, ledger disagreement logging.
+3. Shadow wiring at the three call sites, ledger disagreement logging (including
+   provenance-type and derivation-chain fields).
 4. Allowlist promote, then fleet ramp, each gated on the shadow disagreement number.
