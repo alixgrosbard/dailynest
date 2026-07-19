@@ -13,7 +13,7 @@
 {% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
 
-{% block extra_head %}{% if preview_r2 %}<meta name="robots" content="noindex, nofollow">{% endif %}{% endblock %}
+{% block extra_head %}{% if preview_r2 %}<meta name="robots" content="noindex, nofollow"><style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% endblock %}
 
 {% block container_class %}landing-container{% endblock %}
 
@@ -144,6 +144,59 @@
     .lp-pullquote footer {
         font-family: Nunito, sans-serif; font-size: 12px; color: var(--text-mute); font-weight: 600;
     }
+
+    {%- if preview_r2 %}
+    /* SINGLE CENTERED TESTIMONIAL (preview) — no left rule */
+    .lp-testi-single { max-width: 780px; margin: 0 auto; text-align: center; }
+    .lp-testi-single .lp-testi-mark {
+        font-family: 'Fraunces', Georgia, serif; color: var(--coral);
+        font-size: 44px; line-height: 1; margin-bottom: 2px;
+    }
+    .lp-testi-single p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400;
+        font-size: 22px; line-height: 1.4; color: var(--text); margin: 0 0 14px; letter-spacing: -0.2px;
+    }
+    .lp-testi-single footer {
+        font-family: Nunito, sans-serif; font-size: 13px; color: var(--text-mute); font-weight: 600;
+    }
+
+    /* TEXTING DEMO (preview) — CSS-only iMessage-style chat mocks */
+    .lp-txt-row {
+        display: flex; justify-content: center; gap: 32px; flex-wrap: wrap; margin-top: 40px;
+    }
+    .lp-txt-mock { max-width: 340px; width: 100%; }
+    .lp-txt-label {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-mute);
+        margin-bottom: 10px; text-align: center;
+    }
+    .lp-txt-thread {
+        background: var(--paper); border: 1px solid var(--line); border-radius: 16px;
+        padding: 20px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .lp-txt-bubble {
+        font-family: Nunito, sans-serif; font-size: 15px; line-height: 1.4; font-weight: 500;
+        padding: 10px 14px; border-radius: 18px; max-width: 82%;
+    }
+    .lp-txt-in {
+        background: var(--cream-deep); color: var(--text);
+        align-self: flex-start; border-bottom-left-radius: 5px;
+    }
+    .lp-txt-out {
+        background: var(--blue); color: #fff;
+        align-self: flex-end; border-bottom-right-radius: 5px;
+    }
+    .lp-txt-photo {
+        align-self: flex-end; background: var(--paper); border: 1px solid var(--line);
+        border-radius: 10px; padding: 12px; width: 62%; min-height: 120px;
+        display: flex; flex-direction: column; gap: 6px;
+    }
+    .lp-txt-photo-title {
+        font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800;
+        letter-spacing: 0.6px; color: var(--ink); margin-bottom: 4px;
+    }
+    .lp-txt-photo-line { height: 7px; border-radius: 4px; }
+    {%- endif %}
 
     /* SECTION BLOCKS */
     .lp-block { max-width: 1100px; margin: 0 auto; padding: 72px 48px; }
@@ -413,6 +466,10 @@
         .lp-feature-split.reversed .lp-feature-content { order: 1; }
         .lp-quotes-grid { grid-template-columns: 1fr; gap: 32px; }
         .lp-testimonial-band { padding: 32px 24px; }
+        {%- if preview_r2 %}
+        .lp-testi-single p { font-size: 19px; }
+        .lp-txt-row { gap: 24px; }
+        {%- endif %}
         .lp-closer { padding: 64px 24px; }
         .lp-closer h2 { font-size: 28px; letter-spacing: -0.5px; }
         .lp-footer { padding: 24px; }
@@ -625,6 +682,13 @@
 
 <!-- TESTIMONIALS BAND -->
 <div class="lp-testimonial-band">
+    {%- if preview_r2 %}
+    <div class="lp-testi-single">
+        <div class="lp-testi-mark" aria-hidden="true">&ldquo;</div>
+        <p>Other parenting apps needed me to type everything in. This is the first tool where I literally do nothing, and it still knows everything.</p>
+        <footer>Lauren, mom of 2 &middot; Los Angeles</footer>
+    </div>
+    {%- else %}
     <div class="lp-quotes-grid">
         {% if hero_variant == 'picture-day' %}
         <blockquote class="lp-pullquote">
@@ -646,6 +710,7 @@
         </blockquote>
         {% endif %}
     </div>
+    {%- endif %}
 </div>
 
 <!-- HOW IT WORKS -->
@@ -707,7 +772,7 @@
                     <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
             </div>
-            <h3>Text it to us <span class="lp-soon-pill">In Beta</span></h3>
+            <h3>Text it to us{% if not preview_r2 %} <span class="lp-soon-pill">In Beta</span>{% endif %}</h3>
             <p>A photo of the flyer on the school door. The date the coach mentions at pickup. Text it to your DailyNest number and it lands on the right kid's schedule. Ask a question, 'What time is Jack's soccer practice this weekend?', and it answers from your family's own plan. And the night before something needs you, it texts you first.</p>
         </div>
         <!-- v3: "Forward anything" card goes HERE once the forward-in feature ships. Held for now. -->
@@ -736,12 +801,6 @@
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, <em>one briefing.</em></h2>
         <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. And your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
         <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
-        {%- if preview_r2 %}
-        <blockquote class="lp-pullquote" style="max-width: 640px; margin: 28px auto 0; text-align: left;">
-            <p>&ldquo;Other parenting apps needed me to type everything in. This is the first tool where I literally do nothing, and it still knows everything.&rdquo;</p>
-            <footer>Lauren, mom of 2 &middot; Los Angeles</footer>
-        </blockquote>
-        {%- endif %}
     </div>
     {%- else %}
     <div class="lp-feature-split">
@@ -1045,6 +1104,36 @@
      section after pricing, before the FAQ. Old page keeps it inline in the
      "What makes DailyNest different" section above. -->
 <section class="lp-block">
+    {%- if preview_r2 %}
+    <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
+        <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Your briefing <em>can text too.</em></h2>
+    </div>
+    <div class="lp-txt-row">
+        <div class="lp-txt-mock">
+            <div class="lp-txt-label">8:00 PM, the night before</div>
+            <div class="lp-txt-thread">
+                <div class="lp-txt-bubble lp-txt-in">Reminder: early pick up tomorrow for Ethan</div>
+                <div class="lp-txt-bubble lp-txt-out">on it &#128077;</div>
+            </div>
+        </div>
+        <div class="lp-txt-mock">
+            <div class="lp-txt-label">Snap the flyer</div>
+            <div class="lp-txt-thread">
+                <div class="lp-txt-photo">
+                    <div class="lp-txt-photo-title">SPIRIT WEEK</div>
+                    <div class="lp-txt-photo-line" style="width: 90%; background: var(--coral-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 72%; background: var(--blue-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 84%; background: var(--coral-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 60%; background: var(--blue-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 78%; background: var(--cream-deep);"></div>
+                </div>
+                <div class="lp-txt-bubble lp-txt-out">Add these to the calendar</div>
+                <div class="lp-txt-bubble lp-txt-in">Got it. Will add these dates to your Digest.</div>
+            </div>
+        </div>
+    </div>
+    {%- else %}
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A timeline of <em>their year.</em></h2>
@@ -1096,6 +1185,7 @@
             </div>
         </div>
     </div>
+    {%- endif %}
 </section>
 
 {{ faq_block }}

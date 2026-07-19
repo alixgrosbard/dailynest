@@ -21,6 +21,10 @@ PREVIEW_ONLY_STRINGS = [
     "Claude, Anthropic's AI, and your email is never used to train it",
     'Lauren, mom of 2',
     'even if only one of you ever signs up',
+    'Reminder: early pick up tomorrow for Ethan',
+    'Got it. Will add these dates to your Digest.',
+    'can text too',
+    'Text with DailyNest',
 ]
 
 
@@ -41,6 +45,33 @@ class TestPreviewPage:
     def test_preview_customer_pullquote(self, client, app):
         body = client.get('/preview').get_data(as_text=True)
         assert 'Lauren, mom of 2' in body
+
+    def test_preview_lauren_quote_has_no_coral_rule(self, client, app):
+        # Lauren's quote moved to the hero testimonial band and dropped the
+        # coral left-rule .lp-pullquote treatment. The preview page should carry
+        # strictly fewer .lp-pullquote blocks than the two-quote homepage band.
+        preview = client.get('/preview').get_data(as_text=True)
+        home = client.get('/').get_data(as_text=True)
+        assert preview.count('lp-pullquote') < home.count('lp-pullquote')
+        assert 'lp-testi-single' in preview
+
+    def test_preview_texting_demo(self, client, app):
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'Reminder: early pick up tomorrow for Ethan' in body
+        assert 'Got it. Will add these dates to your Digest.' in body
+        assert 'Your briefing' in body
+        assert 'can text too' in body
+
+    def test_preview_drops_beta_framing(self, client, app):
+        # Texting is live now: no beta pill in the texting section and no beta
+        # footnote. The "Text it to us" capture card also drops its pill on preview.
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'In Beta' not in body
+        assert 'rolling out this fall' not in body
+
+    def test_preview_drops_timeline_section(self, client, app):
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'timeline of their year' not in body
 
     def test_preview_pricing_wedge(self, client, app):
         body = client.get('/preview').get_data(as_text=True)
@@ -69,3 +100,9 @@ class TestNoLeakToHomepage:
     def test_homepage_not_noindex(self, client, app):
         body = client.get('/').get_data(as_text=True)
         assert 'noindex' not in body
+
+    def test_homepage_keeps_timeline_section(self, client, app):
+        # The timeline section is only replaced on /preview; the live homepage
+        # must still render it.
+        body = client.get('/').get_data(as_text=True)
+        assert 'timeline of their year' in body
