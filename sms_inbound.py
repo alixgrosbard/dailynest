@@ -53,19 +53,27 @@ MAX_MEDIA = 1
 # against Content-Length BEFORE download and re-checked while streaming.
 MAX_MEDIA_BYTES = 5 * 1024 * 1024
 
-# ---- Reply copy (house voice: no em-dashes, no exclamation points) --------
-REPLY_ADDED = "Added: {title}."                         # single item
-REPLY_ADDED_PLUS = "Added: {title}. Plus {n} more."     # multiple
-REPLY_CONFIRM = ("Thanks for sending. Want me to add this to your Digest? "
-                 "Reply YES.")
-REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a photo or the "
-                     "details and I'll take care of it.")
-REPLY_AUDIO = ("Voice notes are coming soon. For now, text me the words or a "
-               "photo.")
-REPLY_TOO_MANY_MEDIA = ("I can only read one attachment for now. Send them one "
-                        "at a time and I'll get each.")
-REPLY_RATE_LIMITED = ("That's a lot of texts today. I'll pick back up "
-                      "tomorrow.")
+# ---- Reply copy (house voice: warm, human, concise; no em-dashes, no
+# exclamation points; founder tone note 2026-07-19: "a bit more playful,
+# less robotic, but still concise and to the point") ------------------------
+REPLY_ADDED = "Got it. Added: {title}."                  # single item
+REPLY_ADDED_PLUS = "Got it. Added: {title}. Plus {n} more."  # multiple
+REPLY_CONFIRM = "Got it. Want this in your Digest? Reply YES."
+# NOTHING_FOUND: founder pilot bug 2026-07-19 — we used to ask "want me to
+# add this?" even when extraction found nothing, so YES dead-ended at
+# "nothing waiting." Never ask a question whose answer is a dead end.
+REPLY_NOTHING_FOUND = ("Hmm, I couldn't find a date or to-do in that one. "
+                       "Try a photo of the flyer itself, or just text me "
+                       "the details.")
+REPLY_ALREADY = "Good news, that one's already in your Digest."
+REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a flyer or "
+                     "the details and I'm on it.")
+REPLY_AUDIO = ("Voice notes are coming soon. For now, text me the words or "
+               "a photo.")
+REPLY_TOO_MANY_MEDIA = ("One attachment at a time for me, please. Send the "
+                        "next one and I'll grab it too.")
+REPLY_RATE_LIMITED = ("That's a lot of texts today, nicely done. I'll pick "
+                      "back up tomorrow.")
 
 AUDIO_CONTENT_PREFIX = 'audio/'
 
@@ -325,12 +333,14 @@ def process_inbound_sms(params: dict, db, *,
         media_url = (params.get('MediaUrl0') or '').strip()
         ocr_text = _ocr_media(media_url, media_ctype, fetch_media, ocr, log)
 
-    # Nothing to work with (no caption, no OCR text): ask before adding.
+    # Nothing to work with (no caption, no OCR text): say so honestly —
+    # never ask "want me to add this?" with empty hands (founder pilot bug
+    # 2026-07-19: her YES dead-ended at "nothing waiting").
     combined_text = '\n\n'.join(t for t in (body_text, ocr_text) if t).strip()
     if not combined_text:
-        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
         _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
-        result['status'] = 'confirm_asked'
+        result['status'] = 'nothing_found'
         return result
 
     # ---- PARSE ---------------------------------------------------------------
@@ -349,12 +359,12 @@ def process_inbound_sms(params: dict, db, *,
     try:
         parsed = _parse_only(db, user, email_for_parser, parser_factory) or {}
     except Exception as e:
-        # Fail-open: a parse error becomes the confirm ask, and the inbound is
-        # marked processed so Twilio doesn't retry it.
-        log(f"parse error (fail-open, asking): {type(e).__name__}: {e}")
-        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        # Fail-open: nothing was parked, so an ask would dead-end at YES.
+        # Say we couldn't read it and invite a retry instead.
+        log(f"parse error (fail-open): {type(e).__name__}: {e}")
+        _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
         _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
-        result['status'] = 'confirm_asked'
+        result['status'] = 'nothing_found'
         return result
 
     # ---- CONFIDENCE GATE -----------------------------------------------------
@@ -378,8 +388,14 @@ def process_inbound_sms(params: dict, db, *,
                                    owner_uid, payload)
 
     if not has_grounded:
-        _reply(send_sms, user, REPLY_CONFIRM, log, result)
-        result['status'] = 'confirm_asked'
+        if has_held:
+            _reply(send_sms, user, REPLY_CONFIRM, log, result)
+            result['status'] = 'confirm_asked'
+        else:
+            # Parse produced NOTHING (no items at all): never ask a YES
+            # question with an empty tray (founder pilot bug 2026-07-19).
+            _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
+            result['status'] = 'nothing_found'
         return result
 
     # ---- COMMIT (grounded items only) ----------------------------------------
@@ -409,10 +425,10 @@ def process_inbound_sms(params: dict, db, *,
             _reply(send_sms, user, _added_reply(grounded), log, result)
         result['status'] = 'added'
     else:
-        # Grounded date but nothing persisted (all past-dated / deduped):
-        # ask rather than claim we added something.
-        _reply(send_sms, user, REPLY_CONFIRM, log, result)
-        result['status'] = 'confirm_asked'
+        # Grounded date but nothing persisted: it already exists in the
+        # digest (dedup) or is past-dated. Say that, don't ask a dead-end YES.
+        _reply(send_sms, user, REPLY_ALREADY, log, result)
+        result['status'] = 'already_have_it'
     return result
 
 
