@@ -1726,12 +1726,12 @@ def build_sms_beta_announcement_html(user):
             "No unsubscribing, no pile-up email on your return day.")
         + _para("<strong>Next up:</strong>")
         + _feature(
-            "Forward us anything.",
-            "Want to make sure something is in your digest? A photo of the "
-            "flyer from the class WhatsApp, the schedule your co-parent got "
-            "instead of you. Soon you can forward it to save@dailynest.io "
-            "or text it to us and it lands in your digest like any other "
-            "email.")
+            "Get anything into your digest.",
+            "Some things never hit your inbox: the flyer taped to the camp "
+            "door, the schedule in the class WhatsApp, the form your "
+            "co-parent got instead of you. Soon you can snap a photo and "
+            "text it to us, or forward the email to save@dailynest.io, and "
+            "it lands in your digest either way.")
         + _para("Thanks for being an early user.")
         + _para("Alix")
     )
