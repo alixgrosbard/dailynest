@@ -377,6 +377,12 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 
 ## Where to find more depth
 
+- **THE CONVERGENCE PLAN — read before any pipeline work:** `docs/CONVERGENCE_PLAN.md`.
+  Governs priorities until its exit criteria are met (founder directive
+  2026-07-19). Rule moratorium is IN FORCE: no new scanner tier/filter/guard
+  without deleting one or corpus-backed hub sign-off. Status reports lead
+  with the weekly accuracy number, never "fixed, don't worry."
+
 - **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
 - **Learned User Patterns (LUP):** `LUP.md` (this folder). The dismiss-learning system, end-to-end. Read first before touching `learned_patterns.py`, `lup_aggregator.py`, or anything LUP-adjacent.
 - **Strategy/positioning docs:** `growth-strategy.md`, `seo-strategy.md`, `social-strategy.md`, `launch-strategy.md`, `ads-strategy.md`. These are flat planning docs, not infrastructure.
