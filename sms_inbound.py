@@ -152,12 +152,21 @@ def _split_grounded(parsed: dict, body_text: str, received_iso: str):
         for it in (parsed.get('action_items') or []):
             (g if _grounded(it.get('deadline'), received_iso, body_text)
              else h)['action_items'].append(it)
+        # Schedule changes (founder pilot 2026-07-19: "half day of camp
+        # Tuesday" is a schedule_change, a bucket this gate ignored, so it
+        # vanished through every branch). Same grounding rule on its date.
+        g['schedule_changes'] = []
+        h['schedule_changes'] = []
+        for sc in (parsed.get('schedule_changes') or []):
+            (g if _grounded(sc.get('date'), received_iso, body_text)
+             else h)['schedule_changes'].append(sc)
         for k, v in parsed.items():
-            if k not in ('events', 'action_items'):
+            if k not in ('events', 'action_items', 'schedule_changes'):
                 g[k] = v
         return g, h
     except Exception:
-        return {'events': [], 'action_items': []}, dict(parsed or {})
+        return ({'events': [], 'action_items': [], 'schedule_changes': []},
+                dict(parsed or {}))
 
 
 def _lead_title(parsed: dict) -> str:
@@ -165,6 +174,10 @@ def _lead_title(parsed: dict) -> str:
     the digest carries the rest). Events lead; else the first action task."""
     for ev in (parsed.get('events') or []):
         t = (ev.get('title') or '').strip()
+        if t:
+            return t
+    for sc in (parsed.get('schedule_changes') or []):
+        t = (sc.get('change') or '').strip()
         if t:
             return t
     for it in (parsed.get('action_items') or []):
@@ -373,11 +386,14 @@ def process_inbound_sms(params: dict, db, *,
     # individually: grounded dates commit, everything else parks for YES. A
     # single grounded date never sweeps ungrounded siblings into the commit.
     if _looks_like_question(body_text):
-        grounded, held = {'events': [], 'action_items': []}, parsed
+        grounded, held = ({'events': [], 'action_items': [],
+                           'schedule_changes': []}, parsed)
     else:
         grounded, held = _split_grounded(parsed, combined_text, received_iso)
-    has_grounded = bool(grounded.get('events') or grounded.get('action_items'))
-    has_held = bool(held.get('events') or held.get('action_items'))
+    has_grounded = bool(grounded.get('events') or grounded.get('action_items')
+                        or grounded.get('schedule_changes'))
+    has_held = bool(held.get('events') or held.get('action_items')
+                    or held.get('schedule_changes'))
 
     if has_held:
         # Park the ungrounded remainder for a later YES (whole payload when

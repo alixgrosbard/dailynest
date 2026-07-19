@@ -523,3 +523,53 @@ def test_message_sid_marked_before_slow_work(temp_db):
         _params(body='hello there', message_sid='SMRACE'), temp_db,
         parser_factory=lambda u, d: _Probe(), send_sms=sink)
     assert seen.get('processed_during_parse') is True
+
+
+def test_schedule_change_photo_commits_or_holds_never_vanishes(temp_db):
+    """Founder pilot 2026-07-19: a photo of 'Reminder: half day of camp
+    Tuesday!' parses as a SCHEDULE_CHANGE, a bucket the gate used to ignore
+    entirely — it vanished through every branch. Grounded date -> commits as
+    a pending event with memory_type='schedule_change'; ungrounded -> parks
+    for YES."""
+    uid = _opted_in_user(temp_db)
+    from datetime import datetime, timedelta
+    future = (datetime.now() + timedelta(days=4)).strftime('%Y-%m-%d')
+    parser = _FakeParser({
+        'events': [], 'action_items': [],
+        'schedule_changes': [{'change': 'Half day of camp',
+                              'date': future, 'child': 'Jack'}],
+    })
+    sink = _SmsSink()
+    body = f'Reminder: half day of camp on {future}'
+    result = sms_inbound.process_inbound_sms(
+        _params(body=body), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added', (result, sink.bodies)
+    assert sink.bodies[0].startswith('Got it. Added: Half day of camp')
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT title, memory_type FROM pending_events WHERE user_id = ? "
+            "AND memory_type = 'schedule_change'", (uid,)).fetchone()
+    assert row is not None and row[0] == 'Half day of camp'
+
+
+def test_schedule_change_relative_dayword_holds_for_yes(temp_db):
+    """'half day Tuesday' with an unresolvable/ungrounded date must PARK for
+    YES (never vanish, never auto-mint)."""
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [], 'action_items': [],
+        'schedule_changes': [{'change': 'Half day of camp',
+                              'date': '2026-09-30', 'child': 'Jack'}],
+    })
+    sink = _SmsSink()
+    # Body never mentions that date -> ungrounded -> held.
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Reminder: half day of camp Tuesday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'confirm_asked'
+    held = temp_db.get_newest_pending_confirm(uid)
+    assert held is not None
+    import json as _j
+    parked = _j.loads(held['payload'])['parsed']
+    assert parked['schedule_changes'][0]['change'] == 'Half day of camp'

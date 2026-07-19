@@ -503,6 +503,52 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
             if log:
                 log(f"persist event failed src={source_id}: {type(pe).__name__}: {pe}")
 
+    # Schedule changes (founder pilot 2026-07-19: a texted "half day of camp
+    # Tuesday" parsed as a schedule_change and then VANISHED — this loop only
+    # persisted events + actions). Mirror main.py's canonical persist:
+    # pending_events row with memory_type='schedule_change', so the digest's
+    # red-flag block renders it with full affordances.
+    for sc in parsed.get('schedule_changes', []) or []:
+        try:
+            change_text = (sc.get('change') or '').strip()
+            sc_date = (sc.get('date') or '').strip()
+            if not change_text or not sc_date or sc_date[:10] < today_str:
+                continue
+            new_time = (sc.get('new_time') or '').strip()
+            start_time = sc_date
+            if new_time and 'T' not in start_time and ' ' not in start_time:
+                try:
+                    import re as _re_t
+                    m = _re_t.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$',
+                                    new_time, _re_t.IGNORECASE)
+                    if m:
+                        hh = int(m.group(1)); mm = int(m.group(2) or 0)
+                        mer = (m.group(3) or '').lower()
+                        if mer == 'pm' and hh < 12: hh += 12
+                        elif mer == 'am' and hh == 12: hh = 0
+                        start_time = f"{sc_date[:10]} {hh:02d}:{mm:02d}"
+                except Exception:
+                    pass
+            db.add_pending_event(
+                event_id=uuid.uuid4().hex,
+                title=change_text,
+                start_time=start_time,
+                description=sc.get('description') or '',
+                all_day=not (' ' in start_time),
+                child_name=sc.get('child'),
+                source_email_id=sc.get('gmail_id') or source_id,
+                source_subject=(sc.get('source_subject') or ''),
+                source_sender=sc.get('source_sender') or '',
+                user_id=owner_uid,
+                memory_type='schedule_change',
+                activity_type=_normalize_activity_type(sc.get('activity_type')),
+                priority=True,
+                thread_id=sc.get('thread_id') or '')
+            events_persisted += 1
+        except Exception as pe:
+            if log:
+                log(f"persist schedule_change failed src={source_id}: {type(pe).__name__}: {pe}")
+
     actions_persisted = 0
     for item in parsed.get('action_items', []):
         try:
