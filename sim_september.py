@@ -54,10 +54,25 @@ import uuid
 from datetime import datetime, timezone
 
 # Discrepancy classes the AI grader emits. WRONG_DATE is the cardinal sin.
+# DEMOTED_TO_TRAY (Amendment A2): an item that IS in the ideal set but was
+# routed to an ask-the-parent confirm/tray surface instead of the main digest.
+# Scored as a PARTIAL miss so the tray can't be gamed as a free escape hatch.
 DISCREPANCY_CLASSES = (
     'OK', 'MISSED_EVENT', 'WRONG_DATE', 'WRONG_KID',
-    'MISSED_TASK', 'EXTRA_ITEM',
+    'MISSED_TASK', 'EXTRA_ITEM', 'DEMOTED_TO_TRAY',
 )
+
+# A2 POLICY CONSTANT — the credit a trayed item earns in the recall numerator.
+# 0.5 = "better than missing, worse than shipping": the parent CAN recover a
+# trayed item but has to act on it. Binding amendment A2 (2026-07-19). Change
+# the tray weight HERE and nowhere else.
+TRAY_HIT_WEIGHT = 0.5
+
+# A2 tray-rate ceiling. If more than this fraction of should-have items get
+# shunted to the tray, the tray is being over-used to dodge the recall number;
+# tray_rate_exceeded flags it in the report so the weekly review can catch a
+# "shunt everything uncertain to the tray" regression. Start conservative.
+TRAY_RATE_CEILING = 0.15
 
 # Hard cap on emails graded per run, so a wide window can't saturate the
 # single web worker or blow the AI budget. The endpoint enforces this too.
@@ -264,13 +279,17 @@ THE MOST SERIOUS ERROR.
 not.
    - EXTRA_ITEM: the assistant extracted something that is NOT a real dated \
 event or task (a hallucination or noise).
+   - DEMOTED_TO_TRAY: a real ideal item WAS recognized but routed to an \
+ask-the-parent confirm/tray surface instead of the main digest (the parent \
+must tap to confirm it). Use ONLY when the extracted item is marked as trayed / \
+needs-confirmation / pending; a normally-shipped item is OK, not this.
 
 Return ONLY valid JSON, no prose, in this exact shape:
 {"emails": [
   {"email_index": <int, 1-based within this batch>,
    "ideal_events": [{"title": str, "date": "YYYY-MM-DD or ''", "kid": str}],
    "ideal_tasks": [{"task": str, "deadline": "YYYY-MM-DD or ''", "kid": str}],
-   "findings": [{"class": "OK|MISSED_EVENT|WRONG_DATE|WRONG_KID|MISSED_TASK|EXTRA_ITEM",
+   "findings": [{"class": "OK|MISSED_EVENT|WRONG_DATE|WRONG_KID|MISSED_TASK|EXTRA_ITEM|DEMOTED_TO_TRAY",
                  "detail": str}]}
 ]}
 If an email has no real school items and the assistant extracted none, return \
@@ -677,6 +696,12 @@ def _aggregate(graded_emails, scanner_verdicts):
     The headline hit rate's denominator is now `should_have` (the count of
     ideal items the grader named across all NON-empty emails), matching what
     the convergence plan means by 'did we catch what mattered'.
+
+    Amendment A2 (binding, 2026-07-19) adds ask-the-parent tray accounting: an
+    item demoted to the confirm/tray surface (DEMOTED_TO_TRAY) counts as a
+    PARTIAL hit (TRAY_HIT_WEIGHT) in the recall numerator, full weight in
+    should_have, and charges precision NOT AT ALL — so the tray can't be gamed
+    as a free escape hatch. tray_rate + tray_rate_exceeded surface over-use.
     """
     class_counts = {c: 0 for c in DISCREPANCY_CLASSES}
     wrong_date_emails = []
@@ -698,8 +723,9 @@ def _aggregate(graded_emails, scanner_verdicts):
     # --- Recall / hit rate --------------------------------------------------
     # should_have = every ideal event + task the grader named across all
     # graded emails. Correctly-empty emails contribute zero ideal items, so
-    # they never touch this denominator. `hits` = OK findings on emails that
-    # actually had ideal items (i.e. excluding the correctly-empty OKs).
+    # they never touch this denominator. A DEMOTED_TO_TRAY item IS an ideal
+    # item, so it is already counted here at FULL weight (A2): the parent was
+    # owed it, the tray doesn't reduce what we owed.
     should_have = sum(
         len(ge.get('ideal_events') or []) + len(ge.get('ideal_tasks') or [])
         for ge in graded_emails)
@@ -707,24 +733,43 @@ def _aggregate(graded_emails, scanner_verdicts):
         len(ge.get('findings') or [])
         for ge in graded_emails if _is_correctly_empty(ge))
     # OK findings that represent a real item hit (total OK minus the
-    # true-negative OKs). This is the numerator of the recall-style hit rate.
+    # true-negative OKs). This is the full-credit part of the recall numerator.
     item_hits = class_counts['OK'] - correctly_empty_ok
+    trayed_items = class_counts['DEMOTED_TO_TRAY']
+    # A2: a trayed item earns PARTIAL credit (TRAY_HIT_WEIGHT, 0.5) in the
+    # recall numerator — better than a miss (parent can recover it), worse than
+    # a shipped item (parent has to act). Without this, the ask-the-parent tray
+    # is a free escape hatch: shunt every uncertain item to the tray and the
+    # recall number looks perfect while the digest is useless. The weight is a
+    # single-source policy constant (TRAY_HIT_WEIGHT); change it there only.
+    numerator = item_hits + TRAY_HIT_WEIGHT * trayed_items
     misses = (class_counts['MISSED_EVENT'] + class_counts['WRONG_DATE']
               + class_counts['WRONG_KID'] + class_counts['MISSED_TASK'])
-    hit_rate_v2 = (round(item_hits / should_have, 4)
+    hit_rate_v2 = (round(numerator / should_have, 4)
                    if should_have else None)
+
+    # A2: tray_rate = share of owed items shunted to the tray. A high tray_rate
+    # with a healthy hit_rate_v2 is the tell that the tray is being over-used to
+    # dodge the recall number. tray_rate_exceeded flags it for the weekly review.
+    tray_rate = (round(trayed_items / should_have, 4)
+                 if should_have else None)
+    tray_rate_exceeded = bool(tray_rate is not None
+                              and tray_rate > TRAY_RATE_CEILING)
 
     # --- Precision ----------------------------------------------------------
     # Of the items the assistant SHOWED a parent, what share was fully right?
     # surfaced = everything shown: real hits + wrong-dated + wrong-kid +
     # hallucinated extras. MISSED_* are never shown, so they don't belong in a
-    # precision denom. The numerator is item_hits ONLY: a wrong-dated or
-    # wrong-kid item shown to a parent is a shown WRONG item, so it docks
-    # precision too (founder decision 2026-07-19). WRONG_DATE is the cardinal
-    # failure class in this product; giving it precision credit would flatter
-    # exactly the failure this scoreboard exists to expose. A WRONG_DATE thus
-    # charges BOTH metrics — a recall miss of the true item and a precision
-    # error on the shown one — which is correct and intentional.
+    # precision denom. A DEMOTED_TO_TRAY item is NOT charged to precision (A2):
+    # nothing wrong was shown on the main digest — the item was correctly held
+    # back for confirmation, so it's a recall concern, not a precision one.
+    # The numerator is item_hits ONLY: a wrong-dated or wrong-kid item shown to
+    # a parent is a shown WRONG item, so it docks precision too (founder
+    # decision 2026-07-19). WRONG_DATE is the cardinal failure class in this
+    # product; giving it precision credit would flatter exactly the failure this
+    # scoreboard exists to expose. A WRONG_DATE thus charges BOTH metrics — a
+    # recall miss of the true item and a precision error on the shown one —
+    # which is correct and intentional.
     extra_items = class_counts['EXTRA_ITEM']
     surfaced = (item_hits + class_counts['WRONG_DATE']
                 + class_counts['WRONG_KID'] + extra_items)
@@ -754,6 +799,11 @@ def _aggregate(graded_emails, scanner_verdicts):
         'extra_items': extra_items,
         'true_negatives': true_negatives,  # correctly-empty emails, reported
         'surfaced_items': surfaced,
+        # A2 ask-the-parent tray accounting.
+        'trayed_items': trayed_items,
+        'tray_rate': tray_rate,            # trayed / should_have
+        'tray_rate_ceiling': TRAY_RATE_CEILING,
+        'tray_rate_exceeded': tray_rate_exceeded,
         # Deprecated — see comment above. Kept for JSON backward-compat.
         'hit_rate': hit_rate,
         'correct': correct,

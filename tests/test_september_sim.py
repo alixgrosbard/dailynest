@@ -546,3 +546,108 @@ def test_multi_finding_email_not_true_negative_if_any_non_ok():
     # One OK on an email that had ideal items counts as a real hit.
     assert s['item_hits'] == 1
     assert s['misses'] == 1
+
+
+# ---------------------------------------------------------------------------
+# Amendment A2 — ask-the-parent tray scored as a partial miss
+# ---------------------------------------------------------------------------
+def test_trayed_item_is_half_credit():
+    """A DEMOTED_TO_TRAY item earns TRAY_HIT_WEIGHT (0.5) in the recall
+    numerator: better than a miss, worse than a shipped item. One trayed item,
+    one owed item => hit_rate_v2 = 0.5 / 1 = 0.5."""
+    graded = [
+        _ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')], id='tray'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['trayed_items'] == 1
+    assert s['should_have_ideal_items'] == 1   # full weight in the denom
+    assert s['item_hits'] == 0                  # not a full hit
+    assert s['hit_rate_v2'] == sim_september.TRAY_HIT_WEIGHT
+    assert s['hit_rate_v2'] == 0.5
+
+
+def test_tray_beats_miss_ties_between_hit_and_miss():
+    """One clean hit, one trayed, one missed => numerator = 1 + 0.5 + 0 = 1.5
+    over 3 owed = 0.5. Confirms tray sits strictly between hit (1.0) and
+    miss (0.0)."""
+    graded = [
+        _ge(ideal_events=[_ev(title='Shipped')], findings=[_f('OK')], id='h'),
+        _ge(ideal_events=[_ev(title='Trayed')],
+            findings=[_f('DEMOTED_TO_TRAY')], id='t'),
+        _ge(ideal_events=[_ev(title='Missed')],
+            findings=[_f('MISSED_EVENT')], id='m'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 3
+    assert s['item_hits'] == 1
+    assert s['trayed_items'] == 1
+    assert s['hit_rate_v2'] == 0.5   # (1 + 0.5) / 3
+
+
+def test_tray_never_charges_precision():
+    """A trayed item was NOT shown wrong on the main digest, so it must not
+    dock precision. One clean hit + one trayed item => precision 1/1 = 1.0
+    (surfaced = item_hits only; the trayed item is not in the precision denom)."""
+    graded = [
+        _ge(ideal_events=[_ev(title='Shipped')], findings=[_f('OK')], id='h'),
+        _ge(ideal_events=[_ev(title='Trayed')],
+            findings=[_f('DEMOTED_TO_TRAY')], id='t'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['surfaced_items'] == 1   # only the clean hit was "shown"
+    assert s['precision'] == 1.0
+    # ... and recall reflects the partial credit.
+    assert s['hit_rate_v2'] == 0.75   # (1 + 0.5) / 2
+
+
+def test_tray_rate_math():
+    """tray_rate = trayed / should_have. Two trayed of eight owed = 0.25."""
+    graded = (
+        [_ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')],
+             id=f'tr{i}') for i in range(2)]
+        + [_ge(ideal_events=[_ev()], findings=[_f('OK')], id=f'ok{i}')
+           for i in range(6)]
+    )
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 8
+    assert s['trayed_items'] == 2
+    assert s['tray_rate'] == 0.25
+
+
+def test_tray_rate_ceiling_flag_below():
+    """tray_rate at or under the ceiling => tray_rate_exceeded False. Ceiling
+    is 0.15; put 1 trayed of 10 owed = 0.1."""
+    graded = (
+        [_ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')], id='tr')]
+        + [_ge(ideal_events=[_ev()], findings=[_f('OK')], id=f'ok{i}')
+           for i in range(9)]
+    )
+    s = sim_september._aggregate(graded, [])
+    assert s['tray_rate'] == 0.1
+    assert s['tray_rate_ceiling'] == sim_september.TRAY_RATE_CEILING
+    assert s['tray_rate_exceeded'] is False
+
+
+def test_tray_rate_ceiling_flag_above():
+    """tray_rate above the ceiling => tray_rate_exceeded True. 3 trayed of 10
+    owed = 0.3 > 0.15."""
+    graded = (
+        [_ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')],
+             id=f'tr{i}') for i in range(3)]
+        + [_ge(ideal_events=[_ev()], findings=[_f('OK')], id=f'ok{i}')
+           for i in range(7)]
+    )
+    s = sim_september._aggregate(graded, [])
+    assert s['tray_rate'] == 0.3
+    assert s['tray_rate_exceeded'] is True
+
+
+def test_tray_class_registered_and_empty_window_safe():
+    """DEMOTED_TO_TRAY is a first-class discrepancy class, and an empty window
+    reports tray fields without dividing by zero."""
+    assert 'DEMOTED_TO_TRAY' in sim_september.DISCREPANCY_CLASSES
+    s = sim_september._aggregate([], [])
+    assert s['trayed_items'] == 0
+    assert s['tray_rate'] is None
+    assert s['tray_rate_exceeded'] is False
+    assert 'DEMOTED_TO_TRAY' in s['by_class']
