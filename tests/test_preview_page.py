@@ -11,7 +11,7 @@ PREVIEW_ONLY_STRINGS = [
     'You do nothing',
     'The school inbox, handled',
     'No new app. No forwarding. Nothing to type in. Ever.',
-    'You never forward a thing',
+    'You do nothing.',
     'One step for you',
     'the half day nobody told you about',
     'never has to sign up, install anything, or remember a login',
@@ -69,6 +69,27 @@ class TestPreviewPage:
         body = client.get('/preview').get_data(as_text=True)
         assert body.find('It texts you first.') < body.find('One membership.')
 
+    def test_preview_section_order(self, client, app):
+        # Competitor-research reorder: hero band -> How it works -> Capture ->
+        # SECURITY -> TEXTING -> SHARE THE LOAD -> Pricing -> FAQ.
+        body = client.get('/preview').get_data(as_text=True)
+        order = [
+            'Lauren, mom of 2',   # testimonial band
+            'One step for you',   # How it works
+            'However it arrives', # Capture cards
+            'CASA VERIFIED',      # Security block
+            'It texts you first.',# Texting demo
+            'Two parents,',       # Share the load
+            'One membership.',    # Pricing
+            'A few <em>questions.', # FAQ
+        ]
+        positions = [body.find(s) for s in order]
+        for s, p in zip(order, positions):
+            assert p != -1, f"missing on /preview: {s!r}"
+        assert positions == sorted(positions), (
+            f"preview sections out of order: {list(zip(order, positions))}"
+        )
+
     def test_preview_drops_beta_framing(self, client, app):
         # Texting is live now: no beta pill in the texting section and no beta
         # footnote. The "Text it to us" capture card also drops its pill on preview.
@@ -113,3 +134,12 @@ class TestNoLeakToHomepage:
         # must still render it.
         body = client.get('/').get_data(as_text=True)
         assert 'timeline of their year' in body
+
+    def test_homepage_section_order_unchanged(self, client, app):
+        # The preview reorder must not touch the live homepage: share-the-load
+        # stays above pricing, and security stays below pricing.
+        body = client.get('/').get_data(as_text=True)
+        p_share = body.find('Two parents,')
+        p_price = body.find('One membership.')
+        p_sec = body.find('CASA VERIFIED')
+        assert -1 < p_share < p_price < p_sec

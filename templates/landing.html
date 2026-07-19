@@ -213,6 +213,7 @@
         font-family: Nunito, sans-serif; font-size: 11px; font-weight: 600; color: var(--text-mute);
     }
     {%- endif %}
+    /* preview_r2 late overrides live just before the style close */
 
     /* SECTION BLOCKS */
     .lp-block { max-width: 1100px; margin: 0 auto; padding: 72px 48px; }
@@ -508,6 +509,15 @@
         .lp-security-grid { grid-template-columns: 1fr; }
         {%- endif %}
     }
+    {%- if preview_r2 %}
+    /* preview: more air between sections, two-card capture grid */
+    .lp-block { padding-top: 104px; padding-bottom: 104px; }
+    .lp-capture-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 760px; margin-left: auto; margin-right: auto; }
+    @media (max-width: 900px) {
+        .lp-block { padding-top: 72px; padding-bottom: 72px; }
+        .lp-capture-grid { grid-template-columns: 1fr; }
+    }
+    {%- endif %}
 </style>
 
 <!-- NAV -->
@@ -552,7 +562,7 @@
             moved into the bold kicker below — shorter hero, the eight-word
             differentiator lands right above the button. #}
         {%- if preview_r2 %}
-        <p class="lede">The dates and deadlines are scattered across school emails, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all, silently, and one clear morning briefing shows up for everyone who runs your week. You never forward a thing.</p>
+        <p class="lede">DailyNest reads the school, camp, and activity email in both parents' inboxes, silently, and sends one clear morning briefing to everyone who runs your week.</p>
         {%- else %}
         <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week.</p>
         {%- endif %}
@@ -769,7 +779,7 @@
                 </svg>
             </div>
             <h3>The inbox, read for you</h3>
-            <p>School, camp, sports, dance. We scan automatically, both parents' inboxes on the household plan. This is the part where you do nothing.</p>
+            <p>{% if preview_r2 %}School, camp, sports, dance. We scan automatically. You do nothing.{% else %}School, camp, sports, dance. We scan automatically, both parents' inboxes on the household plan. This is the part where you do nothing.{% endif %}</p>
         </div>
         <div class="lp-capture-card">
             <div class="lp-capture-icon coral">
@@ -780,8 +790,9 @@
                 </svg>
             </div>
             <h3>Upload the packet</h3>
-            <p>The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and every date lands in your briefing.</p>
+            <p>{% if preview_r2 %}The 9-page camp PDF, the flyer on the door. Upload it once and every date lands.{% else %}The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and every date lands in your briefing.{% endif %}</p>
         </div>
+        {%- if not preview_r2 %}
         <div class="lp-capture-card">
             <div class="lp-capture-icon blue">
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -791,13 +802,14 @@
             <h3>Text it to us{% if not preview_r2 %} <span class="lp-soon-pill">In Beta</span>{% endif %}</h3>
             <p>A photo of the flyer on the school door. The date the coach mentions at pickup. Text it to your DailyNest number and it lands on the right kid's schedule. Ask a question, 'What time is Jack's soccer practice this weekend?', and it answers from your family's own plan. And the night before something needs you, it texts you first.</p>
         </div>
-        <!-- v3: "Forward anything" card goes HERE once the forward-in feature ships. Held for now. -->
+        {%- endif %}
+        <!-- v3: "Forward anything" card goes HERE once the forward-in feature ships. Held for now.
+             preview_r2: the "Text it to us" card is dropped; the standalone texting section above pricing carries it. -->
     </div>
 </section>
 {% endif %}
 
-<hr class="lp-divider">
-
+{% set share_block -%}
 <!-- WHAT MAKES DAILYNEST DIFFERENT -->
 <section class="lp-block">
     {%- if not landing_v3 %}
@@ -815,7 +827,7 @@
     <div style="text-align:center; max-width: 720px; margin: 0 auto;">
         <div class="lp-section-eyebrow">Share the load</div>
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, <em>one briefing.</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. And your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}Your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
         <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
     </div>
     {%- else %}
@@ -914,9 +926,7 @@
     </div>
     {%- endif %}
 </section>
-
-{#- FAQ markup captured once, emitted in different positions per branch:
-    old page renders it here (before pricing); v3 renders it after pricing + timeline. #}
+{%- endset -%}
 {%- set faq_block %}
 <hr class="lp-divider">
 
@@ -954,127 +964,7 @@
     </div>
 </section>
 {%- endset %}
-
-{%- if not landing_v3 %}{{ faq_block }}{% endif %}
-<hr class="lp-divider">
-
-{%- if preview_r2 %}
-<!-- TEXT WITH DAILYNEST (preview) — promoted above pricing per founder -->
-<section class="lp-block">
-    <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
-        <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">It texts you first. <em>You text it anything.</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, DailyNest sends a text, so tomorrow's early pickup never ambushes you at 2 p.m. And whatever you pick up out in the world, the flyer on the school door, the date the coach mentions at pickup, text it in and it lands in the right kid's briefing. No app to download. It's just a text.</p>
-    </div>
-    <div class="lp-txt-row">
-        <div class="lp-txt-mock">
-            <div class="lp-txt-label">8:00 PM, the night before</div>
-            <div class="lp-txt-thread">
-                <div class="lp-txt-contact">
-                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
-                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
-                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
-                </div>
-                <div class="lp-txt-bubble lp-txt-in">Reminder: early pick up tomorrow for Ethan</div>
-                <div class="lp-txt-bubble lp-txt-out">on it &#128077;</div>
-            </div>
-        </div>
-        <div class="lp-txt-mock">
-            <div class="lp-txt-label">Snap the flyer</div>
-            <div class="lp-txt-thread">
-                <div class="lp-txt-contact">
-                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
-                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
-                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
-                </div>
-                <div class="lp-txt-photo">
-                    <div class="lp-txt-photo-title">SPIRIT WEEK</div>
-                    <div class="lp-txt-photo-line" style="width: 90%; background: var(--coral-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 72%; background: var(--blue-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 84%; background: var(--coral-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 60%; background: var(--blue-soft);"></div>
-                    <div class="lp-txt-photo-line" style="width: 78%; background: var(--cream-deep);"></div>
-                </div>
-                <div class="lp-txt-bubble lp-txt-out">Add these to the calendar</div>
-                <div class="lp-txt-bubble lp-txt-in">Got it. Will add these dates to your Digest.</div>
-            </div>
-        </div>
-    </div>
-</section>
-<hr class="lp-divider">
-{%- endif %}
-
-<!-- PRICING -->
-<section class="lp-block center">
-    {% if hero_variant == 'mothers-day' %}
-    <div class="lp-section-eyebrow" style="color: var(--coral-deep);">Mother's Day cohort &middot; 30 days free</div>
-    <h2 class="lp-section-h2">One plan. <em>Free until June 9.</em></h2>
-    {% else %}
-    <div class="lp-section-eyebrow">What you'll get</div>
-    {%- if landing_v3 %}
-    <h2 class="lp-section-h2">One membership. <em>Everything covered.</em></h2>
-    {%- else %}
-    <h2 class="lp-section-h2">One plan. <em>Nothing missed.</em></h2>
-    {%- endif %}
-    {% endif %}
-
-    <div class="lp-pricing-card">
-        {% if hero_variant != 'mothers-day' %}
-        <div class="lp-toggle lp-tier-toggle" role="tablist" aria-label="Inbox tier" style="margin-bottom: 8px;">
-            <button type="button" id="lp-tier-individual" class="active" role="tab" aria-selected="true">Scan one inbox</button>
-            <button type="button" id="lp-tier-household" role="tab" aria-selected="false">Scan both parents' inboxes</button>
-        </div>
-        {% endif %}
-        <div class="lp-toggle" role="tablist" aria-label="Billing cadence">
-            <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
-            <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
-        </div>
-        <div class="lp-price-row">
-            <span class="lp-price" id="lp-price-amount">$20</span>
-            <span class="lp-per" id="lp-price-per">/month</span>
-        </div>
-        <div class="lp-cadence" id="lp-price-cadence">$240/year, billed annually. Save 17% vs. monthly.</div>
-        {%- if landing_v3 %}
-        <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
-        {%- endif %}
-        <div class="lp-rule"></div>
-        {%- if landing_v3 %}
-        <ul>
-            {% if hero_variant != 'mothers-day' %}
-            <li class="lp-feature-household" style="display:none;">{% if preview_r2 %}Both parents read the same briefing, built from both inboxes, even if only one of you ever signs up{% else %}Both parents read the same briefing, built from both inboxes{% endif %}</li>
-            <li class="lp-feature-individual">Read it with your coffee, share it with whoever helps run your week</li>
-            {% else %}
-            <li>Read it with your coffee, share it with whoever helps run your week</li>
-            {% endif %}
-            <li>Nothing slips: permission slips, camp deadlines, picture day, early dismissals</li>
-            <li>See exactly what we found and what we hid, and undo anything</li>
-            <li>Every kid, every school, sorted so you read it in 90 seconds</li>
-            <li>One-tap add to your calendar</li>
-            <li>Sitters and grandparents included at no extra cost</li>
-        </ul>
-        {%- else %}
-        <ul>
-            <li>Daily briefing, sorted by kid</li>
-            <li>Week Ahead preview</li>
-            <li>Per-kid timeline</li>
-            <li>Assign events and tasks to share the load</li>
-            <li>One-tap calendar sync</li>
-            <li>Unlimited recipients (co-parents, sitters, grandparents)</li>
-            <li>Read-only Gmail access</li>
-            {% if hero_variant != 'mothers-day' %}
-            <li class="lp-feature-household" style="display:none;">Both parents get their own DailyNest account</li>
-            <li class="lp-feature-household" style="display:none;">Shared events, action items, and calendar adds</li>
-            <li class="lp-feature-household" style="display:none;">One household digest, no extra cost when your partner joins later</li>
-            {% endif %}
-        </ul>
-        {%- endif %}
-        <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 14-day free trial{% endif %}</a>
-        <div class="micro">{% if hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
-    </div>
-</section>
-{%- if landing_v3 %}
-<hr class="lp-divider">
-
+{%- set security_block -%}
 <!-- SECURITY (v3) — compact trust block between pricing and the demoted
      "Remember the moments" timeline. Every claim is verified-true. Own honest
      badge: real facts only, no Google/TAC logos, no imitation of an official seal. -->
@@ -1160,9 +1050,52 @@
         </div>
     </div>
 </section>
-{%- if not preview_r2 %}
-<hr class="lp-divider">
-
+{%- endset -%}
+{%- set texting_block -%}
+<!-- TEXT WITH DAILYNEST (preview) — promoted above pricing per founder -->
+<section class="lp-block">
+    <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
+        <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">It texts you first. <em>You text it anything.</em></h2>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, it texts you first. No app to download, it's just a text.</p>
+    </div>
+    <div class="lp-txt-row">
+        <div class="lp-txt-mock">
+            <div class="lp-txt-label">8:00 PM, the night before</div>
+            <div class="lp-txt-thread">
+                <div class="lp-txt-contact">
+                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
+                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
+                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
+                </div>
+                <div class="lp-txt-bubble lp-txt-in">Reminder: early pick up tomorrow for Ethan</div>
+                <div class="lp-txt-bubble lp-txt-out">on it &#128077;</div>
+            </div>
+        </div>
+        <div class="lp-txt-mock">
+            <div class="lp-txt-label">Snap the flyer</div>
+            <div class="lp-txt-thread">
+                <div class="lp-txt-contact">
+                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
+                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
+                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
+                </div>
+                <div class="lp-txt-photo">
+                    <div class="lp-txt-photo-title">SPIRIT WEEK</div>
+                    <div class="lp-txt-photo-line" style="width: 90%; background: var(--coral-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 72%; background: var(--blue-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 84%; background: var(--coral-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 60%; background: var(--blue-soft);"></div>
+                    <div class="lp-txt-photo-line" style="width: 78%; background: var(--cream-deep);"></div>
+                </div>
+                <div class="lp-txt-bubble lp-txt-out">Add these to the calendar</div>
+                <div class="lp-txt-bubble lp-txt-in">Got it. Will add these dates to your Digest.</div>
+            </div>
+        </div>
+    </div>
+</section>
+{%- endset -%}
+{%- set remember_block -%}
 <!-- REMEMBER THE MOMENTS (v3) — timeline sub-beat demoted to its own compact
      section after pricing, before the FAQ. Old page keeps it inline in the
      "What makes DailyNest different" section above. On preview the texting
@@ -1220,7 +1153,107 @@
         </div>
     </div>
 </section>
+{%- endset -%}{#- Sections captured above, emitted per branch below. Non-preview order (v3 and old page) is byte-unchanged; preview_r2 reorders the middle to security -> texting -> share ahead of pricing and drops security's post-pricing slot. #}{%- if preview_r2 -%}
+<hr class="lp-divider">
+
+{{ security_block }}
+<hr class="lp-divider">
+
+{{ texting_block }}
+<hr class="lp-divider">
+
+{{ share_block }}
+<hr class="lp-divider">
+{%- elif landing_v3 -%}
+<hr class="lp-divider">
+
+{{ share_block }}
+<hr class="lp-divider">
+{%- else -%}
+<hr class="lp-divider">
+
+{{ share_block }}
+{%- if not landing_v3 %}{{ faq_block }}{% endif %}
+<hr class="lp-divider">
 {%- endif %}
+
+<!-- PRICING -->
+<section class="lp-block center">
+    {% if hero_variant == 'mothers-day' %}
+    <div class="lp-section-eyebrow" style="color: var(--coral-deep);">Mother's Day cohort &middot; 30 days free</div>
+    <h2 class="lp-section-h2">One plan. <em>Free until June 9.</em></h2>
+    {% else %}
+    <div class="lp-section-eyebrow">What you'll get</div>
+    {%- if landing_v3 %}
+    <h2 class="lp-section-h2">One membership. <em>Everything covered.</em></h2>
+    {%- else %}
+    <h2 class="lp-section-h2">One plan. <em>Nothing missed.</em></h2>
+    {%- endif %}
+    {% endif %}
+
+    <div class="lp-pricing-card">
+        {% if hero_variant != 'mothers-day' %}
+        <div class="lp-toggle lp-tier-toggle" role="tablist" aria-label="Inbox tier" style="margin-bottom: 8px;">
+            <button type="button" id="lp-tier-individual" class="active" role="tab" aria-selected="true">Scan one inbox</button>
+            <button type="button" id="lp-tier-household" role="tab" aria-selected="false">Scan both parents' inboxes</button>
+        </div>
+        {% endif %}
+        <div class="lp-toggle" role="tablist" aria-label="Billing cadence">
+            <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
+            <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
+        </div>
+        <div class="lp-price-row">
+            <span class="lp-price" id="lp-price-amount">$20</span>
+            <span class="lp-per" id="lp-price-per">/month</span>
+        </div>
+        <div class="lp-cadence" id="lp-price-cadence">$240/year, billed annually. Save 17% vs. monthly.</div>
+        {%- if landing_v3 %}
+        <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
+        {%- endif %}
+        <div class="lp-rule"></div>
+        {%- if landing_v3 %}
+        <ul>
+            {% if hero_variant != 'mothers-day' %}
+            <li class="lp-feature-household" style="display:none;">{% if preview_r2 %}Both parents read the same briefing, built from both inboxes, even if only one of you ever signs up{% else %}Both parents read the same briefing, built from both inboxes{% endif %}</li>
+            <li class="lp-feature-individual">Read it with your coffee, share it with whoever helps run your week</li>
+            {% else %}
+            <li>Read it with your coffee, share it with whoever helps run your week</li>
+            {% endif %}
+            <li>Nothing slips: permission slips, camp deadlines, picture day, early dismissals</li>
+            <li>See exactly what we found and what we hid, and undo anything</li>
+            <li>Every kid, every school, sorted so you read it in 90 seconds</li>
+            <li>One-tap add to your calendar</li>
+            <li>Sitters and grandparents included at no extra cost</li>
+        </ul>
+        {%- else %}
+        <ul>
+            <li>Daily briefing, sorted by kid</li>
+            <li>Week Ahead preview</li>
+            <li>Per-kid timeline</li>
+            <li>Assign events and tasks to share the load</li>
+            <li>One-tap calendar sync</li>
+            <li>Unlimited recipients (co-parents, sitters, grandparents)</li>
+            <li>Read-only Gmail access</li>
+            {% if hero_variant != 'mothers-day' %}
+            <li class="lp-feature-household" style="display:none;">Both parents get their own DailyNest account</li>
+            <li class="lp-feature-household" style="display:none;">Shared events, action items, and calendar adds</li>
+            <li class="lp-feature-household" style="display:none;">One household digest, no extra cost when your partner joins later</li>
+            {% endif %}
+        </ul>
+        {%- endif %}
+        <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 14-day free trial{% endif %}</a>
+        <div class="micro">{% if hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
+    </div>
+</section>
+{%- if preview_r2 %}
+{{ faq_block }}
+{%- elif landing_v3 %}
+<hr class="lp-divider">
+
+{{ security_block }}
+<hr class="lp-divider">
+
+{{ remember_block }}
 
 {{ faq_block }}
 {%- endif %}
