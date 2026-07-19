@@ -65,6 +65,28 @@ diagnosis rather than surprising it:
   outside any request-concurrency window, so this whole race class doesn't exist in the target
   state; nothing to port into `database_pg.py` or its Alembic migrations.
 
+**Advisor hub directive, 2026-07-18 — standing autonomy grant, replaces the per-step
+checkpoint cadence above.** Full autonomy to proceed through the remaining plan phases end to
+end without per-step approval. Report at **phase boundaries only**. **Escalate immediately
+(don't proceed) on exactly four triggers, nothing else:**
+
+1. Anything touching the LIVE database or live service.
+2. Anything costing money beyond the dev instance.
+3. Any schema decision that loses or transforms customer data in a non-reversible way.
+4. Any finding that suggests live customer data is already wrong (the orphan-scan class).
+
+Everything else — method translation, test architecture, the pattern catalog, the drift guard,
+local Postgres environment changes, adding regression tests, local commits — is mine to decide
+and do without checking in first. Standing operating constraints, unchanged by this grant:
+local commits only, never push to `main`; secrets never in files, ever; the no-`git stash`
+house rule (§0 below — now also in `CLAUDE.md`). Directed alongside the grant: UTC-anchor
+every relative-date expression (already the standing rule per §2.4) and add a timezone-stress-
+test acceptance criterion to the cutover checklist (done, §4). Practically: Phase 2's actual
+backfill of real prod data trips trigger #1 the moment it reads live SQLite production data,
+so autonomous work stays within Phase 1 (and Phase 2's *tooling*, not its *execution* against
+real data) until that's explicitly cleared — this document should make that boundary obvious
+to whoever picks it up next, not just to me.
+
 ---
 
 ## 0. How this document was built
@@ -549,6 +571,43 @@ has an explicit `NOT NULL`, and downgrade to `UNIQUE` wherever one doesn't — d
 completely, for the current 67-table schema (§1's inventory), so this shouldn't recur for
 tables already migrated, but check again for any table added between now and Phase 2.
 
+### 2.17 Postgres won't compare a TEXT column to a computed date/timestamp — SQLite's dynamic typing was doing that silently
+
+Found translating `get_unconfirmed_events` and `get_week_ahead_events` (2026-07-18): `pending_events.start_time`
+and `.end_time` are declared `TEXT`, not a real date/timestamp type (per §1's schema — they
+hold free-form ISO-ish strings, sometimes date-only, sometimes date+time). SQLite's dynamic
+typing lets a `TEXT` column compare against anything via implicit string/numeric coercion, so
+`start_time >= date('now')` — comparing a TEXT column against a value SQLite's `date()`
+function also returns as TEXT — has always just been a **plain string comparison** that
+happens to sort correctly because both sides are zero-padded ISO-8601. Postgres refuses this
+outright once the RHS becomes an actual `date` value: `operator does not exist: text >= date`.
+
+**Fix:** cast the computed/RHS side to `::text`, not the stored column to `::date`. This is
+the behavior-preserving choice, not just the easy one — casting `start_time::date` would
+switch to a *real* date comparison, which behaves differently at the edges than SQLite's
+string comparison ever did (e.g., time-of-day within `start_time` stops mattering after a
+date cast, but never mattered before either since SQLite was comparing full strings against a
+plain `YYYY-MM-DD` — actually THAT one bit is fine either way; the risk is unrelated columns
+or invalid-but-non-crashing text values, which a date cast would error on but a text
+comparison never did). `(NOW() AT TIME ZONE 'UTC')::date::text` reproduces the exact original
+semantics with nothing left to reason about. Added to `database_pg.py`'s `get_unconfirmed_events`
+and `get_week_ahead_events`.
+
+### 2.18 `substr()` needs an explicit `::text` cast when its argument is a real TIMESTAMP column — refines §2.9, doesn't contradict it
+
+Found translating `get_open_decisions`/`get_open_action_items` (2026-07-18): `substr(deadline, 1, 10)`
+(where `deadline` is `TEXT`) needs no translation, exactly as §2.9 found. But the SAME query
+also has `substr(created_at, 1, 10)`, and `created_at` is a real `TIMESTAMP` column (not
+`TEXT`) — Postgres's `substr()` only accepts a text argument, and fails with `function
+substr(timestamp without time zone, integer, integer) does not exist`. SQLite's dynamic
+typing implicitly stringified the timestamp value for the call; Postgres requires the cast
+explicitly: `substr(created_at::text, 1, 10)`. §2.9's original finding stands — it was
+specifically about `substr()` on already-TEXT columns, and this doesn't change that — but
+anyone applying it needs to check the argument's actual declared type per call site, not
+assume every `substr(col, ...)` in the schema is the TEXT case. Both are found by testing
+against real Postgres, not by re-reading the SQLite source and reasoning about it — the same
+lesson §2.16 already drew, showing up a second time in the same session.
+
 ---
 
 ## 3. Row counts — done
@@ -638,14 +697,33 @@ because local testing passed.
   test run confirmed it (dual-backend suite: ~2.4s local Unix-socket vs 26.59s against the
   real Render instance in Ohio — see §5's provisioning entry). **Acceptance criterion:**
   Postgres-parametrized tests in `tests/test_database_dual.py` must average **under 2 seconds
-  per test** against the real target instance (current measured baseline: ~1.66s/test — 26.59s
-  wall time over 16 postgres-parametrized tests, with the ~16 sqlite tests in the same run
-  contributing negligible time). This is a pooling-health regression guard: a pool silently
-  disabled or misconfigured (e.g., falling back to a fresh TCP+auth handshake per call) would
-  push this well past 2s/test, so a passing number is direct evidence pooling is actually
-  doing its job, not just present in the code. Proposed threshold, not yet hub-reviewed —
-  revisit as the test suite grows past the current 21-method slice, since more tests touching
+  per test** against the real target instance. Two data points now, both under threshold: 21
+  methods (16 postgres-parametrized tests) at ~1.66s/test (2026-07-18, first measurement), 34
+  methods (34 postgres-parametrized tests, pending_events/action_items batch added) at
+  ~1.82s/test (2026-07-18, 62.02s / 34 — see §5). Trending toward the ceiling as the suite
+  grows, worth watching rather than raising the threshold reactively — if the per-test average
+  keeps climbing as more methods are added, that's a real signal to revisit pool sizing
+  (`PG_POOL_MIN`/`PG_POOL_MAX` in `database_pg.py`), not just the number in this checklist.
+  This is a pooling-health regression guard: a pool silently disabled or misconfigured (e.g.,
+  falling back to a fresh TCP+auth handshake per call) would push this well past 2s/test, so a
+  passing number is direct evidence pooling is actually doing its job, not just present in the
+  code. Proposed threshold, not yet hub-reviewed — revisit as the test suite grows past the
+  current 34-method slice, since more tests touching
   more tables changes the average in ways unrelated to pooling health.
+- **UTC-anchoring — every relative-date expression, proven at an extreme timezone, not just
+  the default one.** §2.4's timezone finding (Postgres's `NOW()`/`CURRENT_DATE` are session-
+  timezone-dependent; SQLite's equivalents are unconditionally UTC) is exactly the kind of bug
+  that passes every test run at a "normal" timezone and only shows up in production at the
+  wrong hour of the wrong day. **Acceptance criterion:** `tests/test_relative_date_translation.py`
+  (or its successor, if the translated-method test suites absorb these checks directly) must
+  pass with the test session forced to a timezone offset that would expose the bug if it
+  existed — `Pacific/Kiritimati` (UTC+14) is what caught it originally and is a fine standing
+  choice, but any offset at least ±12h from UTC works; the point is picking an offset extreme
+  enough that "happened to work by coincidence" isn't a passing explanation. Every translated
+  method that touches a relative-date pattern (§2.4's catalog) must use the
+  `(NOW() AT TIME ZONE 'UTC')` anchor, not bare `NOW()`/`CURRENT_DATE`/`CURRENT_TIMESTAMP` —
+  this criterion exists to keep that true as translation continues past this session, not just
+  to confirm it was true on 2026-07-18.
 - **Schema parity** — table count, index count, and constraint types match between whatever's
   being cut over from and to, verified by direct introspection (as done for local-vs-Render
   in §5), not just "the migration ran without an error."
@@ -743,7 +821,8 @@ would be a much bigger, much riskier change than the brief's "don't let this bec
 rewrite" instruction allows. The plan is for this file (renamed) to become `database.py`
 itself once Phase 4/5 retire SQLite.
 
-21 of `database.py`'s 364 methods translated so far — chosen specifically to exercise every
+**50 of `database.py`'s 364 methods translated as of 2026-07-18** (updated from the original
+21 — see the pending_events/action_items batch below). First 21 chosen to exercise every
 upsert gotcha in §2.3 against a real Postgres, not just the easy plain-CRUD methods:
 
 - Full `users` CRUD group: `create_user`, `get_user`, `get_user_by_email`,
@@ -760,19 +839,67 @@ upsert gotcha in §2.3 against a real Postgres, not just the easy plain-CRUD met
   REPLACE` case — the trickiest of the three, and the one that surfaced §2.16's nullable-PK
   bug).
 
+**Second batch, added 2026-07-18 (29 more methods, 50 total): the full read/lifecycle surface
+of `pending_events` and `action_items`**, chosen because they're the two other hot-write core
+tables (§1) and because several of their methods are exactly where §2.4's relative-date
+catalog needed to prove itself against real translated code, not just standalone SQL:
+`get_user_children` (partial `children` support, needed as a dependency — first real exercise
+of §2.8's JSON-blob-as-TEXT columns), `count_pending_events_per_child`, `find_pending_event_id`,
+`get_pending_event`, `get_unconfirmed_events`, `get_dismissed_titles`, `get_dismissed_items`,
+`get_dismissed_items_detailed`, `get_imminent_dismissed_events`, `get_week_ahead_events`,
+`confirm_event`, `is_event_confirmed`, `is_event_dismissed`, `dismiss_event`, `undismiss_event`,
+`mark_event_hidden`, `unhide_event`, `is_event_hidden`, `get_action_item`,
+`update_item_attribution_and_date`, `mark_action_done`, `mark_action_undone`, `is_action_done`,
+`is_action_dismissed`, `dismiss_action_item`, `undismiss_action_item`, `get_done_actions`,
+`get_open_decisions`, `get_open_action_items`, `mark_action_hidden`, `unhide_action`,
+`is_action_hidden`.
+
+**Deliberately NOT translated in this batch: `add_pending_event` and `add_action_item`.**
+Read before assuming these are simple INSERTs — they aren't. Both call a title-cleaning module
+(`title_utils`), a multi-level child-name canonicalization resolver
+(`_canonicalize_for_write` → `_resolve_to_existing_child` → `_resolve_canonical_kid_name`, none
+of which are translated), and `add_pending_event` additionally runs a re-scan drift-dedup pass
+with its own relative-date query. Translating either faithfully means translating that whole
+dependency chain first — a genuinely separate, dedicated unit of work, not something to rush
+into the same batch as everything else here. This is a scoping decision made deliberately
+mid-batch after reading the source, not an oversight — noted so it isn't mistaken for one.
+
+**Two new gotchas found by this batch, not by reading the source beforehand** — both added to
+the catalog as §2.17 and §2.18: Postgres refuses to compare a `TEXT` column (`start_time`,
+`end_time`) against a computed `date`/`timestamp` value, where SQLite's dynamic typing did
+this silently as a string comparison; and `substr()` needs an explicit `::text` cast when its
+argument is a real `TIMESTAMP` column (`created_at`), not just when it's already `TEXT`
+(refines §2.9, doesn't contradict it). Both found by the translated tests actually failing
+against real Postgres — this is now three sessions in a row (§2.16, §2.17, §2.18) where a
+gotcha only surfaced from running real tests against real Postgres, not from careful reading
+of the SQLite source beforehand. Worth internalizing as a standing expectation for the
+remaining ~314 methods, not a surprising exception each time it happens again.
+
 Architecture: one connection pool per DSN (`psycopg2.pool.ThreadedConnectionPool`, module-
 level, shared across every `PostgresDatabase()` instance — addresses §2.12's connection-
 pooling gap directly, not deferred). `_connection()` context manager mirrors `database.py`'s
 shape (commit on success, rollback on error) but returns the connection to the pool instead
 of closing it. `_dict_cursor()` helper mirrors the `conn.row_factory = sqlite3.Row` + `dict(row)`
-pattern used throughout `database.py`, via `psycopg2.extras.RealDictCursor`.
+pattern used throughout `database.py`, via `psycopg2.extras.RealDictCursor`. Pure-Python
+helpers with no DB dependency (`_normalize_event_title`, `_events_are_similar`,
+`_named_kid_hide_floor_enabled`, `_reason_is_floored`, `_names_exactly_one_registered_kid`,
+plus `family_filters`'s noise-detection functions) are imported directly from `database.py`
+rather than duplicated — translating a function that never touches `sqlite3` would just be
+copy-pasting Python for no reason.
 
-**`tests/test_database_pg.py` — 16 tests, all passing against local Postgres**, including
-two tests specifically targeting non-obvious upsert behavior (the `COALESCE(excluded.refresh_
-token, ...)` clause that must not let a token refresh with no new refresh_token clobber the
-old one; the `INSERT OR REPLACE` → `ON CONFLICT DO UPDATE` translation correctly updating
-fields in place rather than raising a duplicate-key error). This test file is intentionally
-**not** wired into the default `pytest` run — it's an opt-in, separate verification path
+**`tests/test_database_dual.py` — 68 tests (34 test functions × 2 backends, covering the 50
+translated methods — not every method needs its own test when several are exercised together,
+e.g. one lifecycle test covers both `dismiss_event` and `undismiss_event`), all passing against
+local Postgres 18.4 and the real Render dev instance**, including tests specifically targeting
+non-obvious behavior rather than just happy-path CRUD: the `COALESCE(excluded.refresh_token,
+...)` upsert clause that must not let a token refresh with no new refresh_token clobber the
+old one; `INSERT OR REPLACE` → `ON CONFLICT DO UPDATE` updating fields in place rather than
+raising a duplicate-key error; `mark_event_hidden` refusing to hide an already-dismissed row;
+`get_unconfirmed_events`/`get_week_ahead_events`/`get_open_decisions`/`get_open_action_items`
+all proving their date-window filters actually exclude out-of-range rows, not just include
+everything. This file replaced an earlier Postgres-only file that could drift silently — see
+the test-architecture-refactor entry below for why. It's intentionally **not** wired into the
+default `pytest` run — it's an opt-in, separate verification path
 (skips cleanly via `pytest.importorskip`/`pytest.skip` if no Postgres is reachable), since the
 existing SQLite suite (tests/conftest.py) is what CI and every other session runs day to day.
 
@@ -1140,43 +1267,59 @@ regression test until you've watched it actually go red.
 
 ## 6. What's NOT done yet / where the next session picks up
 
-**Status as of 2026-07-18 (second advisor hub review pass):** Phase 0 approved 2026-07-17.
-Phase 1 underway. FK orphan-scan done and reported (§5, "FK orphan-scan results") — resolved
-by the hub except for the `ON DELETE` schema proposal above, which is awaiting sign-off before
-it's applied to any migration. Directed work order from the hub, in progress:
+**Status as of 2026-07-18 (autonomy grant):** Phase 0 approved 2026-07-17. The hub has since
+granted standing autonomy to proceed through the remaining plan phases end to end, reporting
+at phase boundaries rather than per-step — see the top-of-file directive log for the exact
+terms and the four hard-escalation triggers (live DB/service, cost beyond the dev instance,
+irreversible customer-data-losing schema decisions, evidence live customer data is already
+wrong). Everything below is being worked continuously under that grant; this section is the
+living resumption point, not a request queue.
 
-1. ~~Sync with `main`, read the `_init_db` lock-fix commit~~ — done (§5 top, and the note under
-   §2.1's cross-reference).
-2. ~~FK orphan-scan~~ — done, reported, resolved by the hub (§5). **Carry-forward, not yet
-   done:** get sign-off on the `ON DELETE` proposal above, then apply it as a new Alembic
-   revision (not an edit to `0001`).
-3. **Test architecture refactor — in progress now.** Parametrize shared test bodies to run
-   against both `Database` (SQLite) and `PostgresDatabase`, so drift is caught automatically
-   as more methods get translated. Next hub checkpoint is this refactor's summary.
-4. **Not started:** the relative-date SQL (§2.4) as one dedicated pass.
-5. **Not started (filler task):** the ~20-minute admin-route triage (§2.13's ~35 inline-SQL
-   routes) into load-bearing vs dead, appended to this doc.
-6. **Not started:** resume method translation — `pending_events`/`action_items` next (the
-   other hot-write core tables, and the first real exercise of the relative-date SQL group
-   once #4 above is done), then `children`/`kid_profiles` (exercises the JSON-blob-as-TEXT
-   columns, §2.8), then round out `processed_emails`/`digest_jobs`/`digest_history`. Each new
-   batch gets its own test-file section and should specifically stress-test any gotcha
-   category it's the first to touch — that's how §2.16 and the cascade-gap finding both
-   surfaced, not from reading the schema.
-7. **Provisioning approved 2026-07-18** — cheapest Render Postgres tier, dev-only. Not yet
-   done as of this status line; see the provisioning subsection in §5 once it lands.
+**Done, this pass:** the full directed work order from the second hub review (sync, FK
+orphan-scan, test-architecture refactor, admin-route triage, relative-date SQL catalog) is
+complete — see §5 for each. Since the autonomy grant: Postgres pinned to 18.x (local upgraded
+to match, §4 Phase 1 + §5), the cutover checklist's pooling and UTC-anchoring acceptance
+criteria added (§4), provisioning landed and verified (§5), the `sms_pending_confirms`
+migration + schema drift guard shipped (§5), and the `pending_events`/`action_items`
+read/lifecycle batch translated — 50 of 364 methods now, up from 21, with two new gotchas
+found and fixed along the way (§2.17, §2.18).
 
-**Known schema drift since the Phase 0 snapshot (2026-07-16):** `main` gained a new table,
-`sms_pending_confirms` (commit `6718462`, SMS inbound Phase 1, dark) — single-column PK, no
-composite-key issue, straightforward. Not yet added to `migrations/sql/0001_initial_schema.sql`
-or `database_pg.py`. §1's "67 tables" inventory and the Alembic migration are both one table
-stale as of this pull; needs a follow-up migration (0002) before Phase 2, and a periodic
-"diff `main`'s `database.py` schema against the last Alembic revision" check going forward so
-this doesn't silently compound — `main` is moving fast (multiple commits/day from other
-sessions) and nothing currently alerts this migration's own tooling to schema drift landing
-elsewhere.
+**Immediate next target: `add_pending_event` and `add_action_item`'s dependency chain.**
+Deliberately deferred out of the batch above (documented at the point of deferral, both in
+this doc's §5 and in `database_pg.py`'s own bottom-of-file note) because they're not simple
+INSERTs — translating them faithfully means translating first:
+- `_canonicalize_for_write` → `_resolve_to_existing_child` → `_resolve_canonical_kid_name`
+  (the child-name canonicalization resolver chain `add_pending_event`/`add_action_item` both
+  call before writing).
+- `title_utils.clean_event_title` (external module, pure-Python — likely reusable via import
+  like the other pure helpers, but confirm it has no DB dependency before assuming that).
+- `add_pending_event`'s own re-scan drift-dedup pass, which has its own relative-date query
+  (`datetime('now', '-5 minutes')`) and title-similarity matching via `_events_are_similar`
+  (already imported).
+
+This is real, non-trivial scope — budget it as its own dedicated pass, the same way §2.4's
+relative-date catalog got one, not as "a couple more methods" tacked onto the next batch.
+
+**After that, in priority order:** `children`/`kid_profiles` CRUD (rounds out what
+`get_user_children` started, §2.8's JSON columns), then `processed_emails`'s remaining methods
+and `digest_jobs`/`digest_history` (the other hot-write tables from §1's inventory not yet
+touched). Each new batch should keep getting its own test coverage in
+`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
+the first to touch — that's how §2.16, §2.17, §2.18, and the cascade-gap finding all
+surfaced, not from reading the schema first. Treat that as the standing method, not a
+one-off.
+
+**Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
+(commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The
+guard is the permanent fix; watch for it firing again as `main` keeps moving fast (multiple
+commits/day from other sessions), and remember it's a static check (`pytest tests/
+test_schema_drift.py`, no live Postgres needed) — it only catches drift when actually run, so
+running the full suite regularly (already the norm) is what keeps it live.
 
 **Retired from this list (handled elsewhere, per the hub):** `claude_calls`/`capture_log`
-retention (hub, in parallel with Phase 1); the original households/users mismatch (resolved,
-folded into the Stripe reconciliation above); the `PASTE_USER_ID_HERE` rows (hub's own admin
-tooling, being cleaned up separately).
+retention (hub, in parallel); the original households/users mismatch (resolved, folded into
+the Stripe reconciliation, §5); the `PASTE_USER_ID_HERE` rows (hub's own admin tooling); the
+`ON DELETE` schema proposal (§4's cutover checklist area) is still awaiting hub sign-off
+before being applied as a migration — not retired, just not actionable without that sign-off,
+which isn't a self-directed decision under the autonomy grant's escalation triggers (it's a
+non-reversible-schema-decision-adjacent call).

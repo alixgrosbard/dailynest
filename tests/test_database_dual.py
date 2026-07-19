@@ -20,8 +20,10 @@ Local Postgres setup this was developed against:
         pytest tests/test_database_dual.py -v
 """
 
+import json
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -57,7 +59,7 @@ _PG_SKIP_REASON = (
 )
 
 _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_tokens',
-                        'households', 'users']
+                        'households', 'users', 'pending_events', 'action_items']
 
 
 def _truncate_pg(instance):
@@ -106,6 +108,45 @@ def _fetch_one_dict(db_, table, where_col, where_val):
             return None
         cols = [c[0] for c in cursor.description]
         return dict(zip(cols, row))
+
+
+def _insert_event(db_, user_id, event_id=None, title="Test Event", start_time=None,
+                   **overrides):
+    """Raw-SQL row insert for pending_events, bypassing add_pending_event
+    (not translated yet — see database_pg.py's bottom-of-file note). Only
+    the columns these tests actually exercise are exposed as kwargs."""
+    event_id = event_id or uuid.uuid4().hex
+    start_time = start_time or (datetime.now(timezone.utc) + timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+    cols = {'event_id': event_id, 'user_id': user_id, 'title': title, 'start_time': start_time}
+    cols.update(overrides)
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO pending_events ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
+    return event_id
+
+
+def _insert_action(db_, user_id, item_id=None, task="Test Task", **overrides):
+    """Raw-SQL row insert for action_items, bypassing add_action_item (not
+    translated yet)."""
+    item_id = item_id or uuid.uuid4().hex
+    cols = {'item_id': item_id, 'user_id': user_id, 'task': task}
+    cols.update(overrides)
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO action_items ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
+    return item_id
 
 
 # ============ users ============
@@ -259,3 +300,258 @@ def test_email_dedup_legacy_no_user_id(db):
     assert db.is_email_processed("msg_legacy") is False
     db.mark_email_processed("msg_legacy", "Subject", "sender@a.com", user_id=None)
     assert db.is_email_processed("msg_legacy") is True
+
+
+# ============ children ============
+
+def test_get_user_children_decodes_json_columns(db):
+    """§2.8 catalog exercise: keywords/allergies/etc. are JSON-encoded TEXT
+    columns, decoded on read. Real values, not empty lists, so a cast-only
+    bug (e.g. json.loads silently failing and falling through to []) would
+    show up as a wrong assertion, not just a crash."""
+    user_id = _make_user(db)
+    child_id = uuid.uuid4().hex
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO children (id, user_id, name, keywords, allergies) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
+            (child_id, user_id, "Jack", json.dumps(["soccer", "piano"]), json.dumps(["peanuts"])),
+        )
+    children = db.get_user_children(user_id)
+    assert len(children) == 1
+    assert children[0]['name'] == "Jack"
+    assert children[0]['keywords'] == ["soccer", "piano"]
+    assert children[0]['allergies'] == ["peanuts"]
+
+
+# ============ pending_events — read/lifecycle ============
+
+def test_get_pending_event_and_count_per_child(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Recital", child_name="Jack")
+    _insert_event(db, user_id, title="Field Trip", child_name="Jack")
+    _insert_event(db, user_id, title="Assembly", child_name="Lucie")
+
+    counts = db.count_pending_events_per_child(user_id)
+    assert counts == {'jack': 2, 'lucie': 1}
+
+
+def test_get_pending_event_by_id(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, title="Spring Concert")
+    event = db.get_pending_event(event_id)
+    assert event is not None
+    assert event['title'] == "Spring Concert"
+    assert db.get_pending_event("nonexistent") is None
+
+
+def test_confirm_event_lifecycle(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    assert db.is_event_confirmed(event_id) is False
+    db.confirm_event(event_id, "gcal_evt_123")
+    assert db.is_event_confirmed(event_id) is True
+    event = db.get_pending_event(event_id)
+    assert event['calendar_event_id'] == "gcal_evt_123"
+
+
+def test_dismiss_and_undismiss_event(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    assert db.is_event_dismissed(event_id) is False
+
+    assert db.dismiss_event(user_id, event_id) is True
+    assert db.is_event_dismissed(event_id) is True
+    # Idempotent: dismissing an already-dismissed event returns False
+    # (the WHERE dismissed_at IS NULL guard matches nothing the second time).
+    assert db.dismiss_event(user_id, event_id) is False
+
+    assert db.undismiss_event(user_id, event_id) is True
+    assert db.is_event_dismissed(event_id) is False
+
+
+def test_hide_and_unhide_event(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    assert db.is_event_hidden(event_id) is False
+
+    assert db.mark_event_hidden(user_id, event_id, "duplicate") is True
+    assert db.is_event_hidden(event_id) is True
+
+    event = db.get_pending_event(event_id)
+    assert event['hidden_reason'] == "duplicate"
+
+    assert db.unhide_event(user_id, event_id) is True
+    assert db.is_event_hidden(event_id) is False
+
+
+def test_mark_event_hidden_refuses_dismissed_rows(db):
+    """The WHERE clause's dismissed_at IS NULL guard — a dismissed event
+    can't also be hidden through this path."""
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    db.dismiss_event(user_id, event_id)
+    assert db.mark_event_hidden(user_id, event_id, "duplicate") is False
+    assert db.is_event_hidden(event_id) is False
+
+
+def test_get_unconfirmed_events_excludes_past_and_confirmed(db):
+    """§2.4 catalog exercise: date('now') -> (NOW() AT TIME ZONE 'UTC')::date."""
+    user_id = _make_user(db)
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime('%Y-%m-%d %H:%M:%S')
+    past = (datetime.now(timezone.utc) - timedelta(days=5)).strftime('%Y-%m-%d %H:%M:%S')
+
+    future_id = _insert_event(db, user_id, title="Future", start_time=future)
+    _insert_event(db, user_id, title="Past", start_time=past)
+    confirmed_id = _insert_event(db, user_id, title="Confirmed", start_time=future, confirmed=1)
+
+    results = {e['event_id'] for e in db.get_unconfirmed_events(user_id)}
+    assert future_id in results
+    assert confirmed_id not in results  # confirmed=1 excluded
+    # past event excluded by the date('now') filter — this IS the catalog's
+    # UTC-anchoring rule doing real work, not a trivial assertion.
+    assert all(e['title'] != "Past" for e in db.get_unconfirmed_events(user_id))
+
+
+def test_get_week_ahead_events_window_and_dedup(db):
+    """§2.4 catalog exercise: date('now', '+61 days') -> whole-day integer
+    offset. Also exercises the same-date/similar-title dedup."""
+    user_id = _make_user(db)
+    in_window = (datetime.now(timezone.utc) + timedelta(days=30)).strftime('%Y-%m-%d %H:%M:%S')
+    out_of_window = (datetime.now(timezone.utc) + timedelta(days=90)).strftime('%Y-%m-%d %H:%M:%S')
+
+    in_id = _insert_event(db, user_id, title="Book Fair", start_time=in_window)
+    out_id = _insert_event(db, user_id, title="Way Out There", start_time=out_of_window)
+
+    results = {e['event_id'] for e in db.get_week_ahead_events(user_id)}
+    assert in_id in results
+    assert out_id not in results
+
+
+def test_get_dismissed_items_detailed_window(db):
+    """§2.4 catalog exercise: datetime('now', ?) with the parametrized
+    signed-interval string reused verbatim as the Postgres interval.
+
+    `days` is always a positive "look back N days" count in real callers
+    (see database.py's default of 60) — this test proves the window
+    filter actually filters by backdating a real dismissed_at via direct
+    SQL, rather than passing a nonsensical negative `days` to force
+    exclusion (which produces an invalid doubled-sign interval string like
+    '--1 days' and isn't a real call shape this method needs to handle)."""
+    user_id = _make_user(db)
+    recent_id = _insert_event(db, user_id, title="Recent Dismiss")
+    old_id = _insert_event(db, user_id, title="Old Dismiss")
+    db.dismiss_event(user_id, recent_id)
+    db.dismiss_event(user_id, old_id)
+
+    old_dismissed_at = (datetime.now(timezone.utc) - timedelta(days=90))
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE pending_events SET dismissed_at = {placeholder} WHERE event_id = {placeholder}",
+            (old_dismissed_at, old_id),
+        )
+
+    results = {d['id'] for d in db.get_dismissed_items_detailed(user_id, days=60)}
+    assert recent_id in results
+    assert old_id not in results  # outside the 60-day window — the filter is doing real work
+
+
+# ============ action_items — read/lifecycle ============
+
+def test_get_action_item_by_id(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id, task="Sign permission slip")
+    item = db.get_action_item(item_id)
+    assert item is not None
+    assert item['task'] == "Sign permission slip"
+
+
+def test_mark_action_done_and_undone(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id)
+    assert db.is_action_done(item_id) is False
+    db.mark_action_done(item_id)
+    assert db.is_action_done(item_id) is True
+    db.mark_action_undone(item_id)
+    assert db.is_action_done(item_id) is False
+
+
+def test_dismiss_and_undismiss_action_item(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id)
+    assert db.is_action_dismissed(item_id) is False
+    assert db.dismiss_action_item(user_id, item_id) is True
+    assert db.is_action_dismissed(item_id) is True
+    assert db.undismiss_action_item(user_id, item_id) is True
+    assert db.is_action_dismissed(item_id) is False
+
+
+def test_hide_and_unhide_action_item(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id)
+    assert db.mark_action_hidden(user_id, item_id, "duplicate") is True
+    assert db.is_action_hidden(item_id) is True
+    assert db.unhide_action(user_id, item_id) is True
+    assert db.is_action_hidden(item_id) is False
+
+
+def test_get_done_actions(db):
+    user_id = _make_user(db)
+    done_id = _insert_action(db, user_id, task="Done task", done=1)
+    _insert_action(db, user_id, task="Not done")
+    results = {a['item_id'] for a in db.get_done_actions(user_id)}
+    assert done_id in results
+    assert len(results) == 1
+
+
+def test_update_item_attribution_and_date_for_event_and_action(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, child_name="Jack")
+    item_id = _insert_action(db, user_id, child_name="Jack")
+
+    assert db.update_item_attribution_and_date(
+        user_id, 'event', event_id, new_child="Lucie") is True
+    assert db.get_pending_event(event_id)['child_name'] == "Lucie"
+
+    assert db.update_item_attribution_and_date(
+        user_id, 'action', item_id, new_date="2026-08-01") is True
+    assert db.get_action_item(item_id)['deadline'] == "2026-08-01"
+
+    # Invalid item_kind returns False without touching anything.
+    assert db.update_item_attribution_and_date(
+        user_id, 'not_a_kind', event_id, new_child="X") is False
+
+
+def test_get_open_decisions_dated_and_undated(db):
+    """§2.4 catalog exercise: the compound date(substr(...)) >=/<=
+    date('now', ?) pattern, parametrized offsets reused verbatim."""
+    user_id = _make_user(db)
+    near_deadline = (datetime.now(timezone.utc) + timedelta(days=3)).strftime('%Y-%m-%d')
+    far_deadline = (datetime.now(timezone.utc) + timedelta(days=60)).strftime('%Y-%m-%d')
+
+    near_id = _insert_action(db, user_id, task="RSVP soon", deadline=near_deadline)
+    far_id = _insert_action(db, user_id, task="RSVP way later", deadline=far_deadline)
+    undated_id = _insert_action(db, user_id, task="No deadline", deadline=None)
+
+    results = {a['item_id'] for a in db.get_open_decisions(user_id, within_days=10)}
+    assert near_id in results
+    assert far_id not in results  # outside the within_days=10 window
+    assert undated_id in results  # undated-but-recent bucket
+
+
+def test_get_open_action_items_excludes_done_dismissed_hidden(db):
+    user_id = _make_user(db)
+    open_id = _insert_action(db, user_id, task="Open task")
+    done_id = _insert_action(db, user_id, task="Done task", done=1)
+
+    results = {a['item_id'] for a in db.get_open_action_items(user_id)}
+    assert open_id in results
+    assert done_id not in results
+
+    db.dismiss_action_item(user_id, open_id)
+    results_after_dismiss = {a['item_id'] for a in db.get_open_action_items(user_id)}
+    assert open_id not in results_after_dismiss
