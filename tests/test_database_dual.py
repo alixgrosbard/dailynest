@@ -302,6 +302,75 @@ def test_email_dedup_legacy_no_user_id(db):
     assert db.is_email_processed("msg_legacy") is True
 
 
+# ---- C1 source disposition ledger (must behave identically on both backends) ----
+def test_disposition_written_when_passed_dual(db):
+    """Amendment C1: passing disposition records it + reason + timestamp,
+    identically on SQLite and Postgres."""
+    user_id = _make_user(db)
+    db.mark_email_processed("msg_c1a", "Picture Day", "s@dalton.org", user_id,
+                            disposition="captured",
+                            disposition_reason="school_token")
+    row = _fetch_one_dict(db, 'processed_emails', 'email_id', 'msg_c1a')
+    assert row is not None
+    assert row['disposition'] == "captured"
+    assert row['disposition_reason'] == "school_token"
+    assert row['disposition_at'] is not None
+
+
+def test_disposition_null_when_not_passed_dual(db):
+    """The old 3-arg call path leaves the ledger columns NULL on both
+    backends — never a bogus disposition."""
+    user_id = _make_user(db)
+    db.mark_email_processed("msg_c1b", "Note", "s@dalton.org", user_id)
+    row = _fetch_one_dict(db, 'processed_emails', 'email_id', 'msg_c1b')
+    assert row is not None
+    assert row['disposition'] is None
+    assert row['disposition_reason'] is None
+    assert row['disposition_at'] is None
+
+
+def test_remark_without_disposition_preserves_prior_dual(db):
+    """A later no-disposition re-mark must NOT null a disposition written on an
+    earlier scan — the DO UPDATE SET list omits the ledger columns on both
+    backends. (SQLite's ON CONFLICT DO UPDATE mirrors Postgres here; the C1
+    change moved SQLite off INSERT OR REPLACE precisely so this holds.)"""
+    user_id = _make_user(db)
+    db.mark_email_processed("msg_c1c", "Sub", "s@dalton.org", user_id,
+                            disposition="captured",
+                            disposition_reason="camp_recall")
+    db.mark_email_processed("msg_c1c", "Sub v2", "s2@dalton.org", user_id)
+    row = _fetch_one_dict(db, 'processed_emails', 'email_id', 'msg_c1c')
+    # subject/sender refreshed, disposition preserved.
+    assert row['subject'] == "Sub v2"
+    assert row['sender'] == "s2@dalton.org"
+    assert row['disposition'] == "captured"
+    assert row['disposition_reason'] == "camp_recall"
+
+
+def test_disposition_overwritten_when_repassed_dual(db):
+    """Re-marking WITH a new disposition overwrites the prior one on both
+    backends (the DO UPDATE SET list includes the ledger columns in that
+    branch)."""
+    user_id = _make_user(db)
+    db.mark_email_processed("msg_c1d", "Sub", "s@dalton.org", user_id,
+                            disposition="captured", disposition_reason="ai_kid_related")
+    db.mark_email_processed("msg_c1d", "Sub", "s@dalton.org", user_id,
+                            disposition="captured", disposition_reason="school_token")
+    row = _fetch_one_dict(db, 'processed_emails', 'email_id', 'msg_c1d')
+    assert row['disposition_reason'] == "school_token"
+
+
+def test_disposition_does_not_change_dedupe_dual(db):
+    """The annotation must not change which emails is_email_processed sees —
+    identical dedupe behavior on both backends whether or not a disposition
+    was recorded."""
+    user_id = _make_user(db)
+    assert db.is_email_processed("msg_c1e", user_id) is False
+    db.mark_email_processed("msg_c1e", "Sub", "s@dalton.org", user_id,
+                            disposition="captured", disposition_reason="school_token")
+    assert db.is_email_processed("msg_c1e", user_id) is True
+
+
 # ============ children ============
 
 def test_get_user_children_decodes_json_columns(db):

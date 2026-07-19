@@ -357,20 +357,48 @@ class PostgresDatabase:
                 )
             return cursor.fetchone() is not None
 
-    def mark_email_processed(self, email_id: str, subject: str, sender: str, user_id: str = None):
-        """Mark an email as processed."""
+    def mark_email_processed(self, email_id: str, subject: str, sender: str,
+                             user_id: str = None, disposition: str = None,
+                             disposition_reason: str = None):
+        """Mark an email as processed (i.e. CAPTURED into the digest pipeline).
+
+        C1 source disposition ledger (Amendment C1): mirrors the SQLite
+        Database.mark_email_processed. When `disposition` is passed, also record
+        the terminal disposition + reason + timestamp; when None, the ledger
+        columns are LEFT AS THEY WERE on a re-mark (the DO UPDATE SET list omits
+        them), so a disposition written on an earlier scan survives a later
+        no-disposition re-mark. Pure annotation of a captured row — never
+        changes which emails get a row, so dedupe is unaffected."""
         with self._connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                """INSERT INTO processed_emails
-                   (email_id, user_id, subject, sender, processed_at)
-                   VALUES (%s, %s, %s, %s, %s)
-                   ON CONFLICT (email_id, user_id) DO UPDATE SET
-                   subject = EXCLUDED.subject,
-                   sender = EXCLUDED.sender,
-                   processed_at = EXCLUDED.processed_at""",
-                (email_id, user_id, subject, sender, datetime.now())
-            )
+            _now = datetime.now()
+            if disposition is None:
+                cursor.execute(
+                    """INSERT INTO processed_emails
+                       (email_id, user_id, subject, sender, processed_at)
+                       VALUES (%s, %s, %s, %s, %s)
+                       ON CONFLICT (email_id, user_id) DO UPDATE SET
+                       subject = EXCLUDED.subject,
+                       sender = EXCLUDED.sender,
+                       processed_at = EXCLUDED.processed_at""",
+                    (email_id, user_id, subject, sender, _now)
+                )
+            else:
+                cursor.execute(
+                    """INSERT INTO processed_emails
+                       (email_id, user_id, subject, sender, processed_at,
+                        disposition, disposition_reason, disposition_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (email_id, user_id) DO UPDATE SET
+                       subject = EXCLUDED.subject,
+                       sender = EXCLUDED.sender,
+                       processed_at = EXCLUDED.processed_at,
+                       disposition = EXCLUDED.disposition,
+                       disposition_reason = EXCLUDED.disposition_reason,
+                       disposition_at = EXCLUDED.disposition_at""",
+                    (email_id, user_id, subject, sender, _now,
+                     disposition, disposition_reason, _now)
+                )
 
 
     # ============ CHILDREN (partial — only what pending_events/action_items need) ============
