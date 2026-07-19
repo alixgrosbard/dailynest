@@ -13,6 +13,8 @@
 {% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
 
+{% block extra_head %}{% if preview_r2 %}<meta name="robots" content="noindex, nofollow">{% endif %}{% endblock %}
+
 {% block container_class %}landing-container{% endblock %}
 
 {% block full_width %}
@@ -468,19 +470,25 @@
         {%- elif landing_v3 %}
         {%- if headline_variant == 'remember' %}
         <h1>You don't have to be <em>the family's memory.</em></h1>
+        {%- elif preview_r2 %}
+        <h1>The school inbox, handled. <em>You do nothing.</em></h1>
         {%- else %}
         <h1>Everything for your kids. <em>Finally in one place.</em></h1>
         {%- endif %}
         {#- Founder call 2026-07-16 (Option A): the subhead's closing triplet
             moved into the bold kicker below — shorter hero, the eight-word
             differentiator lands right above the button. #}
+        {%- if preview_r2 %}
+        <p class="lede">The dates and deadlines are scattered across school emails, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all, silently, and one clear morning briefing shows up for everyone who runs your week. You never forward a thing.</p>
+        {%- else %}
         <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week.</p>
+        {%- endif %}
         {%- else %}
         <h1>Every kid email. <em>One daily briefing.</em></h1>
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
         {% endif %}
         {%- if landing_v3 %}
-        <div class="lp-hero-kicker">No new app. No new device. No extra work.</div>
+        <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No forwarding. Nothing to type in. Ever.{% else %}No new app. No new device. No extra work.{% endif %}</div>
         {%- endif %}
         <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% else %}Start your 14-day free trial{% endif %}</a>
         <div class="lp-trust">
@@ -643,7 +651,7 @@
 <!-- HOW IT WORKS -->
 <section class="lp-block center">
     <div class="lp-section-eyebrow">How it works</div>
-    <h2 class="lp-section-h2">Three steps. <em>Ninety seconds a day.</em></h2>
+    <h2 class="lp-section-h2">{% if preview_r2 %}One step for you. <em>Then we do the rest.</em>{% else %}Three steps. <em>Ninety seconds a day.</em>{% endif %}</h2>
 
     <div class="lp-how-grid">
         <div class="lp-how-step">
@@ -654,7 +662,7 @@
         <div class="lp-how-step">
             <div class="num">02</div>
             <h3>We read &amp; sort</h3>
-            <p>Camp deadlines, school forms, schedule changes. Sorted by kid, sorted by what's urgent.</p>
+            <p>{% if preview_r2 %}Camp deadlines, school forms, the half day nobody told you about. Sorted by kid, sorted by what's urgent.{% else %}Camp deadlines, school forms, schedule changes. Sorted by kid, sorted by what's urgent.{% endif %}</p>
         </div>
         <div class="lp-how-step">
             <div class="num">03</div>
@@ -726,8 +734,14 @@
     <div style="text-align:center; max-width: 720px; margin: 0 auto;">
         <div class="lp-section-eyebrow">Share the load</div>
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, <em>one briefing.</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.</p>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. And your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
         <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
+        {%- if preview_r2 %}
+        <blockquote class="lp-pullquote" style="max-width: 640px; margin: 28px auto 0; text-align: left;">
+            <p>&ldquo;Other parenting apps needed me to type everything in. This is the first tool where I literally do nothing, and it still knows everything.&rdquo;</p>
+            <footer>Lauren, mom of 2 &middot; Los Angeles</footer>
+        </blockquote>
+        {%- endif %}
     </div>
     {%- else %}
     <div class="lp-feature-split">
@@ -843,7 +857,7 @@
             <div>
                 <div class="lp-faq-q">Wait, you read my email?</div>
                 <div class="lp-faq-a">
-                    <p>Only the school and activity senders, never your personal mail. We read a kid email, pull out the date or the to-do, and drop the rest. We don't store the email body and we don't sell anything. You can see everything we found and everything we hid, and undo any of it. Revoke access in one click, anytime.</p>
+                    <p>Only the school and activity senders, never your personal mail. We read a kid email, pull out the date or the to-do, and drop the rest.{% if preview_r2 %} The reading is done by Claude, Anthropic's AI, and your email is never used to train it.{% endif %} We don't store the email body and we don't sell anything. You can see everything we found and everything we hid, and undo any of it. Revoke access in one click, anytime.</p>
                 </div>
             </div>
             <div class="lp-faq-x">×</div>
@@ -906,7 +920,7 @@
         {%- if landing_v3 %}
         <ul>
             {% if hero_variant != 'mothers-day' %}
-            <li class="lp-feature-household" style="display:none;">Both parents read the same briefing, built from both inboxes</li>
+            <li class="lp-feature-household" style="display:none;">{% if preview_r2 %}Both parents read the same briefing, built from both inboxes, even if only one of you ever signs up{% else %}Both parents read the same briefing, built from both inboxes{% endif %}</li>
             <li class="lp-feature-individual">Read it with your coffee, share it with whoever helps run your week</li>
             {% else %}
             <li>Read it with your coffee, share it with whoever helps run your week</li>
@@ -966,8 +980,19 @@
                         <path d="M5 6l14 10" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round"/>
                     </svg>
                 </div>
-                <p>Your email is never used to train AI models.</p>
+                <p>{% if preview_r2 %}The AI that reads your school email is Claude, built by Anthropic. Your email is never used to train AI models.{% else %}Your email is never used to train AI models.{% endif %}</p>
             </div>
+            {%- if preview_r2 %}
+            <div class="lp-security-row">
+                <div class="lp-security-glyph">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z" stroke="var(--blue)" stroke-width="1.6" stroke-linejoin="round"/>
+                        <path d="M9 12l2 2 4-4" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <p>Read-only by design. DailyNest can read school and activity email, and can't send, delete, or change anything.</p>
+            </div>
+            {%- endif %}
             <div class="lp-security-row">
                 <div class="lp-security-glyph">
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -988,6 +1013,17 @@
                 </div>
                 <p>We passed the independent security assessment Google requires for any app that reads Gmail (CASA), run by TAC Security, an outside lab we hired to check our work.</p>
             </div>
+            {%- if preview_r2 %}
+            <div class="lp-security-row">
+                <div class="lp-security-glyph">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z" stroke="var(--blue)" stroke-width="1.6" stroke-linejoin="round"/>
+                        <path d="M9 12l2 2 4-4" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <p>Delete your account anytime. Your data goes with it.</p>
+            </div>
+            {%- endif %}
         </div>
 
         <div class="lp-security-badge">

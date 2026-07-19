@@ -1227,6 +1227,22 @@ def landing_remember():
     return render_template('landing.html', landing_v3=True, headline_variant='remember')
 
 
+@app.route('/preview')
+def landing_preview():
+    """Unlinked staging view of the R2/R3 homepage copy proposal
+    (docs/september/HOMEPAGE_R2_R3_PROPOSAL_2026-07.md). Renders the SAME
+    context as the default `/` homepage (landing_v3 active) plus preview_r2=True,
+    which flips the landing_v3 branches to the proposed copy. No env flag —
+    the page is live but unlinked, noindex/nofollow, canonical still points at
+    https://dailynest.io. The founder needs to view this while logged in, so
+    unlike `/` there is NO logged-in redirect."""
+    return render_template(
+        'landing.html',
+        landing_v3=_landing_v3_active(),
+        preview_r2=True,
+    )
+
+
 @app.route('/launch')
 def landing_launch():
     """Launch-announcement variant of the landing page. Same hero, same
