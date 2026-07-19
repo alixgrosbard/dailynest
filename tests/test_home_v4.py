@@ -917,6 +917,49 @@ def test_status_line_clear_until_for_both_kids(app, temp_db, monkeypatch):
     assert 'for both kids.' in html
 
 
+def test_status_line_forms_count_is_windowed(app, temp_db, monkeypatch):
+    """The forms sentence counts only plausibly-live items: future deadline,
+    or dateless-but-recent. Stale accumulation ("19 forms whenever you can")
+    must not inflate it."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3)
+    _insert_event(temp_db, uid, 'Water Day', _now_str(3), child_name='Jack',
+                  created_at=_now_str(-1))
+    # Counted: future deadline + dateless-but-recent.
+    _insert_action(temp_db, uid, 'Sign permission slip',
+                   deadline=(_dt.now() + _td(days=5)).strftime('%Y-%m-%d'),
+                   created_at=_now_str(-40))
+    _insert_action(temp_db, uid, 'Send in snack money',
+                   created_at=_now_str(-2))
+    # Excluded: past deadline; dateless and stale.
+    _insert_action(temp_db, uid, 'Old fair signup',
+                   deadline=(_dt.now() - _td(days=20)).strftime('%Y-%m-%d'),
+                   created_at=_now_str(-40))
+    _insert_action(temp_db, uid, 'Ancient supply list',
+                   created_at=_now_str(-60))
+    html = _render_dashboard(app, uid)
+    assert '2 forms whenever you can.' in html
+
+
+def test_status_line_forms_fragment_never_orphaned(app, temp_db, monkeypatch):
+    """An unparseable start_time on the next event must not leave the forms
+    fragment standing alone ("19 forms whenever you can." with no lead
+    sentence). The generic lead renders instead."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db, digest_time='07:00')
+    temp_db.add_child(uid, 'Jack', grade=3)
+    # "soon" sorts after ISO digits, so it passes the start_time >= now SQL
+    # filter but fails datetime parsing — the exact orphan-fragment shape.
+    _insert_event(temp_db, uid, 'Mystery event', 'soon', child_name='Jack',
+                  created_at=_now_str(-1))
+    _insert_action(temp_db, uid, 'Sign form', created_at=_now_str(-1))
+    html = _render_dashboard(app, uid)
+    assert 'Nothing needs you today.' in html
+    assert 'class="home4-status">1 form' not in html
+    assert 'class="home4-status"> ' not in html
+
+
 # ---------------- kid avatar + grade pill (palette) ----------------
 
 def test_kid_avatar_and_grade_pill_palette(app, temp_db, monkeypatch):

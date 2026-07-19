@@ -3102,11 +3102,22 @@ def dashboard():
                 _next_events = [dict(zip(
                     ('title', 'start_time', 'child_name', 'all_day'), r
                 )) for r in sc.fetchall()]
+                # Count only forms that are still plausibly live: a future
+                # (or dateless-but-recent) deadline. Without this window the
+                # count is all-time and inflates with stale never-dismissed
+                # items ("19 forms whenever you can").
+                # Date-only floor: created_at is SQLite CURRENT_TIMESTAMP
+                # ("YYYY-MM-DD HH:MM:SS"), which compares correctly against
+                # a bare date prefix but not against an isoformat "T" string.
+                _fresh_floor = (_now - timedelta(days=30)).strftime('%Y-%m-%d')
                 sc.execute(
                     "SELECT COUNT(*) FROM action_items "
                     "WHERE user_id = ? AND hidden_at IS NULL "
-                    "  AND dismissed_at IS NULL AND done = 0",
-                    (state_owner_uid,),
+                    "  AND dismissed_at IS NULL AND done = 0 "
+                    "  AND ((deadline IS NOT NULL AND deadline >= ?) "
+                    "       OR ((deadline IS NULL OR deadline = '') "
+                    "           AND created_at >= ?))",
+                    (state_owner_uid, _now_iso[:10], _fresh_floor),
                 )
                 _open_actions = sc.fetchone()[0]
 
@@ -3161,6 +3172,9 @@ def dashboard():
                                 _lead += "."
                     status_line = _lead
                 else:
+                    # Unparseable start_time on the next event: no lead
+                    # sentence can be derived. Blank beats wrong — use the
+                    # generic line rather than guessing a day.
                     status_line = (
                         f"Nothing needs you today. "
                         f"Your next digest arrives at {_digest_time}."
@@ -3170,7 +3184,9 @@ def dashboard():
                     f"Nothing needs you today. "
                     f"Your next digest arrives at {_digest_time}."
                 )
-            if _open_actions and _next_events:
+            # The forms sentence is a follow-on fragment; it must never
+            # render without a lead sentence in front of it.
+            if _open_actions and _next_events and status_line:
                 _plural = 's' if _open_actions != 1 else ''
                 status_line += (
                     f" {_open_actions} form{_plural} whenever you can."
