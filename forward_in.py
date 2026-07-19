@@ -65,6 +65,20 @@ def forward_in_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def forward_in_grounding_enabled() -> bool:
+    """OFF by default. Flip FORWARD_IN_GROUNDING_ENABLED=1/true/yes/on to give
+    forwarded emails the same per-item date-grounding contract the SMS gate and
+    the digest-path provenance strip already enforce: a dated item whose date
+    isn't grounded in the forwarded text (date_provenance.date_in_source) persists
+    UNDATED rather than as a fabricated dated row — the item survives, only the
+    unverified date is stripped. Read at CALL TIME so the flip needs no redeploy —
+    same idiom as forward_in_enabled / referral_codes.referral_flow_enabled.
+
+    OFF = byte-identical current behavior (parser output persists as-is)."""
+    v = (os.environ.get('FORWARD_IN_GROUNDING_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # ---------------------------------------------------------------------------
 # Signature verification
 # ---------------------------------------------------------------------------
@@ -334,7 +348,8 @@ def process_inbound_payload(payload: dict, db, *,
     try:
         events, actions = ingest_synthetic_email(
             db, user, owner_uid, email_for_parser, fwd_id,
-            parser_factory=parser_factory, log=log)
+            parser_factory=parser_factory, log=log,
+            ground_dates=forward_in_grounding_enabled())
     except Exception as e:
         # Fully fail-open: an extraction/persist error must not raise into the
         # webhook. Mark the forward processed (so it counts + won't reprocess on
@@ -446,8 +461,51 @@ def _safe_send(send_confirmation, to_email, kind, detail, log, result):
         log(f"confirmation send failed (non-fatal): {type(e).__name__}: {e}")
 
 
+def _ground_forwarded_dates(parsed, email_for_parser, received_iso, log=None):
+    """Per-item date-grounding for a forwarded email (task: FORWARD_IN_GROUNDING).
+    Same contract as the digest-path provenance strip (main.py) and the SMS gate:
+    a dated event / schedule_change whose date isn't grounded in the forwarded
+    text is STRIPPED to undated (the item survives, only the unverified date goes)
+    — never silently dropped. Reuses date_provenance.date_in_source; invents no
+    new checker.
+
+    The grounding haystack is subject + body (matches strip_guessed_dates, which
+    folds the subject in). `received_iso` anchors proximity: the forward is
+    received today, so date_in_source lets a near-term relative/weekday reference
+    ("this Friday") ground, while a far-out date with no explicit mention in the
+    text (the fabrication class) fails proximity and strips. actions /
+    items_to_bring are left untouched (deadlines aren't rendered as fabricated
+    calendar dates).
+
+    Mutates `parsed` in place; returns the count stripped. Fail-open: any error
+    leaves the payload untouched (the item keeps its date rather than raise)."""
+    try:
+        import date_provenance as _dp
+        subject = email_for_parser.get('subject') or ''
+        body = subject + '\n' + (email_for_parser.get('body') or '')
+        stripped = 0
+        for key in ('events', 'schedule_changes'):
+            for item in (parsed.get(key) or []):
+                if not isinstance(item, dict):
+                    continue
+                d = (item.get('date') or item.get('start_time') or '').strip()
+                if not d:
+                    continue
+                if not _dp.date_in_source(d, received_iso, body):
+                    item['date'] = ''
+                    item['start_time'] = ''
+                    item['all_day'] = True
+                    item['_date_stripped'] = True   # breadcrumb, matches main.py
+                    stripped += 1
+        return stripped
+    except Exception as e:
+        if log:
+            log(f"forward-in grounding skipped (non-fatal): {type(e).__name__}: {e}")
+        return 0
+
+
 def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
-                           parser_factory=None, log=None):
+                           parser_factory=None, log=None, ground_dates=False):
     """Parse ONE synthetic email (a forward, or an SMS turned into an email
     dict) and persist its events + actions to the household state owner,
     mirroring reparse_emails_for_user's persist loop (past-date skip,
@@ -472,19 +530,41 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
 
     parsed = parser.parse_emails([email_for_parser]) or {}
 
+    # Date-grounding gate (forward-in only; caller sets ground_dates). Strip any
+    # dated event/schedule_change whose date isn't grounded in the forwarded text
+    # -> the item persists UNDATED (survives, routed like a stripped digest item),
+    # never silently dropped. Reuses date_provenance.date_in_source. Fail-open.
+    # SMS callers never pass ground_dates (they pre-ground upstream), so their
+    # behavior stays byte-identical.
+    if ground_dates:
+        n = _ground_forwarded_dates(parsed, email_for_parser, today_str, log=log)
+        if n and log:
+            log(f"grounding stripped {n} unverified date(s) src={source_id}")
+
     events_persisted = 0
     for event in parsed.get('events', []):
         try:
             ed = (event.get('date') or '').strip()
-            if not ed or ed[:10] < today_str:
+            # A grounding-stripped event (date failed date_in_source) carries
+            # _date_stripped with an emptied date. It must SURVIVE as an undated
+            # pending_events row (start_time='' -> the digest's undated / "Date to
+            # confirm" surface), not be dropped by the empty-date skip below. Any
+            # OTHER empty-date event (never had a date) still skips as before, and
+            # a real past date still skips. OFF path never sets _date_stripped, so
+            # this branch is inert and behavior is byte-identical.
+            date_stripped = bool(event.get('_date_stripped'))
+            if not ed and not date_stripped:
                 continue
+            if ed and ed[:10] < today_str:
+                continue
+            start_time = '' if date_stripped else ed
             mt = (event.get('memory_type') or 'durable').strip().lower()
             if mt not in ('durable', 'milestone', 'transactional'):
                 mt = 'durable'
             db.add_pending_event(
                 event_id=uuid.uuid4().hex,
                 title=(event.get('title') or 'Event').strip(),
-                start_time=ed, end_time=event.get('end_date'),
+                start_time=start_time, end_time=event.get('end_date'),
                 description=event.get('description') or '',
                 all_day=event.get('all_day', True),
                 child_name=event.get('child'),
@@ -512,11 +592,20 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
         try:
             change_text = (sc.get('change') or '').strip()
             sc_date = (sc.get('date') or '').strip()
-            if not change_text or not sc_date or sc_date[:10] < today_str:
+            sc_stripped = bool(sc.get('_date_stripped'))
+            if not change_text:
+                continue
+            # Same survive-undated contract as events: a grounding-stripped
+            # schedule_change persists undated (start_time='') rather than being
+            # dropped by the empty-date skip. Never-dated (and OFF-path) changes
+            # skip as before; a real past date still skips.
+            if not sc_date and not sc_stripped:
+                continue
+            if sc_date and sc_date[:10] < today_str:
                 continue
             new_time = (sc.get('new_time') or '').strip()
-            start_time = sc_date
-            if new_time and 'T' not in start_time and ' ' not in start_time:
+            start_time = '' if sc_stripped else sc_date
+            if new_time and start_time and 'T' not in start_time and ' ' not in start_time:
                 try:
                     import re as _re_t
                     m = _re_t.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$',
