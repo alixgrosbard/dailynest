@@ -28,6 +28,43 @@ brief and per §5.4) — loop in the advisor hub when you're ready for that step
 provision silently. Phase 4's cutover flip remains gated on an explicit advisor-hub go-ahead,
 unchanged from the brief.
 
+**Phase 1 status as of 2026-07-17: underway, first slice verified working. Not complete —
+see §5 for exactly what's done and §6 for the precise next step.** No Render Postgres has
+been provisioned (still needs the cost sign-off above) — all verification so far is against
+a local Postgres 16 instance for dev/testing, which is separate infrastructure and required
+no sign-off to set up.
+
+**Advisor hub directive, 2026-07-17 (second review pass):** synced with `main`
+(`git pull` — was already at tip, commit `c3dc000`) before continuing, per instruction.
+Directed work order, executing now: (1) FK orphan-scan, report before proceeding if alarming;
+(2) test architecture refactor — parametrize shared test bodies across both backends, before
+translating more methods; (3) relative-date SQL (§2.4) as one dedicated pass; (4) admin-route
+triage as filler; (5) resume method translation (`pending_events`/`action_items`).
+**Provisioning APPROVED** — cheapest Render Postgres tier, dev-only, to be provisioned and
+logged below.
+
+Two things worth noting immediately from the sync, both validating this migration's own
+diagnosis rather than surprising it:
+
+- **`main` now has a CI gate** (`.github/workflows/tests.yml`, commit `d763739`): full suite
+  runs on every push, 65 pre-existing failures quarantined as visible `xfail` (ledger:
+  `docs/qa/QUARANTINED_TESTS.md`), standing rule is zero new failing names. Confirmed locally
+  post-pull: 5476 passed, 67 xfailed, 0 failed — genuinely green. Any future push from this
+  migration work needs to keep that green.
+- **CI's first two runs caught a real concurrency bug in the exact pattern this migration is
+  retiring** (commits `e13ad7b` and `c3dc000`): `_init_db`'s probe-then-ALTER inline migrations
+  aren't atomic — two threads constructing `Database()` concurrently could both pass the probe
+  and the second `ALTER TABLE ADD COLUMN` would die with "duplicate column name" (hit on
+  `household_id`, then again on `org`, under CI's slower/more concurrent runners). Fixed with
+  a process-wide `threading.Lock()` around all of `_init_db()` (`database.py:473-479` as of
+  `c3dc000`), explicitly commented as interim armor that "retires when the Alembic versioned
+  migrations... replace this whole block." This is direct, empirical confirmation of §2.1's
+  finding (the inline `ALTER TABLE` pattern is fragile) from a source independent of this
+  migration's own analysis — not a new gotcha to add, but real evidence the existing one
+  matters in practice, not just in theory. Alembic's migrations run once, at deploy time,
+  outside any request-concurrency window, so this whole race class doesn't exist in the target
+  state; nothing to port into `database_pg.py` or its Alembic migrations.
+
 ---
 
 ## 0. How this document was built
@@ -57,6 +94,22 @@ only, never the POST body. A `key=` sent in the POST form data is silently ignor
 through to the fail-closed 404. Cost me one failed attempt; not filing this as a bug fix since
 it's out of this session's scope, just noting it so the next person hitting that route via
 POST doesn't burn the same cycle.
+
+**Standing git-safety rule, set 2026-07-18 (hub directive, "all sessions" — not migration-
+specific, applies to any work in this checkout):** never `git stash`, `git reset`, or a
+tree-wide `git checkout --` in this shared working directory. This checkout is being worked
+concurrently by more than one session at a time — a stash-stack shift under concurrent
+sessions briefly wiped another agent's uncommitted work the same evening this was set
+(recovered fully, but it's why the rule exists). When state needs saving, make a **local
+commit on the current branch** instead — commits are churn-proof under concurrent access,
+stashes are not, and the hub owns integrating or reordering history before anything pushes.
+If a genuinely clean tree is needed for a comparison test, ask the hub to coordinate a window
+rather than assume it's safe to create one unilaterally. This session used `git stash -u`
+twice before the rule existed (both times to check whether a test failure was pre-existing on
+a clean tree) — no damage resulted either time, confirmed after the fact, but the practice
+stops here. Worth a place in `CLAUDE.md` too, since it's a repo-wide policy, not particular to
+this migration — flagged to the hub rather than added unilaterally, since project-wide
+conventions aren't this document's call.
 
 ---
 
@@ -207,6 +260,11 @@ Postgres constraints. Where orphans exist, decide row-by-row (default: keep the 
 `NOT VALID` initially, or drop orphaned rows with a logged count) rather than let the bulk load
 fail opaquely mid-transaction.
 
+**Scan run 2026-07-18, per advisor hub directive — results in §5's "FK orphan-scan results"
+subsection.** Short version: this was bigger than the single already-known
+`households`/Stripe case. 16 of 42 FK relationships have real orphans, 33 distinct orphaned
+`user_id`s total (not 3-4). Reported to the hub before proceeding to step 2, per directive.
+
 ### 2.3 `INSERT OR REPLACE` is not the same operation as Postgres upsert
 
 4 sites use `INSERT OR REPLACE` (`database.py:1706`, `5417`, `7603`, and the pattern comment at
@@ -232,31 +290,96 @@ constraint).
 
 ### 2.4 Relative-date SQL functions used pervasively — none exist in Postgres
 
+**Updated 2026-07-18 — dedicated translation pass complete, per hub directive. Every pattern
+below is verified against real Postgres (local 18.4 and, for the parametrized-interval and
+timezone-safety patterns, cross-checked through the actual `psycopg2` driver, not just typed
+into `psql`), not theorized.**
+
 SQLite's `datetime('now', '-N days')` / `date('now', '-N days')` / `julianday(a) - julianday(b)`
-idiom appears **dozens of times** across `database.py` and `web_server.py` — sliding-window
-queries ("digests sent in the last 7 days", "dismissed in the last 90 days", hours-elapsed
+idiom appears **74 confirmed SQL-context call sites in `database.py` alone** (counted by
+matching `(datetime|date|julianday)\('now'` and bare `julianday(` patterns, specifically
+excluding Python's `.strftime()` method and `datetime(...)` constructor calls, which pollute a
+naive grep — see the note at the end of this section). `web_server.py`'s admin-route
+occurrences are tracked separately under §2.13 and not recounted here. Sliding-window queries
+("digests sent in the last 7 days", "dismissed in the last 90 days", hours-elapsed
 calculations for reminder logic) are one of the most common query shapes in this codebase.
-Representative examples:
+Representative examples: `database.py:5396` (`datetime('now', '-20 hours')`),
+`database.py:6314-6315` (`date('now')` / `date('now', '+61 days')`),
+`database.py:7947-7949` (`julianday('now') - julianday(created_at) <= 30/90/180`, LUP
+recency-decay tiers), `database.py:13838` (`(julianday('now') - julianday(created_at)) * 24.0`,
+hours-elapsed).
 
-- `web_server.py:2636` — `created_at > datetime('now', '-1 day')`
-- `web_server.py:16432` — `created_at >= datetime('now', '-14 days')`
-- `database.py:7794-7796` — `julianday('now') - julianday(created_at) <= 30/90/180` (LUP
-  recency-decay tiers)
-- `database.py:13613` — `(julianday('now') - julianday(created_at)) * 24.0` (hours-elapsed)
+**The load-bearing finding from this pass, more important than the syntax mapping itself:
+Postgres's `NOW()`/`CURRENT_DATE`/`CURRENT_TIMESTAMP` are session-timezone-dependent; SQLite's
+`datetime('now')`/`date('now')` are unconditionally UTC, always, regardless of server locale.**
+Proven two ways, not assumed:
+- Local Postgres (Homebrew `initdb` default) came up as `America/New_York`; the real Render
+  dev instance is `UTC`. Two environments, two different answers to "what time is it right
+  now" for the exact same query — a live works-on-my-machine trap, not a hypothetical one.
+- Forced an extreme test session to `Pacific/Kiritimati` (UTC+14) and compared `CURRENT_DATE`
+  against a UTC-forced equivalent: `CURRENT_DATE` returned a date a full calendar day ahead of
+  the UTC-correct answer. `CURRENT_DATE` is exactly as session-timezone-dependent as `NOW()` —
+  it doesn't get a pass just because it looks like a "just today" primitive.
 
-None of these have a syntactic Postgres equivalent — every one needs a per-call rewrite:
-- `datetime('now', '-N days')` → `NOW() - INTERVAL 'N days'`
-- `date('now', '-N days')` → `CURRENT_DATE - INTERVAL 'N days'`
-- `julianday(a) - julianday(b)` → `EXTRACT(EPOCH FROM (a::timestamp - b::timestamp)) / 86400`
+**Fix applied to local dev/test Postgres** (defense in depth, not a substitute for the code
+fix below): `ALTER DATABASE dailynest_dev/dailynest_test SET timezone TO 'UTC'`, matching the
+real Render instance. **The actual fix, load-bearing, must live in the SQL itself**: never use
+bare `NOW()` / `CURRENT_DATE` / `CURRENT_TIMESTAMP` in a translated query. Always force UTC
+explicitly with `(NOW() AT TIME ZONE 'UTC')` as the base expression. Verified this is stable
+regardless of session timezone (re-ran the `Pacific/Kiritimati` test forcing UTC explicitly —
+matched the true UTC answer exactly, independent of the session setting). Relying on "the
+server happens to be configured as UTC" is fragile — a future Render config change, a
+different Postgres provider, or even a `SET timezone` a connection pool leaves dirty would
+silently reintroduce this exact class of bug. Forcing it explicitly in the query removes the
+dependency entirely.
 
-**This is the largest single line-item of translation effort in Phase 1** — not
-conceptually hard, but it's dozens of individually-reviewed call sites, not a
-find-and-replace, because the exact interval and unit (days vs hours) varies per site. Budget
-real time for this and write a few regression tests per call site rather than trusting a
-mechanical rewrite. (Note: raw counts of `strftime(`/`date(`/`datetime(` greps are noisy —
-many hits in `web_server.py` are Python's `.strftime()` method or the `datetime(...)`
-constructor, not SQL. Grep for the SQL-string context specifically, as done above, rather than
-trusting a bare grep count.)
+**Verified translation catalog** (`?`/`%s` = a bound parameter; all confirmed against real
+Postgres, the interval-parameter and date-arithmetic rows also confirmed through `psycopg2`
+directly):
+
+| SQLite pattern | Postgres translation | Notes |
+|---|---|---|
+| `datetime('now', ?)` (parametrized interval) | `(NOW() AT TIME ZONE 'UTC') + %s::interval` | **The bound parameter value is reused verbatim** — SQLite's signed interval strings (`'-20 hours'`, `'-7 days'`) are also valid Postgres interval literals. Zero Python-side value changes needed, only the SQL text and placeholder style. |
+| `datetime('now', '-N unit')` (inlined, often via f-string) | `(NOW() AT TIME ZONE 'UTC') + INTERVAL '-N unit'` | Preserve the sign exactly — it's easy to flip `+`/`-` when rewriting by hand; a wrong sign silently queries the future instead of the past and every result set stays syntactically valid, so this class of bug won't show up as an error. |
+| `date('now')` | `(NOW() AT TIME ZONE 'UTC')::date` | Never bare `CURRENT_DATE` — see the timezone finding above. |
+| `date('now', '+N days')` / `date('now', '-N days')` (whole-day offset) | `(NOW() AT TIME ZONE 'UTC')::date + N` / `... - N` | **Integer arithmetic, not `+ INTERVAL`** — confirmed `date + integer` stays type `date` in Postgres, while `date + INTERVAL '...'` silently promotes the result to `timestamp` (confirmed by `pg_typeof()`), which can break comparisons against a `date`-typed or `date`-truncated column downstream. |
+| `date(substr(col, 1, 10))` | unchanged | Postgres's function-call-style `date(text)` parses an ISO date substring identically to SQLite's — confirmed directly, no translation needed here (§2.9's `substr()` finding extends to this combined pattern too). |
+| `julianday('now') - julianday(created_at)` (day-diff from now) | `EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 86400` | |
+| `julianday(a) - julianday(b)` (two stored-column day-diff) | `EXTRACT(EPOCH FROM (a - b)) / 86400` | No UTC-forcing needed here — both sides are already-stored naive `TIMESTAMP` values, not session-dependent; only the literal "now" side needs it. |
+| `(julianday('now') - julianday(created_at)) * 24.0` (hours-elapsed from now) | `EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 3600` | |
+| `date(created_at) = date('now')` (is-today check) | `created_at::date = (NOW() AT TIME ZONE 'UTC')::date` | |
+
+**One more trap, found writing the regression test below, not in the SQL itself:**
+`EXTRACT(EPOCH FROM ...)` returns Postgres `numeric`, which `psycopg2` maps to Python
+`decimal.Decimal` — SQLite's equivalent arithmetic returns a plain `float`. Comparisons
+(`<=`, `>=`) work fine mixing `Decimal` and `float`/`int`, but arithmetic (subtraction,
+`abs()` against a float literal) raises `TypeError` without an explicit `float(...)` cast on
+the Python side, or a `::float`/`::double precision` cast in the SQL. Most of the julianday
+call sites in `database.py` do the comparison entirely in SQL (`WHEN julianday(...) <= 30`),
+which is unaffected — but flag this for any translated method that fetches an hours-/days-
+elapsed value and does further Python-side math on it.
+
+**Proven with a standing regression suite, not just verified once by hand:**
+`tests/test_relative_date_translation.py` — 7 tests encoding every row of the catalog above,
+run against the real Render dev instance (not just local Postgres) as part of this pass. Two
+of the seven exist specifically to prove the timezone-safety finding itself (an extreme
+`Pacific/Kiritimati`, UTC+14, session setting), so a future Postgres version or config change
+that quietly fixed (or broke further) the underlying timezone behavior would show up here
+first, not as a silent production discrepancy.
+
+**This pass is a translation reference, not a rewrite of all 74 sites** — those get translated
+incrementally as each method moves into `database_pg.py` (§6's resumed method-translation
+step), applying this catalog mechanically rather than re-deriving it per call site. The point
+of doing this as one dedicated pass first was exactly to remove that ambiguity before it's
+needed 74 times over.
+
+**This is the largest single line-item of translation effort in Phase 1** — not conceptually
+hard once the catalog above exists, but still dozens of individually-applied call sites, each
+worth a quick sanity check against its specific interval/unit rather than trusting a blind
+find-and-replace. (Note on counting: raw greps for `strftime(`/`date(`/`datetime(` are noisy —
+many hits, especially in `web_server.py`, are Python's `.strftime()` method or the
+`datetime(...)` constructor, not SQL. The 74-site count above specifically matched the
+SQL-string context — `(datetime|date|julianday)('now'` — not a bare keyword grep.)
 
 ### 2.5 TEXT-typed timestamps are stored in at least three different formats today
 
@@ -395,6 +518,37 @@ Postgres test instance (Docker, or a lightweight embedded option) wired into `co
 a way to run the same test suite against both engines during the transition. This is real
 Phase 1 work, not a footnote — a migration that isn't test-covered isn't verified.
 
+### 2.16 Composite PRIMARY KEYs with a nullable component need to become UNIQUE constraints — found by actually testing the translation, not by reading
+
+Discovered 2026-07-17 while writing `tests/test_database_pg.py` against a real local
+Postgres: Postgres requires **every** column in a `PRIMARY KEY` to be `NOT NULL`, even in a
+composite key. SQLite does not enforce this for multi-column keys — only a single-column
+`INTEGER PRIMARY KEY` (the rowid alias) gets implicit `NOT NULL`; a composite
+`PRIMARY KEY (a, b)` leaves both `a` and `b` nullable unless declared `NOT NULL` explicitly.
+
+Four tables hit this: `processed_emails` (PK `(email_id, user_id)` — `user_id` is nullable for
+"legacy single-user mode", per `database.py:5406-5421`), `pdf_retry_queue` and
+`camp_backfill_queue` (both PK `(user_id, gmail_id)`, neither column declared `NOT NULL`), and
+`detected_camps` (PK `(user_id, domain)`, `user_id` nullable). A literal translation of
+`PRIMARY KEY (a, b)` would make Postgres reject any insert with a NULL in either column —
+`processed_emails`'s legacy-mode path (a live code path, not dead code) does exactly that.
+
+**Fix applied in `migrations/sql/0001_initial_schema.sql`:** all four tables' `PRIMARY KEY`
+became `UNIQUE`, which preserves the actual SQLite behavior (each NULL is treated as distinct
+for uniqueness purposes — never conflicts with another NULL — in both engines identically). No
+other table has a foreign key referencing any of these four, so downgrading `PRIMARY KEY` to
+`UNIQUE` is safe (confirmed by grep before making the change).
+
+**Why this one wasn't in the original Phase 0 catalog:** it's not visible from reading the
+schema — you have to actually try inserting a NULL into a translated composite-PK column and
+watch Postgres reject it. This is exactly why §2's Phase 1 recommendation was to prove the
+translation against a real Postgres instance with tests, not just read the DDL and assume it
+carries over. It didn't, here. General lesson for whoever translates the remaining tables:
+grep every `PRIMARY KEY (col_a, col_b, ...)` in the schema, check whether each component column
+has an explicit `NOT NULL`, and downgrade to `UNIQUE` wherever one doesn't — done once,
+completely, for the current 67-table schema (§1's inventory), so this shouldn't recur for
+tables already migrated, but check again for any table added between now and Phase 2.
+
 ---
 
 ## 3. Row counts — done
@@ -430,7 +584,14 @@ trivially).
 ### Phase 1 — Provision + schema + migration tooling
 
 - Render Postgres, lowest tier to start (founder cost decision — loop in Alix/advisor hub
-  before provisioning, per the brief; this is a paid resource I won't create silently).
+  before provisioning, per the brief; this is a paid resource I won't create silently). **Done
+  2026-07-18** — `dailynest_dev_pg`, Ohio region, dev-only. **Postgres version is now a pinned
+  fact, not a footnote: the dev instance is 18.4, so 18.x is this project's target Postgres
+  version going forward. The eventual production instance must be created as 18.x explicitly
+  when that day comes — never "whatever Render defaults to" at creation time, since Render's
+  default can drift between now and Phase 4.** Local dev/test Postgres upgraded from 16.14 to
+  18.4 the same day to match (`brew install postgresql@18`, `dailynest_dev`/`dailynest_test`
+  recreated on it, both migrations + the full dual-backend suite re-verified — see §5).
 - **Alembic** for schema migrations going forward, per the brief's recommendation — standard
   choice for Flask, and it replaces the `try/except ALTER TABLE` idiom with real versioned
   migrations. First migration generates the *current* (final) shape of all 67 tables directly
@@ -466,6 +627,35 @@ trivially).
 - This is where any write path Phase 1's translation missed shows up as a diff, not a silent
   gap — that's the point of running it for days, not hours.
 
+### Cutover checklist — acceptance criteria (added 2026-07-18, per hub directive)
+
+Gates Phase 4, not a Phase in itself. Each criterion should be provable the same way
+everything else this week has been — measured against the real target instance, not assumed
+because local testing passed.
+
+- **Connection pooling — measured, not assumed.** §2.12 predicted pooling would matter once
+  Postgres was real network latency instead of a local Unix socket; the first real-instance
+  test run confirmed it (dual-backend suite: ~2.4s local Unix-socket vs 26.59s against the
+  real Render instance in Ohio — see §5's provisioning entry). **Acceptance criterion:**
+  Postgres-parametrized tests in `tests/test_database_dual.py` must average **under 2 seconds
+  per test** against the real target instance (current measured baseline: ~1.66s/test — 26.59s
+  wall time over 16 postgres-parametrized tests, with the ~16 sqlite tests in the same run
+  contributing negligible time). This is a pooling-health regression guard: a pool silently
+  disabled or misconfigured (e.g., falling back to a fresh TCP+auth handshake per call) would
+  push this well past 2s/test, so a passing number is direct evidence pooling is actually
+  doing its job, not just present in the code. Proposed threshold, not yet hub-reviewed —
+  revisit as the test suite grows past the current 21-method slice, since more tests touching
+  more tables changes the average in ways unrelated to pooling health.
+- **Schema parity** — table count, index count, and constraint types match between whatever's
+  being cut over from and to, verified by direct introspection (as done for local-vs-Render
+  in §5), not just "the migration ran without an error."
+- **FK orphan-scan clean** (§2.2) — either zero orphans, or every orphan has a documented,
+  hub-approved resolution (per §5's "FK orphan-scan results" and the `ON DELETE` proposal),
+  before Phase 2's backfill runs against real data.
+- **Full test suite green** on both backends, not just the migration-specific slice —
+  `pytest tests/` (SQLite, the existing suite) and `pytest tests/test_database_dual.py` with
+  `DATABASE_URL` pointed at the target Postgres instance, both exit 0.
+
 ### Phase 4 — Cutover (requires advisor hub go-ahead, not my call)
 
 - Flip reads to Postgres behind a kill-switch env flag (house idiom: default OFF, read at call
@@ -498,18 +688,495 @@ trivially).
 
 ---
 
-## 5. What's NOT done yet / where the next session picks up
+## 5. Phase 1 progress log (2026-07-17)
 
-1. **This document has not yet been reviewed by the advisor hub.** Per the brief, Phase 1 code
-   should not start until that review happens — this is the single next concrete step.
-2. No code has been written. No Postgres instance has been provisioned. No `requirements.txt`
-   changes made.
-3. Two open questions to raise with the advisor hub alongside the review, surfaced by the real
-   row counts: (a) should `claude_calls` and `capture_log` get a retention/TTL policy before
-   their shape is locked into a Postgres migration, given they're 58% of all rows in the
-   database and have no purge logic today; (b) the `households` (54) vs `users` (51) count
-   mismatch noted in §1 — worth a quick sanity check, likely benign (soft-deleted merge
-   history) but not yet confirmed.
-4. Once Phase 1 is approved and underway: provisioning Postgres itself is a founder-visible
-   cost decision (per the brief) and still needs Alix/advisor-hub sign-off even after this
-   plan is approved — approving the plan is not the same as approving the spend.
+### Local dev/test Postgres (not the Render prod instance — no cost, no sign-off needed)
+
+- PostgreSQL 16.14 installed via Homebrew (`brew install postgresql@16`), running as a
+  `brew services` background service.
+- Two local databases: `dailynest_dev` (scratch/manual testing) and `dailynest_test`
+  (what `tests/test_database_pg.py` runs against).
+- This is developer tooling on the machine this session ran on, not shared infrastructure —
+  whoever picks this up next on a different machine needs to redo this setup (5 minutes:
+  `brew install postgresql@16 && brew services start postgresql@16 && createdb dailynest_dev
+  && createdb dailynest_test`).
+
+### Alembic — schema migration tooling
+
+- `alembic.ini` + `migrations/env.py` at repo root, `DATABASE_URL` read from the environment
+  at call time (house idiom, same as `ADMIN_KEY`/`DATABASE_PATH` elsewhere) — never
+  hardcoded, never committed. `postgres://` is normalized to `postgresql://` for
+  SQLAlchemy's URL parser (Render's `DATABASE_URL` uses the former).
+- No ORM models — `target_metadata = None`, migrations are hand-written DDL via
+  `op.execute()`. This matches the brief's explicit instruction against introducing an ORM.
+- `migrations/versions/0001_initial_schema.py` — the first (and so far only) revision.
+  Reads `migrations/sql/0001_initial_schema.sql` (the full 67-table DDL, translated from the
+  live SQLite schema per §0/§1, with the gotcha fixes from §2 baked in — see that file's own
+  header comment for the complete list of translation rules applied), splits it into
+  individual statements (stripping `--` comments first — the file has a couple of
+  documentation comments containing semicolons, which broke the split before this fix), and
+  executes each via `op.execute()`. `downgrade()` drops exactly the tables this revision
+  created (table-by-table, not `DROP SCHEMA CASCADE` — this will run against a shared Render
+  Postgres instance eventually, not a throwaway schema).
+- **Verified against `dailynest_dev`:** `alembic upgrade head` → 67 tables + `alembic_version`
+  = 68 relations, 132 non-pkey indexes, zero errors. `alembic downgrade base` → back to 1
+  table (`alembic_version`, correctly untouched — that's Alembic's own bookkeeping).
+  `alembic upgrade head` again → back to 68. Full round-trip confirmed working, not just
+  "ran once and looked okay."
+- **One real bug caught by this verification, not by reading the DDL** (now §2.16 in the
+  gotcha catalog): Postgres requires every column in a composite `PRIMARY KEY` to be `NOT
+  NULL`; SQLite doesn't enforce this. Four tables (`processed_emails`, `pdf_retry_queue`,
+  `camp_backfill_queue`, `detected_camps`) have a nullable component in their composite key —
+  `processed_emails.user_id` nullable for "legacy single-user mode" is a live code path, not
+  dead code. Fixed by changing those four tables' `PRIMARY KEY` to `UNIQUE` (preserves the
+  actual SQLite behavior — NULLs never conflict with each other in either engine — without
+  changing semantics). Confirmed via grep that no other table has a foreign key pointing at
+  any of these four, so the downgrade from PK to UNIQUE is safe.
+
+### `database_pg.py` — Postgres driver vertical slice
+
+A **parallel** implementation, not a replacement — `database.py` (SQLite) stays untouched and
+authoritative through Phase 3, nothing in production imports this new module. Built this way
+specifically because Phase 3 (dual-write) needs both engines callable side by side; trying to
+make one 14,359-line file conditionally support both drivers via `if`-branches everywhere
+would be a much bigger, much riskier change than the brief's "don't let this become a
+rewrite" instruction allows. The plan is for this file (renamed) to become `database.py`
+itself once Phase 4/5 retire SQLite.
+
+21 of `database.py`'s 364 methods translated so far — chosen specifically to exercise every
+upsert gotcha in §2.3 against a real Postgres, not just the easy plain-CRUD methods:
+
+- Full `users` CRUD group: `create_user`, `get_user`, `get_user_by_email`,
+  `get_user_by_google_id`, `update_user`, `update_user_billing`,
+  `get_user_by_stripe_customer`, `get_active_users`.
+- `get_active_households` + a partial `households` (`insert_household`, `fetch_household` —
+  only what `create_user`'s side effect needs, not the full households API).
+- Token management: `upsert_user_tokens` (the `ON CONFLICT ... DO UPDATE` case — SQLite's
+  modern upsert syntax ports to Postgres almost verbatim), `get_user_tokens`,
+  `delete_user_tokens`.
+- Stripe webhook idempotency: `is_stripe_event_processed`, `mark_stripe_event_processed`
+  (the `INSERT OR IGNORE` case — translates to `ON CONFLICT (event_id) DO NOTHING`).
+- Processed-emails dedupe: `is_email_processed`, `mark_email_processed` (the `INSERT OR
+  REPLACE` case — the trickiest of the three, and the one that surfaced §2.16's nullable-PK
+  bug).
+
+Architecture: one connection pool per DSN (`psycopg2.pool.ThreadedConnectionPool`, module-
+level, shared across every `PostgresDatabase()` instance — addresses §2.12's connection-
+pooling gap directly, not deferred). `_connection()` context manager mirrors `database.py`'s
+shape (commit on success, rollback on error) but returns the connection to the pool instead
+of closing it. `_dict_cursor()` helper mirrors the `conn.row_factory = sqlite3.Row` + `dict(row)`
+pattern used throughout `database.py`, via `psycopg2.extras.RealDictCursor`.
+
+**`tests/test_database_pg.py` — 16 tests, all passing against local Postgres**, including
+two tests specifically targeting non-obvious upsert behavior (the `COALESCE(excluded.refresh_
+token, ...)` clause that must not let a token refresh with no new refresh_token clobber the
+old one; the `INSERT OR REPLACE` → `ON CONFLICT DO UPDATE` translation correctly updating
+fields in place rather than raising a duplicate-key error). This test file is intentionally
+**not** wired into the default `pytest` run — it's an opt-in, separate verification path
+(skips cleanly via `pytest.importorskip`/`pytest.skip` if no Postgres is reachable), since the
+existing SQLite suite (tests/conftest.py) is what CI and every other session runs day to day.
+
+**Confirmed zero regression to the existing SQLite suite:** ran `pytest tests/ --ignore=tests/
+test_database_pg.py`, one pre-existing failure (`test_admin_delivery_audit.py::
+test_classifications`) confirmed via `git stash` to fail identically on a clean tree —
+unrelated to anything touched this session.
+
+### `requirements.txt`
+
+Added `psycopg2-binary==2.9.12`, `alembic==1.18.5`, `SQLAlchemy==2.0.51` (Alembic's own
+dependency, not introduced as an app-level ORM — `target_metadata = None`, no models). Marked
+in a comment as additive/not-yet-load-bearing: SQLite remains authoritative in prod through
+Phase 3.
+
+### FK orphan-scan results (2026-07-18, directive step 1) — bigger than the known case, reported before proceeding
+
+Ran the orphan-scan §2.2 calls for, read-only via `/admin/sql` against prod. Query saved at
+`docs/handoffs/postgres_migration_orphan_scan_query.sql` (per-relationship counts, all 42 FK
+relationships in the schema) and `docs/handoffs/postgres_migration_orphan_users_query.sql`
+(the distinct orphaned `user_id` values, for follow-up investigation).
+
+**Headline: 16 of 42 FK relationships have real orphans. 33 distinct orphaned `user_id`s
+total — not the 3-4 already known from the households finding.** Per-relationship counts,
+non-zero only:
+
+| Relationship | Orphan rows |
+|---|---|
+| `capture_log.user_id -> users.id` | 599 |
+| `child_history.user_id -> users.id` | 164 |
+| `user_drips.user_id -> users.id` | 118 |
+| `user_tokens.user_id -> users.id` | 22 |
+| `digest_parents.user_id -> users.id` | 19 |
+| `radar_run_snapshots.user_id -> users.id` | 18 |
+| `digest_parents.user_account_id -> users.id` | 14 |
+| `blocked_senders.user_id -> users.id` | 10 |
+| `learned_senders.user_id -> users.id` | 8 |
+| `extracted_entities.user_id -> users.id` | 8 |
+| `digest_parents.recipient_id -> digest_recipients.id` | 4 |
+| `children.user_id -> users.id` | 3 |
+| `households.primary_user_id -> users.id` | 3 |
+| `digest_jobs.user_id -> users.id` | 2 |
+| `item_assignments.user_id -> users.id` | 1 |
+| `held_digests.user_id -> users.id` | 1 |
+
+**Two distinct findings inside this, with different severity:**
+
+1. **The `households.primary_user_id` orphans (3 rows) are the already-known, already-escalated
+   case** from the first review pass (the Stripe-linked orphans, `docs/qa/NEEDS_FOUNDER.md`,
+   already handed to Alix). Cross-referencing by `user_id`: one of those three
+   (`58a0e2c7-960c-4d80-b7d0-6e5af41c4ce6`) is *also* the single `user_id` behind essentially
+   all 599 `capture_log` orphans — same already-known user, just a much longer debris trail
+   than the households finding alone suggested. Not new, but worth knowing the trail is
+   longer than one row.
+2. **~30 previously-unknown orphaned `user_id`s, overwhelmingly surfaced through
+   `user_drips`/`user_tokens`/`child_history`/`blocked_senders`/`learned_senders`/
+   `extracted_entities`, essentially never through billing-adjacent tables.** `user_drips` is
+   trial-nurture-only (4 emails over a 14-day trial) — its presence for a given user is a
+   strong signal they were still in trial, not a paying customer, when whatever deleted their
+   `users` row ran. This reads structurally different from the Stripe-linked case: it looks
+   like ordinary trial-signup churn (self-deleted, or admin/spam cleanup of never-converted
+   trials) hitting a **broader gap than the single already-fixed
+   `cancel_subscription_on_account_delete` bug** — whatever deletes a `users` row isn't
+   cascading to *at least* 11 other tables (`user_tokens`, `user_drips`, `child_history`,
+   `capture_log`, `digest_parents`, `blocked_senders`, `learned_senders`,
+   `extracted_entities`, `digest_jobs`, `item_assignments`, `held_digests`). Could not confirm
+   Stripe/billing status for these ~30 from the database alone — their `users` row (which held
+   `stripe_customer_id`/`stripe_subscription_id`) no longer exists, and none of them show up
+   via `households.primary_user_id` (the one table that would carry a live subscription
+   forward), which is itself evidence against live-money exposure but not proof.
+
+**A third, unrelated anomaly the scan surfaced:** three rows in `children` (ids
+`5dfddda1-a09c-4956-a7f4-783b4f99ef87`, `b606515c-81b7-46e9-abcf-0c388560e267`,
+`e83c17eb-a43d-4c57-b234-c58fd76e3cb2`, all `created_at` 2026-05-19 between 16:44 and 16:53)
+have the **literal string `PASTE_USER_ID_HERE`** in their `user_id` column — not a UUID, a
+template placeholder. Three inserts, 2-9 minutes apart, all on one afternoon back in May,
+nothing since — reads as a one-off manual/test mistake (a copy-pasted `curl`/script command
+with the placeholder never swapped for a real id) rather than an active bug pattern. Not
+Stripe-linked, not touched further here — flagging for whoever owns `children`/onboarding
+tooling to decide whether to just delete the three rows.
+
+**Judgment call on escalation:** finding #1 needs no new action (already escalated). Finding
+#3 (the placeholder) is minor and not money-related — noted, not escalated. **Finding #2 is
+the one that doesn't fit neatly into "escalate like Stripe orphans" or "proceed, it's fine"**
+— it doesn't look like live-money exposure based on the `user_drips`/no-`households` pattern,
+but "doesn't look like it" from indirect DB evidence isn't the same as confirmed. Per the
+directive to report before proceeding if anything looks alarming: reporting this now rather
+than independently judging it clean enough to wave through, since a wrong call here is exactly
+the kind of thing the directive exists to catch. Not proceeding to step 2 (test refactor)
+until the hub weighs in on finding #2 specifically — everything else in this session's
+directive list is unblocked and can proceed in the meantime if that's preferred.
+
+**Hub resolution, 2026-07-18:** finding #1 folded into the existing escalated case's cleanup
+(nothing further from this session). Finding #2 closes from the money side, not the DB
+side — DB-side inference can't ever confirm-clear it, since the evidence needed (the deleted
+`users` row's Stripe id) is exactly what's gone. Hub is running a Stripe-side reconciliation
+(every active/trialing subscription matched back to a living user or household — the
+Deepshikha-class audit, generalized) covering these 30 unknowns and any future ones; not this
+session's work. Finding #3 (the placeholder rows) is the hub's own admin tooling — inspect,
+delete, log, ignore here. **This session's two carry-forward obligations: the canonical
+orphan list below, and treating the cascade gap as a permanent schema design input** (next
+subsection) — cleanup of the 30 SQLite orphans themselves happens only after Stripe
+reconciliation clears them, via a hub-reviewed dry-run-first script not yet written.
+
+#### Canonical list — 33 orphaned `user_id`s and their table trails (2026-07-18)
+
+For Stripe reconciliation and any future audit to work from. `n` = row count in that table.
+The already-escalated user is marked; the placeholder row is marked and excluded from the
+"needs Stripe reconciliation" count (30, not 31).
+
+| `user_id` | Table trail |
+|---|---|
+| `58a0e2c7-960c-4d80-b7d0-6e5af41c4ce6` | **already escalated** — `households`(1), `capture_log`(599), `digest_jobs`(2), `digest_parents.user_id`(2), `digest_parents.user_account_id`(1), `held_digests`(1), `item_assignments`(1), `radar_run_snapshots`(18) |
+| `86671fee-f62a-455d-8636-86d48674bd9b` | **already escalated** — `households`(1), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `aa135396-c20e-4c33-bac5-d555a813aed2` | **already escalated** — `households`(1), `blocked_senders`(10), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `6d2e208d-8856-4627-a31b-8dea4e71b86e` | `child_history`(133), `user_drips`(2), `user_tokens`(1) |
+| `f730df1e-b45b-475b-b223-9e657218fa7e` | `child_history`(20), `user_drips`(4), `user_tokens`(1) |
+| `6af44ad0-fdf3-41f2-a14c-e7a4c5e6f105` | `child_history`(11), `extracted_entities`(8), `learned_senders`(4), `user_drips`(4), `user_tokens`(1) |
+| `11ab717d-cb92-4674-8a12-1929a5d2b04e` | `user_drips`(7), `user_tokens`(1), `digest_parents.user_id`(2), `digest_parents.user_account_id`(1) |
+| `66c4c1ea-2ca6-4e8c-bad9-c18f2508990c` | `user_drips`(7), `user_tokens`(1), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `7c48dfeb-0c06-4ad6-a373-544d00504320` | `user_drips`(7), `user_tokens`(1), `learned_senders`(3), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `8a4268ed-b9af-4680-a316-dc9eeedf11e1` | `user_drips`(7), `user_tokens`(1) |
+| `969dbffa-6181-45c8-aa39-365dd2eb3afc` | `user_drips`(7), `user_tokens`(1), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `a850365d-8b82-4ad5-ad50-197c56c88ca7` | `user_drips`(7), `user_tokens`(1) |
+| `b1e91bcb-5072-4ba0-8882-9ceda0335372` | `user_drips`(7), `user_tokens`(1), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `d280cf16-98c7-46c6-b243-6c14f9b05f3d` | `user_drips`(7), `user_tokens`(1), `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `1352d698-305b-4095-8ba5-3a6518ce2ff6` | `user_drips`(6), `user_tokens`(1) |
+| `292dbb93-30ed-4151-a83c-b456ac040f66` | `user_drips`(6) |
+| `e68ee36e-7ddb-4edc-87d0-0907c01a8bdc` | `user_drips`(6), `user_tokens`(1), `learned_senders`(1) |
+| `142f8de9-1536-4623-a20d-77dc56b6bdd1` | `user_drips`(5), `user_tokens`(1) |
+| `a2ae97cc-e43c-44d9-b967-44128006f954` | `user_drips`(5), `user_tokens`(1) |
+| `30971868-e4bf-4f6f-a27c-0b0ab9c4f5b9` | `user_drips`(4) |
+| `5e146610-d277-4810-98e0-ee1955ea443b` | `user_drips`(4), `user_tokens`(1) |
+| `68c0eea0-187b-4a34-a98a-a364049cac85` | `user_drips`(4), `user_tokens`(1) |
+| `986eb06c-1d27-4d35-9c0c-1081a87a80c2` | `user_drips`(4), `user_tokens`(1) |
+| `9fcd0ce2-c8a3-4c02-a8d9-4bc72c47607d` | `user_drips`(4), `user_tokens`(1) |
+| `ee91b726-1221-4202-9b09-478f1989d135` | `user_drips`(4), `user_tokens`(1) |
+| `54227041-eb3a-4b58-8d16-76b284016c88` | `user_tokens`(1) only |
+| `9fa5aa9c-1ea2-42bd-a995-8cc493eb3ee9` | `user_tokens`(1) only |
+| `8391c00c-4c8f-43fb-af7c-96a6a5adfaa0` | `digest_parents.user_id`(2), `digest_parents.user_account_id`(1) |
+| `8891b313-19a3-4062-b7a9-a1ce1229794b` | `digest_parents.user_id`(2), `digest_parents.user_account_id`(1) |
+| `94bcd024-72ac-4e53-a635-9bca74066567` | `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `eac41ea2-7479-4005-a164-7e7d4c585316` | `digest_parents.user_id`(1), `digest_parents.user_account_id`(1) |
+| `ee1d7f53-233b-49ce-b793-9493aae9eb8a` | `digest_parents.user_id`(2), `digest_parents.user_account_id`(1) |
+| `PASTE_USER_ID_HERE` | **not a real user — hub's admin tooling artifact, being deleted separately** — `children`(3) |
+
+Query used: `docs/handoffs/postgres_migration_orphan_users_query.sql` (distinct ids) plus the
+per-table breakdown re-run with `GROUP BY user_id, via` for the trail detail above (not
+separately saved as a file — mechanical variant of the same query, reproducible from
+§2.2/§1's table list if needed again).
+
+#### Proposed `ON DELETE` behavior per user-keyed table — for hub review, not yet applied
+
+The cascade gap this scan found (deletion reaches some tables, strands at least 11 others) is
+the actual class-level finding. Per directive, this becomes a permanent schema design
+decision for the Postgres migration rather than something every future deletion code path has
+to remember by hand. **Proposal below — not yet applied to `migrations/sql/0001_initial_schema.sql`,
+pending hub review**, since this changes constraint behavior (not just translation) and the
+brief's spirit is "propose, don't unilaterally decide" for anything with real behavioral
+consequence.
+
+**`CASCADE`** — per-user operational/state data with no meaning once the user is gone, and no
+audit-trail reason to keep it. The large majority of user-keyed tables: `user_tokens`,
+`children`, `watched_senders`, `blocked_senders`, `blocked_domains`, `processed_emails`,
+`pending_events`, `action_items`, `digest_history`, `digest_recipients`, `content_categories`,
+`scan_jobs`, `learned_senders`, `discovered_kids`, `discovery_telemetry`, `user_drips`,
+`digest_jobs`, `child_history`, `extracted_entities`, `kid_profiles`, `class_life_history`,
+`pdf_retry_queue`, `radar_items`, `observations`, `capture_log`, `detected_camps`,
+`radar_run_snapshots`, `held_digests`, `sms_moments`, `digest_parents.user_id` (the *owning*
+account of a digest_parents row — distinct from `user_account_id` below),
+`item_assignments.user_id`, `obs_links.obs_id`, `obs_links.item_id`,
+`household_invites.inviter_user_id`, `household_invites.household_id`.
+
+**`RESTRICT`** — exactly one table: **`households.primary_user_id`**. This is the flagship
+recommendation from this scan. A household can carry a live Stripe subscription
+(`stripe_subscription_id`) — CASCADE would silently delete that billing-relevant row the
+instant its primary user is deleted, which is structurally the same failure mode as the
+already-fixed `cancel_subscription_on_account_delete` bug, just one layer down (at the
+database instead of the application). `RESTRICT` makes the database refuse the delete until
+the application explicitly transfers primary-user status to a co-parent or tears the
+household down (cancelling any subscription first) — turning "the app code must remember to
+handle this" into "the database won't let you get it wrong," which is exactly what the
+directive asked this migration to deliver.
+
+**`SET NULL`** — soft/secondary links where the *row* should survive even if a specific user
+reference goes stale, because the row still carries meaning without it: `referrals.referrer_user_id`
+and `referrals.referred_user_id` (referral history/reward accounting should survive either
+party's deletion), `digest_parents.user_account_id` (the row still represents a named person —
+e.g. a co-parent — even if their own account is later removed; only `user_id`, the owning
+account, cascades), `digest_parents.recipient_id` (same reasoning against
+`digest_recipients`), `item_assignments.parent_id` and `item_assignments.assigned_by` (an
+event/action losing its assignee should fall back to "unassigned," which this schema already
+models via nullable `parent_id`, not lose the assignment row entirely).
+
+This proposal covers all 42 FK relationships from §2.2's inventory. Awaiting hub sign-off
+before amending the migration (likely as a new Alembic revision layered on top of `0001`,
+not an edit to `0001` itself, since `0001` is already applied/verified against local Postgres
+and Alembic revisions are meant to be additive, not rewritten in place).
+
+### Test architecture refactor (2026-07-18, directive step 2) — done, this is the hub checkpoint
+
+**Problem being fixed:** `tests/test_database_pg.py` (the file this session's first Phase 1
+pass wrote) was a hand-authored Postgres-only test suite. Nothing forced it to actually agree
+with what `database.py`'s own tests assert — it could drift silently as more methods got
+translated, and nobody would notice until behavior actually diverged in a way a human happened
+to catch. The directive: fix this now, at 21 methods, not after it's 300.
+
+**What changed:** `tests/test_database_pg.py` is retired (deleted, not deprecated —
+keeping both would recreate the exact drift risk this refactor exists to close).
+`tests/test_database_dual.py` replaces it: the same 16 test bodies, rewritten to be
+backend-agnostic and run against **both** `Database` (SQLite) and `PostgresDatabase`
+(Postgres) via a single parametrized fixture (`@pytest.fixture(params=['sqlite', 'postgres'])`).
+Every test now runs twice — `test_foo[sqlite]` and `test_foo[postgres]` — from one shared
+body, so a translation bug that makes the two backends disagree fails the test, rather than
+requiring a human to remember to check.
+
+Design notes:
+- The `postgres` parametrization is `pytest.mark.skipif`'d (not silently omitted) when no test
+  Postgres is reachable — it shows up as `SKIPPED` in the run, not as a smaller test count
+  with no explanation.
+- Isolation strategy differs per backend by necessity (SQLite: fresh temp-file `Database` per
+  test, discarded after; Postgres: `TRUNCATE ... CASCADE` before and after against the shared
+  `dailynest_test` database) — this doesn't defeat the purpose of the refactor, since the
+  *guarantee* (clean tables before/after each test) is identical even though the *mechanism*
+  isn't; only the test bodies asserting behavior need to be shared, not the setup plumbing.
+- One test (`test_email_dedup_replace_updates_fields`) needed a tiny backend-agnostic raw-fetch
+  helper (`_fetch_one_dict`) instead of calling `database_pg.py`'s Postgres-only
+  `_dict_cursor()` directly, since SQLite's `Database` class has no equivalent method — this
+  is the only place the old file assumed Postgres-specific internals.
+
+**Verified:** `pytest tests/test_database_dual.py -v` with no `DATABASE_URL` set — 16 passed
+(`[sqlite]`), 16 skipped (`[postgres]`, cleanly, with reason shown). Same command with
+`DATABASE_URL` pointed at local `dailynest_test` — **32 passed, 0 failed, 0 skipped.** Both
+backends agree on every test. Full suite re-run (`pytest tests/`) to confirm no collateral
+damage from the file swap: **5702 passed, 19 skipped, 66 xfailed, 1 xpassed, 0 failed, exit
+0** — green, same as before the swap (the 1 xpass is unrelated to this session's work, some
+other quarantined test started passing again elsewhere on `main`; not touched here, per the
+ledger's own instructions that's a retire-when-convenient signal, not a build failure).
+
+**This is the hub checkpoint requested** — summary above is what's changing hands.
+
+### Admin-route triage (directive step 4, filler task — done while waiting on the full test run)
+
+Per §2.13: `web_server.py` has raw-SQL admin routes that bypass `database.py` and will need
+individual translation before Phase 5 retires SQLite. Re-counted precisely this pass (grepping
+for the `conn.row_factory = sqlite3.Row` pattern and walking back to the nearest `@app.route`):
+**63 raw-SQL sites across 41 distinct routes** (§2.13's original "~35" estimate was close but
+`main` has grown a few more admin tools since Phase 0). Triaged by confidence, not
+exhaustively verified — this is a 20-minute pass, not a full audit; re-check before actually
+retiring anything in Phase 5.
+
+**Confirmed load-bearing** (referenced in `CLAUDE.md`/`render.yaml`, or clearly an active
+customer-facing or cron-triggered path):
+- `/admin` (`admin_dashboard`) — the admin home page.
+- `/admin/health` — standard health check, in `CLAUDE.md`'s Key URLs.
+- `/admin/lup/run-aggregator` — cron-triggered (`dailynest-lup-aggregator`, confirmed in
+  `render.yaml`).
+- `/admin/lup/status`, `/admin/lup/backfill-taxonomy` — LUP tooling, actively documented in
+  `CLAUDE.md`'s LUP session history.
+- `/admin/inspect-emails`, `/admin/digest-audit`, `/admin/reattribute`,
+  `/admin/reattribute-all`, `/admin/forget-emails` — explicitly documented in `CLAUDE.md`'s
+  "Recent work" (B-14/17/20/21) as reusable operational tools, not one-off.
+- `/admin/audit-evidence` — referenced by name in `render.yaml`'s build-command comment
+  ("captures the last 25 commits... so `/admin/audit-evidence` can show real deploy history").
+- `/settings/learning` — customer-facing (LUP "what DailyNest has learned" page, in
+  `CLAUDE.md`'s project structure table).
+- `/api/scan/start`, `/k/item/<item_id>/edit` — core customer-facing product routes (inbox
+  scan trigger, kid-timeline item edit), not admin tooling at all despite the raw-SQL pattern.
+- `/admin/survey-stats`, `/admin/survey-results`, `/admin/user-drips` — the school-recap
+  survey and trial drip sequence are both still-active features (their columns/tables see
+  ongoing writes per §1's row counts), so their admin/reporting views are presumed live.
+
+**Likely dead / one-off** (naming strongly suggests a specific historical incident's cleanup
+tool, not referenced anywhere, not an ongoing feature):
+`/admin/correct-event-title`, `/admin/deep-rescan`, `/admin/date-reconcile`,
+`/admin/collapse-overextraction`, `/admin/gap-report`, `/admin/grade-rescue-sweep`,
+`/admin/cleanup-pending-events/<email>`, `/admin/clean-pending-event/<event_id>`,
+`/admin/camp-cohort`, `/admin/dismiss-forensics`, `/admin/todo/classify-undated`,
+`/admin/backfill-parent-actionable` (name matches a specific `ALTER TABLE ADD COLUMN
+parent_actionable` migration — reads as that column's one-time backfill companion),
+`/admin/rollout-announce` (matches the one-time `rollout_announce_sent_at` column — a
+send-once announcement tool).
+
+**Unclear, needs a closer look before Phase 5** (plausible ongoing use, not confirmed either
+way in this pass): `/admin/encryption-evidence`, `/admin/household/schedule-drift`,
+`/admin/recipient-delivery`, `/admin/recipient/unsubscribe`, `/admin/learned-senders/<email>`,
+`/admin/pending-events/<email>`, `/admin/dedupe-timeline`, `/debug/check`
+(`_user_email_history`), plus two unlabeled raw-SQL sites the backward-scan couldn't attribute
+to a route cleanly (around `web_server.py:15808` and `18561` — likely helper functions called
+from the admin dashboard's Content Pipeline card, not standalone routes; worth a direct read
+rather than the grep-based approach used here).
+
+**Not a Phase 1 blocker either way** — this triage exists so Phase 5's "translate or retire
+the stragglers" step (§4) starts from a real list instead of an undifferentiated "~35 routes,
+figure it out later." No routes touched or translated in this pass. **Per hub directive: the
+8 "unclear" routes are parked for the hub's own morning review — not investigated further
+here.**
+
+### Provisioning — live (2026-07-18)
+
+Arrived as a plain connection-string paste, exactly as planned (Render dashboard, not this
+session's OAuth path — see the blast-radius note below, still relevant for future sessions).
+**The connection string itself is not in this document and never will be** — set as a shell
+`DATABASE_URL` env var only, per the hub's explicit instruction. Non-secret facts worth
+recording: instance name `dailynest_dev_pg`, Render-managed, Ohio region, **Postgres 18.4** —
+one major version ahead of the local dev/test setup (16.14) this session built and verified
+everything against so far. Worth a deliberate note, not just a footnote: nothing in the
+translated schema or `database_pg.py` uses version-specific Postgres features, so this
+shouldn't matter, but it's now confirmed rather than assumed — see verification below.
+
+**Verified against the real instance, not just assumed to work because local Postgres did:**
+- `alembic upgrade head` — both migrations (`0001`, `0002`) applied cleanly, no errors.
+- Table/index counts match local dev exactly: 69 tables, 139 non-pkey indexes, both sides.
+- `pytest tests/test_database_dual.py` — all 32 tests pass (16 SQLite + 16 Postgres) against
+  the real instance. Notably slower than local (26.6s vs ~4s) — real network round-trips to
+  Ohio instead of a Unix socket to localhost, which is exactly the latency §2.12 flagged
+  connection pooling as necessary for. Confirms that concern was real, not speculative.
+- Test data (users/households/tokens/etc. written by the test run) truncated afterward — this
+  is a shared dev instance, not a throwaway local database, so left clean rather than leaving
+  32 tests' worth of debris for whoever looks at it next.
+
+**Original blast-radius note, for context:** this session found an unauthenticated Render MCP
+connector that could have provisioned directly, but flagged the concern before using it — an
+account-level OAuth grant inside an execution session is more access than "create one
+database" needs, and the hub agreed least-privilege wins. The plain-paste path used instead
+avoided that entirely. Worth remembering as the default posture for any future
+infrastructure-provisioning ask in this project, not just this one instance.
+
+### `sms_pending_confirms` migration + schema drift guard (directive, 2026-07-18) — the next checkpoint
+
+The one-table drift flagged in the test-architecture checkpoint (§5 above) was approved as
+in-scope immediately, with an explicit class-fix requirement: don't just patch the one table,
+build the regression guard so this can't silently recur.
+
+**Migration:** `migrations/versions/0002_sms_pending_confirms.py` +
+`migrations/sql/0002_sms_pending_confirms.sql`, same pattern as `0001` (table + its one index,
+`idx_sms_pending_user_status`, which the first drift-check pass had also missed — caught by
+diffing against the real commit's diff, not just the table's `CREATE TABLE` block). No
+composite-PK gotcha here (§2.16 doesn't apply — `message_sid`/`user_id` are both plain
+`NOT NULL`, PK is a single-column identity). Applied and verified against both local Postgres
+databases (`dailynest_dev`, `dailynest_test`) — `alembic upgrade head` runs `0001 -> 0002`
+cleanly, table + index land exactly as expected.
+
+**Drift guard:** `tests/test_schema_drift.py`, two tests. Deliberately **static, not a live
+Postgres apply** — CI (`.github/workflows/tests.yml`) has no Postgres service and the
+workflow's own header says "no secrets are needed... runs fully mocked," so a guard requiring
+live Postgres would either not run in CI at all or force a CI workflow change; neither is
+worth it when a static parse of `migrations/sql/*.sql` gives the same answer. The two tests:
+- `test_every_sqlite_table_has_an_alembic_migration` — the direction that actually happened.
+  Builds a real `Database()` (temp file, so it reflects what `_init_db()` truly creates, not
+  what the source code claims it creates), reads `sqlite_master` directly, and asserts every
+  table name also appears in a `CREATE TABLE` somewhere under `migrations/sql/`.
+- `test_no_orphaned_migrations` — the reverse direction, lower stakes (a migration for a table
+  SQLite no longer has doesn't block a backfill, but is still worth knowing about).
+
+**Proved the guard actually catches drift, not just a tautology that always passes:**
+temporarily moved `0002_sms_pending_confirms.sql` out of the migrations directory and re-ran
+the test — `test_every_sqlite_table_has_an_alembic_migration` failed with a clear message
+naming the missing table. Restored the file, test passed again. This is the same discipline
+as §2.16's downgrade-then-reupgrade check on the Alembic migration itself: don't trust a
+regression test until you've watched it actually go red.
+
+**Full suite re-run** after adding both new files (`tests/test_schema_drift.py` plus the
+`0002` migration pair) — verifying no collateral damage, per the checkpoint pattern.
+
+## 6. What's NOT done yet / where the next session picks up
+
+**Status as of 2026-07-18 (second advisor hub review pass):** Phase 0 approved 2026-07-17.
+Phase 1 underway. FK orphan-scan done and reported (§5, "FK orphan-scan results") — resolved
+by the hub except for the `ON DELETE` schema proposal above, which is awaiting sign-off before
+it's applied to any migration. Directed work order from the hub, in progress:
+
+1. ~~Sync with `main`, read the `_init_db` lock-fix commit~~ — done (§5 top, and the note under
+   §2.1's cross-reference).
+2. ~~FK orphan-scan~~ — done, reported, resolved by the hub (§5). **Carry-forward, not yet
+   done:** get sign-off on the `ON DELETE` proposal above, then apply it as a new Alembic
+   revision (not an edit to `0001`).
+3. **Test architecture refactor — in progress now.** Parametrize shared test bodies to run
+   against both `Database` (SQLite) and `PostgresDatabase`, so drift is caught automatically
+   as more methods get translated. Next hub checkpoint is this refactor's summary.
+4. **Not started:** the relative-date SQL (§2.4) as one dedicated pass.
+5. **Not started (filler task):** the ~20-minute admin-route triage (§2.13's ~35 inline-SQL
+   routes) into load-bearing vs dead, appended to this doc.
+6. **Not started:** resume method translation — `pending_events`/`action_items` next (the
+   other hot-write core tables, and the first real exercise of the relative-date SQL group
+   once #4 above is done), then `children`/`kid_profiles` (exercises the JSON-blob-as-TEXT
+   columns, §2.8), then round out `processed_emails`/`digest_jobs`/`digest_history`. Each new
+   batch gets its own test-file section and should specifically stress-test any gotcha
+   category it's the first to touch — that's how §2.16 and the cascade-gap finding both
+   surfaced, not from reading the schema.
+7. **Provisioning approved 2026-07-18** — cheapest Render Postgres tier, dev-only. Not yet
+   done as of this status line; see the provisioning subsection in §5 once it lands.
+
+**Known schema drift since the Phase 0 snapshot (2026-07-16):** `main` gained a new table,
+`sms_pending_confirms` (commit `6718462`, SMS inbound Phase 1, dark) — single-column PK, no
+composite-key issue, straightforward. Not yet added to `migrations/sql/0001_initial_schema.sql`
+or `database_pg.py`. §1's "67 tables" inventory and the Alembic migration are both one table
+stale as of this pull; needs a follow-up migration (0002) before Phase 2, and a periodic
+"diff `main`'s `database.py` schema against the last Alembic revision" check going forward so
+this doesn't silently compound — `main` is moving fast (multiple commits/day from other
+sessions) and nothing currently alerts this migration's own tooling to schema drift landing
+elsewhere.
+
+**Retired from this list (handled elsewhere, per the hub):** `claude_calls`/`capture_log`
+retention (hub, in parallel with Phase 1); the original households/users mismatch (resolved,
+folded into the Stripe reconciliation above); the `PASTE_USER_ID_HERE` rows (hub's own admin
+tooling, being cleaned up separately).
