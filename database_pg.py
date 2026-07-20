@@ -407,6 +407,27 @@ class PostgresDatabase:
                      disposition, disposition_reason, _now)
                 )
 
+    def forget_processed_email_ids(self, user_id: str, gmail_ids) -> int:
+        """RECOVER action for PROACTIVE RECALL: delete specific processed_emails
+        dedup rows by gmail_id so the next scan re-ingests those exact emails.
+
+        SQLite chunks to 400 ids per DELETE to stay under its bound-variable
+        limit (one `?` per id). Postgres has no such per-statement placeholder
+        cap here since the whole list travels as a single array parameter
+        (`= ANY(%s)`), so one query covers any list size — not a behavior
+        change, just no chunking needed for this driver.
+        """
+        ids = [g for g in (gmail_ids or []) if g]
+        if not user_id or not ids:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM processed_emails "
+                "WHERE user_id = %s AND email_id = ANY(%s)",
+                (user_id, ids),
+            )
+            return cursor.rowcount
 
     # ============ CHILDREN ============
 
@@ -1967,18 +1988,285 @@ class PostgresDatabase:
             return False
 
 
+    # ============ DIGEST_JOBS ============
+
+    def create_digest_job(self, user_id: str, trigger_source: str = 'manual',
+                          retry_count: int = 0, parent_job_id: str = None) -> str:
+        """Create a digest job to track a digest attempt. Returns the job ID."""
+        job_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO digest_jobs (id, user_id, status, trigger_source, retry_count, parent_job_id) "
+                "VALUES (%s, %s, 'running', %s, %s, %s)",
+                (job_id, user_id, trigger_source, retry_count, parent_job_id)
+            )
+        return job_id
+
+    def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
+        """Mark a digest job as completed (success or failed)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE digest_jobs SET status = %s, error = %s, completed_at = %s WHERE id = %s",
+                (status, error, datetime.now(), job_id)
+            )
+
+    def get_digest_job(self, job_id: str) -> Optional[Dict]:
+        """Get a digest job by ID."""
+        self.expire_stale_digest_jobs()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM digest_jobs WHERE id = %s", (job_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def expire_stale_digest_jobs(self, max_age_minutes: int = 10) -> List[Dict]:
+        """Mark digest jobs stuck in 'running' for too long — same three-step
+        recovery sequence as database.py (success-check guard, auto-retry
+        once, give up + alert). See the SQLite docstring for the full
+        rationale; this docstring covers only what's different here.
+
+        Two translations of note:
+
+        1. The IN (...)/NOT IN (...) trigger-source checks became
+           `= ANY(%s)` / `NOT (... = ANY(%s))` over a Python list — Postgres's
+           native array support means the whole SLOW_TRIGGERS tuple travels
+           as one parameter, no dynamic placeholder-count string building
+           needed (that was only required for SQLite's one-`?`-per-value
+           style).
+
+        2. A NEW relative-date shape not in the original §2.4 catalog:
+           `datetime(?, '+N minutes')` where the base is a bound PARAMETER
+           (a job's own `created_at`) rather than the literal 'now'. No
+           UTC-anchoring is needed here — NOW() AT TIME ZONE 'UTC' anchors
+           literal "current time" queries, but this is arithmetic on an
+           already-stored timestamp value, so it translates directly to
+           `%s::timestamp + INTERVAL 'N minutes'`, reusing the same
+           parameter. Verified in tests/test_database_dual.py against the
+           watchdog's step-1 success-check window.
+        """
+        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
+        slow_age_minutes = 30
+        success_check_window_min = 15
+
+        retries_to_spawn = []
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute(
+                f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source,
+                          dj.created_at, dj.retry_count, dj.parent_job_id
+                   FROM digest_jobs dj
+                   LEFT JOIN users u ON u.id = dj.user_id
+                   WHERE dj.status = 'running'
+                   AND (
+                       (dj.trigger_source = ANY(%s)
+                            AND dj.created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{slow_age_minutes} minutes')
+                       OR (NOT (dj.trigger_source = ANY(%s))
+                            AND dj.created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{max_age_minutes} minutes')
+                   )""",
+                (list(SLOW_TRIGGERS), list(SLOW_TRIGGERS)),
+            )
+            stale_jobs = cursor.fetchall()
+
+            if not stale_jobs:
+                return []
+
+            # Lazy-import the alert sender so a circular import in tests
+            # doesn't crash the watchdog. Best-effort.
+            try:
+                from web_server import _send_admin_alert
+            except Exception:
+                _send_admin_alert = None
+
+            for job in stale_jobs:
+                job_id, user_id, email, trigger_source, created_at, retry_count, parent_job_id = job
+                retry_count = retry_count or 0
+                threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
+
+                # Step 1: success-check. created_at here is a bound parameter
+                # (this job's own timestamp), not 'now' — see docstring note 2.
+                cursor.execute(
+                    """SELECT id, sent_at FROM digest_history
+                       WHERE user_id = %s
+                         AND sent_at >= %s
+                         AND sent_at <= %s::timestamp + INTERVAL '{} minutes'
+                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
+                    (user_id, created_at, created_at),
+                )
+                history_row = cursor.fetchone()
+                if history_row:
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'success', error = %s, completed_at = %s WHERE id = %s",
+                        (
+                            f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
+                            datetime.now(),
+                            job_id,
+                        ),
+                    )
+                    print(
+                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                    )
+                    continue
+
+                # Step 2: auto-retry once.
+                if retry_count == 0:
+                    cursor.execute(
+                        "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                        (
+                            f'Killed during deploy after {threshold} minutes; auto-retry spawned',
+                            datetime.now(),
+                            job_id,
+                        ),
+                    )
+                    retries_to_spawn.append({
+                        'user_id': user_id,
+                        'trigger_source': trigger_source,
+                        'original_job_id': job_id,
+                        'retry_count': retry_count + 1,
+                    })
+                    print(
+                        f"[Watchdog] Job {job_id} marked orphan, scheduling retry "
+                        f"(user={email or user_id}, trigger={trigger_source})"
+                    )
+                    continue
+
+                # Step 3: give up + alert.
+                cursor.execute(
+                    "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                    (
+                        f'Timed out after retry (exceeded {threshold} minutes twice)',
+                        datetime.now(),
+                        job_id,
+                    ),
+                )
+                if _send_admin_alert is not None:
+                    try:
+                        _send_admin_alert(
+                            f"Digest timed out for {email or user_id} (retry also stuck)",
+                            (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
+                             f"and ALSO got stuck in 'running' for over {threshold} minutes. "
+                             f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
+                             f"Investigate Anthropic API hangs, Gmail auth issues, or DB locks."),
+                        )
+                    except Exception as e:
+                        print(f"[Watchdog] Alert send failed: {e}")
+
+        return retries_to_spawn
+
+    def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
+        """Get the most recent digest job for a user."""
+        self.expire_stale_digest_jobs()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_jobs WHERE user_id = %s ORDER BY created_at DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def count_paused_digest_jobs_today(self) -> int:
+        """Distinct users whose digest was skipped by DIGESTS_PAUSED today
+        (UTC day) — the N in the once-a-day founder pause alert.
+
+        §2.4 catalog: date('now') -> (NOW() AT TIME ZONE 'UTC')::date;
+        date(created_at) -> created_at::date (a real TIMESTAMP column here,
+        not TEXT, so no extra ::text cast needed per §2.18)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM digest_jobs "
+                "WHERE status = 'paused' AND created_at::date = (NOW() AT TIME ZONE 'UTC')::date"
+            )
+            row = cursor.fetchone()
+            return int(row[0] if row else 0)
+
+    # ============ DIGEST_HISTORY ============
+
+    def log_digest(self, email_count: int, items_extracted: int, content: str,
+                   user_id: str = None, digest_state: str = None,
+                   resend_message_id: str = None, subject: str = None):
+        """Log a sent digest for history."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO digest_history
+                   (user_id, email_count, items_extracted, digest_content,
+                    digest_state, resend_message_id, subject)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (user_id, email_count, items_extracted, content,
+                 digest_state, resend_message_id, subject)
+            )
+
+    def get_recent_digest_subjects(self, user_id: str, days: int = 7) -> list:
+        """Non-null BASE subjects of this user's digests sent in the last
+        ``days`` days, newest first. Fail-soft to [] — a read error must
+        never affect a send.
+
+        §2.4 catalog case: datetime('now', ?) -> (NOW() AT TIME ZONE 'UTC')
+        + %s::interval, the bound parameter string ('-7 days') reused
+        verbatim."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT subject FROM digest_history
+                       WHERE user_id = %s AND subject IS NOT NULL
+                         AND sent_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval
+                       ORDER BY sent_at DESC LIMIT 20""",
+                    (user_id, f'-{int(days)} days'))
+                return [r[0] for r in cursor.fetchall() if r[0]]
+        except Exception as e:
+            print(f"[digest-history] recent-subjects read failed (fail-soft): {e}")
+            return []
+
+    def get_user_digest_history(self, user_id: str, limit: int = 10) -> List[Dict]:
+        """Get recent digest history for a user."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT * FROM digest_history
+                   WHERE user_id = %s
+                   ORDER BY sent_at DESC
+                   LIMIT %s""",
+                (user_id, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (61 of database.py's 364 methods): the full USERS group,
+# Translated so far (71 of database.py's 364 methods): the full USERS group,
 # token management, Stripe webhook idempotency (including the C1 disposition
-# ledger columns), processed_emails dedupe, HOUSEHOLDS (what create_user's
-# side effect needs), the full read/lifecycle surface of pending_events +
-# action_items INCLUDING add_pending_event/add_action_item and their full
-# child-name-canonicalization dependency chain, and — as of this update —
-# the full CHILDREN CRUD (add_child/update_child/delete_child) and
-# KID_PROFILES (update_kid_profile/get_kid_profile). get_user_children was
-# already done (needed earlier as a dependency); this batch closes out the
-# rest of both tables.
+# ledger columns), the full CHILDREN CRUD and KID_PROFILES, the full
+# read/lifecycle surface of pending_events + action_items INCLUDING
+# add_pending_event/add_action_item and their full child-name-
+# canonicalization dependency chain, and — as of this update — the rest of
+# PROCESSED_EMAILS (forget_processed_email_ids) plus the full DIGEST_JOBS
+# (create/complete/get/expire_stale/get_latest/count_paused) and
+# DIGEST_HISTORY (log_digest/get_recent_digest_subjects/
+# get_user_digest_history) tables — the last hot-write tables from §1's
+# inventory not yet touched.
+#
+# forget_processed_email_ids simplifies on Postgres: SQLite's 400-id
+# chunking existed only to stay under its one-`?`-per-value bound-variable
+# limit; Postgres's `= ANY(%s)` sends the whole id list as a single array
+# parameter, so no chunking is needed for this driver (not a behavior
+# change). expire_stale_digest_jobs introduced a relative-date shape NOT in
+# the original §2.4 catalog: `datetime(<param>, '+N minutes')`, where the
+# base is a bound parameter (a job's own created_at) rather than the
+# literal 'now'. No UTC-anchoring needed there (it's arithmetic on an
+# already-stored timestamp, not a "current time" query) — translates to
+# `%s::timestamp + INTERVAL 'N minutes'`, reusing the same parameter. Also
+# added to the plan doc's §2.4 catalog. The `IN (...)/NOT IN (...)` trigger-
+# source checks became `= ANY(%s)` / `NOT (... = ANY(%s))` over a Python
+# list, for the same reason as the forget_processed_email_ids
+# simplification — no dynamic placeholder-count string building needed.
 #
 # update_kid_profile's multi-kid comma fan-out and activity-list merge
 # (dedup case-insensitive, not replace) are pure Python over already-
@@ -1987,17 +2275,22 @@ class PostgresDatabase:
 # normalize_school_name (external pure module) imported as-is, confirmed
 # no DB dependency first.
 #
-# Verified: tests/test_database_dual.py passes both backends (61 test
-# functions x 2 backends = 122 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7) against local Postgres 18.4 and
-# the real Render dev instance. One test-writing note worth keeping: a
+# Verified: tests/test_database_dual.py passes both backends (74 test
+# functions x 2 backends = 148 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 159) against local Postgres 18.4
+# and the real Render dev instance. Test-writing notes worth keeping: (a) a
 # test asserted school="Riverdale" stays "Riverdale" after update_child —
 # failed because school_aliases actually normalizes it to "Riverdale
-# Country School" (the feature working correctly, not a translation bug).
-# Fixed by using a school name absent from that alias table instead of
-# coupling the assertion to its contents.
+# Country School" (the feature working correctly, not a translation bug);
+# fixed by using a school name absent from that alias table. (b) a digest-
+# history ordering test relied on log_digest's default CURRENT_TIMESTAMP
+# sent_at across three rapid inserts within one test — ties at
+# second-granularity made ORDER BY sent_at DESC nondeterministic; fixed by
+# inserting rows with explicit, distinct sent_at values instead of relying
+# on wall-clock insertion order.
 #
-# NOT yet translated (~303 of database.py's other methods) — next targets:
-# processed_emails's remaining methods, digest_jobs/digest_history (the
-# hot-write tables from §1's inventory not yet touched). See the plan
+# NOT yet translated (~293 of database.py's other methods) — next targets:
+# round out remaining hot-write and cold tables per the plan doc's §1
+# inventory, continuing the established batch-by-batch, test-every-batch
+# discipline. See the plan
 # doc's "What's NOT done yet" section for the exact resumption point.

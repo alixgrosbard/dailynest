@@ -59,7 +59,8 @@ _PG_SKIP_REASON = (
 )
 
 _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_tokens',
-                        'households', 'users', 'pending_events', 'action_items']
+                        'households', 'users', 'pending_events', 'action_items',
+                        'digest_jobs', 'digest_history']
 
 
 def _truncate_pg(instance):
@@ -129,6 +130,34 @@ def _insert_event(db_, user_id, event_id=None, title="Test Event", start_time=No
             list(cols.values()),
         )
     return event_id
+
+
+def _set_digest_job_created_at(db_, job_id, dt):
+    """Backdate a digest_jobs row's created_at for staleness tests — the
+    real create_digest_job doesn't take a created_at param (it's always
+    'now' at insert time), so this is the direct-SQL escape hatch."""
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE digest_jobs SET created_at = {placeholder} WHERE id = {placeholder}",
+            (dt, job_id),
+        )
+
+
+def _insert_digest_history(db_, user_id, sent_at, subject=None):
+    """Raw-SQL row insert for digest_history with an explicit sent_at —
+    log_digest always stamps CURRENT_TIMESTAMP, but the watchdog's
+    success-check guard needs a precisely-controlled sent_at relative to
+    a job's created_at."""
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO digest_history (user_id, sent_at, subject, email_count, items_extracted) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
+            (user_id, sent_at, subject, 1, 1),
+        )
 
 
 def _insert_action(db_, user_id, item_id=None, task="Test Task", **overrides):
@@ -911,3 +940,199 @@ def test_update_kid_profile_multikid_comma_fanout(db):
     db.update_kid_profile(user_id, "Lucie,Jack", school="Riverdale")
     assert db.get_kid_profile(user_id, "Lucie")['current_school'] == "Riverdale"
     assert db.get_kid_profile(user_id, "Jack")['current_school'] == "Riverdale"
+
+
+# ============ processed_emails (forget) ============
+
+def test_forget_processed_email_ids_deletes_only_named_ids(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Subject 1", "a@x.com", user_id=user_id)
+    db.mark_email_processed("gmail-2", "Subject 2", "b@x.com", user_id=user_id)
+    db.mark_email_processed("gmail-3", "Subject 3", "c@x.com", user_id=user_id)
+
+    deleted = db.forget_processed_email_ids(user_id, ["gmail-1", "gmail-3", "not-there"])
+
+    assert deleted == 2
+    assert db.is_email_processed("gmail-1", user_id=user_id) is False
+    assert db.is_email_processed("gmail-2", user_id=user_id) is True
+    assert db.is_email_processed("gmail-3", user_id=user_id) is False
+
+
+def test_forget_processed_email_ids_empty_input_is_noop(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Subject 1", "a@x.com", user_id=user_id)
+    assert db.forget_processed_email_ids(user_id, []) == 0
+    assert db.forget_processed_email_ids(None, ["gmail-1"]) == 0
+    assert db.is_email_processed("gmail-1", user_id=user_id) is True
+
+
+# ============ digest_jobs ============
+
+def test_create_complete_and_get_digest_job(db):
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="manual")
+    job = db.get_digest_job(job_id)
+    assert job is not None
+    assert job['status'] == 'running'
+    assert job['trigger_source'] == 'manual'
+    assert job['completed_at'] is None
+
+    db.complete_digest_job(job_id, status='success')
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'success'
+    assert job['completed_at'] is not None
+    assert job['error'] is None
+
+
+def test_complete_digest_job_records_error(db):
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id)
+    db.complete_digest_job(job_id, status='failed', error="boom")
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'failed'
+    assert job['error'] == "boom"
+
+
+def test_get_latest_digest_job_returns_most_recent(db):
+    user_id = _make_user(db)
+    older = db.create_digest_job(user_id)
+    _set_digest_job_created_at(
+        db, older, datetime.now(timezone.utc) - timedelta(minutes=5))
+    newer = db.create_digest_job(user_id)
+
+    latest = db.get_latest_digest_job(user_id)
+    assert latest['id'] == newer
+    assert latest['id'] != older
+
+
+def test_expire_stale_digest_jobs_success_check_guard(db):
+    """Step 1: a digest_history row within the success-check window means
+    the job actually completed — mark success, no retry, no alert."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id)
+    created = datetime.now(timezone.utc) - timedelta(minutes=20)
+    _set_digest_job_created_at(db, job_id, created)
+    _insert_digest_history(db, user_id, created + timedelta(minutes=2))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'success'
+    assert 'Auto-resolved' in job['error']
+
+
+def test_expire_stale_digest_jobs_auto_retry_once(db):
+    """Step 2: no matching digest_history row, retry_count == 0 -> mark
+    failed (deploy-orphan message), spawn exactly one retry entry."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="scheduled")
+    _set_digest_job_created_at(
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job_id
+    assert retries[0]['user_id'] == user_id
+    assert retries[0]['retry_count'] == 1
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'failed'
+    assert 'auto-retry spawned' in job['error']
+
+
+def test_expire_stale_digest_jobs_give_up_and_alert(db):
+    """Step 3: retry_count already >= 1 and still stuck -> mark failed
+    with the give-up message, no further retry spawned for this job."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="scheduled", retry_count=1)
+    _set_digest_job_created_at(
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'failed'
+    assert 'Timed out after retry' in job['error']
+
+
+def test_expire_stale_digest_jobs_respects_slow_trigger_threshold(db):
+    """A slow trigger (initial_scan) gets 30 minutes, not the default 10 —
+    a job 20 minutes old shouldn't be touched yet."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="initial_scan")
+    _set_digest_job_created_at(
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'running'  # not yet stale under the 30-min slow threshold
+
+
+def test_count_paused_digest_jobs_today(db):
+    user1 = _make_user(db)
+    user2 = _make_user(db)
+    job1 = db.create_digest_job(user1)
+    db.complete_digest_job(job1, status='paused')
+    job2 = db.create_digest_job(user2)
+    db.complete_digest_job(job2, status='paused')
+    # A non-paused job shouldn't count.
+    job3 = db.create_digest_job(user1)
+    db.complete_digest_job(job3, status='success')
+
+    assert db.count_paused_digest_jobs_today() == 2
+
+
+# ============ digest_history ============
+
+def test_log_digest_and_get_user_digest_history(db):
+    user_id = _make_user(db)
+    db.log_digest(email_count=3, items_extracted=5, content="<html>digest</html>",
+                   user_id=user_id, digest_state="today_populated",
+                   resend_message_id="msg-1", subject="Your kids' week")
+
+    history = db.get_user_digest_history(user_id, limit=10)
+    assert len(history) == 1
+    row = history[0]
+    assert row['email_count'] == 3
+    assert row['items_extracted'] == 5
+    assert row['digest_content'] == "<html>digest</html>"
+    assert row['digest_state'] == "today_populated"
+    assert row['resend_message_id'] == "msg-1"
+    assert row['subject'] == "Your kids' week"
+
+
+def test_get_user_digest_history_respects_limit_and_order(db):
+    """sent_at defaults to CURRENT_TIMESTAMP (second-granularity), so three
+    log_digest calls back-to-back can tie on sent_at within one test run —
+    controlling sent_at explicitly is what actually exercises ORDER BY,
+    not just insertion order."""
+    user_id = _make_user(db)
+    now = datetime.now(timezone.utc)
+    for i in range(3):
+        _insert_digest_history(db, user_id, now - timedelta(minutes=3 - i),
+                                subject=f"digest-{i}")
+    history = db.get_user_digest_history(user_id, limit=2)
+    assert len(history) == 2
+    # Most recent sent_at first.
+    assert history[0]['subject'] == "digest-2"
+    assert history[1]['subject'] == "digest-1"
+
+
+def test_get_recent_digest_subjects_window(db):
+    user_id = _make_user(db)
+    now = datetime.now(timezone.utc)
+    _insert_digest_history(db, user_id, now - timedelta(days=1), subject="Recent subject")
+    _insert_digest_history(db, user_id, now - timedelta(days=10), subject="Old subject")
+    _insert_digest_history(db, user_id, now - timedelta(days=2), subject=None)
+
+    subjects = db.get_recent_digest_subjects(user_id, days=7)
+
+    assert subjects == ["Recent subject"]
+
+
+def test_get_recent_digest_subjects_no_user_id_returns_empty(db):
+    assert db.get_recent_digest_subjects(None) == []

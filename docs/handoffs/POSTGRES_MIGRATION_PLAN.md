@@ -370,6 +370,7 @@ directly):
 | `julianday(a) - julianday(b)` (two stored-column day-diff) | `EXTRACT(EPOCH FROM (a - b)) / 86400` | No UTC-forcing needed here — both sides are already-stored naive `TIMESTAMP` values, not session-dependent; only the literal "now" side needs it. |
 | `(julianday('now') - julianday(created_at)) * 24.0` (hours-elapsed from now) | `EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 3600` | |
 | `date(created_at) = date('now')` (is-today check) | `created_at::date = (NOW() AT TIME ZONE 'UTC')::date` | |
+| `datetime(?, '+N minutes')` (parametrized interval, base is a stored value not 'now') | `%s::timestamp + INTERVAL 'N minutes'` | **Found 2026-07-20 translating `expire_stale_digest_jobs`.** The base is a bound parameter (a job's own `created_at`), not the literal `'now'` — so NO UTC-anchoring is needed here (that's only for "what time is it right now" queries); this is plain arithmetic on an already-stored timestamp, reusing the same parameter value. Don't reflexively wrap every relative-date-shaped expression in `NOW() AT TIME ZONE 'UTC'` — check whether the base is actually "now" first. |
 
 **One more trap, found writing the regression test below, not in the SQL itself:**
 `EXTRACT(EPOCH FROM ...)` returns Postgres `numeric`, which `psycopg2` maps to Python
@@ -1359,14 +1360,42 @@ the two gaps it found (migration `0004` — see above); the guard is fully green
 exceptions as of this update, not the "real gap tracked, not yet fixed" state this section
 described as recently as the previous entry.
 
-**Next targets, in priority order:** `processed_emails`'s remaining methods and
-`digest_jobs`/`digest_history` (the other hot-write tables from §1's inventory not yet
-touched) — `pending_events`, `action_items`, `children`, `kid_profiles`, and `users` are now
-all substantively covered. Each new batch should keep getting its own test coverage in
-`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's the pattern that found §2.16, §2.17, §2.18, the cascade-gap
-finding, and the expression-index conflict target, none of which were visible from reading
-the schema first. Treat that as the standing method, not a one-off.
+**Update 2026-07-20 (later same day): `processed_emails`'s remaining method
+(`forget_processed_email_ids`) and the full `digest_jobs`/`digest_history` tables now
+translated — 71 of 364 methods.** `digest_jobs`: `create_digest_job`, `complete_digest_job`,
+`get_digest_job`, `expire_stale_digest_jobs` (the three-step watchdog recovery sequence —
+success-check guard, auto-retry-once, give-up-and-alert), `get_latest_digest_job`,
+`count_paused_digest_jobs_today`. `digest_history`: `log_digest`, `get_recent_digest_subjects`,
+`get_user_digest_history`. Two things worth flagging beyond the method count itself:
+
+- **A new relative-date shape, added to §2.4's catalog**: `expire_stale_digest_jobs`'s
+  success-check guard uses `datetime(<param>, '+N minutes')` where the base is a bound
+  parameter (the job's own `created_at`), not the literal `'now'` — no UTC-anchoring needed
+  there, since it's arithmetic on an already-stored value rather than a "what time is it now"
+  query. Translates to `%s::timestamp + INTERVAL 'N minutes'`, reusing the parameter. See the
+  catalog table in §2.4 for the full row.
+- **A deliberate simplification, not a behavior change:** both `forget_processed_email_ids`
+  and `expire_stale_digest_jobs`'s trigger-source `IN (...)`/`NOT IN (...)` checks used
+  SQLite's dynamic-placeholder-count string building (`','.join('?' for _ in chunk)`), which
+  existed only to work around SQLite's one-`?`-per-value bound-variable limit (400-id
+  chunking) or to fan a Python tuple out into `?, ?, ?`. Postgres's native array support
+  (`= ANY(%s)`) takes the whole list/tuple as a single parameter, so both translate to one
+  query with no chunking and no dynamic SQL-string construction. Confirmed behavior-identical
+  by test, not just assumed.
+
+Verified: `tests/test_database_dual.py` now has 74 test functions (148 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 159 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** `pending_events`, `action_items`, `children`,
+`kid_profiles`, `users`, `processed_emails`, and `digest_jobs`/`digest_history` are now all
+substantively covered — round out the remaining hot-write and cold tables per §1's inventory,
+continuing the same batch-by-batch discipline. Each new batch should keep getting its own test
+coverage in `tests/test_database_dual.py` and should specifically try to break any gotcha
+category it's the first to touch — that's the pattern that found §2.16, §2.17, §2.18, the
+cascade-gap finding, the expression-index conflict target, and this update's parameter-base
+relative-date shape, none of which were visible from reading the schema first. Treat that as
+the standing method, not a one-off.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The
