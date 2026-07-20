@@ -428,10 +428,13 @@ def test_correctly_empty_excluded_from_hit_rate():
 
 
 def test_real_hit_counts_toward_recall():
-    """A genuine item hit (ideal item present, OK finding) counts as a hit."""
+    """A genuine item hit (ideal item present, OK finding) counts as a hit.
+    Two DISTINCT items (distinct titles → distinct window keys) so this tests
+    aggregation, not thread dedup."""
     graded = [
-        _ge(ideal_events=[_ev()], findings=[_f('OK')], id='hit'),
-        _ge(ideal_events=[_ev()], findings=[_f('MISSED_EVENT')], id='miss'),
+        _ge(ideal_events=[_ev(title='Hit Event')], findings=[_f('OK')], id='hit'),
+        _ge(ideal_events=[_ev(title='Miss Event')],
+            findings=[_f('MISSED_EVENT')], id='miss'),
     ]
     s = sim_september._aggregate(graded, [])
     assert s['should_have_ideal_items'] == 2
@@ -601,26 +604,28 @@ def test_tray_never_charges_precision():
 
 
 def test_tray_rate_math():
-    """tray_rate = trayed / should_have. Two trayed of eight owed = 0.25."""
+    """tray_rate = window-unique trayed / window-unique owed. Two trayed of
+    eight owed = 0.25. Distinct titles so every item is its own window key."""
     graded = (
-        [_ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')],
-             id=f'tr{i}') for i in range(2)]
-        + [_ge(ideal_events=[_ev()], findings=[_f('OK')], id=f'ok{i}')
-           for i in range(6)]
+        [_ge(ideal_events=[_ev(title=f'Tray {i}')],
+             findings=[_f('DEMOTED_TO_TRAY')], id=f'tr{i}') for i in range(2)]
+        + [_ge(ideal_events=[_ev(title=f'Ok {i}')], findings=[_f('OK')],
+               id=f'ok{i}') for i in range(6)]
     )
     s = sim_september._aggregate(graded, [])
     assert s['should_have_ideal_items'] == 8
-    assert s['trayed_items'] == 2
+    assert s['window_trayed'] == 2
     assert s['tray_rate'] == 0.25
 
 
 def test_tray_rate_ceiling_flag_below():
     """tray_rate at or under the ceiling => tray_rate_exceeded False. Ceiling
-    is 0.15; put 1 trayed of 10 owed = 0.1."""
+    is 0.15; put 1 trayed of 10 owed = 0.1. Distinct titles per item."""
     graded = (
-        [_ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')], id='tr')]
-        + [_ge(ideal_events=[_ev()], findings=[_f('OK')], id=f'ok{i}')
-           for i in range(9)]
+        [_ge(ideal_events=[_ev(title='Tray')],
+             findings=[_f('DEMOTED_TO_TRAY')], id='tr')]
+        + [_ge(ideal_events=[_ev(title=f'Ok {i}')], findings=[_f('OK')],
+               id=f'ok{i}') for i in range(9)]
     )
     s = sim_september._aggregate(graded, [])
     assert s['tray_rate'] == 0.1
@@ -630,12 +635,12 @@ def test_tray_rate_ceiling_flag_below():
 
 def test_tray_rate_ceiling_flag_above():
     """tray_rate above the ceiling => tray_rate_exceeded True. 3 trayed of 10
-    owed = 0.3 > 0.15."""
+    owed = 0.3 > 0.15. Distinct titles per item."""
     graded = (
-        [_ge(ideal_events=[_ev()], findings=[_f('DEMOTED_TO_TRAY')],
-             id=f'tr{i}') for i in range(3)]
-        + [_ge(ideal_events=[_ev()], findings=[_f('OK')], id=f'ok{i}')
-           for i in range(7)]
+        [_ge(ideal_events=[_ev(title=f'Tray {i}')],
+             findings=[_f('DEMOTED_TO_TRAY')], id=f'tr{i}') for i in range(3)]
+        + [_ge(ideal_events=[_ev(title=f'Ok {i}')], findings=[_f('OK')],
+               id=f'ok{i}') for i in range(7)]
     )
     s = sim_september._aggregate(graded, [])
     assert s['tray_rate'] == 0.3
@@ -651,3 +656,102 @@ def test_tray_class_registered_and_empty_window_safe():
     assert s['tray_rate'] is None
     assert s['tray_rate_exceeded'] is False
     assert 'DEMOTED_TO_TRAY' in s['by_class']
+
+
+# ---------------------------------------------------------------------------
+# Window-level unique-item accounting (thread-level double-count fix)
+# ---------------------------------------------------------------------------
+def test_reply_quote_not_double_counted():
+    """The exact production artifact: an announcement extracted correctly from
+    the ORIGINAL email, then quoted in a 'Re:' reply where the grader marks it
+    MISSED (it's not re-extracted from the quote). Window recall must count the
+    item ONCE, as a HIT — not one hit + one miss. Per-email recall shows the
+    inflation the window view corrects."""
+    item = {'title': 'P&T Announcements', 'date': '2025-09-15', 'kid': 'Family'}
+    graded = [
+        _ge(ideal_events=[dict(item)], findings=[_f('OK')],
+            subject='1S - P&T Announcements', id='orig'),
+        _ge(ideal_events=[dict(item)], findings=[_f('MISSED_EVENT')],
+            subject='Re: 1S - P&T Announcements', id='reply'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    # Window view: one unique owed item, caught → 1/1 = 1.0.
+    assert s['should_have_ideal_items'] == 1
+    assert s['window_hits'] == 1
+    assert s['hit_rate_v2'] == 1.0
+    # Per-email view still over-counts (2 owed, 1 hit) — that's why it's not
+    # the headline, but it's kept for locating the failing email.
+    assert s['should_have_per_email'] == 2
+    assert s['hit_rate_v2_per_email'] == 0.5
+
+
+def test_reply_quote_normalization_tolerates_punctuation_and_prefix():
+    """Thread dedup keys through the codebase's title normalization, so
+    'P&T Announcements' and 'P & T  Announcements!' (whitespace/punct drift in
+    a quoted copy) collapse to the same window item."""
+    graded = [
+        _ge(ideal_events=[{'title': 'P&T Announcements', 'date': '2025-09-15',
+                           'kid': 'Family'}], findings=[_f('OK')], id='a'),
+        _ge(ideal_events=[{'title': 'P & T  Announcements!',
+                           'date': '2025-09-15', 'kid': 'Family'}],
+            findings=[_f('MISSED_EVENT')], id='b'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 1
+    assert s['hit_rate_v2'] == 1.0
+
+
+def test_item_missed_everywhere_charges_once():
+    """An item that appears in an original AND a reply quote but is extracted
+    NOWHERE counts once, as a single miss → window recall 0/1 = 0.0 (not 0/2,
+    which would understate the denominator, nor a free pass)."""
+    item = {'title': 'Fall Conference Signup', 'date': '2025-09-20',
+            'kid': 'Jack'}
+    graded = [
+        _ge(ideal_events=[dict(item)], findings=[_f('MISSED_EVENT')],
+            id='orig'),
+        _ge(ideal_events=[dict(item)], findings=[_f('MISSED_EVENT')],
+            id='reply'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 1
+    assert s['window_hits'] == 0
+    assert s['hit_rate_v2'] == 0.0
+
+
+def test_window_trayed_somewhere_shipped_nowhere_takes_half():
+    """Tray interaction: a window-unique item that was trayed in one email and
+    shipped in NO email takes TRAY_HIT_WEIGHT (0.5), not a full hit — the best
+    outcome across the window is 'tray'."""
+    item = {'title': 'Book Fair Volunteer', 'date': '2025-09-25', 'kid': 'Lucie'}
+    graded = [
+        _ge(ideal_events=[dict(item)], findings=[_f('DEMOTED_TO_TRAY')],
+            id='trayed'),
+        _ge(ideal_events=[dict(item)], findings=[_f('MISSED_EVENT')],
+            id='missed_copy'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 1
+    assert s['window_trayed'] == 1
+    assert s['window_hits'] == 0
+    assert s['hit_rate_v2'] == 0.5
+
+
+def test_window_shipped_anywhere_beats_trayed_copy():
+    """Tray interaction, the other way: the SAME item shipped (OK) in one email
+    and trayed in another takes the FULL hit — best outcome 'hit' outranks
+    'tray'. So a parent who got the item on the main digest isn't penalized
+    because a duplicate copy went to the tray."""
+    item = {'title': 'Picture Retake Day', 'date': '2025-10-02', 'kid': 'Jack'}
+    graded = [
+        _ge(ideal_events=[dict(item)], findings=[_f('DEMOTED_TO_TRAY')],
+            id='trayed'),
+        _ge(ideal_events=[dict(item)], findings=[_f('OK')], id='shipped'),
+    ]
+    s = sim_september._aggregate(graded, [])
+    assert s['should_have_ideal_items'] == 1
+    assert s['window_hits'] == 1
+    assert s['window_trayed'] == 0
+    assert s['hit_rate_v2'] == 1.0
+    # And a shipped item is not charged to the tray rate.
+    assert s['tray_rate'] == 0.0

@@ -676,6 +676,91 @@ def _is_correctly_empty(ge):
     return all((f.get('class') == 'OK') for f in findings)
 
 
+# Outcome ranking for window-level rollup: when the SAME ideal item appears in
+# multiple emails (a reply quoting the original announcement), the window takes
+# its BEST outcome. Higher rank wins. 'hit' > 'tray' > everything wrong/missed.
+_OUTCOME_RANK = {
+    'hit': 4,          # extracted correctly somewhere (OK)
+    'tray': 3,         # trayed somewhere, shipped nowhere (DEMOTED_TO_TRAY)
+    'wrong_date': 2,   # surfaced but wrong date somewhere
+    'wrong_kid': 2,    # surfaced but wrong kid somewhere
+    'miss': 1,         # missed everywhere
+}
+
+# Finding class -> the per-item outcome it represents. EXTRA_ITEM is absent on
+# purpose: it has no ideal item behind it (it's a hallucination), so it never
+# participates in the item-outcome pairing — it stays a precision-only signal.
+_CLASS_TO_OUTCOME = {
+    'OK': 'hit',
+    'DEMOTED_TO_TRAY': 'tray',
+    'WRONG_DATE': 'wrong_date',
+    'WRONG_KID': 'wrong_kid',
+    'MISSED_EVENT': 'miss',
+    'MISSED_TASK': 'miss',
+}
+
+
+def _canonical_item_key(title_or_task, when, kid):
+    """Stable identity for an ideal item across the window, so the same item
+    quoted in a reply ('Re: ...') collapses to ONE key. Reuses the codebase's
+    existing event-title normalization (database._normalize_event_title:
+    strips 'word --' prefixes, leading articles, trailing 'start date',
+    classroom/grade tokens, possessives, punctuation, and case) rather than
+    inventing a new scheme. Key = (normalized title/task, date/deadline, kid)."""
+    from database import _normalize_event_title
+    norm = _normalize_event_title(title_or_task or '')
+    when = (when or '').strip()
+    kid = (kid or '').strip().lower()
+    return (norm, when, kid)
+
+
+def _ideal_items_with_keys(ge):
+    """Canonical keys for every ideal item on one graded email (events keyed on
+    date, tasks on deadline). Order preserved (events then tasks) so it can be
+    zipped against the email's item-outcome findings."""
+    keys = []
+    for ev in (ge.get('ideal_events') or []):
+        keys.append(_canonical_item_key(
+            ev.get('title'), ev.get('date'), ev.get('kid')))
+    for tk in (ge.get('ideal_tasks') or []):
+        keys.append(_canonical_item_key(
+            tk.get('task'), tk.get('deadline'), tk.get('kid')))
+    return keys
+
+
+def _window_item_outcomes(graded_emails):
+    """Collapse per-email findings into ONE outcome per window-unique ideal
+    item (Amendment: thread-level double-count fix). Returns {key: outcome}.
+
+    Per email, pair its ideal items (in order) with its item-outcome findings
+    (findings whose class maps to an item outcome, in order; EXTRA_ITEM and any
+    stray 'correctly empty' OK are skipped). The i-th ideal item takes the i-th
+    such finding's outcome. Across the window, each canonical key keeps its BEST
+    outcome (_OUTCOME_RANK). This is why an item caught in the ORIGINAL but
+    'missed' in a quoted reply scores as a single HIT, not a hit plus a miss.
+
+    Robustness: if an email's item-outcome finding count doesn't match its ideal
+    item count (a grader that emitted, say, only the discrepancies), the extra
+    ideal items with no paired finding are treated as 'miss' — the conservative
+    reading — and extra findings past the ideal-item count are ignored."""
+    best = {}
+    for ge in graded_emails:
+        if _is_correctly_empty(ge):
+            continue
+        item_keys = _ideal_items_with_keys(ge)
+        outcomes = [
+            _CLASS_TO_OUTCOME[f.get('class')]
+            for f in (ge.get('findings') or [])
+            if f.get('class') in _CLASS_TO_OUTCOME
+        ]
+        for i, key in enumerate(item_keys):
+            outcome = outcomes[i] if i < len(outcomes) else 'miss'
+            prev = best.get(key)
+            if prev is None or _OUTCOME_RANK[outcome] > _OUTCOME_RANK[prev]:
+                best[key] = outcome
+    return best
+
+
 def _aggregate(graded_emails, scanner_verdicts):
     """Roll per-email findings into two headline metrics + per-class counts.
 
@@ -702,6 +787,16 @@ def _aggregate(graded_emails, scanner_verdicts):
     PARTIAL hit (TRAY_HIT_WEIGHT) in the recall numerator, full weight in
     should_have, and charges precision NOT AT ALL — so the tray can't be gamed
     as a free escape hatch. tray_rate + tray_rate_exceeded surface over-use.
+
+    Thread-level double-count fix (2026-07-20, first supervised run): recall is
+    now WINDOW-level. Parents reply to announcements quoting the whole thing, so
+    the same ideal item is graded once as OK on the original and once as MISSED
+    on each 'Re:' copy — the per-email view charged those re-quotes as misses of
+    items we caught. hit_rate_v2 is now computed over window-UNIQUE ideal items
+    (collapsed on a canonical key), each scored by its BEST outcome anywhere in
+    the window. The per-email numbers are retained (hit_rate_v2_per_email,
+    should_have_per_email) for locating WHICH email a failure came from.
+    Precision is unchanged — still per-surfaced-item.
     """
     class_counts = {c: 0 for c in DISCREPANCY_CLASSES}
     wrong_date_emails = []
@@ -720,20 +815,20 @@ def _aggregate(graded_emails, scanner_verdicts):
                     'detail': f.get('detail'),
                 })
 
-    # --- Recall / hit rate --------------------------------------------------
-    # should_have = every ideal event + task the grader named across all
-    # graded emails. Correctly-empty emails contribute zero ideal items, so
-    # they never touch this denominator. A DEMOTED_TO_TRAY item IS an ideal
-    # item, so it is already counted here at FULL weight (A2): the parent was
-    # owed it, the tray doesn't reduce what we owed.
-    should_have = sum(
+    # --- Per-email recall (kept for locating failures, NOT the headline) ----
+    # should_have_per_email = every ideal event + task the grader named, summed
+    # across emails WITHOUT deduping the same item quoted in a reply. This view
+    # over-counts thread-quoted items on both sides of the ratio; it stays
+    # useful for pinpointing WHICH email a failure came from, but the window
+    # view below is the honest headline.
+    should_have_per_email = sum(
         len(ge.get('ideal_events') or []) + len(ge.get('ideal_tasks') or [])
         for ge in graded_emails)
     correctly_empty_ok = sum(
         len(ge.get('findings') or [])
         for ge in graded_emails if _is_correctly_empty(ge))
     # OK findings that represent a real item hit (total OK minus the
-    # true-negative OKs). This is the full-credit part of the recall numerator.
+    # true-negative OKs). Full-credit part of the per-email recall numerator.
     item_hits = class_counts['OK'] - correctly_empty_ok
     trayed_items = class_counts['DEMOTED_TO_TRAY']
     # A2: a trayed item earns PARTIAL credit (TRAY_HIT_WEIGHT, 0.5) in the
@@ -742,16 +837,33 @@ def _aggregate(graded_emails, scanner_verdicts):
     # is a free escape hatch: shunt every uncertain item to the tray and the
     # recall number looks perfect while the digest is useless. The weight is a
     # single-source policy constant (TRAY_HIT_WEIGHT); change it there only.
-    numerator = item_hits + TRAY_HIT_WEIGHT * trayed_items
+    numerator_per_email = item_hits + TRAY_HIT_WEIGHT * trayed_items
     misses = (class_counts['MISSED_EVENT'] + class_counts['WRONG_DATE']
               + class_counts['WRONG_KID'] + class_counts['MISSED_TASK'])
-    hit_rate_v2 = (round(numerator / should_have, 4)
+    hit_rate_v2_per_email = (round(numerator_per_email / should_have_per_email, 4)
+                             if should_have_per_email else None)
+
+    # --- Window-level recall (HEADLINE) -------------------------------------
+    # Thread-level double-count fix: parents reply to announcements quoting the
+    # whole thing, so the SAME ideal item is graded once as OK on the original
+    # and once as MISSED on each 'Re:' copy. Counting per-email charges those
+    # re-quotes as misses of items we actually caught. Here every ideal item is
+    # collapsed to ONE canonical key across the window, counted ONCE in
+    # should_have, and scored by its BEST outcome anywhere in the window: a HIT
+    # if shipped from any email, TRAY (0.5) if trayed somewhere but shipped
+    # nowhere, a MISS only if caught nowhere. A wrong_date/wrong_kid-only item
+    # scores 0 for recall (the true item was still missed), consistent with the
+    # per-email rule.
+    window_outcomes = _window_item_outcomes(graded_emails)
+    should_have = len(window_outcomes)
+    window_hits = sum(1 for o in window_outcomes.values() if o == 'hit')
+    window_trayed = sum(1 for o in window_outcomes.values() if o == 'tray')
+    window_numerator = window_hits + TRAY_HIT_WEIGHT * window_trayed
+    hit_rate_v2 = (round(window_numerator / should_have, 4)
                    if should_have else None)
 
-    # A2: tray_rate = share of owed items shunted to the tray. A high tray_rate
-    # with a healthy hit_rate_v2 is the tell that the tray is being over-used to
-    # dodge the recall number. tray_rate_exceeded flags it for the weekly review.
-    tray_rate = (round(trayed_items / should_have, 4)
+    # A2 tray_rate uses the window view too (unique trayed items / unique owed).
+    tray_rate = (round(window_trayed / should_have, 4)
                  if should_have else None)
     tray_rate_exceeded = bool(tray_rate is not None
                               and tray_rate > TRAY_RATE_CEILING)
@@ -791,17 +903,27 @@ def _aggregate(graded_emails, scanner_verdicts):
 
     return {
         # Headline metrics (report BOTH — convergence plan two-metric rule).
-        'hit_rate_v2': hit_rate_v2,       # recall: item_hits / should_have
-        'precision': precision,           # 1 - extra/surfaced
-        'item_hits': item_hits,
-        'should_have_ideal_items': should_have,
+        # hit_rate_v2 is now the WINDOW-level recall (unique items, thread
+        # re-quotes collapsed) — the honest number. should_have_ideal_items is
+        # its denominator (count of window-unique owed items).
+        'hit_rate_v2': hit_rate_v2,       # window recall: window_num/should_have
+        'precision': precision,           # per-surfaced-item (unchanged)
+        'item_hits': item_hits,           # per-email OK count (for locating)
+        'should_have_ideal_items': should_have,   # window-unique owed items
+        'window_hits': window_hits,
+        'window_trayed': window_trayed,
         'misses': misses,
         'extra_items': extra_items,
         'true_negatives': true_negatives,  # correctly-empty emails, reported
         'surfaced_items': surfaced,
-        # A2 ask-the-parent tray accounting.
-        'trayed_items': trayed_items,
-        'tray_rate': tray_rate,            # trayed / should_have
+        # Per-email recall view — kept to locate which email a failure is in.
+        # Over-counts thread-quoted items; NOT the headline. See the window
+        # view above for the honest recall.
+        'hit_rate_v2_per_email': hit_rate_v2_per_email,
+        'should_have_per_email': should_have_per_email,
+        # A2 ask-the-parent tray accounting (window-level: unique trayed items).
+        'trayed_items': trayed_items,      # per-email DEMOTED_TO_TRAY count
+        'tray_rate': tray_rate,            # window_trayed / should_have
         'tray_rate_ceiling': TRAY_RATE_CEILING,
         'tray_rate_exceeded': tray_rate_exceeded,
         # Deprecated — see comment above. Kept for JSON backward-compat.
