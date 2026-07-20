@@ -1323,6 +1323,30 @@ Both sessions independently noted this same gap rather than silently assuming co
 worth a real fix (diff `PRAGMA table_info` per table against each migration's column set) as
 a future hardening pass, not urgent enough to interrupt the current batch for.
 
+**Update 2026-07-20: the hub built that column-level guard.** `test_schema_drift.py` gained
+`test_every_sqlite_column_has_an_alembic_migration` (the real fix the note above called for)
+plus `test_known_column_divergences_are_still_real` (keeps the exceptions list honest — an
+entry that's no longer real drift must be deleted, so the exceptions list can't quietly become
+a place real drift hides). First run found two genuine pre-existing gaps, parked in
+`_KNOWN_COLUMN_DIVERGENCES` so the guard could ship green: `users.sms_beta_announce_sent_at`
+and `digest_history.subject`, both inline `ALTER TABLE` additions that never got mirrored into
+the Postgres migration set. Closed same-day via `migrations/versions/0004_sms_beta_announce_
+and_digest_subject.py` — both columns added, both exception entries deleted in the same
+commit (the dict is now `{}`), applied and verified against all three Postgres targets (local
+dev, local test, the real Render instance). The guard's four tests are now genuinely green,
+not green-with-known-exceptions.
+
+**Note on this session's own operational hazard, 2026-07-19/20:** a `git add` + `git commit`
+got interleaved with a concurrent commit landing on this same shared working tree mid-sequence
+— the first commit attempt silently committed nothing (git reported "no changes added"), even
+though the file changes were correctly staged moments before. Diagnosed by confirming the file
+content was still intact on disk (it was — nothing lost), then re-ran `git add && git commit`
+chained as one command to close the race window, which succeeded cleanly. Worth keeping in
+mind for future sessions in this checkout: even without `git stash` in the picture, add+commit
+across two separate tool calls has a real (if narrow) race window when other sessions are
+committing concurrently to the same tree. Chaining them (`git add ... && git commit ...`) is
+cheap insurance and doesn't conflict with the no-stash house rule.
+
 **Done as of 2026-07-19:** the full directed work order from the second hub review is
 complete (§5). Since the autonomy grant: Postgres pinned to 18.x, cutover checklist's pooling
 + UTC-anchoring + timezone-stress criteria added (§4), provisioning landed and verified (§5),

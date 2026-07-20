@@ -43,19 +43,13 @@ _CONSTRAINT_KEYWORDS = {
 # no Alembic migration, AND is a deliberate/accepted exception rather than a
 # bug to fix in THIS test. Keep this as small as possible (empty is the goal).
 #
-# The two entries below are PRE-EXISTING drift found the first time this
-# column-level guard ran (2026-07-19): both landed in database.py via an
-# inline ALTER TABLE that the Postgres migration set never mirrored. They are
-# NOT intentional divergences — they belong to the Postgres-migration
-# workstream to close (add the columns to the appropriate migration SQL, then
-# delete the entry here). They are parked here only so this guard can ship
-# green and start catching NEW drift immediately (e.g. a future C1-style
-# missing column), instead of being red for drift this task was told not to
-# fix. Removing an entry once its migration lands is the intended lifecycle.
-_KNOWN_COLUMN_DIVERGENCES = {
-    'users': {'sms_beta_announce_sent_at'},   # database.py ALTER, no migration
-    'digest_history': {'subject'},            # database.py ALTER, no migration
-}
+# The two entries this guard originally shipped with (users.sms_beta_announce_
+# sent_at, digest_history.subject — found 2026-07-19) closed via migration
+# 0004 (2026-07-20) and were removed here in the same commit, per this dict's
+# own intended lifecycle. Empty is the current, correct state — not a
+# placeholder for "nothing to see here," an actively maintained invariant
+# that test_known_column_divergences_are_still_real enforces going forward.
+_KNOWN_COLUMN_DIVERGENCES = {}
 
 
 def _live_sqlite_tables():
