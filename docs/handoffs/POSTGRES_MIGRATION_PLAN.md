@@ -854,15 +854,43 @@ of §2.8's JSON-blob-as-TEXT columns), `count_pending_events_per_child`, `find_p
 `get_open_decisions`, `get_open_action_items`, `mark_action_hidden`, `unhide_action`,
 `is_action_hidden`.
 
-**Deliberately NOT translated in this batch: `add_pending_event` and `add_action_item`.**
-Read before assuming these are simple INSERTs — they aren't. Both call a title-cleaning module
-(`title_utils`), a multi-level child-name canonicalization resolver
-(`_canonicalize_for_write` → `_resolve_to_existing_child` → `_resolve_canonical_kid_name`, none
-of which are translated), and `add_pending_event` additionally runs a re-scan drift-dedup pass
-with its own relative-date query. Translating either faithfully means translating that whole
-dependency chain first — a genuinely separate, dedicated unit of work, not something to rush
-into the same batch as everything else here. This is a scoping decision made deliberately
-mid-batch after reading the source, not an oversight — noted so it isn't mistaken for one.
+**Update 2026-07-19: `add_pending_event` and `add_action_item` are now translated too** —
+deferred out of the original batch specifically because of their dependency chain, then done
+as their own dedicated pass, exactly as planned. **62 of `database.py`'s 364 methods
+translated as of this update** (56 in `database_pg.py` + the earlier count — see that file's
+own status footer for the authoritative number, obtained via `grep -c`, not hand-counted,
+after this session's own arithmetic slip in the first count — see below).
+
+Dependency chain translated first: `get_pending_or_dismissed_discovered_kid_names` (new),
+`_resolve_to_existing_child` (the 4-tier kid-name resolver — exact match, first-token match,
+keyword/nickname-column match, nickname dictionary with its pending/dismissed guard — pure
+Python over already-translated reads, no new SQL), `_resolve_canonical_kid_name`,
+`_canonicalize_for_write`. External pure-Python modules (`title_utils.clean_event_title`,
+`kid_nicknames.find_class`, `activity_normalize.demote_overtagged_camp`) imported as-is —
+confirmed no DB dependency before assuming that, not just assumed.
+
+**`add_pending_event`'s `INSERT OR IGNORE` targets an EXPRESSION unique index
+(`idx_pending_events_dedup`), not a plain column list** — the trickiest single translation
+in this batch. Postgres's `ON CONFLICT` target must list the exact same expressions the index
+was built on (verified directly against real Postgres — a scratch insert/conflict test —
+*before* writing the method, not after debugging a failure). `_pending_events_date_sql`/
+`_pending_events_title_sql` (the same pure SQL-fragment builders the SQLite schema's own index
+definition uses) are imported and reused, called with `'%s'` instead of `'?'`. The re-scan
+drift-dedup pass's relative-date query (`datetime('now', '-5 minutes')`) applies §2.4's
+catalog directly. `add_action_item`'s four-stage dedup pipeline (exact-email, exact-twin,
+amount-signature, fuzzy word-overlap) has no expression-index equivalent to worry about —
+dedup there is entirely application-level Python-then-conditional-INSERT, so it translated
+more directly once its helper functions (`_kid_scope_set`, `_extract_payment_amount`,
+`_action_tasks_are_similar`, all pure) were confirmed reusable.
+
+**12 new tests added**, specifically targeting dedup correctness (the actual risk in this
+batch, not basic CRUD): same-date/similar-title collapse for events, different-date
+non-collapse, kid-name canonicalization for both tables, and one test per `add_action_item`
+dedup stage including the cross-kid guard (two different kids' same-amount same-day payments
+must NOT merge despite matching on amount). All pass on both backends, both locally and
+against the real Render instance, first run — the upfront expression-index verification
+caught what would otherwise have been the batch's most likely failure point before it ever
+became a failing test.
 
 **Two new gotchas found by this batch, not by reading the source beforehand** — both added to
 the catalog as §2.17 and §2.18: Postgres refuses to compare a `TEXT` column (`start_time`,
@@ -1275,39 +1303,53 @@ irreversible customer-data-losing schema decisions, evidence live customer data 
 wrong). Everything below is being worked continuously under that grant; this section is the
 living resumption point, not a request queue.
 
-**Done, this pass:** the full directed work order from the second hub review (sync, FK
-orphan-scan, test-architecture refactor, admin-route triage, relative-date SQL catalog) is
-complete — see §5 for each. Since the autonomy grant: Postgres pinned to 18.x (local upgraded
-to match, §4 Phase 1 + §5), the cutover checklist's pooling and UTC-anchoring acceptance
-criteria added (§4), provisioning landed and verified (§5), the `sms_pending_confirms`
-migration + schema drift guard shipped (§5), and the `pending_events`/`action_items`
-read/lifecycle batch translated — 50 of 364 methods now, up from 21, with two new gotchas
-found and fixed along the way (§2.17, §2.18).
+**Note (2026-07-19): another concurrent session picked up this migration's conventions
+without being asked.** Commit `601cced` (C1 source disposition ledger, unrelated feature
+work) added three columns to `processed_emails` on the SQLite side — and the same session
+also wrote `migrations/versions/0003_processed_emails_disposition.py` +
+`migrations/sql/0003_processed_emails_disposition.sql` and updated `database_pg.py`'s
+`mark_email_processed` to match, following this project's exact file-naming, `_statements()`
+helper, and downgrade-drops-what-it-added patterns — including the same "not yet enforced by
+`test_schema_drift.py`, which diffs table existence only, mirrored by convention" caveat this
+document would have made itself. Also added matching dual-backend tests
+(`test_disposition_written_when_passed_dual` etc.) in `tests/test_database_dual.py`. Verified
+independently rather than trusted on sight: applied `0003` to all three Postgres targets (local
+dev, local test, the real Render instance) and re-ran the full dual-backend suite — clean, 0
+failures. Not this session's work, but confirmed correct and left in place. **Real gap this
+surfaced, worth tracking:** `test_schema_drift.py` only diffs table *existence* between SQLite
+and the Alembic migrations, not column-level parity within a table — a column added to an
+existing table (like this one) wouldn't fail the guard the way a whole missing table would.
+Both sessions independently noted this same gap rather than silently assuming column parity;
+worth a real fix (diff `PRAGMA table_info` per table against each migration's column set) as
+a future hardening pass, not urgent enough to interrupt the current batch for.
 
-**Immediate next target: `add_pending_event` and `add_action_item`'s dependency chain.**
-Deliberately deferred out of the batch above (documented at the point of deferral, both in
-this doc's §5 and in `database_pg.py`'s own bottom-of-file note) because they're not simple
-INSERTs — translating them faithfully means translating first:
-- `_canonicalize_for_write` → `_resolve_to_existing_child` → `_resolve_canonical_kid_name`
-  (the child-name canonicalization resolver chain `add_pending_event`/`add_action_item` both
-  call before writing).
-- `title_utils.clean_event_title` (external module, pure-Python — likely reusable via import
-  like the other pure helpers, but confirm it has no DB dependency before assuming that).
-- `add_pending_event`'s own re-scan drift-dedup pass, which has its own relative-date query
-  (`datetime('now', '-5 minutes')`) and title-similarity matching via `_events_are_similar`
-  (already imported).
+**Done as of 2026-07-19:** the full directed work order from the second hub review is
+complete (§5). Since the autonomy grant: Postgres pinned to 18.x, cutover checklist's pooling
++ UTC-anchoring + timezone-stress criteria added (§4), provisioning landed and verified (§5),
+`sms_pending_confirms` migration + schema drift guard shipped, the C1 disposition-ledger
+migration (another session's parallel work, verified independently) applied, and now
+`add_pending_event`/`add_action_item` plus their full dependency chain — 62 of 364 methods
+translated, up from 21 at the start of this stretch. Four new gotchas found and fixed along
+the way (§2.17, §2.18, plus the expression-index `ON CONFLICT` translation and the C1 column
+drift, both documented in §5 rather than getting their own numbered gotcha since they're
+instances of already-cataloged classes, not new ones).
 
-This is real, non-trivial scope — budget it as its own dedicated pass, the same way §2.4's
-relative-date catalog got one, not as "a couple more methods" tacked onto the next batch.
-
-**After that, in priority order:** `children`/`kid_profiles` CRUD (rounds out what
-`get_user_children` started, §2.8's JSON columns), then `processed_emails`'s remaining methods
-and `digest_jobs`/`digest_history` (the other hot-write tables from §1's inventory not yet
+**Next targets, in priority order:** `children`/`kid_profiles` CRUD (rounds out what
+`get_user_children` started, §2.8's JSON columns) — the last major dependency gap left in the
+core digest-pipeline tables. Then `processed_emails`'s remaining methods and
+`digest_jobs`/`digest_history` (the other hot-write tables from §1's inventory not yet
 touched). Each new batch should keep getting its own test coverage in
 `tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's how §2.16, §2.17, §2.18, and the cascade-gap finding all
-surfaced, not from reading the schema first. Treat that as the standing method, not a
-one-off.
+the first to touch — that's the pattern that found §2.16, §2.17, §2.18, the cascade-gap
+finding, and the expression-index conflict target, none of which were visible from reading
+the schema first. Treat that as the standing method, not a one-off.
+
+**Real gap tracked, not yet fixed:** `test_schema_drift.py` only diffs table existence, not
+column-level parity — found twice now (§5's C1 note) by two different sessions independently
+noticing the same blind spot. Worth a real fix (diff `PRAGMA table_info` per table against
+each migration's column set) as a future hardening pass — not urgent enough to have
+interrupted either session's actual batch for it, but two independent near-misses is worth
+listening to rather than deferring indefinitely.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

@@ -39,6 +39,12 @@ from database import (
     _named_kid_hide_floor_enabled,
     _reason_is_floored,
     _names_exactly_one_registered_kid,
+    _refuse_honoree_mismatch_updates,
+    _pending_events_date_sql,
+    _pending_events_title_sql,
+    _kid_scope_set,
+    _extract_payment_amount,
+    _action_tasks_are_similar,
 )
 
 import psycopg2
@@ -425,11 +431,405 @@ class PostgresDatabase:
                 children.append(child)
             return children
 
-    # ============ PENDING_EVENTS — read/lifecycle methods ============
-    # add_pending_event and its dedup-lookup twin find_pending_event_id's
-    # INSERT path are deliberately NOT translated in this batch — see the
-    # note at the bottom of this file. Everything else in the pending_events
-    # CRUD/lifecycle surface is here.
+    def get_pending_or_dismissed_discovered_kid_names(self, user_id: str) -> List[str]:
+        """Return lowercased names of this user's discovered_kids whose
+        status is pending OR dismissed. Used by _resolve_to_existing_child's
+        tier 4 (nickname dictionary) guard 2."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT name FROM discovered_kids
+                       WHERE user_id = %s
+                         AND status IN ('pending', 'dismissed')
+                         AND name IS NOT NULL
+                         AND TRIM(name) != ''""",
+                    (user_id,),
+                )
+                return [
+                    (r[0] or '').strip().lower()
+                    for r in cursor.fetchall()
+                    if r[0] and r[0].strip()
+                ]
+        except Exception as e:
+            print(f"[DB] get_pending_or_dismissed_discovered_kid_names "
+                  f"failed for user_id={user_id!r}: {e}")
+            return []
+
+    def _resolve_to_existing_child(self, user_id: str, raw_name: str):
+        """Find the existing children row that should represent an incoming
+        kid name, or None if no row matches. Four-tier resolution — see
+        database.py's docstring for the full rationale (exact match,
+        first-token match, keyword/nickname-column match, nickname
+        dictionary with the pending/dismissed guard). Pure Python logic
+        over already-translated get_user_children /
+        get_pending_or_dismissed_discovered_kid_names — no new SQL here."""
+        if not user_id or not raw_name:
+            return None
+        raw = raw_name.strip()
+        if not raw:
+            return None
+        raw_lower = raw.lower()
+        raw_tokens = raw_lower.split()
+        raw_first_token = raw_tokens[0] if raw_tokens else ''
+
+        children = self.get_user_children(user_id)
+        if not children:
+            return None
+
+        for c in children:
+            if (c.get('name') or '').strip().lower() == raw_lower:
+                return c
+
+        ft_matches = []
+        for c in children:
+            n = (c.get('name') or '').strip().lower()
+            n_first = n.split()[0] if n else ''
+            if n_first and raw_first_token and n_first == raw_first_token:
+                ft_matches.append(c)
+        if ft_matches:
+            ft_matches.sort(key=lambda c: (c.get('name') or '').lower())
+            ft_matches.sort(key=lambda c: -(len(c.get('name') or '')))
+            ft_matches.sort(key=lambda c: c.get('created_at') or '', reverse=True)
+            return ft_matches[0]
+
+        for c in children:
+            for column in ('keywords', 'nicknames'):
+                kws = c.get(column) or []
+                if isinstance(kws, list):
+                    for k in kws:
+                        if isinstance(k, str) and k.strip().lower() == raw_lower:
+                            return c
+                elif isinstance(kws, str):
+                    for k in kws.split(','):
+                        if k.strip().lower() == raw_lower:
+                            return c
+
+        try:
+            from kid_nicknames import find_class
+            equiv_class = find_class(raw_lower)
+        except Exception as e:
+            print(f"[resolver] dictionary lookup failed (continuing): {e}")
+            equiv_class = None
+        if equiv_class:
+            matched_children = []
+            for c in children:
+                n = (c.get('name') or '').strip().lower()
+                if not n:
+                    continue
+                n_first = n.split()[0] if n else ''
+                if n in equiv_class or n_first in equiv_class:
+                    matched_children.append(c)
+            if len(matched_children) == 1:
+                pending_or_dismissed = self.get_pending_or_dismissed_discovered_kid_names(user_id)
+                pending_lower_set = set(pending_or_dismissed)
+                if not (equiv_class & pending_lower_set):
+                    return matched_children[0]
+
+        return None
+
+    def _resolve_canonical_kid_name(self, user_id: str, raw_name: str) -> str:
+        """Map an incoming kid name to the canonical name registered for
+        that kid in the children table. Passthrough when no children row
+        matches."""
+        matched = self._resolve_to_existing_child(user_id, raw_name)
+        if matched and matched.get('name'):
+            return matched['name']
+        return raw_name
+
+    def _canonicalize_for_write(self, user_id: str, raw_name: str,
+                                 log_prefix: str = 'resolver') -> str:
+        """Thin wrapper around _resolve_canonical_kid_name for batch write
+        paths. Short-circuits on sentinel attributions and handles
+        multi-kid comma values by canonicalizing each name and rejoining."""
+        if not raw_name:
+            return raw_name
+        if raw_name.strip().lower() in ('family', 'both', 'unknown', ''):
+            return raw_name
+        if ',' in raw_name:
+            seen = []
+            for p in (x.strip() for x in raw_name.split(',') if x.strip()):
+                c = self._resolve_canonical_kid_name(user_id, p) or p
+                if c and c not in seen:
+                    seen.append(c)
+            return ','.join(seen) if seen else raw_name
+        canonical = self._resolve_canonical_kid_name(user_id, raw_name)
+        if canonical and canonical != raw_name:
+            print(f"[{log_prefix}] canonicalize: raw={raw_name!r} -> "
+                  f"{canonical!r} (user={user_id})")
+        return canonical
+
+    # ============ PENDING_EVENTS ============
+
+    def add_pending_event(self, event_id: str, title: str, start_time: str,
+                          end_time: str = None, description: str = None,
+                          all_day: bool = False, child_name: str = None,
+                          source_email_id: str = None, user_id: str = None,
+                          source_subject: str = None, source_sender: str = None,
+                          memory_type: str = 'durable',
+                          activity_type: str = None,
+                          priority: bool = False,
+                          thread_id: str = '',
+                          event_group_id: int = None,
+                          date_authority: int = None,
+                          attribution_evidence: str = None) -> str:
+        """Add a calendar event pending user confirmation. Deliberately
+        deferred out of the first pending_events batch (see this file's
+        bottom-of-file note) because of this dependency chain — now
+        translated: child-name canonicalization
+        (_canonicalize_for_write -> _resolve_to_existing_child), the
+        title-cleaner (title_utils, pure Python, imported as-is), the
+        re-scan drift-dedup pass (§2.4 catalog: datetime('now', '-5
+        minutes') -> (NOW() AT TIME ZONE 'UTC') + INTERVAL), and the
+        INSERT OR IGNORE -> ON CONFLICT translation against the
+        idx_pending_events_dedup EXPRESSION index (verified directly
+        against real Postgres before writing this — Postgres's ON
+        CONFLICT target must list the same expressions the index was
+        built on, not just a constraint name)."""
+        if user_id and child_name:
+            child_name = self._canonicalize_for_write(
+                user_id, child_name, log_prefix='add_pending_event'
+            )
+
+        if user_id and source_email_id and (not source_subject or not source_sender):
+            try:
+                with self._connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT subject, sender FROM processed_emails "
+                        "WHERE email_id = %s AND user_id = %s LIMIT 1",
+                        (source_email_id, user_id)
+                    )
+                    row = cur.fetchone()
+                if row:
+                    fetched_subject, fetched_sender = row[0], row[1]
+                    if not source_subject and fetched_subject:
+                        source_subject = fetched_subject
+                    if not source_sender and fetched_sender:
+                        source_sender = fetched_sender
+            except Exception as e:
+                print(
+                    f"[add_pending_event source-stitcher] lookup failed "
+                    f"for email_id={source_email_id!r} user={user_id!r}: "
+                    f"exc_type={type(e).__name__} exc={e!r}"
+                )
+
+        if user_id and title:
+            try:
+                from title_utils import clean_event_title
+                children = self.get_user_children(user_id) or []
+                roster: list = []
+                seen_lower: set = set()
+                for c in children:
+                    n = (c.get('name') or '').strip()
+                    if not n:
+                        continue
+                    if n.lower() not in seen_lower:
+                        seen_lower.add(n.lower())
+                        roster.append(n)
+                    first = n.split()[0]
+                    if first and first.lower() not in seen_lower:
+                        seen_lower.add(first.lower())
+                        roster.append(first)
+                new_title, matched_name, matched_generic = clean_event_title(
+                    title, roster
+                )
+                if new_title != title:
+                    print(
+                        f"[add_pending_event title-cleaner] "
+                        f"matched_name={matched_name!r} "
+                        f"matched_generic={matched_generic!r} "
+                        f"old_title={title!r} new_title={new_title!r}"
+                    )
+                    title = new_title
+                if matched_name:
+                    matched_first = matched_name.split()[0].lower()
+                    canonical_matches: list = []
+                    for c in children:
+                        cname = (c.get('name') or '').strip()
+                        if not cname:
+                            continue
+                        if (cname.lower() == matched_name.lower()
+                                or cname.split()[0].lower() == matched_first):
+                            if cname not in canonical_matches:
+                                canonical_matches.append(cname)
+                    if len(canonical_matches) > 1:
+                        print(
+                            f"[add_pending_event kid-resolver WARN] "
+                            f"prefix {matched_name!r} matches multiple "
+                            f"registered kids {canonical_matches!r} — "
+                            f"keeping title-strip but skipping child_name "
+                            f"override (was={child_name!r})"
+                        )
+                    elif canonical_matches:
+                        canonical = canonical_matches[0]
+                        kid_first = ((child_name or '').strip().split() or [''])[0].lower()
+                        if kid_first != canonical.split()[0].lower():
+                            print(
+                                f"[add_pending_event kid-resolver] "
+                                f"override child_name {child_name!r} -> "
+                                f"{canonical!r} (title prefix said "
+                                f"{matched_name!r})"
+                            )
+                            child_name = canonical
+            except Exception as e:
+                print(
+                    f"[add_pending_event title-cleaner] failed for "
+                    f"user={user_id!r} title={title!r}: "
+                    f"exc_type={type(e).__name__} exc={e!r}"
+                )
+
+        date_part = (start_time or '')[:10]
+
+        # Re-scan drift dedup. §2.4 catalog: datetime('now', '-5 minutes')
+        # -> (NOW() AT TIME ZONE 'UTC') + INTERVAL '-5 minutes'.
+        if user_id and source_email_id and date_part:
+            normalized_new = _normalize_event_title(title)
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT event_id, title, description, start_time,
+                              source_subject, source_sender
+                       FROM pending_events
+                       WHERE user_id = %s AND source_email_id = %s
+                         AND substr(start_time, 1, 10) != %s
+                         AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-5 minutes'
+                       ORDER BY created_at ASC""",
+                    (user_id, source_email_id, date_part),
+                )
+                for row in cursor.fetchall():
+                    if _events_are_similar(
+                        _normalize_event_title(row['title']),
+                        normalized_new,
+                        raw_a=row['title'] or '',
+                        raw_b=title or '',
+                    ):
+                        updates = {}
+                        if len(description or '') > len(row['description'] or ''):
+                            updates['description'] = description
+                        if len(title or '') > len(row['title'] or ''):
+                            updates['title'] = title
+                        if source_subject and not row['source_subject']:
+                            updates['source_subject'] = source_subject
+                        if source_sender and not row['source_sender']:
+                            updates['source_sender'] = source_sender
+                        updates = _refuse_honoree_mismatch_updates(
+                            updates, row['title'], row['description'],
+                            event_id=row['event_id'])
+                        if updates:
+                            set_clause = ', '.join(f'{k} = %s' for k in updates.keys())
+                            cursor.execute(
+                                f"UPDATE pending_events SET {set_clause} WHERE event_id = %s",
+                                list(updates.values()) + [row['event_id']],
+                            )
+                        print(
+                            f"[add_pending_event rescan-drift] kept first-seen "
+                            f"{(row['start_time'] or '')[:10]} title={row['title']!r}; "
+                            f"dropped drifted copy dated {date_part} "
+                            f"(email={source_email_id})"
+                        )
+                        return row['event_id']
+
+        # Dedupe: fuzzy-similar event already exists for this user/date.
+        if user_id and date_part:
+            normalized_new = _normalize_event_title(title)
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT event_id, title, description, date_authority
+                       FROM pending_events
+                       WHERE user_id = %s AND substr(start_time, 1, 10) = %s""",
+                    (user_id, date_part)
+                )
+                for row in cursor.fetchall():
+                    if _events_are_similar(
+                        _normalize_event_title(row['title']),
+                        normalized_new,
+                        raw_a=row['title'] or '',
+                        raw_b=title or '',
+                    ):
+                        existing_desc = row['description'] or ''
+                        new_desc = description or ''
+                        updates = {}
+                        if len(new_desc) > len(existing_desc):
+                            updates['description'] = new_desc
+                        if len(title or '') > len(row['title'] or ''):
+                            updates['title'] = title
+                        if source_subject and not row['source_subject']:
+                            updates['source_subject'] = source_subject
+                        if source_sender and not row['source_sender']:
+                            updates['source_sender'] = source_sender
+                        _ex_auth = row.get('date_authority')
+                        if date_authority is not None and (
+                                _ex_auth is None or date_authority > _ex_auth):
+                            updates['date_authority'] = date_authority
+                        updates = _refuse_honoree_mismatch_updates(
+                            updates, row['title'], row['description'],
+                            event_id=row['event_id'])
+                        if updates:
+                            set_clause = ', '.join(f'{k} = %s' for k in updates.keys())
+                            cursor.execute(
+                                f"UPDATE pending_events SET {set_clause} WHERE event_id = %s",
+                                list(updates.values()) + [row['event_id']]
+                            )
+                        return row['event_id']
+
+        try:
+            from activity_normalize import demote_overtagged_camp
+            activity_type = demote_overtagged_camp(title, activity_type, source_sender)
+        except Exception:
+            pass
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            # INSERT OR IGNORE -> ON CONFLICT DO NOTHING against the
+            # idx_pending_events_dedup EXPRESSION index — the conflict
+            # target must list the SAME expressions the index is built
+            # on, verified directly against real Postgres (not assumed)
+            # before writing this. _pending_events_date_sql/_title_sql are
+            # the same pure SQL-fragment builders database.py's index
+            # definition uses, called here with '%s' instead of '?'.
+            date_expr = _pending_events_date_sql('%s')
+            title_expr = _pending_events_title_sql('%s')
+            date_col_expr = _pending_events_date_sql('start_time')
+            title_col_expr = _pending_events_title_sql('title')
+            cursor.execute(
+                f"""INSERT INTO pending_events
+                   (event_id, user_id, title, description, start_time, end_time,
+                    all_day, child_name, source_email_id, source_subject,
+                    source_sender, memory_type, activity_type, priority,
+                    thread_id, event_group_id, date_authority,
+                    attribution_evidence)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
+                   DO NOTHING""",
+                (event_id, user_id, title, description, start_time, end_time,
+                 1 if all_day else 0, child_name, source_email_id,
+                 source_subject, source_sender,
+                 memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
+                 activity_type, 1 if priority else 0,
+                 thread_id, event_group_id, date_authority,
+                 attribution_evidence)
+            )
+            if cursor.rowcount == 0:
+                recovery_sql = (
+                    "SELECT event_id FROM pending_events "
+                    "WHERE user_id = %s "
+                    f"  AND {date_col_expr} = {date_expr} "
+                    f"  AND {title_col_expr} = {title_expr} "
+                    "LIMIT 1"
+                )
+                cursor.execute(recovery_sql, (user_id, start_time, title))
+                existing = cursor.fetchone()
+                print(
+                    f"[add_pending_event] dedup recovery: user={user_id} "
+                    f"date={(start_time or '')[:10]} title={(title or '')!r}"
+                )
+                if existing and existing[0]:
+                    return existing[0]
+            return event_id
 
     def count_pending_events_per_child(self, user_id: str) -> Dict[str, int]:
         """Return {lowercased_name: event_count} for distinct kid names in
@@ -829,9 +1229,149 @@ class PostgresDatabase:
         except Exception:
             return False
 
-    # ============ ACTION_ITEMS — read/lifecycle methods ============
-    # add_action_item's INSERT path is deliberately NOT translated in this
-    # batch — see the note at the bottom of this file.
+    # ============ ACTION_ITEMS ============
+
+    def add_action_item(self, item_id: str, task: str, user_id: str,
+                        deadline: str = None, urgency: str = 'low',
+                        child_name: str = None, source_email_id: str = None,
+                        source_subject: str = None, item_type: str = 'action',
+                        activity_type: str = None,
+                        priority: bool = False,
+                        thread_id: str = '', event_group_id: int = None,
+                        parent_actionable: int = None,
+                        attribution_evidence: str = None) -> str:
+        """Persist an action item. Four-stage dedup pipeline (exact-email,
+        exact-twin, amount-signature, fuzzy word-overlap) then INSERT — all
+        pure Python/SQL-read logic over already-translated helpers, no new
+        gotchas beyond the ones §2.4/§2.17/§2.18 already catalog. Unlike
+        add_pending_event, this table has no expression unique index —
+        dedup here is entirely application-level (the four stages below),
+        so no ON CONFLICT translation is needed for the INSERT itself."""
+        if user_id and child_name:
+            child_name = self._canonicalize_for_write(
+                user_id, child_name, log_prefix='add_action_item'
+            )
+
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+
+            # Stage 1 — exact email dedup.
+            if source_email_id:
+                cursor.execute(
+                    """SELECT item_id FROM action_items
+                       WHERE user_id = %s AND source_email_id = %s AND item_type = %s""",
+                    (user_id, source_email_id, item_type)
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    return existing['item_id']
+
+            # Stage 2b — exact-text twin dedup across source emails.
+            if user_id and task:
+                normalized_exact = _normalize_event_title(task)
+                if normalized_exact:
+                    date_part = (deadline or '')[:10]
+                    _new_set = _kid_scope_set(child_name)
+                    cursor.execute(
+                        """SELECT item_id, task, child_name FROM action_items
+                           WHERE user_id = %s
+                             AND substr(coalesce(deadline, ''), 1, 10) = %s""",
+                        (user_id, date_part),
+                    )
+                    for row in cursor.fetchall():
+                        if _normalize_event_title(row['task'] or '') != normalized_exact:
+                            continue
+                        _row_set = _kid_scope_set(row['child_name'])
+                        if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        print(
+                            f"[add_action_item] exact-twin dedup: "
+                            f"new task={task!r} (kid_scope={sorted(_new_set)!r}, "
+                            f"deadline={date_part!r}) -> existing "
+                            f"item_id={row['item_id']} - returning "
+                            f"existing to prevent reminder-spam dups"
+                        )
+                        return row['item_id']
+
+            # Stage 2c — amount-signature dedup.
+            if user_id and task and deadline:
+                _amt = _extract_payment_amount(task)
+                if _amt is not None:
+                    date_part = (deadline or '')[:10]
+                    _new_set = _kid_scope_set(child_name)
+                    if date_part:
+                        cursor.execute(
+                            """SELECT item_id, task, child_name FROM action_items
+                               WHERE user_id = %s
+                                 AND substr(coalesce(deadline, ''), 1, 10) = %s""",
+                            (user_id, date_part),
+                        )
+                        for row in cursor.fetchall():
+                            if _extract_payment_amount(row['task'] or '') != _amt:
+                                continue
+                            _row_set = _kid_scope_set(row['child_name'])
+                            if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                                continue
+                            print(
+                                f"[add_action_item] amount-signature dedup: "
+                                f"new task={task!r} (amount={_amt}, kid_scope="
+                                f"{sorted(_new_set)!r}, deadline={date_part!r}) -> "
+                                f"existing item_id={row['item_id']} "
+                                f"(task={row['task']!r}) - returning existing"
+                            )
+                            return row['item_id']
+
+            # Stage 2 — fuzzy word-overlap dedup.
+            if user_id and task and deadline:
+                normalized_new = _normalize_event_title(task)
+                date_part = (deadline or '')[:10]
+                if date_part and normalized_new:
+                    cursor.execute(
+                        """SELECT item_id, task, child_name FROM action_items
+                           WHERE user_id = %s
+                             AND substr(coalesce(deadline, ''), 1, 10) = %s
+                             AND item_type = %s""",
+                        (user_id, date_part, item_type),
+                    )
+                    _new_set = _kid_scope_set(child_name)
+                    for row in cursor.fetchall():
+                        existing_task = row['task'] or ''
+                        _row_set = _kid_scope_set(row['child_name'])
+                        if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        if _action_tasks_are_similar(
+                            _normalize_event_title(existing_task),
+                            normalized_new,
+                            raw_a=existing_task,
+                            raw_b=task,
+                        ):
+                            print(
+                                f"[add_action_item] fuzzy-dedup match: "
+                                f"new task={task!r} -> existing item_id="
+                                f"{row['item_id']} (existing task="
+                                f"{existing_task!r}, deadline={date_part}) "
+                                f"- returning existing to preserve dismiss"
+                            )
+                            return row['item_id']
+
+            # INSERT — same connection/transaction as the dedup SELECTs
+            # above (psycopg2 autocommits at _connection()'s exit, matching
+            # database.py's single-connection-per-call atomicity here).
+            cursor.execute(
+                """INSERT INTO action_items
+                   (item_id, user_id, task, deadline, urgency, child_name,
+                    source_email_id, source_subject, item_type, activity_type,
+                    priority, thread_id, event_group_id, parent_actionable,
+                    attribution_evidence)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (item_id, user_id, task, deadline, urgency, child_name,
+                 source_email_id, source_subject, item_type, activity_type,
+                 1 if priority else 0, thread_id, event_group_id,
+                 (1 if str(parent_actionable).strip() == '1'
+                  else (0 if str(parent_actionable).strip() == '0' else None)),
+                 attribution_evidence)
+            )
+            return item_id
 
     def get_action_item(self, item_id: str) -> Optional[Dict]:
         """Get an action item by ID."""
@@ -1183,36 +1723,35 @@ class PostgresDatabase:
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (50 of database.py's 364 methods): the full USERS group,
-# token management, Stripe webhook idempotency, processed_emails dedupe,
-# enough of HOUSEHOLDS for create_user's side effect, get_user_children
-# (first real exercise of §2.8's JSON-blob-as-TEXT columns), and the full
-# read/lifecycle surface of pending_events + action_items (get/confirm/
-# dismiss/undismiss/hide/unhide/is_*, plus the digest-facing listing
-# methods get_week_ahead_events, get_open_decisions, get_open_action_items).
+# Translated so far (56 of database.py's 364 methods): the full USERS group,
+# token management, Stripe webhook idempotency (including the C1 disposition
+# ledger columns — see plan doc §6), processed_emails dedupe, enough of
+# HOUSEHOLDS for create_user's side effect, get_user_children (first real
+# exercise of §2.8's JSON-blob-as-TEXT columns), the full read/lifecycle
+# surface of pending_events + action_items, AND — as of this update —
+# add_pending_event and add_action_item themselves, plus their full
+# dependency chain: get_pending_or_dismissed_discovered_kid_names,
+# _resolve_to_existing_child (4-tier kid-name resolver),
+# _resolve_canonical_kid_name, _canonicalize_for_write. These two were
+# deliberately deferred out of the first batch specifically because of
+# this dependency chain — now done as its own dedicated pass, per the plan.
 #
-# Deliberately NOT translated in this batch: add_pending_event and
-# add_action_item. Read the source before assuming these are simple
-# INSERTs — they aren't. Both call a title-cleaning module (title_utils),
-# a multi-level child-name canonicalization resolver
-# (_canonicalize_for_write -> _resolve_to_existing_child ->
-# _resolve_canonical_kid_name, none of which are translated yet), and
-# add_pending_event additionally runs a re-scan drift-dedup pass with its
-# own relative-date query. Translating either faithfully means translating
-# that whole dependency chain first — a genuinely separate, dedicated unit
-# of work, not something to rush into the same batch as everything else
-# here. Next up.
+# add_pending_event's INSERT OR IGNORE -> ON CONFLICT DO NOTHING translation
+# targets an EXPRESSION unique index (idx_pending_events_dedup), not a plain
+# column list — verified directly against real Postgres before writing the
+# method (Postgres's ON CONFLICT target must list the same expressions the
+# index was built on). add_action_item's four-stage dedup pipeline (exact-
+# email, exact-twin, amount-signature, fuzzy word-overlap) is pure
+# read-then-decide logic, no new gotchas beyond what's already cataloged.
 #
-# Verified: tests/test_database_dual.py passes both backends (34 test
-# functions x 2 backends = 68 total) against local Postgres 18.4 and the
-# real Render dev instance. Every relative-date call site in this batch
-# applies the §2.4 catalog's UTC-anchoring rule — and surfaced two more
-# gotchas along the way (§2.17 TEXT-vs-date comparison, §2.18 substr() on
-# a real timestamp column) that weren't visible from reading the source.
+# Verified: tests/test_database_dual.py passes both backends (46 test
+# functions x 2 backends = 92 total, plus test_schema_drift.py's 2 and
+# test_relative_date_translation.py's 7) against local Postgres 18.4 and
+# the real Render dev instance. Every relative-date call site applies the
+# §2.4 catalog's UTC-anchoring rule.
 #
-# NOT yet translated (~314 of database.py's other methods) — next targets:
-# add_pending_event/add_action_item's full dependency chain (children
-# canonicalization resolvers + title_utils), then children/kid_profiles
-# (exercises the JSON-blob-as-TEXT columns from §2.8), then round out
-# processed_emails/digest_jobs/digest_history. See the plan doc's "What's
-# NOT done yet" section for the exact resumption point.
+# NOT yet translated (~308 of database.py's other methods) — next targets:
+# children/kid_profiles CRUD (rounds out what get_user_children started,
+# §2.8's JSON columns), then processed_emails's remaining methods and
+# digest_jobs/digest_history. See the plan doc's "What's NOT done yet"
+# section for the exact resumption point.

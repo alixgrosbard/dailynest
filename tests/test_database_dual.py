@@ -624,3 +624,173 @@ def test_get_open_action_items_excludes_done_dismissed_hidden(db):
     db.dismiss_action_item(user_id, open_id)
     results_after_dismiss = {a['item_id'] for a in db.get_open_action_items(user_id)}
     assert open_id not in results_after_dismiss
+
+
+# ============ add_pending_event / add_action_item ============
+# The two methods deferred out of the first pending_events/action_items
+# batch (see database_pg.py's bottom-of-file note) — full dependency
+# chain (child-name canonicalization, title cleaning, multi-stage dedup)
+# translated as its own pass. These tests exercise the DEDUP behavior
+# specifically, since that's where the real risk lives — a wrong dedup
+# translation either duplicates rows the app expects to be singular, or
+# silently merges two genuinely different items.
+
+def test_add_pending_event_creates_row(db):
+    user_id = _make_user(db)
+    event_id = db.add_pending_event(
+        event_id=uuid.uuid4().hex, title="Spring Concert",
+        start_time="2026-08-15 18:00:00", user_id=user_id,
+    )
+    event = db.get_pending_event(event_id)
+    assert event is not None
+    assert event['title'] == "Spring Concert"
+
+
+def test_add_pending_event_dedups_same_date_similar_title(db):
+    """The idx_pending_events_dedup EXPRESSION index translation — two
+    calls with a similar title on the same date must collapse to one
+    row, both via the Python similarity pre-check AND (if that somehow
+    missed it) the ON CONFLICT DO NOTHING + recovery-SELECT fallback."""
+    user_id = _make_user(db)
+    first_id = db.add_pending_event(
+        event_id=uuid.uuid4().hex, title="Brownstone Annual Benefit and Auction",
+        start_time="2026-08-15 18:00:00", user_id=user_id,
+    )
+    second_id = db.add_pending_event(
+        event_id=uuid.uuid4().hex, title="The Brownstone Annual Benefit and Auction",
+        start_time="2026-08-15 20:00:00", user_id=user_id,
+    )
+    assert second_id == first_id  # collapsed, not a new row
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT COUNT(*) FROM pending_events WHERE user_id = {'?' if isinstance(db, Database) else '%s'}",
+            (user_id,),
+        )
+        assert cursor.fetchone()[0] == 1
+
+
+def test_add_pending_event_different_dates_not_deduped(db):
+    user_id = _make_user(db)
+    id_a = db.add_pending_event(
+        event_id=uuid.uuid4().hex, title="Field Day",
+        start_time="2026-08-15 10:00:00", user_id=user_id,
+    )
+    id_b = db.add_pending_event(
+        event_id=uuid.uuid4().hex, title="Field Day",
+        start_time="2026-09-01 10:00:00", user_id=user_id,
+    )
+    assert id_a != id_b
+
+
+def test_add_pending_event_canonicalizes_registered_kid(db):
+    """_canonicalize_for_write -> _resolve_to_existing_child tier 2
+    (first-token match): a registered "Jack Smith" should absorb an
+    incoming child_name of just "Jack"."""
+    user_id = _make_user(db)
+    child_id = uuid.uuid4().hex
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO children (id, user_id, name) VALUES ({placeholder}, {placeholder}, {placeholder})",
+            (child_id, user_id, "Jack Smith"),
+        )
+    event_id = db.add_pending_event(
+        event_id=uuid.uuid4().hex, title="Recital",
+        start_time="2026-08-15 18:00:00", user_id=user_id, child_name="Jack",
+    )
+    event = db.get_pending_event(event_id)
+    assert event['child_name'] == "Jack Smith"
+
+
+def test_add_action_item_creates_row(db):
+    user_id = _make_user(db)
+    item_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Sign permission slip", user_id=user_id,
+        deadline="2026-08-01",
+    )
+    item = db.get_action_item(item_id)
+    assert item is not None
+    assert item['task'] == "Sign permission slip"
+
+
+def test_add_action_item_stage1_dedup_same_email(db):
+    """Stage 1: same source_email_id + item_type returns the existing row."""
+    user_id = _make_user(db)
+    first_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="RSVP for field trip", user_id=user_id,
+        source_email_id="msg_1", item_type="action",
+    )
+    second_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Something totally different text",
+        user_id=user_id, source_email_id="msg_1", item_type="action",
+    )
+    assert second_id == first_id
+
+
+def test_add_action_item_stage2b_exact_twin_dedup(db):
+    """Stage 2b: identical normalized task text, same deadline date,
+    DIFFERENT source_email_id — still collapses (the reminder-email-spam
+    case, five daily reminders each re-storing the same task verbatim)."""
+    user_id = _make_user(db)
+    first_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Bring water shoes",
+        user_id=user_id, deadline="2026-08-01", source_email_id="msg_a",
+    )
+    second_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Bring water shoes",
+        user_id=user_id, deadline="2026-08-01", source_email_id="msg_b",
+    )
+    assert second_id == first_id
+
+
+def test_add_action_item_stage2c_amount_signature_dedup(db):
+    """Stage 2c: same dollar amount + deadline date, totally different
+    phrasing, no shared vocabulary — still collapses on the amount alone."""
+    user_id = _make_user(db)
+    first_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Pay $35.00 (Extended Day)",
+        user_id=user_id, deadline="2026-08-01", source_email_id="msg_a",
+    )
+    second_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Pay upcoming amount of $35.00 for after-school",
+        user_id=user_id, deadline="2026-08-01", source_email_id="msg_b",
+    )
+    assert second_id == first_id
+
+
+def test_add_action_item_different_kids_not_merged(db):
+    """The cross-kid guard: two DIFFERENT kids' same-amount same-day
+    payments must NOT merge, even though Stage 2c's amount signature
+    matches — kid-scope disjointness blocks it."""
+    user_id = _make_user(db)
+    first_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Pay $35.00 Extended Day",
+        user_id=user_id, deadline="2026-08-01", child_name="Aurora",
+        source_email_id="msg_a",
+    )
+    second_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Pay $35.00 Extended Day",
+        user_id=user_id, deadline="2026-08-01", child_name="Anaya",
+        source_email_id="msg_b",
+    )
+    assert second_id != first_id  # both kids keep their own row
+
+
+def test_add_action_item_canonicalizes_registered_kid(db):
+    user_id = _make_user(db)
+    child_id = uuid.uuid4().hex
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO children (id, user_id, name) VALUES ({placeholder}, {placeholder}, {placeholder})",
+            (child_id, user_id, "Lucie Fontaine"),
+        )
+    item_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="Sign form", user_id=user_id,
+        child_name="Lucie",
+    )
+    item = db.get_action_item(item_id)
+    assert item['child_name'] == "Lucie Fontaine"
