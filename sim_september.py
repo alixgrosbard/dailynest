@@ -82,6 +82,14 @@ MAX_EMAILS_PER_RUN = 200
 # batch_size idiom (bounded synchronous Claude calls).
 GRADE_BATCH_SIZE = 10
 
+# Grader temperature. The grader is the MEASUREMENT INSTRUMENT, not the
+# product, so pinning it to 0 is a pure determinism win and does not flatter
+# what customers get (the scanner + parser deliberately stay at their
+# production temperature so the sim measures the real, stochastic pipeline).
+# Read from config.claude.sim_temperature at call time; defaults to 0.0. Set
+# to null/None in config to fall back to the model default (temp=1.0).
+DEFAULT_GRADER_TEMPERATURE = 0.0
+
 
 # ----------------------------------------------------------------------------
 # Date-window Gmail query construction
@@ -297,7 +305,7 @@ a single finding {"class": "OK", "detail": "correctly empty"}.
 """
 
 
-def _default_grade_batch(entries, model, client=None):
+def _default_grade_batch(entries, model, client=None, temperature=None):
     """AI grader for one batch of graded-email entries. Injectable so tests
     pass a fake. `entries` is a list of dicts:
         {'subject','sender','body','extracted': {'events':[...],'actions':[...]}}
@@ -305,10 +313,17 @@ def _default_grade_batch(entries, model, client=None):
 
     Mirrors claude_parser's call idiom: anthropic.Anthropic(timeout=...),
     messages.create, strip code fences, json.loads.
+
+    `temperature` pins the grader's sampling. Defaults to
+    DEFAULT_GRADER_TEMPERATURE (0.0) — the grader is the measurement
+    instrument, so it runs deterministically. Pass None explicitly to omit the
+    kwarg and use the model default (temp=1.0).
     """
     import anthropic
     if client is None:
         client = anthropic.Anthropic(timeout=120.0)
+    if temperature is None:
+        temperature = DEFAULT_GRADER_TEMPERATURE
 
     lines = []
     for i, e in enumerate(entries, 1):
@@ -326,6 +341,7 @@ def _default_grade_batch(entries, model, client=None):
     response = client.messages.create(
         model=model,
         max_tokens=4000,
+        temperature=temperature,
         messages=[{"role": "user", "content": prompt}],
     )
     try:
@@ -396,6 +412,16 @@ def run_september_sim(user_id, start_date, end_date,
 
     config = load_config()
     model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    # Grader temperature: config.claude.sim_temperature overrides the default
+    # (0.0). A key present-but-null means "use the model default" (temp=1.0);
+    # absent means the DEFAULT_GRADER_TEMPERATURE. Scanner + parser are NOT
+    # pinned here — the sim must measure the same stochastic pipeline customers
+    # get, so their production temperature stands.
+    _claude_cfg = config.get('claude', {}) or {}
+    if 'sim_temperature' in _claude_cfg:
+        grader_temperature = _claude_cfg.get('sim_temperature')
+    else:
+        grader_temperature = DEFAULT_GRADER_TEMPERATURE
 
     if real_db is None:
         real_db = Database()
@@ -456,7 +482,13 @@ def run_september_sim(user_id, start_date, end_date,
     auto_ids, ai_ids, verdicts = classify_fn(scanner, meta)
     auto_ids, ai_ids = list(auto_ids), list(ai_ids)
     verdicts = dict(verdicts or {})
-    captured_ids = list(set(auto_ids + ai_ids))
+    # Deduplicate, then SORT — set() iteration order is not stable across
+    # processes, and this list sets the parser + grader batch boundaries below.
+    # An unsorted order made two runs on the SAME captured set batch emails
+    # differently (different neighbors per batch => different LLM output), a
+    # nondeterminism source independent of temperature. Sorting by gmail id
+    # makes batch composition identical run-to-run.
+    captured_ids = sorted(set(auto_ids + ai_ids))
 
     # Per-email scanner verdict record.
     scanner_verdicts = []
@@ -489,6 +521,10 @@ def run_september_sim(user_id, start_date, end_date,
         def fetch_full(sc, ids):
             return sc._fetch_full_emails(ids)
     kid_emails = fetch_full(scanner, captured_ids) or []
+    # Re-sort by id after the fetch: _fetch_full_emails may reorder or drop
+    # ids, and both the parser and grader loops below batch off THIS list, so
+    # a stable order here is what actually pins batch composition.
+    kid_emails = sorted(kid_emails, key=lambda em: em.get('id') or '')
 
     # --- extraction (write-free _parse_batch, source ids stamped) ---------
     known_children = [c for c in shadow_db.get_user_children(shadow_user_id)
@@ -525,7 +561,8 @@ def run_september_sim(user_id, start_date, end_date,
     # --- AI grading pass (batched) ----------------------------------------
     if grade_batch is None:
         def grade_batch(entries, mdl):
-            return _default_grade_batch(entries, mdl)
+            return _default_grade_batch(entries, mdl,
+                                        temperature=grader_temperature)
 
     graded_emails = []
     grade_entries = []
@@ -610,6 +647,90 @@ def run_september_sim(user_id, start_date, end_date,
             'shadow_db_path': shadow_path,
         },
     }
+
+
+# Governance-number metrics: the headline figures whose run-to-run spread must
+# be reported as a median + band, not a single fragile point estimate.
+_MEDIAN_METRICS = ('hit_rate_v2', 'precision', 'tray_rate')
+
+# N-run bounds. A single run of a stochastic (temp=1.0 scanner+parser)
+# pipeline is not a governance-grade measurement; the weekly number is the
+# MEDIAN across MULTI_RUN_DEFAULT runs, published WITH its min-max band.
+MULTI_RUN_DEFAULT = 3
+MULTI_RUN_MAX = 5
+
+
+def _median(values):
+    """Median of a list of numbers, or None if empty. Averages the two middle
+    values on an even count."""
+    vals = sorted(v for v in values if v is not None)
+    n = len(vals)
+    if n == 0:
+        return None
+    mid = n // 2
+    if n % 2:
+        return vals[mid]
+    return round((vals[mid - 1] + vals[mid]) / 2, 4)
+
+
+def aggregate_multi_run(run_results):
+    """Roll N single-run result dicts (from run_september_sim) into a
+    governance summary: per headline metric, the MEDIAN across runs plus the
+    min-max band and the raw per-run values. Runs whose metric is None (e.g. an
+    empty window) are excluded from that metric's median/band but still
+    reported in per_run. This is pure math over already-computed summaries — it
+    triggers NO sim runs itself.
+
+    Returns:
+      {'runs': N,
+       'metrics': {metric: {'median','min','max','values'}},
+       'per_run': [{'run': i, <metric>: v, ...}, ...],
+       'first_run': <the full first run result, for detail drill-down>}
+    """
+    run_results = list(run_results or [])
+    metrics = {}
+    for m in _MEDIAN_METRICS:
+        vals = [(r.get('summary') or {}).get(m) for r in run_results]
+        present = [v for v in vals if v is not None]
+        metrics[m] = {
+            'median': _median(present),
+            'min': (min(present) if present else None),
+            'max': (max(present) if present else None),
+            'values': vals,
+        }
+    per_run = []
+    for i, r in enumerate(run_results, 1):
+        s = r.get('summary') or {}
+        row = {'run': i}
+        for m in _MEDIAN_METRICS:
+            row[m] = s.get(m)
+        row['should_have_ideal_items'] = s.get('should_have_ideal_items')
+        row['captured'] = (r.get('counts') or {}).get('captured')
+        per_run.append(row)
+    return {
+        'runs': len(run_results),
+        'metrics': metrics,
+        'per_run': per_run,
+        'first_run': (run_results[0] if run_results else None),
+    }
+
+
+def run_september_sim_multi(user_id, start_date, end_date, runs=MULTI_RUN_DEFAULT,
+                            **kwargs):
+    """Run the full sim `runs` times and aggregate into a median+band
+    governance summary (aggregate_multi_run). `runs` is clamped to
+    [1, MULTI_RUN_MAX]. All other kwargs pass through to run_september_sim
+    (injectable seams included, so this is testable offline). Each run is a
+    fresh shadow DB; nothing accumulates across runs."""
+    runs = max(1, min(int(runs or MULTI_RUN_DEFAULT), MULTI_RUN_MAX))
+    results = []
+    for _ in range(runs):
+        results.append(run_september_sim(user_id, start_date, end_date, **kwargs))
+    agg = aggregate_multi_run(results)
+    agg['user_id'] = user_id
+    agg['window'] = {'start': start_date, 'end_exclusive': end_date}
+    agg['generated_at'] = datetime.now(timezone.utc).isoformat()
+    return agg
 
 
 def _live_fetch_metadata(scanner, query, cap):

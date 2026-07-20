@@ -755,3 +755,155 @@ def test_window_shipped_anywhere_beats_trayed_copy():
     assert s['hit_rate_v2'] == 1.0
     # And a shipped item is not charged to the tray rate.
     assert s['tray_rate'] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Scoreboard stability — grader temp=0, batch-order sort, N-run median+band
+# ---------------------------------------------------------------------------
+def test_grader_defaults_to_temperature_zero():
+    """The grader is the measurement instrument, so _default_grade_batch pins
+    temperature=0 by default. Capture the messages.create kwargs with a fake
+    client — no network."""
+    captured = {}
+
+    class _FakeResp:
+        content = [type('C', (), {'text': '{"emails": []}'})()]
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return _FakeResp()
+
+    class _FakeClient:
+        messages = _FakeMessages()
+
+    sim_september._default_grade_batch(
+        [{'subject': 's', 'sender': 'x', 'body': 'b', 'extracted': {}}],
+        model='m', client=_FakeClient())
+    assert captured.get('temperature') == 0.0
+    assert captured.get('temperature') == sim_september.DEFAULT_GRADER_TEMPERATURE
+
+
+def test_grader_temperature_override_passes_through():
+    """An explicit temperature kwarg overrides the default (so config can set
+    a non-zero grader temp if ever wanted)."""
+    captured = {}
+
+    class _FakeResp:
+        content = [type('C', (), {'text': '{"emails": []}'})()]
+
+    class _FakeClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                captured.update(kwargs)
+                return _FakeResp()
+
+    sim_september._default_grade_batch(
+        [{'subject': 's', 'sender': 'x', 'body': 'b', 'extracted': {}}],
+        model='m', client=_FakeClient(), temperature=0.7)
+    assert captured.get('temperature') == 0.7
+
+
+def test_median_helper():
+    assert sim_september._median([]) is None
+    assert sim_september._median([0.5]) == 0.5
+    assert sim_september._median([0.2, 0.8, 0.5]) == 0.5      # odd count
+    assert sim_september._median([0.2, 0.4, 0.6, 0.8]) == 0.5  # even -> avg mid
+    # None values are ignored.
+    assert sim_september._median([None, 0.4, 0.6]) == 0.5
+
+
+def _fake_run(hit, prec, tray, should_have=10, captured=20):
+    """A minimal single-run result shaped like run_september_sim's return, with
+    just the summary fields aggregate_multi_run reads."""
+    return {
+        'counts': {'captured': captured},
+        'summary': {
+            'hit_rate_v2': hit, 'precision': prec, 'tray_rate': tray,
+            'should_have_ideal_items': should_have,
+        },
+    }
+
+
+def test_aggregate_multi_run_median_and_band():
+    """The governance shape: median + min-max band + per-run values over N
+    synthetic runs. Uses the two-run-variance numbers from the audit
+    (precision 0.667 vs 0.5) plus a third to make an odd median."""
+    runs = [
+        _fake_run(1.0, 0.667, 0.0, should_have=8, captured=26),
+        _fake_run(0.9, 0.5, 0.1, should_have=14, captured=30),
+        _fake_run(0.95, 0.6, 0.05, should_have=10, captured=28),
+    ]
+    agg = sim_september.aggregate_multi_run(runs)
+    assert agg['runs'] == 3
+    # hit_rate_v2: values [1.0, 0.9, 0.95] -> median 0.95, band 0.9..1.0
+    hr = agg['metrics']['hit_rate_v2']
+    assert hr['median'] == 0.95
+    assert hr['min'] == 0.9
+    assert hr['max'] == 1.0
+    assert hr['values'] == [1.0, 0.9, 0.95]
+    # precision: [0.667, 0.5, 0.6] -> median 0.6, band 0.5..0.667
+    pr = agg['metrics']['precision']
+    assert pr['median'] == 0.6
+    assert pr['min'] == 0.5
+    assert pr['max'] == 0.667
+    # per-run detail is preserved for drill-down.
+    assert len(agg['per_run']) == 3
+    assert agg['per_run'][0]['captured'] == 26
+    assert agg['per_run'][1]['should_have_ideal_items'] == 14
+
+
+def test_aggregate_multi_run_two_run_demonstration():
+    """The exact 2-run variance from the audit (captured 26 vs 30, precision
+    0.667 vs 0.5): the median-with-band makes the spread explicit instead of
+    publishing one fragile point. This is the governance-number contract."""
+    runs = [
+        _fake_run(1.0, 0.667, 0.0, should_have=8, captured=26),
+        _fake_run(0.9, 0.5, 0.0, should_have=14, captured=30),
+    ]
+    agg = sim_september.aggregate_multi_run(runs)
+    pr = agg['metrics']['precision']
+    # Even count -> median is the average of the two.
+    assert pr['median'] == round((0.667 + 0.5) / 2, 4)
+    assert pr['min'] == 0.5
+    assert pr['max'] == 0.667
+    # The band width is the honest uncertainty a single run would have hidden.
+    assert round(pr['max'] - pr['min'], 4) == 0.167
+
+
+def test_aggregate_multi_run_ignores_none_metric():
+    """A run with a None metric (empty window) is excluded from that metric's
+    median/band but still appears in per_run."""
+    runs = [
+        _fake_run(0.8, 0.9, 0.0),
+        {'counts': {'captured': 0},
+         'summary': {'hit_rate_v2': None, 'precision': None,
+                     'tray_rate': None, 'should_have_ideal_items': 0}},
+    ]
+    agg = sim_september.aggregate_multi_run(runs)
+    assert agg['metrics']['hit_rate_v2']['median'] == 0.8   # only the real run
+    assert agg['metrics']['hit_rate_v2']['values'] == [0.8, None]
+    assert len(agg['per_run']) == 2
+
+
+def test_run_multi_clamps_runs_and_aggregates(real_db, tmp_path):
+    """run_september_sim_multi runs the full sim N times (via injected seams,
+    offline) and aggregates. Clamps runs to MULTI_RUN_MAX."""
+    agg = sim_september.run_september_sim_multi(
+        user_id=real_db[1], start_date='2025-08-15', end_date='2025-10-01',
+        runs=99,  # absurd -> clamped
+        real_db=real_db[0],
+        fetch_metadata=_fake_fetch_metadata,
+        fetch_full=_fake_fetch_full,
+        classify_fn=_fake_classify,
+        parse_fn=_fake_parse,
+        grade_batch=_fake_grade_batch,
+        shadow_dir=str(tmp_path / 'shadow'),
+    )
+    assert agg['runs'] == sim_september.MULTI_RUN_MAX
+    assert 'metrics' in agg and 'hit_rate_v2' in agg['metrics']
+    assert len(agg['per_run']) == sim_september.MULTI_RUN_MAX
+    # Deterministic fake grader => identical runs => zero band.
+    hr = agg['metrics']['hit_rate_v2']
+    assert hr['min'] == hr['max'] == hr['median']
