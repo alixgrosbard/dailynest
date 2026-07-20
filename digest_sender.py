@@ -10935,6 +10935,16 @@ class DigestSender:
         except Exception:
             pass  # fail-open: a sanitize failure must never drop a title
 
+        # PII scrub — strips medical identifier numbers (NHS format NNN NNN NNNN)
+        # that the parser may copy verbatim from health-portal emails.
+        # Gate: PII_SCRUB_MEDICAL_IDS_ENABLED env var (default OFF).
+        try:
+            from pii_scrub import scrub_medical_ids, medical_ids_scrub_enabled
+            if medical_ids_scrub_enabled():
+                t = scrub_medical_ids(t)
+        except Exception:
+            pass  # fail-open: a sanitize failure must never drop a title
+
         t = re.sub(r'\s{2,}', ' ', t).strip()
         t = re.sub(r'^[\s,;:.\-–]+', '', t)
         t = re.sub(r'[\s,;:\-–]+$', '', t).strip()
