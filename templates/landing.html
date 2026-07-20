@@ -13,7 +13,7 @@
 {% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
 
-{% block extra_head %}{% if preview_r2 %}<meta name="robots" content="noindex, nofollow"><style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% endblock %}
+{% block extra_head %}{% if preview_noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}{% if preview_r2 %}<style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% endblock %}
 
 {% block container_class %}landing-container{% endblock %}
 

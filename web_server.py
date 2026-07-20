@@ -1181,7 +1181,11 @@ def index():
                 session.clear()
         except Exception:
             session.clear()
-    return render_template('landing.html', landing_v3=_landing_v3_active())
+    return render_template(
+        'landing.html',
+        landing_v3=_landing_v3_active(),
+        preview_r2=_homepage_r2_active(),
+    )
 
 
 def _landing_v3_active():
@@ -1196,6 +1200,17 @@ def _landing_v3_active():
         return True
     v = (os.environ.get('LANDING_V3_ENABLED') or '').strip().lower()
     return v not in ('0', 'false', 'no', 'off')
+
+
+def _homepage_r2_active():
+    """Whether the R2 homepage copy/layout (formerly the /preview proposal)
+    renders on the live `/` homepage. SHIPPED ON by default (founder go,
+    2026-07-19). HOMEPAGE_R2 is a KILL SWITCH: set it to 0/false/no/off in
+    Render to restore the prior homepage fleet-wide on the next request, no
+    redeploy needed (same inverted idiom as LANDING_V3_ENABLED). Read at call
+    time."""
+    return (os.environ.get('HOMEPAGE_R2') or '').strip().lower() \
+        not in ('0', 'false', 'no', 'off')
 
 
 @app.route('/remember')
@@ -1235,11 +1250,15 @@ def landing_preview():
     which flips the landing_v3 branches to the proposed copy. No env flag —
     the page is live but unlinked, noindex/nofollow, canonical still points at
     https://dailynest.io. The founder needs to view this while logged in, so
-    unlike `/` there is NO logged-in redirect."""
+    unlike `/` there is NO logged-in redirect. preview_r2 is forced True here
+    (unconditional) so /preview keeps showing the new experience even if the
+    HOMEPAGE_R2 kill switch is flipped off; preview_noindex keeps this staging
+    view out of the index while the live homepage stays indexable."""
     return render_template(
         'landing.html',
         landing_v3=_landing_v3_active(),
         preview_r2=True,
+        preview_noindex=True,
     )
 
 

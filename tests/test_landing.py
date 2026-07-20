@@ -48,6 +48,11 @@ class TestLandingV3Flag:
     the new page."""
 
     def test_default_serves_new_page(self, client, app, monkeypatch):
+        # This suite validates the LANDING_V3 gate (v3 vs old page). R2 is a
+        # newer layer that ships default-ON over v3 and rewrites the hero /
+        # reorders sections / drops the timeline; pin it OFF so these assertions
+        # keep testing the v3 layer in isolation.
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
         resp = client.get('/')
         body = resp.get_data(as_text=True)
@@ -71,6 +76,7 @@ class TestLandingV3Flag:
         assert 'Wait, you read my email?' not in body
 
     def test_preview_param_renders_new_page(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')  # test the v3 layer, not R2 (see above)
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
         resp = client.get('/?landing_v3=1')
         body = resp.get_data(as_text=True)
@@ -139,6 +145,7 @@ class TestLandingV3Flag:
         assert 'https://dailynest.io/remember' in body
 
     def test_main_route_serves_d_headline_not_e(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')  # test the v3 layer, not R2 (see above)
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
         resp = client.get('/?landing_v3=1')
         body = resp.get_data(as_text=True)
@@ -146,6 +153,7 @@ class TestLandingV3Flag:
         assert "the family's memory" not in body
 
     def test_env_flag_on_renders_new_page(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')  # test the v3 layer, not R2 (see above)
         monkeypatch.setenv('LANDING_V3_ENABLED', '1')
         resp = client.get('/')
         body = resp.get_data(as_text=True)
@@ -208,6 +216,7 @@ class TestRememberHeadlineVariant:
     def test_slash_preview_serves_d_headline_not_e(self, client, app, monkeypatch):
         """/ with the flag on stays headline D. The amendment must not bleed
         the E headline onto the homepage."""
+        monkeypatch.setenv('HOMEPAGE_R2', '0')  # test the v3 layer, not R2
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
         resp = client.get('/?landing_v3=1')
         body = resp.get_data(as_text=True)
@@ -243,6 +252,9 @@ class TestSecurityTrustBlock:
         assert self.FOOTER_LINE in body
 
     def test_security_block_sits_between_pricing_and_timeline(self, client, app, monkeypatch):
+        # v3-layout test: R2 reorders security above pricing and drops the
+        # timeline, so pin R2 OFF to assert the v3 ordering.
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
         resp = client.get('/')
         body = resp.get_data(as_text=True)
@@ -251,6 +263,9 @@ class TestSecurityTrustBlock:
         assert body.index(self.HEADING) < body.rindex('Remember the moments')
 
     def test_kill_switch_old_page_has_no_security_section(self, client, app, monkeypatch):
+        # Pure old page = both newer layers off. R2 (default-ON) emits the
+        # security block regardless of the v3 gate, so pin it OFF too.
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         monkeypatch.setenv('LANDING_V3_ENABLED', '0')
         resp = client.get('/')
         body = resp.get_data(as_text=True)

@@ -1,17 +1,18 @@
-"""Tests for the unlinked /preview homepage (R2/R3 copy proposal).
+"""Tests for the R2 homepage promotion + the /preview staging view.
 
-/preview renders landing.html with the same context as the default `/`
-homepage plus preview_r2=True, flipping the landing_v3 branches to the
-proposed copy. The route is live but unlinked, noindex, and must not leak
-any of its new strings onto the real homepage.
+The R2 copy/layout (formerly the unlinked /preview proposal) was promoted to
+the live `/` homepage, default-ON, gated by the HOMEPAGE_R2 kill switch
+(set HOMEPAGE_R2=0 in Render to restore the prior homepage). /preview stays
+live as the founder's iteration surface: it forces the R2 copy on
+unconditionally (even when the kill switch is flipped) and is noindex so it
+never competes with the real homepage in search.
 """
 
-# Strings that exist ONLY on the preview page and must never appear on `/`.
-PREVIEW_ONLY_STRINGS = [
+# Anchors that identify the R2 copy/layout.
+R2_STRINGS = [
     'You do nothing',
     'The school inbox, handled',
     'No new app. No forwarding. Nothing to type in. Ever.',
-    'You do nothing.',
     'One step for you',
     'the half day nobody told you about',
     'never has to sign up, install anything, or remember a login',
@@ -28,118 +29,154 @@ PREVIEW_ONLY_STRINGS = [
     'Text with DailyNest',
 ]
 
+# R2 reorders the middle: hero band -> How it works -> Capture -> SECURITY ->
+# TEXTING -> SHARE THE LOAD -> Pricing -> FAQ.
+R2_SECTION_ORDER = [
+    'Lauren, mom of 2',      # testimonial band
+    'One step for you',      # How it works
+    'However it arrives',    # Capture cards
+    'CASA VERIFIED',         # Security block (now above pricing)
+    'It texts you first.',   # Texting demo
+    'Two parents,',          # Share the load
+    'One membership.',       # Pricing
+    'A few <em>questions.',  # FAQ
+]
 
-class TestPreviewPage:
-    def test_preview_returns_200(self, client, app):
-        resp = client.get('/preview')
-        assert resp.status_code == 200
 
-    def test_preview_hero_headline(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
+class TestHomepageR2:
+    """The homepage `/` now serves the R2 experience by default (kill switch
+    unset)."""
+
+    def test_homepage_returns_200(self, client, app):
+        assert client.get('/').status_code == 200
+
+    def test_homepage_shows_r2_copy(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        for s in R2_STRINGS:
+            assert s in body, f"R2 string missing from `/`: {s!r}"
+
+    def test_homepage_hero_headline(self, client, app):
+        body = client.get('/').get_data(as_text=True)
         assert 'You do nothing' in body
         assert 'The school inbox, handled' in body
 
-    def test_preview_names_the_ai_vendor(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
+    def test_homepage_section_order(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        positions = [body.find(s) for s in R2_SECTION_ORDER]
+        for s, p in zip(R2_SECTION_ORDER, positions):
+            assert p != -1, f"missing on `/`: {s!r}"
+        assert positions == sorted(positions), (
+            f"homepage sections out of order: {list(zip(R2_SECTION_ORDER, positions))}"
+        )
+
+    def test_homepage_texting_sits_above_pricing(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert body.find('It texts you first.') < body.find('One membership.')
+
+    def test_homepage_is_not_noindex(self, client, app):
+        # The live homepage must stay indexable; noindex is /preview-only.
+        body = client.get('/').get_data(as_text=True)
+        assert 'noindex' not in body
+
+    def test_homepage_drops_beta_framing(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert 'In Beta' not in body
+        assert 'rolling out this fall' not in body
+
+    def test_homepage_drops_timeline_section(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert 'timeline of their year' not in body
+
+    def test_homepage_names_the_ai_vendor(self, client, app):
+        body = client.get('/').get_data(as_text=True)
         assert 'Claude, built by Anthropic' in body
 
-    def test_preview_customer_pullquote(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
-        assert 'Lauren, mom of 2' in body
-
-    def test_preview_lauren_quote_has_no_coral_rule(self, client, app):
-        # Lauren's quote moved to the hero testimonial band and dropped the
-        # coral left-rule .lp-pullquote treatment. The preview page should carry
-        # strictly fewer .lp-pullquote blocks than the two-quote homepage band.
-        preview = client.get('/preview').get_data(as_text=True)
-        home = client.get('/').get_data(as_text=True)
-        assert preview.count('lp-pullquote') < home.count('lp-pullquote')
-        assert 'lp-testi-single' in preview
-
-    def test_preview_texting_demo(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
+    def test_homepage_texting_demo(self, client, app):
+        body = client.get('/').get_data(as_text=True)
         assert 'Reminder: early pick up tomorrow for Ethan' in body
         assert 'Got it. Will add these dates to your Digest.' in body
         assert 'It texts you first.' in body
         assert 'You text it anything.' in body
         assert 'No app to download' in body
 
-    def test_preview_texting_section_sits_above_pricing(self, client, app):
-        # Founder call: the texting demo moved above the pricing card.
-        body = client.get('/preview').get_data(as_text=True)
-        assert body.find('It texts you first.') < body.find('One membership.')
-
-    def test_preview_section_order(self, client, app):
-        # Competitor-research reorder: hero band -> How it works -> Capture ->
-        # SECURITY -> TEXTING -> SHARE THE LOAD -> Pricing -> FAQ.
-        body = client.get('/preview').get_data(as_text=True)
-        order = [
-            'Lauren, mom of 2',   # testimonial band
-            'One step for you',   # How it works
-            'However it arrives', # Capture cards
-            'CASA VERIFIED',      # Security block
-            'It texts you first.',# Texting demo
-            'Two parents,',       # Share the load
-            'One membership.',    # Pricing
-            'A few <em>questions.', # FAQ
-        ]
-        positions = [body.find(s) for s in order]
-        for s, p in zip(order, positions):
-            assert p != -1, f"missing on /preview: {s!r}"
-        assert positions == sorted(positions), (
-            f"preview sections out of order: {list(zip(order, positions))}"
-        )
-
-    def test_preview_drops_beta_framing(self, client, app):
-        # Texting is live now: no beta pill in the texting section and no beta
-        # footnote. The "Text it to us" capture card also drops its pill on preview.
-        body = client.get('/preview').get_data(as_text=True)
-        assert 'In Beta' not in body
-        assert 'rolling out this fall' not in body
-
-    def test_preview_drops_timeline_section(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
-        assert 'timeline of their year' not in body
-
-    def test_preview_pricing_wedge(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
+    def test_homepage_pricing_wedge(self, client, app):
+        body = client.get('/').get_data(as_text=True)
         assert 'even if only one of you ever signs up' in body
 
-    def test_preview_is_noindex(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
-        assert 'noindex, nofollow' in body
-
-    def test_preview_canonical_stays_on_homepage(self, client, app):
-        body = client.get('/preview').get_data(as_text=True)
-        # canonical points at the real homepage, not /preview
+    def test_homepage_canonical_stays_on_homepage(self, client, app):
+        body = client.get('/').get_data(as_text=True)
         assert 'href="https://dailynest.io"' in body
         assert 'https://dailynest.io/preview' not in body
 
 
-class TestNoLeakToHomepage:
-    def test_homepage_returns_200(self, client, app):
-        assert client.get('/').status_code == 200
+class TestHomepageKillSwitch:
+    """HOMEPAGE_R2=0 restores the prior (pre-R2) homepage on the next request."""
 
-    def test_homepage_has_none_of_the_new_strings(self, client, app):
+    def test_kill_switch_restores_old_hero(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/').get_data(as_text=True)
-        for s in PREVIEW_ONLY_STRINGS:
-            assert s not in body, f"preview-only string leaked to `/`: {s!r}"
+        assert 'Everything for your kids.' in body
+        assert 'You do nothing' not in body
 
-    def test_homepage_not_noindex(self, client, app):
-        body = client.get('/').get_data(as_text=True)
-        assert 'noindex' not in body
-
-    def test_homepage_keeps_timeline_section(self, client, app):
-        # The timeline section is only replaced on /preview; the live homepage
-        # must still render it.
+    def test_kill_switch_restores_timeline(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/').get_data(as_text=True)
         assert 'timeline of their year' in body
 
-    def test_homepage_section_order_unchanged(self, client, app):
-        # The preview reorder must not touch the live homepage: share-the-load
-        # stays above pricing, and security stays below pricing.
+    def test_kill_switch_restores_texting_card(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
+        body = client.get('/').get_data(as_text=True)
+        assert 'Text it to us' in body
+
+    def test_kill_switch_restores_old_section_order(self, client, app, monkeypatch):
+        # Pre-R2 order: share-the-load above pricing, security below pricing.
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/').get_data(as_text=True)
         p_share = body.find('Two parents,')
         p_price = body.find('One membership.')
         p_sec = body.find('CASA VERIFIED')
         assert -1 < p_share < p_price < p_sec
+
+    def test_kill_switch_page_not_noindex(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
+        body = client.get('/').get_data(as_text=True)
+        assert 'noindex' not in body
+
+
+class TestPreviewPage:
+    """/preview forces the R2 copy on (even if the kill switch is flipped) and
+    is always noindex."""
+
+    def test_preview_returns_200(self, client, app):
+        assert client.get('/preview').status_code == 200
+
+    def test_preview_is_noindex(self, client, app):
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'noindex, nofollow' in body
+
+    def test_preview_shows_r2_copy(self, client, app):
+        body = client.get('/preview').get_data(as_text=True)
+        for s in R2_STRINGS:
+            assert s in body, f"R2 string missing from /preview: {s!r}"
+
+    def test_preview_forces_r2_even_with_kill_switch_off(self, client, app, monkeypatch):
+        # /preview is the founder's iteration surface: it must keep showing R2
+        # even when HOMEPAGE_R2 is flipped off for the fleet.
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'You do nothing' in body
+        assert 'noindex, nofollow' in body
+
+    def test_preview_section_order(self, client, app):
+        body = client.get('/preview').get_data(as_text=True)
+        positions = [body.find(s) for s in R2_SECTION_ORDER]
+        for s, p in zip(R2_SECTION_ORDER, positions):
+            assert p != -1, f"missing on /preview: {s!r}"
+        assert positions == sorted(positions), (
+            f"preview sections out of order: {list(zip(R2_SECTION_ORDER, positions))}"
+        )
+
+    def test_preview_canonical_stays_on_homepage(self, client, app):
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'href="https://dailynest.io"' in body
+        assert 'https://dailynest.io/preview' not in body
