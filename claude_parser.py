@@ -3417,6 +3417,26 @@ class ClaudeParser:
         # per run; main.py / ops can read it to detect a degraded digest.
         self._dropped_email_ids = []
 
+        # QUOTE_STRIP_DATE_GUARD containment (default OFF): stamp a per-email
+        # provenance marker BEFORE any extraction pass runs, so post-extraction
+        # attribution knows which emails had their quoted block KEPT by the guard.
+        # Items whose evidence sits in that kept quote must not inherit the reply
+        # SENDER as the kid (the 2026-06-02 phantom-attribution class). The marker
+        # rides the email dict, independent of which pass (main / completeness /
+        # newsletter) extracted the item. Inert when the flag is OFF (kept=False).
+        try:
+            if self._quote_strip_date_guard_enabled():
+                for _em in emails:
+                    if not isinstance(_em, dict):
+                        continue
+                    _body = _em.get('body') or _em.get('snippet') or ''
+                    kept, quoted_portion, _ = self._quoted_block_decision(_body)
+                    if kept:
+                        _em['_kept_quoted_block'] = True
+                        _em['_kept_quoted_text'] = quoted_portion
+        except Exception as _guard_e:
+            print(f"[quote-strip-guard] marker stamp skipped (non-fatal): {_guard_e}")
+
         # Process emails in batches
         all_results = {
             'events': [],
@@ -3519,6 +3539,14 @@ class ClaudeParser:
                             item['source_sender'] = source_email.get('sender', '')
                             item['source_subject_full'] = source_email.get('subject', '')
                             item['thread_id'] = source_email.get('threadId', '')
+                            # QUOTE_STRIP_DATE_GUARD containment: if this source
+                            # email had its quoted block KEPT by the guard, don't
+                            # let a quote-derived item inherit the replier as kid.
+                            # Only events/actions/schedule_changes/items_to_bring
+                            # carry a kid pill; the metadata keys skip it harmlessly.
+                            if key in ('events', 'action_items',
+                                       'schedule_changes', 'items_to_bring'):
+                                self._contain_kept_quote_attribution(item, source_email)
                         else:
                             item['gmail_id'] = ''
                             item['source_sender'] = ''
@@ -6816,6 +6844,54 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         except Exception:
             return False
 
+    def _contain_kept_quote_attribution(self, item, source_email):
+        """QUOTE_STRIP_DATE_GUARD containment: when the guard KEPT a quoted block,
+        an item extracted from that quote must NOT inherit the reply SENDER as the
+        kid (the 2026-06-02 phantom-attribution class: the replier is not the
+        subject of the quoted school newsletter). Conservative house rule (blank
+        pill when the kid is unknown; a kid only when the kid's own name appears
+        in the email text): if the item's kid does not appear BY NAME in the
+        email text, blank the kid. A kid named in the quoted schedule sticks.
+
+        Only acts when source_email carries _kept_quoted_block. Mutates the item's
+        'child' / 'child_name' in place; returns True if it blanked. Fail-open:
+        any error leaves the item untouched (never raises into extraction)."""
+        try:
+            if not source_email or not source_email.get('_kept_quoted_block'):
+                return False
+            kid = (item.get('child') or item.get('child_name') or '').strip()
+            # Already blank / Family / unknown -> nothing to contain.
+            if not kid or kid.lower() in ('family', 'both', 'unknown'):
+                return False
+            # Does the kid appear BY NAME in the email text? Check the full
+            # haystack (subject + full body, which includes the kept quote), so a
+            # kid genuinely named in the quoted schedule keeps their pill.
+            from attribution_rules import _kid_first_names
+            haystack = ((source_email.get('subject') or '') + '\n'
+                        + (source_email.get('body') or source_email.get('snippet') or '')).lower()
+            kid_first = kid.split()[0].lower() if kid.split() else ''
+            names = set(_kid_first_names(getattr(self, 'known_children', None)))
+            # Consider the item's own kid token too (covers a kid not in the
+            # registered list but explicitly named on the item + in the text).
+            if kid_first:
+                names.add(kid_first)
+            for nm in names:
+                if nm and re.search(r'\b' + re.escape(nm) + r'\b', haystack):
+                    # The kid this item claims is named in the text only if it's
+                    # the item's OWN kid token that matched; a different kid's name
+                    # matching doesn't justify this item's attribution.
+                    if nm == kid_first:
+                        return False
+            # Kid not named in the text -> blank (conservative containment).
+            if 'child' in item:
+                item['child'] = ''
+            if 'child_name' in item:
+                item['child_name'] = ''
+            item['_kept_quote_contained'] = True   # breadcrumb for shadow analysis
+            return True
+        except Exception:
+            return False
+
     @staticmethod
     def _strip_quoted_reply(body: str) -> str:
         """Cut quoted REPLY history so only a message's NEW content is parsed.
@@ -6837,50 +6913,72 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         class where the only real dates live in the quoted school email (reply
         threads, and >-quoted forwarded newsletters that the trailing-quote strip
         silently guts). When the top text itself carries dates, we strip exactly
-        as before -- preserving the 2026-06-02 anti-phantom behavior."""
-        import re
+        as before -- preserving the 2026-06-02 anti-phantom behavior.
+
+        The keep-decision + the discarded (quoted) portion are computed by the
+        shared helper _quoted_block_decision so the parse-time provenance marker
+        (email['_kept_quoted_block'], stamped in parse_emails) never drifts from
+        what this function actually did."""
         try:
             if not body:
                 return body
-            markers = (
-                re.compile(r'(?im)^[ \t]*On\b.{1,200}?\bwrote:[ \t]*$'),
-                re.compile(r'(?im)^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}'),
-            )
-            cut = len(body)
-            for rx in markers:
-                m = rx.search(body)
-                if m and m.start() < cut:
-                    cut = m.start()
-            s = body[:cut]
-            lines = s.split('\n')
-            while lines and not lines[-1].strip():          # trailing blanks
-                lines.pop()
-            quoted = []
-            while lines and lines[-1].lstrip().startswith('>'):  # trailing quote block
-                quoted.append(lines.pop())
-            retained = '\n'.join(lines)
-
-            # DATE GUARD: when the retained (new/top) text carries no date but the
-            # discarded portion (the reply-history below the marker + the trailing
-            # '>'-quoted block) does, keep the ORIGINAL body so those dates reach
-            # the prompt. Only engages under the flag; a dated top strips as always.
-            if ClaudeParser._quote_strip_date_guard_enabled():
-                # The attribution MARKER line itself ("On Jun 1, 2026 ... wrote:")
-                # always carries a date -- exclude it from the signal check so the
-                # guard keys on the quoted CONTENT's dates, not the header's.
-                discarded_raw = body[cut:] + '\n' + '\n'.join(quoted)
-                discarded = discarded_raw
-                for _mrx in markers:
-                    discarded = _mrx.sub(' ', discarded)
-                if not ClaudeParser._has_date_signal(retained) \
-                        and ClaudeParser._has_date_signal(discarded):
-                    print("[quote-strip-guard] kept quoted block: top has no date "
-                          "signal, quoted portion does")
-                    return body
-
+            kept, _quoted_portion, retained = ClaudeParser._quoted_block_decision(body)
+            if kept:
+                print("[quote-strip-guard] kept quoted block: top has no date "
+                      "signal, quoted portion does")
+                return body
             return retained
         except Exception:
             return body
+
+    # Reply-attribution markers: the boundary between a message's NEW top content
+    # and the quoted reply-history below it. Module-level so the strip + the
+    # provenance detector share one definition.
+    _REPLY_MARKERS = (
+        re.compile(r'(?im)^[ \t]*On\b.{1,200}?\bwrote:[ \t]*$'),
+        re.compile(r'(?im)^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}'),
+    )
+
+    @staticmethod
+    def _quoted_block_decision(body: str):
+        """Single source of truth for the quote-strip guard. Returns
+        (kept, quoted_portion, retained_top):
+          kept           True when the guard KEEPS the quoted block (flag ON,
+                         dateless top, dated quote); False otherwise.
+          quoted_portion the discarded reply-history + trailing '>' block, with the
+                         attribution marker line removed (the QUOTED CONTENT only) —
+                         used by containment to check for a kid name in the quote.
+          retained_top   the top (new) content that a normal strip would keep.
+        Deterministic; the caller owns fail-open. When the flag is OFF, kept is
+        always False so behavior is byte-identical to the historical strip."""
+        cut = len(body)
+        for rx in ClaudeParser._REPLY_MARKERS:
+            m = rx.search(body)
+            if m and m.start() < cut:
+                cut = m.start()
+        s = body[:cut]
+        lines = s.split('\n')
+        while lines and not lines[-1].strip():          # trailing blanks
+            lines.pop()
+        quoted = []
+        while lines and lines[-1].lstrip().startswith('>'):  # trailing quote block
+            quoted.append(lines.pop())
+        retained = '\n'.join(lines)
+
+        # The discarded/quoted portion, with the attribution MARKER line
+        # ("On Jun 1, 2026 ... wrote:") removed — that header always carries a
+        # date, so leaving it in would fire the guard on dateless quotes and would
+        # pollute the kid-name check with the replier's own attribution line.
+        discarded = body[cut:] + '\n' + '\n'.join(quoted)
+        for rx in ClaudeParser._REPLY_MARKERS:
+            discarded = rx.sub(' ', discarded)
+
+        kept = False
+        if ClaudeParser._quote_strip_date_guard_enabled():
+            if not ClaudeParser._has_date_signal(retained) \
+                    and ClaudeParser._has_date_signal(discarded):
+                kept = True
+        return kept, discarded, retained
 
     @classmethod
     def _compact_body(cls, body: str) -> str:
