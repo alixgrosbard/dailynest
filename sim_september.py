@@ -90,6 +90,13 @@ GRADE_BATCH_SIZE = 10
 # to null/None in config to fall back to the model default (temp=1.0).
 DEFAULT_GRADER_TEMPERATURE = 0.0
 
+# Sentinel distinguishing "temperature arg omitted" (use the 0.0 default) from
+# "temperature explicitly None" (config.claude.sim_temperature: null → omit the
+# kwarg entirely so the model default, temp=1.0, applies). A bare None default
+# can't tell those apart, which is why the documented null escape hatch didn't
+# work before.
+_UNSET = object()
+
 
 # ----------------------------------------------------------------------------
 # Date-window Gmail query construction
@@ -305,7 +312,7 @@ a single finding {"class": "OK", "detail": "correctly empty"}.
 """
 
 
-def _default_grade_batch(entries, model, client=None, temperature=None):
+def _default_grade_batch(entries, model, client=None, temperature=_UNSET):
     """AI grader for one batch of graded-email entries. Injectable so tests
     pass a fake. `entries` is a list of dicts:
         {'subject','sender','body','extracted': {'events':[...],'actions':[...]}}
@@ -314,15 +321,19 @@ def _default_grade_batch(entries, model, client=None, temperature=None):
     Mirrors claude_parser's call idiom: anthropic.Anthropic(timeout=...),
     messages.create, strip code fences, json.loads.
 
-    `temperature` pins the grader's sampling. Defaults to
-    DEFAULT_GRADER_TEMPERATURE (0.0) — the grader is the measurement
-    instrument, so it runs deterministically. Pass None explicitly to omit the
-    kwarg and use the model default (temp=1.0).
+    `temperature` pins the grader's sampling. Three cases, kept distinct via
+    the _UNSET sentinel:
+      - omitted (default): use DEFAULT_GRADER_TEMPERATURE (0.0) — the grader is
+        the measurement instrument, so it runs deterministically.
+      - explicit None: OMIT the temperature kwarg from the API call entirely,
+        so the model default (temp=1.0) applies. This is the
+        config.claude.sim_temperature: null escape hatch.
+      - a number: pass it through.
     """
     import anthropic
     if client is None:
         client = anthropic.Anthropic(timeout=120.0)
-    if temperature is None:
+    if temperature is _UNSET:
         temperature = DEFAULT_GRADER_TEMPERATURE
 
     lines = []
@@ -338,12 +349,16 @@ def _default_grade_batch(entries, model, client=None, temperature=None):
         )
     prompt = _GRADE_SYSTEM + "\n\n" + "\n".join(lines)
 
-    response = client.messages.create(
-        model=model,
-        max_tokens=4000,
-        temperature=temperature,
-        messages=[{"role": "user", "content": prompt}],
-    )
+    create_kwargs = {
+        'model': model,
+        'max_tokens': 4000,
+        'messages': [{"role": "user", "content": prompt}],
+    }
+    # temperature is None only when explicitly requested (config null) — omit
+    # the kwarg so the model default applies. Otherwise pass the pinned value.
+    if temperature is not None:
+        create_kwargs['temperature'] = temperature
+    response = client.messages.create(**create_kwargs)
     try:
         from claude_usage import log as _log_claude
         _log_claude(response, caller='september_sim_grader', model=model)

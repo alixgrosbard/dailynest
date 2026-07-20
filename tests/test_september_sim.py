@@ -805,6 +805,35 @@ def test_grader_temperature_override_passes_through():
     assert captured.get('temperature') == 0.7
 
 
+def test_grader_explicit_none_omits_temperature_kwarg():
+    """The config.claude.sim_temperature: null escape hatch: passing
+    temperature=None explicitly must OMIT the temperature kwarg from the API
+    call entirely (so the model default, temp=1.0, applies) — NOT collapse back
+    to the 0.0 default. The _UNSET sentinel is what makes omitted vs
+    explicit-None distinguishable."""
+    captured = {}
+    sentinel_present = {'temperature': 'NOT_SEEN'}
+
+    class _FakeResp:
+        content = [type('C', (), {'text': '{"emails": []}'})()]
+
+    class _FakeClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                captured.update(kwargs)
+                sentinel_present['temperature'] = (
+                    'temperature' in kwargs)
+                return _FakeResp()
+
+    sim_september._default_grade_batch(
+        [{'subject': 's', 'sender': 'x', 'body': 'b', 'extracted': {}}],
+        model='m', client=_FakeClient(), temperature=None)
+    # The kwarg must be ABSENT, not present-with-a-value.
+    assert sentinel_present['temperature'] is False
+    assert 'temperature' not in captured
+
+
 def test_median_helper():
     assert sim_september._median([]) is None
     assert sim_september._median([0.5]) == 0.5
