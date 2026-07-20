@@ -180,3 +180,47 @@ class TestPreviewPage:
         body = client.get('/preview').get_data(as_text=True)
         assert 'href="https://dailynest.io"' in body
         assert 'https://dailynest.io/preview' not in body
+
+
+class TestSharePreviewMetadata:
+    """The link-preview card (iMessage/Slack/social) is driven by <title>,
+    og:*, and twitter:* tags plus a static og-image PNG, none of which the
+    body-copy tests above touch. Regression for a real bug: the homepage
+    promotion shipped new visible copy but the share-preview tags still said
+    "Every kid email. One daily briefing." until this was caught."""
+
+    def test_homepage_title_matches_r2_hero(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert '<title>The school inbox, handled. You do nothing. DailyNest.</title>' in body
+
+    def test_homepage_og_tags_match_r2(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert 'The school inbox, handled. You do nothing.' in body
+        assert 'og-image-r2.png' in body
+        assert 'og-image-v2.png' not in body
+
+    def test_homepage_og_image_alt_has_no_em_dash(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        i = body.find('og:image:alt')
+        assert i != -1
+        assert '—' not in body[i:i + 200]
+
+    def test_kill_switch_restores_old_share_preview(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
+        body = client.get('/').get_data(as_text=True)
+        assert '<title>DailyNest. Every kid email. One daily briefing.</title>' in body
+        assert 'og-image-v2.png' in body
+        assert 'og-image-r2.png' not in body
+
+    def test_preview_page_shares_the_new_card(self, client, app):
+        # /preview should preview its own share card too.
+        body = client.get('/preview').get_data(as_text=True)
+        assert 'og-image-r2.png' in body
+
+    def test_other_variants_keep_old_share_card(self, client, app):
+        # /remember and /launch don't set preview_r2; their share cards must
+        # be untouched by the homepage promotion.
+        for path in ('/remember', '/launch'):
+            body = client.get(path).get_data(as_text=True)
+            assert 'og-image-v2.png' in body
+            assert 'og-image-r2.png' not in body
