@@ -6784,6 +6784,39 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         return any(pat in u for pat in cls.PHOTO_HOST_PATTERNS)
 
     @staticmethod
+    def _quote_strip_date_guard_enabled() -> bool:
+        """QUOTE_STRIP_DATE_GUARD, default OFF, read at CALL TIME (house idiom,
+        same as forward_in.forward_in_enabled). When ON, _strip_quoted_reply keeps
+        the quoted block for a reply/thread whose TOP (new) text carries no date
+        signal but whose quoted tail does -- so real trip dates that live only in
+        the quoted school email (the "Re: Central Park Chaperones" miss class, and
+        the >-quoted forwarded-newsletter class that defeats forward-in) reach the
+        prompt. OFF = byte-identical to the historical strip."""
+        import os
+        v = (os.environ.get('QUOTE_STRIP_DATE_GUARD') or '').strip().lower()
+        return v in ('1', 'true', 'yes', 'on')
+
+    @staticmethod
+    def _has_date_signal(text: str) -> bool:
+        """Light date-presence probe reused for the quote-strip guard. Consistent
+        with date_resolver's ladder patterns (month-name / numeric m-d / ISO), so
+        the guard and the resolver agree on what a 'date' is. Deliberately does NOT
+        count a bare weekday word alone (too weak on its own -- 'see you Friday' in
+        a chatty top line would defeat the guard); it counts an explicit calendar
+        date. Fail-open: any error -> False (guard stays inert, historical strip
+        behavior)."""
+        try:
+            if not text or not text.strip():
+                return False
+            import date_resolver as _drx
+            for rx in (_drx._ISO_RE, _drx._MD_NUM_RE, _drx._MD_NAME_RE):
+                if rx.search(text):
+                    return True
+            return False
+        except Exception:
+            return False
+
+    @staticmethod
     def _strip_quoted_reply(body: str) -> str:
         """Cut quoted REPLY history so only a message's NEW content is parsed.
 
@@ -6796,7 +6829,15 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         drop a trailing run of '>'-quoted lines. We deliberately do NOT cut on
         "Forwarded message" / "Begin forwarded message:" so a parent who FORWARDS
         a school email to capture it still gets parsed. Fail-open: returns the
-        input unchanged on any error or when no reply marker is present."""
+        input unchanged on any error or when no reply marker is present.
+
+        QUOTE_STRIP_DATE_GUARD (default OFF): BEFORE discarding the quoted block,
+        if the retained TOP portion has no date signal but the discarded portion
+        does, KEEP the full body (skip the strip for this email). Fixes the miss
+        class where the only real dates live in the quoted school email (reply
+        threads, and >-quoted forwarded newsletters that the trailing-quote strip
+        silently guts). When the top text itself carries dates, we strip exactly
+        as before -- preserving the 2026-06-02 anti-phantom behavior."""
         import re
         try:
             if not body:
@@ -6814,9 +6855,30 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
             lines = s.split('\n')
             while lines and not lines[-1].strip():          # trailing blanks
                 lines.pop()
+            quoted = []
             while lines and lines[-1].lstrip().startswith('>'):  # trailing quote block
-                lines.pop()
-            return '\n'.join(lines)
+                quoted.append(lines.pop())
+            retained = '\n'.join(lines)
+
+            # DATE GUARD: when the retained (new/top) text carries no date but the
+            # discarded portion (the reply-history below the marker + the trailing
+            # '>'-quoted block) does, keep the ORIGINAL body so those dates reach
+            # the prompt. Only engages under the flag; a dated top strips as always.
+            if ClaudeParser._quote_strip_date_guard_enabled():
+                # The attribution MARKER line itself ("On Jun 1, 2026 ... wrote:")
+                # always carries a date -- exclude it from the signal check so the
+                # guard keys on the quoted CONTENT's dates, not the header's.
+                discarded_raw = body[cut:] + '\n' + '\n'.join(quoted)
+                discarded = discarded_raw
+                for _mrx in markers:
+                    discarded = _mrx.sub(' ', discarded)
+                if not ClaudeParser._has_date_signal(retained) \
+                        and ClaudeParser._has_date_signal(discarded):
+                    print("[quote-strip-guard] kept quoted block: top has no date "
+                          "signal, quoted portion does")
+                    return body
+
+            return retained
         except Exception:
             return body
 
