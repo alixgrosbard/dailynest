@@ -1347,33 +1347,26 @@ across two separate tool calls has a real (if narrow) race window when other ses
 committing concurrently to the same tree. Chaining them (`git add ... && git commit ...`) is
 cheap insurance and doesn't conflict with the no-stash house rule.
 
-**Done as of 2026-07-19:** the full directed work order from the second hub review is
+**Done as of 2026-07-20:** the full directed work order from the second hub review is
 complete (§5). Since the autonomy grant: Postgres pinned to 18.x, cutover checklist's pooling
 + UTC-anchoring + timezone-stress criteria added (§4), provisioning landed and verified (§5),
 `sms_pending_confirms` migration + schema drift guard shipped, the C1 disposition-ledger
-migration (another session's parallel work, verified independently) applied, and now
-`add_pending_event`/`add_action_item` plus their full dependency chain — 62 of 364 methods
-translated, up from 21 at the start of this stretch. Four new gotchas found and fixed along
-the way (§2.17, §2.18, plus the expression-index `ON CONFLICT` translation and the C1 column
-drift, both documented in §5 rather than getting their own numbered gotcha since they're
-instances of already-cataloged classes, not new ones).
+migration (another session's parallel work, verified independently) applied,
+`add_pending_event`/`add_action_item` plus their full dependency chain, and now the full
+`children`/`kid_profiles` CRUD — **61 of 364 methods translated, up from 21 at the start of
+this stretch.** The hub also extended `test_schema_drift.py` to column-level parity and closed
+the two gaps it found (migration `0004` — see above); the guard is fully green with zero known
+exceptions as of this update, not the "real gap tracked, not yet fixed" state this section
+described as recently as the previous entry.
 
-**Next targets, in priority order:** `children`/`kid_profiles` CRUD (rounds out what
-`get_user_children` started, §2.8's JSON columns) — the last major dependency gap left in the
-core digest-pipeline tables. Then `processed_emails`'s remaining methods and
+**Next targets, in priority order:** `processed_emails`'s remaining methods and
 `digest_jobs`/`digest_history` (the other hot-write tables from §1's inventory not yet
-touched). Each new batch should keep getting its own test coverage in
+touched) — `pending_events`, `action_items`, `children`, `kid_profiles`, and `users` are now
+all substantively covered. Each new batch should keep getting its own test coverage in
 `tests/test_database_dual.py` and should specifically try to break any gotcha category it's
 the first to touch — that's the pattern that found §2.16, §2.17, §2.18, the cascade-gap
 finding, and the expression-index conflict target, none of which were visible from reading
 the schema first. Treat that as the standing method, not a one-off.
-
-**Real gap tracked, not yet fixed:** `test_schema_drift.py` only diffs table existence, not
-column-level parity — found twice now (§5's C1 note) by two different sessions independently
-noticing the same blind spot. Worth a real fix (diff `PRAGMA table_info` per table against
-each migration's column set) as a future hardening pass — not urgent enough to have
-interrupted either session's actual batch for it, but two independent near-misses is worth
-listening to rather than deferring indefinitely.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

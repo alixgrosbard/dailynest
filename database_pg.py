@@ -45,6 +45,7 @@ from database import (
     _kid_scope_set,
     _extract_payment_amount,
     _action_tasks_are_similar,
+    _derive_camp_from_programs,
 )
 
 import psycopg2
@@ -407,7 +408,7 @@ class PostgresDatabase:
                 )
 
 
-    # ============ CHILDREN (partial — only what pending_events/action_items need) ============
+    # ============ CHILDREN ============
 
     def get_user_children(self, user_id: str) -> List[Dict]:
         """Get all children for a user.
@@ -430,6 +431,251 @@ class PostgresDatabase:
                             child[json_field] = []
                 children.append(child)
             return children
+
+    def add_child(self, user_id: str, name: str, school: str = None,
+                  class_identifier: str = None, keywords: List[str] = None,
+                  allergies: List[str] = None, activities: List[str] = None,
+                  nicknames: List[str] = None, grade: int = None,
+                  camp: str = None, programs: List[Dict] = None) -> str:
+        """Add a child for a user. Write-time dedup via
+        _resolve_to_existing_child (already translated — this method is
+        defined later in this class body, which is fine; Python resolves
+        self.method() at call time, not definition order). Also
+        auto-dismisses any matching pending discovered_kids suggestion."""
+        existing = self._resolve_to_existing_child(user_id, name)
+        if existing:
+            print(f"[add_child] dedup: incoming name={name!r} maps to "
+                  f"existing child id={existing['id']} "
+                  f"name={existing.get('name')!r}; returning existing id "
+                  f"without insert")
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE discovered_kids
+                       SET status = 'added'
+                       WHERE user_id = %s AND status = 'pending' AND LOWER(name) = LOWER(%s)""",
+                    (user_id, name),
+                )
+            return existing['id']
+
+        child_id = str(uuid.uuid4())
+        try:
+            from school_aliases import normalize_school_name
+            school = normalize_school_name(school) if school else school
+        except Exception as _e:
+            print(f"[add_child] school normalize failed (non-fatal): {_e}")
+        keywords_json = json.dumps(keywords) if keywords else None
+        allergies_json = json.dumps(allergies) if allergies else None
+        activities_json = json.dumps(activities) if activities else None
+        nicknames_json = json.dumps(nicknames) if nicknames else None
+        programs_json = json.dumps(programs) if programs else None
+        programs_updated_at = datetime.now() if programs else None
+        if programs:
+            camp = _derive_camp_from_programs(programs)
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO children
+                       (id, user_id, name, school, class_identifier,
+                        keywords, allergies, activities, nicknames, grade,
+                        camp, programs, programs_updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (child_id, user_id, name, school, class_identifier,
+                 keywords_json, allergies_json, activities_json,
+                 nicknames_json, grade, camp, programs_json, programs_updated_at)
+            )
+            cursor.execute(
+                """UPDATE discovered_kids
+                   SET status = 'added'
+                   WHERE user_id = %s AND status = 'pending' AND LOWER(name) = LOWER(%s)""",
+                (user_id, name),
+            )
+        return child_id
+
+    def update_child(self, child_id: str, stamp_grade_confirmed: bool = False,
+                     **kwargs):
+        """Update a child's information. stamp_grade_confirmed: when True
+        AND the update actually changes grade/current_grade, also stamps
+        grade_confirmed_at — the double-advance guard (see database.py's
+        docstring for the full rationale)."""
+        allowed_fields = ['name', 'school', 'class_identifier', 'keywords',
+                          'allergies', 'activities', 'nicknames', 'grade',
+                          'current_grade', 'camp', 'programs', 'programs_updated_at']
+        list_fields = {'keywords', 'allergies', 'activities', 'nicknames', 'programs'}
+        if 'programs' in kwargs and isinstance(kwargs['programs'], list):
+            kwargs['camp'] = _derive_camp_from_programs(kwargs['programs'])
+            kwargs['programs_updated_at'] = datetime.now()
+        if 'school' in kwargs and kwargs['school']:
+            try:
+                from school_aliases import normalize_school_name
+                kwargs['school'] = normalize_school_name(kwargs['school'])
+            except Exception as _e:
+                print(f"[update_child] school normalize failed (non-fatal): {_e}")
+        updates = {}
+        for k, v in kwargs.items():
+            if k in allowed_fields:
+                if k in list_fields and isinstance(v, list):
+                    updates[k] = json.dumps(v)
+                else:
+                    updates[k] = v
+        if not updates:
+            return
+
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+
+            stamp = False
+            if stamp_grade_confirmed and (
+                    'grade' in updates or 'current_grade' in updates):
+                cursor.execute(
+                    "SELECT grade, current_grade FROM children WHERE id = %s",
+                    (child_id,),
+                )
+                row = cursor.fetchone()
+                if row is not None:
+                    if 'grade' in updates and updates['grade'] != row['grade']:
+                        stamp = True
+                    if ('current_grade' in updates
+                            and updates['current_grade'] != row['current_grade']):
+                        stamp = True
+
+            set_clause = ', '.join(f'{k} = %s' for k in updates.keys())
+            values = list(updates.values())
+            if stamp:
+                set_clause += ', grade_confirmed_at = CURRENT_TIMESTAMP'
+            values.append(child_id)
+            cursor.execute(f"UPDATE children SET {set_clause} WHERE id = %s", values)
+
+    def delete_child(self, child_id: str):
+        """Delete a child."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM children WHERE id = %s", (child_id,))
+
+    # ============ KID_PROFILES ============
+
+    def update_kid_profile(self, user_id: str, child_name: str,
+                           school: str = None, teacher: str = None,
+                           grade: str = None, classroom: str = None,
+                           activities: list = None,
+                           source_email_id: str = None) -> str:
+        """Upsert a kid_profiles row. Latest non-empty signal wins;
+        activities MERGE with the existing JSON list (deduped, case-
+        insensitive) instead of replacing. Routes child_name through
+        _resolve_canonical_kid_name (already translated) so parser
+        variants upsert the registered kid's existing profile. Multi-kid
+        comma values recurse per kid — unchanged from database.py."""
+        kid = (child_name or '').strip()
+        if not kid:
+            return ''
+        if ',' in kid:
+            _last = ''
+            _seen = set()
+            for _part in kid.split(','):
+                _toks = _part.strip().split()
+                if not _toks:
+                    continue
+                _first = _toks[0]
+                if _first.lower() in _seen:
+                    continue
+                _seen.add(_first.lower())
+                _last = self.update_kid_profile(
+                    user_id, _first, school=school, teacher=teacher,
+                    grade=grade, classroom=classroom, activities=activities,
+                    source_email_id=source_email_id)
+            return _last
+        canonical = self._resolve_canonical_kid_name(user_id, kid)
+        if canonical and canonical != kid:
+            print(f"[update_kid_profile] canonicalize: raw={kid!r} -> "
+                  f"{canonical!r} (user={user_id})")
+            kid = canonical
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM kid_profiles WHERE user_id = %s AND child_name = %s",
+                (user_id, kid),
+            )
+            row = cursor.fetchone()
+            if row:
+                existing_activities = []
+                if row['current_activities']:
+                    try:
+                        existing_activities = json.loads(row['current_activities']) or []
+                    except Exception:
+                        existing_activities = []
+                merged_activities = list(existing_activities)
+                if activities:
+                    seen = {a.lower() for a in merged_activities}
+                    for a in activities:
+                        a_clean = (a or '').strip()
+                        if a_clean and a_clean.lower() not in seen:
+                            merged_activities.append(a_clean)
+                            seen.add(a_clean.lower())
+                updates = {}
+                if school and school.strip():
+                    updates['current_school'] = school.strip()
+                if teacher and teacher.strip():
+                    updates['current_teacher'] = teacher.strip()
+                if grade and grade.strip():
+                    updates['current_grade'] = grade.strip()
+                if classroom and classroom.strip():
+                    updates['current_classroom'] = classroom.strip()
+                if merged_activities != existing_activities:
+                    updates['current_activities'] = json.dumps(merged_activities)
+                if source_email_id:
+                    updates['last_source_email_id'] = source_email_id
+                if updates:
+                    set_parts = []
+                    values = []
+                    for k, v in updates.items():
+                        set_parts.append(f"{k} = %s")
+                        values.append(v)
+                    set_parts.append("updated_at = CURRENT_TIMESTAMP")
+                    cursor.execute(
+                        f"UPDATE kid_profiles SET {', '.join(set_parts)} WHERE id = %s",
+                        values + [row['id']],
+                    )
+                return row['id']
+            new_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO kid_profiles
+                   (id, user_id, child_name, current_school, current_teacher,
+                    current_grade, current_classroom, current_activities,
+                    last_source_email_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (new_id, user_id, kid,
+                 (school or '').strip() or None,
+                 (teacher or '').strip() or None,
+                 (grade or '').strip() or None,
+                 (classroom or '').strip() or None,
+                 json.dumps(activities or []) if activities else None,
+                 source_email_id),
+            )
+            return new_id
+
+    def get_kid_profile(self, user_id: str, child_name: str) -> Optional[Dict]:
+        """Return the kid_profiles row for a kid, or None if not yet built."""
+        kid = (child_name or '').strip()
+        if not kid:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM kid_profiles WHERE user_id = %s AND child_name = %s",
+                (user_id, kid),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if d.get('current_activities'):
+                try:
+                    d['current_activities'] = json.loads(d['current_activities']) or []
+                except Exception:
+                    d['current_activities'] = []
+            else:
+                d['current_activities'] = []
+            return d
 
     def get_pending_or_dismissed_discovered_kid_names(self, user_id: str) -> List[str]:
         """Return lowercased names of this user's discovered_kids whose
@@ -1723,35 +1969,35 @@ class PostgresDatabase:
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (56 of database.py's 364 methods): the full USERS group,
+# Translated so far (61 of database.py's 364 methods): the full USERS group,
 # token management, Stripe webhook idempotency (including the C1 disposition
-# ledger columns — see plan doc §6), processed_emails dedupe, enough of
-# HOUSEHOLDS for create_user's side effect, get_user_children (first real
-# exercise of §2.8's JSON-blob-as-TEXT columns), the full read/lifecycle
-# surface of pending_events + action_items, AND — as of this update —
-# add_pending_event and add_action_item themselves, plus their full
-# dependency chain: get_pending_or_dismissed_discovered_kid_names,
-# _resolve_to_existing_child (4-tier kid-name resolver),
-# _resolve_canonical_kid_name, _canonicalize_for_write. These two were
-# deliberately deferred out of the first batch specifically because of
-# this dependency chain — now done as its own dedicated pass, per the plan.
+# ledger columns), processed_emails dedupe, HOUSEHOLDS (what create_user's
+# side effect needs), the full read/lifecycle surface of pending_events +
+# action_items INCLUDING add_pending_event/add_action_item and their full
+# child-name-canonicalization dependency chain, and — as of this update —
+# the full CHILDREN CRUD (add_child/update_child/delete_child) and
+# KID_PROFILES (update_kid_profile/get_kid_profile). get_user_children was
+# already done (needed earlier as a dependency); this batch closes out the
+# rest of both tables.
 #
-# add_pending_event's INSERT OR IGNORE -> ON CONFLICT DO NOTHING translation
-# targets an EXPRESSION unique index (idx_pending_events_dedup), not a plain
-# column list — verified directly against real Postgres before writing the
-# method (Postgres's ON CONFLICT target must list the same expressions the
-# index was built on). add_action_item's four-stage dedup pipeline (exact-
-# email, exact-twin, amount-signature, fuzzy word-overlap) is pure
-# read-then-decide logic, no new gotchas beyond what's already cataloged.
+# update_kid_profile's multi-kid comma fan-out and activity-list merge
+# (dedup case-insensitive, not replace) are pure Python over already-
+# translated reads — no new gotchas. add_child's write-time dedup reuses
+# _resolve_to_existing_child (already translated); school_aliases.
+# normalize_school_name (external pure module) imported as-is, confirmed
+# no DB dependency first.
 #
-# Verified: tests/test_database_dual.py passes both backends (46 test
-# functions x 2 backends = 92 total, plus test_schema_drift.py's 2 and
+# Verified: tests/test_database_dual.py passes both backends (61 test
+# functions x 2 backends = 122 total, plus test_schema_drift.py's 4 and
 # test_relative_date_translation.py's 7) against local Postgres 18.4 and
-# the real Render dev instance. Every relative-date call site applies the
-# §2.4 catalog's UTC-anchoring rule.
+# the real Render dev instance. One test-writing note worth keeping: a
+# test asserted school="Riverdale" stays "Riverdale" after update_child —
+# failed because school_aliases actually normalizes it to "Riverdale
+# Country School" (the feature working correctly, not a translation bug).
+# Fixed by using a school name absent from that alias table instead of
+# coupling the assertion to its contents.
 #
-# NOT yet translated (~308 of database.py's other methods) — next targets:
-# children/kid_profiles CRUD (rounds out what get_user_children started,
-# §2.8's JSON columns), then processed_emails's remaining methods and
-# digest_jobs/digest_history. See the plan doc's "What's NOT done yet"
-# section for the exact resumption point.
+# NOT yet translated (~303 of database.py's other methods) — next targets:
+# processed_emails's remaining methods, digest_jobs/digest_history (the
+# hot-write tables from §1's inventory not yet touched). See the plan
+# doc's "What's NOT done yet" section for the exact resumption point.

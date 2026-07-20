@@ -794,3 +794,120 @@ def test_add_action_item_canonicalizes_registered_kid(db):
     )
     item = db.get_action_item(item_id)
     assert item['child_name'] == "Lucie Fontaine"
+
+
+# ============ children CRUD ============
+
+def test_add_child_creates_row_with_json_fields(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(
+        user_id, name="Jack Smith", school="Ethical Culture",
+        keywords=["Mrs. Lee", "Room 12"], allergies=["peanuts"],
+    )
+    children = db.get_user_children(user_id)
+    assert len(children) == 1
+    assert children[0]['id'] == child_id
+    assert children[0]['keywords'] == ["Mrs. Lee", "Room 12"]
+    assert children[0]['allergies'] == ["peanuts"]
+
+
+def test_add_child_dedups_against_existing(db):
+    """Write-time dedup via _resolve_to_existing_child — a second add_child
+    call for a name that first-token-matches an existing registered kid
+    returns the EXISTING id, doesn't create a second row."""
+    user_id = _make_user(db)
+    first_id = db.add_child(user_id, name="Jack Smith")
+    second_id = db.add_child(user_id, name="Jack", school="Some Other School")
+    assert second_id == first_id
+    assert len(db.get_user_children(user_id)) == 1
+
+
+def test_add_child_dismisses_matching_discovered_kid(db):
+    user_id = _make_user(db)
+    discovered_id = uuid.uuid4().hex
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO discovered_kids (id, user_id, name, status) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder})",
+            (discovered_id, user_id, "Jack", "pending"),
+        )
+    db.add_child(user_id, name="Jack")
+    row = _fetch_one_dict(db, 'discovered_kids', 'id', discovered_id)
+    assert row['status'] == 'added'
+
+
+def test_update_child_basic_fields(db):
+    """Uses a school name with no entry in school_aliases's normalization
+    table, so the assertion isn't coupled to that table's contents (which
+    "Riverdale" -> "Riverdale Country School" would have been)."""
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Lucie")
+    db.update_child(child_id, school="Some Made Up School Name XYZ")
+    children = db.get_user_children(user_id)
+    assert children[0]['school'] == "Some Made Up School Name XYZ"
+
+
+def test_update_child_stamps_grade_confirmed_only_on_real_change(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jonah", grade=3)
+    db.update_child(child_id, stamp_grade_confirmed=True, grade=3)  # no-op value
+    row = _fetch_one_dict(db, 'children', 'id', child_id)
+    assert row['grade_confirmed_at'] is None  # unchanged grade never stamps
+
+    db.update_child(child_id, stamp_grade_confirmed=True, grade=4)  # real change
+    row = _fetch_one_dict(db, 'children', 'id', child_id)
+    assert row['grade_confirmed_at'] is not None
+
+
+def test_delete_child(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Temporary Kid")
+    db.delete_child(child_id)
+    assert db.get_user_children(user_id) == []
+
+
+# ============ kid_profiles ============
+
+def test_update_and_get_kid_profile(db):
+    user_id = _make_user(db)
+    db.update_kid_profile(user_id, "Vivienne", school="PS 87", teacher="Ms. Chen")
+    profile = db.get_kid_profile(user_id, "Vivienne")
+    assert profile is not None
+    assert profile['current_school'] == "PS 87"
+    assert profile['current_teacher'] == "Ms. Chen"
+    assert profile['current_activities'] == []
+
+
+def test_update_kid_profile_merges_activities_not_replaces(db):
+    user_id = _make_user(db)
+    db.update_kid_profile(user_id, "Jack", activities=["soccer"])
+    db.update_kid_profile(user_id, "Jack", activities=["piano"])
+    profile = db.get_kid_profile(user_id, "Jack")
+    assert set(profile['current_activities']) == {"soccer", "piano"}
+
+
+def test_update_kid_profile_activity_dedup_case_insensitive(db):
+    user_id = _make_user(db)
+    db.update_kid_profile(user_id, "Jack", activities=["Soccer"])
+    db.update_kid_profile(user_id, "Jack", activities=["soccer"])  # same, different case
+    profile = db.get_kid_profile(user_id, "Jack")
+    assert profile['current_activities'] == ["Soccer"]  # not duplicated
+
+
+def test_update_kid_profile_canonicalizes_registered_kid(db):
+    """Routes through _resolve_canonical_kid_name — a registered "Vivienne
+    Davis" absorbs the parser's "Vivienne" extraction into one profile."""
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Vivienne Davis")
+    db.update_kid_profile(user_id, "Vivienne", school="PS 87")
+    assert db.get_kid_profile(user_id, "Vivienne Davis") is not None
+    assert db.get_kid_profile(user_id, "Vivienne") is None  # stored under canonical name only
+
+
+def test_update_kid_profile_multikid_comma_fanout(db):
+    user_id = _make_user(db)
+    db.update_kid_profile(user_id, "Lucie,Jack", school="Riverdale")
+    assert db.get_kid_profile(user_id, "Lucie")['current_school'] == "Riverdale"
+    assert db.get_kid_profile(user_id, "Jack")['current_school'] == "Riverdale"
