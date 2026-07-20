@@ -437,6 +437,32 @@ def process_inbound_sms(params: dict, db, *,
                            'schedule_changes': []}, parsed)
     else:
         grounded, held = _split_grounded(parsed, combined_text, received_iso)
+
+    # SHADOW (DATE_RESOLVER_SHADOW + 5-friendly allowlist, default OFF): after the
+    # incumbent per-item grounding gate decides commit-vs-hold, run the C5
+    # resolver on the SAME items and LOG disagreements only. NEVER alters the
+    # grounded/held split above. Anchor = the SMS receipt day (a texted flyer is
+    # contemporaneous). Fully fail-open — the whole block is wrapped.
+    try:
+        import date_resolver as _dr
+        import date_provenance as _dp
+        _uemail = (user.get('email') if isinstance(user, dict) else '') or ''
+        if _dr.shadow_enabled() and _dp.user_in_date_allowlist(_uemail):
+            for _key, _datef in (('events', 'date'),
+                                 ('action_items', 'deadline'),
+                                 ('schedule_changes', 'date')):
+                for _item in (parsed.get(_key) or []):
+                    if not isinstance(_item, dict):
+                        continue
+                    _inc = ('KEPT' if _grounded(_item.get(_datef), received_iso,
+                                                combined_text) else 'STRIPPED')
+                    _dr.run_shadow(_uemail, [_item], combined_text, received_iso,
+                                   [_inc], context='sms',
+                                   tz=(user.get('timezone') if isinstance(user, dict)
+                                       else None))
+    except Exception as _e:
+        log(f"date-resolver-shadow skipped (non-fatal): {type(_e).__name__}: {_e}")
+
     has_grounded = bool(grounded.get('events') or grounded.get('action_items')
                         or grounded.get('schedule_changes')
                         or grounded.get('items_to_bring'))

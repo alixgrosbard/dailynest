@@ -36,10 +36,26 @@ completeness and future DST-sensitive extensions; date-granular math doesn't rea
 it today.
 """
 
+import os
 import re
 from datetime import date, timedelta
 
 import date_provenance
+
+
+# ---------------------------------------------------------------------------
+# Shadow-mode flag (Phase 3 wiring). Default OFF; read at call time (the
+# referral_flow_enabled / MEMBERSHIP_ORG_FILTER_ENABLED idiom) so a Render env
+# flip takes effect on the next run with no redeploy. Shadow NEVER alters the
+# incumbent admission decision — it only computes the resolver's verdict and logs
+# disagreements. The env flag AND date_provenance's 5-friendly allowlist must
+# BOTH be satisfied for the shadow to run at all.
+# ---------------------------------------------------------------------------
+
+def shadow_enabled():
+    """True when DATE_RESOLVER_SHADOW is set truthy. Read at call time."""
+    v = (os.environ.get('DATE_RESOLVER_SHADOW') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
 
 
 # ---------------------------------------------------------------------------
@@ -135,13 +151,13 @@ def anchor_for_forward(forwarded_body, receipt_iso):
     Returns (anchor_iso, source) where source is 'forwarded_header' or
     'receipt_day'. Pure + fail-safe: any parse trouble falls back to receipt.
     """
-    receipt = date_provenance._parse(receipt_iso)
+    receipt = date_provenance.parse_dt(receipt_iso)
     body = forwarded_body or ''
     try:
         for m in _INNER_DATE_RE.finditer(body):
             raw = (m.group(1) or '').strip()
-            iso = date_provenance._email_iso(raw)
-            hdr = date_provenance._parse(iso)
+            iso = date_provenance.email_iso(raw)
+            hdr = date_provenance.parse_dt(iso)
             if hdr is None:
                 continue
             if receipt is not None:
@@ -250,7 +266,7 @@ def resolve_reference(text, anchor_iso):
     cue_tag names the class that fired ('md_name' / 'md_num' / 'iso' / 'weekday'
     / 'relative' / 'bare_ordinal' / '') for inspectability + tests.
     """
-    anchor = date_provenance._parse(anchor_iso)
+    anchor = date_provenance.parse_dt(anchor_iso)
     if anchor is None:
         return None, ''
     t = text or ''
@@ -373,7 +389,7 @@ def _admit_derived(item):
         return Resolution(provenance=PROV_UNKNOWN, admitted=False,
                           reason='unresolved',
                           detail={**detail, '_rejected': 'anchor_not_span_grade'})
-    if date_provenance._parse(anchor_iso) is None:
+    if date_provenance.parse_dt(anchor_iso) is None:
         return Resolution(provenance=PROV_UNKNOWN, admitted=False,
                           reason='unresolved',
                           detail={**detail, '_rejected': 'anchor_no_date'})
@@ -468,6 +484,67 @@ def resolve_and_admit(items, source_text, anchor_iso, tz=None):
 
 
 # ---------------------------------------------------------------------------
+# Shadow-mode runner (Phase 3 wiring)
+# ---------------------------------------------------------------------------
+
+def _resolver_verdict(res):
+    """Compress a Resolution into the three-way shadow verdict the ledger tracks:
+    ADMIT (a date the resolver would keep), CONFLICT (resolver disagrees with the
+    AI-emitted date), or TRAY (nothing resolvable -> Date-to-confirm)."""
+    if res.reason == 'resolver_conflict':
+        return 'CONFLICT'
+    if res.admitted:
+        return 'ADMIT'
+    return 'TRAY'
+
+
+def run_shadow(user_email, items, source_text, anchor_iso, incumbents,
+               context='digest', tz=None):
+    """Run the resolver in SHADOW alongside an already-made incumbent decision and
+    LOG disagreements only. NEVER alters anything: it returns None and mutates no
+    input. Fully fail-open — any error is logged and swallowed so the live
+    pipeline is untouched.
+
+    Gate: BOTH date_resolver.shadow_enabled() (DATE_RESOLVER_SHADOW) AND
+    date_provenance.user_in_date_allowlist(user_email) (the 5-friendly cohort)
+    must hold, or the resolver is never called (zero behavior change with the flag
+    off, and no work for non-allowlisted users).
+
+    `items`       : the parser items being admitted (positionally meaningful).
+    `source_text` : subject + body grounding haystack for this channel.
+    `anchor_iso`  : the channel's anchor date (send date / receipt day / fwd hdr).
+    `incumbents`  : a list positionally aligned with `items`, each 'KEPT' or
+                    'STRIPPED' — the incumbent guard's decision for that item.
+    `context`     : short channel tag for the log line ('digest'/'forward'/'sms').
+    """
+    try:
+        if not shadow_enabled():
+            return None
+        if not date_provenance.user_in_date_allowlist(user_email):
+            return None
+        resolutions = resolve_and_admit(items, source_text, anchor_iso, tz=tz)
+        for idx, res in enumerate(resolutions):
+            incumbent = 'KEPT'
+            if idx < len(incumbents or []):
+                incumbent = incumbents[idx] or 'KEPT'
+            verdict = _resolver_verdict(res)
+            item = items[idx] if idx < len(items or []) else {}
+            parsed = _item_date(item) if isinstance(item, dict) else ''
+            title = ''
+            if isinstance(item, dict):
+                title = (item.get('title') or item.get('task')
+                         or item.get('change') or '')[:80]
+            print(f"[date-resolver-shadow] ctx={context} user={user_email} "
+                  f"item={title!r} incumbent={incumbent} resolver={verdict} "
+                  f"parsed={parsed!r} resolved={res.resolved_iso!r} "
+                  f"provenance={res.provenance}")
+    except Exception as e:
+        print(f"[date-resolver-shadow] error ctx={context} user={user_email}: "
+              f"{type(e).__name__}: {e}")
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
 
@@ -483,5 +560,5 @@ def _item_date(item):
 
 def _norm_iso(raw):
     """Normalize a raw date-ish string to 'YYYY-MM-DD', or '' if unparseable."""
-    d = date_provenance._parse(raw)
+    d = date_provenance.parse_dt(raw)
     return d.isoformat() if d else ''

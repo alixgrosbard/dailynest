@@ -541,6 +541,32 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
         if n and log:
             log(f"grounding stripped {n} unverified date(s) src={source_id}")
 
+    # SHADOW (DATE_RESOLVER_SHADOW + 5-friendly allowlist, default OFF): after the
+    # incumbent forward-in grounding decides, run the C5 resolver on the SAME
+    # events/schedule_changes and LOG disagreements only. NEVER alters the payload.
+    # The forward anchor attempts the ORIGINAL send date (inner Date: header)
+    # first, falling back to the receipt day — the C5 fix for stale forwards. The
+    # whole block is fail-open so it can never break the ingest.
+    try:
+        import date_resolver as _dr
+        import date_provenance as _dp
+        _uemail = (user.get('email') if isinstance(user, dict) else '') or ''
+        if _dr.shadow_enabled() and _dp.user_in_date_allowlist(_uemail):
+            _subject = email_for_parser.get('subject') or ''
+            _body = _subject + '\n' + (email_for_parser.get('body') or '')
+            _anchor, _anchor_src = _dr.anchor_for_forward(_body, today_str)
+            for _key in ('events', 'schedule_changes'):
+                for _item in (parsed.get(_key) or []):
+                    if not isinstance(_item, dict):
+                        continue
+                    _inc = 'STRIPPED' if _item.get('_date_stripped') else 'KEPT'
+                    _dr.run_shadow(_uemail, [_item], _body, _anchor, [_inc],
+                                   context=f'forward/{_anchor_src}',
+                                   tz=user_tz)
+    except Exception as e:
+        if log:
+            log(f"date-resolver-shadow skipped (non-fatal): {type(e).__name__}: {e}")
+
     events_persisted = 0
     for event in parsed.get('events', []):
         try:

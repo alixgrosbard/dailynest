@@ -50,6 +50,19 @@ def _parse(iso):
         return None
 
 
+def user_in_date_allowlist(user_email):
+    """Membership-only check against the 5-friendly cohort, ignoring the
+    DATE_PROVENANCE_ENABLED fleet flag. Used by date_resolver's shadow wiring to
+    scope its shadow logging to exactly the same cohort, independent of the
+    incumbent guard's fleet ramp state."""
+    return (user_email or '').lower().strip() in DATE_PROVENANCE_ALLOWLIST
+
+
+# Public alias — date_resolver depends on this ISO-date parse (the live date
+# authority must not reach into another module's private API).
+parse_dt = _parse
+
+
 def _explicit_date_present(d, text):
     """Does an explicit representation of date `d` appear in lowercased `text`?"""
     full = d.strftime('%B').lower()        # june
@@ -363,3 +376,8 @@ def _email_iso(raw):
         pass
     m = re.search(r'(\d{4})-(\d{2})-(\d{2})', raw)
     return f'{m.group(1)}-{m.group(2)}-{m.group(3)}' if m else ''
+
+
+# Public alias — date_resolver depends on this RFC2822/Gmail date normalizer (the
+# live date authority must not reach into another module's private API).
+email_iso = _email_iso

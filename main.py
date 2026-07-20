@@ -1963,6 +1963,38 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] date-provenance skipped (non-fatal): {e}")
 
+            # SHADOW (DATE_RESOLVER_SHADOW + 5-friendly allowlist, default OFF):
+            # after the incumbent strip decides, run the C5 resolver on the SAME
+            # events and LOG disagreements only. The incumbent decision above is
+            # NEVER altered; this block resolves nothing into the pipeline. Fully
+            # fail-open (the whole block is wrapped) so it can never break a send.
+            try:
+                import date_resolver as _dr
+                if _dr.shadow_enabled() and \
+                        _dp.user_in_date_allowlist(user_email):
+                    _by_id = {}
+                    for _em in (emails or []):
+                        _gid = (_em.get('id') or _em.get('gmail_id')
+                                or _em.get('source_email_id'))
+                        if _gid:
+                            _by_id[_gid] = _em
+                    for _ev in (parsed_data.get('events') or []):
+                        if not isinstance(_ev, dict):
+                            continue
+                        _gid = _ev.get('source_email_id') or _ev.get('gmail_id')
+                        _em = _by_id.get(_gid) or {}
+                        _subject = _em.get('subject') or ''
+                        _body = _subject + '\n' + (_em.get('body')
+                                                   or _em.get('snippet') or '')
+                        _anchor = _dp.email_iso(_em.get('date') or '')
+                        # Incumbent verdict for THIS event: strip_guessed_dates
+                        # leaves a _date_stripped breadcrumb when it stripped.
+                        _inc = 'STRIPPED' if _ev.get('_date_stripped') else 'KEPT'
+                        _dr.run_shadow(user_email, [_ev], _body, _anchor,
+                                       [_inc], context='digest', tz=user_tz)
+            except Exception as e:
+                print(f"[date-resolver-shadow] digest skipped (non-fatal): {e}")
+
             # CLASS 8 (SESSION_START_WEEKEND_ABSTAIN, default OFF): a session /
             # camp-START event dated on a WEEKEND is almost always a mis-bound
             # date; demote it to undated unless the source explicitly places the
