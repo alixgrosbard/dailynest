@@ -65,7 +65,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'digest_parents', 'dismiss_signals', 'engagement_events',
                         'watched_senders', 'blocked_senders', 'blocked_domains',
                         'digest_recipients', 'content_categories', 'referrals',
-                        'learned_patterns', 'lup_aggregator_runs', 'filtered_items']
+                        'learned_patterns', 'lup_aggregator_runs', 'filtered_items',
+                        'household_invites', 'user_drips']
 
 
 def _truncate_pg(instance):
@@ -2037,3 +2038,182 @@ def test_log_filtered_item_returns_id(db):
         final_score=0.9, item_title_snapshot="Soccer practice",
         source_sender_snapshot="coach@example.com")
     assert row_id is not None
+
+
+# ============ households / household_invites ============
+
+def test_sync_household_schedule_from_primary(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    db.update_user(user_id, timezone="America/Chicago", digest_time="07:30",
+                    digest_frequency="daily", digest_days="weekdays")
+
+    assert db.sync_household_schedule_from_primary(user_id) is True
+
+    hh = db.fetch_household(hh_id)
+    assert hh['timezone'] == "America/Chicago"
+    assert hh['digest_time'] == "07:30"
+
+
+def test_sync_household_schedule_from_primary_false_for_non_primary(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    partner_id = _make_user(db)
+    db.update_user(partner_id, household_id=hh_id, role='partner')
+
+    assert db.sync_household_schedule_from_primary(partner_id) is False
+    # A user id that doesn't exist at all also returns False.
+    assert db.sync_household_schedule_from_primary("nonexistent-user") is False
+
+
+def test_create_household_invite_cancels_prior(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+
+    first = db.create_household_invite(hh_id, user_id, "partner1@example.com", "Sam")
+    second = db.create_household_invite(hh_id, user_id, "partner2@example.com", "Alex")
+
+    refetched_first = db.fetch_household_invite_by_token(first['token'])
+    assert refetched_first['cancelled_at'] is not None
+    refetched_second = db.fetch_household_invite_by_token(second['token'])
+    assert refetched_second['cancelled_at'] is None
+
+
+def test_mark_household_invite_accepted(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    invite = db.create_household_invite(hh_id, user_id, "partner@example.com", "Sam")
+    partner_id = _make_user(db)
+
+    assert db.mark_household_invite_accepted(invite['id'], partner_id) is True
+    accepted = db.fetch_household_invite_by_token(invite['token'])
+    assert accepted['accepted_user_id'] == partner_id
+    assert accepted['accepted_at'] is not None
+
+    # Re-accepting the same invite fails (already accepted).
+    assert db.mark_household_invite_accepted(invite['id'], partner_id) is False
+
+
+def test_count_household_members_and_fetch_active_primary_first(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    partner_id = _make_user(db)
+    db.update_user(partner_id, household_id=hh_id, role='partner')
+
+    assert db.count_household_members(hh_id) == 2
+    members = db.fetch_active_users_for_household(hh_id)
+    assert members[0]['id'] == user_id  # primary first
+    assert {m['id'] for m in members} == {user_id, partner_id}
+
+
+def test_count_household_members_excludes_inactive(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    partner_id = _make_user(db)
+    db.update_user(partner_id, household_id=hh_id, role='partner', is_active=0)
+
+    assert db.count_household_members(hh_id) == 1
+
+
+def test_household_is_onboarded_via_onboarding_complete(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    assert db.household_is_onboarded(hh_id) is False
+    db.update_user(user_id, onboarding_complete=1)
+    assert db.household_is_onboarded(hh_id) is True
+
+
+def test_household_is_onboarded_via_prior_digest_history(db):
+    user_id = _make_user(db)
+    hh_id = db.get_user(user_id)['household_id']
+    assert db.household_is_onboarded(hh_id) is False
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id)
+    assert db.household_is_onboarded(hh_id) is True
+
+
+def test_household_is_onboarded_false_with_no_active_members(db):
+    assert db.household_is_onboarded("nonexistent-household") is False
+
+
+def test_fetch_household_recipients_dedupes_by_email(db):
+    user_id = _make_user(db, email="parent@example.com", display_name="Parent")
+    hh_id = db.get_user(user_id)['household_id']
+    db.add_recipient(user_id, "coparent@example.com", name="Co-parent")
+    # Same email as the primary user, different case — should dedupe.
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"UPDATE digest_recipients SET household_id = {placeholder} WHERE user_id = {placeholder}",
+            (hh_id, user_id))
+
+    recipients = db.fetch_household_recipients(hh_id)
+    emails = {r['email'].lower() for r in recipients}
+    assert emails == {"parent@example.com", "coparent@example.com"}
+
+
+# ============ user_drips ============
+
+def test_schedule_and_get_pending_drips(db):
+    user_id = _make_user(db)
+    signup = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    db.schedule_user_drips(user_id, signup_date=signup)
+
+    pending = db.get_pending_drips(current_time=datetime.now())
+    assert len(pending) > 0
+    assert all(p['user_id'] == user_id for p in pending)
+    assert all(p['status'] == 'pending' for p in pending)
+
+
+def test_schedule_user_drips_is_idempotent(db):
+    user_id = _make_user(db)
+    db.schedule_user_drips(user_id)
+    db.schedule_user_drips(user_id)  # re-run must not duplicate rows
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT COUNT(*) FROM user_drips WHERE user_id = {placeholder}",
+            (user_id,))
+        count_first = cursor.fetchone()[0]
+    db.schedule_user_drips(user_id)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT COUNT(*) FROM user_drips WHERE user_id = {placeholder}",
+            (user_id,))
+        count_second = cursor.fetchone()[0]
+    assert count_first == count_second
+
+
+def test_mark_drip_sent(db):
+    user_id = _make_user(db)
+    db.schedule_user_drips(user_id)
+    db.mark_drip_sent(user_id, 1)
+    pending = db.get_pending_drips(
+        current_time=datetime.now() + timedelta(days=30))
+    assert all(p['drip_number'] != 1 for p in pending)
+
+
+# ============ get_all_user_events (pending_events calendar feed) ============
+
+def test_get_all_user_events_within_range(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="In range",
+                   start_time=(datetime.now(timezone.utc) + timedelta(days=5)).strftime('%Y-%m-%d %H:%M:%S'))
+    _insert_event(db, user_id, title="Out of range",
+                   start_time=(datetime.now(timezone.utc) + timedelta(days=200)).strftime('%Y-%m-%d %H:%M:%S'))
+
+    events = db.get_all_user_events(user_id, days_back=90, days_forward=90)
+    titles = {e['title'] for e in events}
+    assert titles == {"In range"}
+
+
+def test_get_all_user_events_excludes_dismissed(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Dismissed event",
+                  start_time=(datetime.now(timezone.utc) + timedelta(days=5)).strftime('%Y-%m-%d %H:%M:%S'),
+                  dismissed_at=datetime.now(timezone.utc))
+    events = db.get_all_user_events(user_id)
+    assert events == []

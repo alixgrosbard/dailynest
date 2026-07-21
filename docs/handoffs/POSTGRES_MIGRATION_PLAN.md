@@ -1643,17 +1643,57 @@ plus schema_drift's 4 and relative_date_translation's 7 — 311 total, all green
 Postgres 18.4 and the real Render dev instance (ran the FULL file against Render this time,
 not just the new batch's subset, given the LUP tables' relative sensitivity).
 
-**Next targets, in priority order:** the rest of `households` (partial today — only what
-`create_user`'s side effect needs), `user_drips`, `email_events`, and the admin/QA/
-founder-tooling tables, ahead of the high-volume radar/logging tables, continuing the same
-batch-by-batch discipline. Each new batch should keep getting its own test coverage in
-`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's the pattern that found §2.16 through §2.20 (now with two distinct
-instances), the cascade-gap finding, the expression-index conflict target, and the
-parameter-base relative-date shape, none of which were visible from reading the schema first.
-Treat that as the standing method, not a one-off — but also don't force a new finding where
-none exists, as both this batch and the LUP batch mostly demonstrated (a good sign: the
-catalog is maturing, most remaining tables are smaller and simpler than what's already done).
+**Update 2026-07-21 (later still): the rest of `households`, the full `user_drips` table, and
+`get_all_user_events` translated — 153 of 364 methods.** This closes out every table in §1's
+core-account + digest-pipeline groups except `email_events` and the admin/QA/founder-tooling
+tables.
+
+`households`: `sync_household_schedule_from_primary` (the fix for the 2026-05-29 "6 AM instead
+of 7 AM" bug — a household's schedule must mirror its primary's), `create_household_invite`/
+`fetch_household_invite_by_token`/`mark_household_invite_accepted`, `count_household_members`/
+`fetch_active_users_for_household`, `household_is_onboarded`, `fetch_household_recipients`.
+Deliberately skipped `backfill_households`/`normalize_school_names` — both are one-time
+`_init_db()`-boot-only migration helpers with no other caller, out of scope since
+`database_pg.py` doesn't have (or need) an `_init_db()`-style bootstrap; Postgres schema comes
+from Alembic instead. `user_drips`: `schedule_user_drips`, `get_pending_drips`,
+`mark_drip_sent`. Plus `get_all_user_events`, a `pending_events` read for the `.ics` calendar
+feed.
+
+No new catalog entry needed, but a genuine, worth-documenting **behavior divergence** found
+translating `get_pending_drips` (2026-07-21) — not a gotcha requiring a fix, the opposite: a
+case where the Postgres translation is naturally MORE correct than the SQLite original.
+SQLite's `scheduled_at <= ?` compares a stored, space-separated datetime string (SQLite's own
+adapter format, `'2026-07-21 10:30:00'`) against a bound parameter built via
+`current_time.isoformat()` (`'T'`-separated, `'2026-07-21T10:30:00'`) — a lexicographic TEXT
+comparison between two *differently formatted* strings. Since `' '` (0x20) sorts before `'T'`
+(0x54), every same-calendar-day row satisfies the comparison regardless of its actual
+time-of-day — confirmed directly against real SQLite, a genuine latent bug in `database.py`
+today. This does NOT reproduce in Postgres: `scheduled_at` is a real `TIMESTAMP` column, and
+passing `current_time` as a native Python `datetime` (rather than a pre-formatted string, which
+psycopg2 doesn't need) makes the comparison genuinely chronological. Worth flagging for Phase
+3's dual-write validation, not for a fix here: the two backends can legitimately disagree on
+which same-day drips are "due" at a given instant, and that's Postgres being right, not drift
+to chase down.
+
+Verified: `tests/test_database_dual.py` now has 165 test functions (330 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 341 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** `email_events` (Resend webhook events, ~17K rows — the
+one remaining hot-ish table in the "digest send + user interaction" group) and the admin/QA/
+founder-tooling tables (`admin_actions`, `qa_findings`/`digest_quality_events`,
+`radar_compare_results`/`radar_run_snapshots`, `briefing_snapshots`, `draft_events`,
+`social_posts`, the rest of `processed_stripe_events`, `code_test_sends`), ahead of the
+high-volume radar/logging tables (`observations`/`capture_log`/`claude_calls`/etc. — the two
+the hub already flagged as needing a retention-policy conversation before their shape gets
+locked in by a migration), continuing the same batch-by-batch discipline. Each new batch
+should keep getting its own test coverage in `tests/test_database_dual.py` and should
+specifically try to break any gotcha category it's the first to touch — that's the pattern
+that found §2.16 through §2.20 (now with two distinct instances) and the get_pending_drips
+divergence, none of which were visible from reading the schema first. Treat that as the
+standing method, not a one-off — but also don't force a new finding where none exists, as
+several recent batches have demonstrated (a good sign: the catalog is maturing, and most
+remaining tables are smaller and simpler than what's already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

@@ -25,9 +25,10 @@ EXISTS` is retired in favor of real migrations — run
 
 import json
 import os
+import secrets
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 # Pure-Python helpers with no DB dependency — reused directly from
@@ -246,7 +247,7 @@ class PostgresDatabase:
             """)
             return [dict(row) for row in cursor.fetchall()]
 
-    # ============ HOUSEHOLDS (partial — only what create_user needs) ============
+    # ============ HOUSEHOLDS ============
 
     def insert_household(self, primary_user_id, billing_tier, stripe_subscription_id,
                           timezone, digest_time, digest_frequency, digest_days):
@@ -270,6 +271,278 @@ class PostgresDatabase:
             cursor.execute("SELECT * FROM households WHERE id = %s", (household_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def sync_household_schedule_from_primary(self, user_id: str) -> bool:
+        """Copy a user's schedule fields into their household row, but only
+        when that user is the household's PRIMARY. See database.py's
+        docstring for the "6 AM instead of 7 AM" bug this exists to
+        prevent. Returns True if a household row was updated."""
+        user = self.get_user(user_id)
+        if not user:
+            return False
+        hh_id = user.get('household_id')
+        if not hh_id:
+            return False
+        hh = self.fetch_household(hh_id)
+        if not hh or hh.get('primary_user_id') != user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE households
+                      SET timezone = %s, digest_time = %s,
+                          digest_frequency = %s, digest_days = %s
+                    WHERE id = %s""",
+                (
+                    user.get('timezone') or 'America/New_York',
+                    user.get('digest_time') or '07:00',
+                    user.get('digest_frequency') or 'daily',
+                    user.get('digest_days') or 'everyday',
+                    hh_id,
+                ),
+            )
+            return cursor.rowcount > 0
+
+    def create_household_invite(self, household_id, inviter_user_id, partner_email,
+                                partner_first_name):
+        """Create an invite, auto-cancelling any prior pending invite for
+        the same household. The UPDATE (cancel-prior) + INSERT (new
+        invite) share a single `_connection()` block on purpose — same
+        single-transaction reasoning as the SQLite original: a crash
+        between them can't leave a household with all invites cancelled
+        but no replacement.
+
+        expires_at is computed in Python (naive UTC, formatted
+        'YYYY-MM-DD HH:MM:SS') exactly as database.py does — engine-
+        agnostic, no relative-date SQL involved."""
+        invite_id = uuid.uuid4().hex
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.utcnow() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE household_invites
+                   SET cancelled_at = CURRENT_TIMESTAMP
+                 WHERE household_id = %s
+                   AND accepted_at IS NULL
+                   AND cancelled_at IS NULL
+            """, (household_id,))
+
+            cursor.execute("""
+                INSERT INTO household_invites (id, household_id, inviter_user_id,
+                                               partner_email, partner_first_name,
+                                               token, expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (invite_id, household_id, inviter_user_id, partner_email,
+                  partner_first_name, token, expires_at))
+
+        return self.fetch_household_invite_by_token(token)
+
+    def fetch_household_invite_by_token(self, token):
+        """Return invite row by token, or None."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM household_invites WHERE token = %s", (token,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mark_household_invite_accepted(self, invite_id, accepted_user_id):
+        """Mark invite as accepted. Returns False if the invite doesn't
+        exist, is already accepted, or has been cancelled."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE household_invites
+                   SET accepted_at = CURRENT_TIMESTAMP,
+                       accepted_user_id = %s
+                 WHERE id = %s
+                   AND accepted_at IS NULL
+                   AND cancelled_at IS NULL
+            """, (accepted_user_id, invite_id))
+            return cursor.rowcount > 0
+
+    def count_household_members(self, household_id):
+        """Count active members of a household."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT COUNT(*) AS c FROM users
+                 WHERE household_id = %s
+                   AND (is_active IS NULL OR is_active = 1)
+            """, (household_id,))
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
+    def fetch_active_users_for_household(self, household_id):
+        """Return all active users belonging to a household, primary
+        first then by creation time, so the inviter is always [0]."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT * FROM users
+                 WHERE household_id = %s
+                   AND (is_active IS NULL OR is_active = 1)
+                 ORDER BY (role = 'primary') DESC, created_at ASC
+            """, (household_id,))
+            rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    def household_is_onboarded(self, household_id) -> bool:
+        """True if a household is provably set up and should be scheduled.
+        See database.py's docstring for the full (a)/(b) rationale
+        (onboarding_complete OR a prior digest_history send, keyed by
+        household_id or any active member's user_id). Pure read.
+
+        The dynamic `IN (?, ?, ...)` placeholder-count building for
+        member_ids becomes `= ANY(%s)` over the Python list — same
+        simplification already applied elsewhere (forget_processed_
+        email_ids, expire_stale_digest_jobs's trigger-source check)."""
+        if not household_id:
+            return False
+        members = self.fetch_active_users_for_household(household_id)
+        if not members:
+            return False
+        if any(m.get('onboarding_complete') for m in members):
+            return True
+        member_ids = [m['id'] for m in members if m.get('id')]
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM digest_history WHERE household_id = %s LIMIT 1",
+                (household_id,),
+            )
+            if cursor.fetchone():
+                return True
+            if member_ids:
+                cursor.execute(
+                    "SELECT 1 FROM digest_history WHERE user_id = ANY(%s) LIMIT 1",
+                    (member_ids,),
+                )
+                if cursor.fetchone():
+                    return True
+        return False
+
+    def fetch_household_recipients(self, household_id):
+        """Return all delivery targets for a household digest: household
+        members' own emails + every digest_recipients row keyed to this
+        household, deduplicated by email (case-insensitive)."""
+        seen = {}
+        members = self.fetch_active_users_for_household(household_id)
+        for m in members:
+            key = (m['email'] or '').strip().lower()
+            if key and key not in seen:
+                seen[key] = {'email': m['email'], 'display_name': m.get('display_name') or ''}
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT email, name AS display_name
+                  FROM digest_recipients
+                 WHERE household_id = %s
+                   AND (is_active IS NULL OR is_active = 1)
+            """, (household_id,))
+            rows = cursor.fetchall()
+        for r in rows:
+            key = (r['email'] or '').strip().lower()
+            if key and key not in seen:
+                seen[key] = {'email': r['email'], 'display_name': r['display_name'] or ''}
+        return list(seen.values())
+
+    # ============ USER_DRIPS ============
+
+    def schedule_user_drips(self, user_id: str, signup_date: datetime = None):
+        """Schedule all drip emails for a new trial user.
+
+        §2.3: INSERT OR IGNORE -> ON CONFLICT (user_id, drip_number) DO
+        NOTHING, targeting the table's composite PK (both columns
+        NOT NULL, so §2.16 doesn't apply)."""
+        from drip_emails import DRIP_SCHEDULE
+        if signup_date is None:
+            signup_date = datetime.now()
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            for drip_number, timing in DRIP_SCHEDULE.items():
+                scheduled_at = signup_date + timedelta(
+                    days=timing['day_offset'],
+                    hours=timing.get('hour_offset', 0)
+                )
+                cursor.execute(
+                    """INSERT INTO user_drips
+                       (user_id, drip_number, scheduled_at, status)
+                       VALUES (%s, %s, %s, 'pending')
+                       ON CONFLICT (user_id, drip_number) DO NOTHING""",
+                    (user_id, drip_number, scheduled_at)
+                )
+
+    def get_pending_drips(self, current_time: datetime = None) -> List[Dict]:
+        """Get all drip emails that are due to be sent.
+
+        Behavior note, found translating this method (2026-07-21): the
+        SQLite original compares `scheduled_at <= ?` where the bound
+        parameter is `current_time.isoformat()` (a 'T'-separated string).
+        SQLite's own datetime adapter stores `scheduled_at` SPACE-
+        separated ('2026-07-21 10:30:00', not '...T10:30:00'), so this is
+        actually a lexicographic TEXT comparison between two DIFFERENT
+        formats — and since ' ' (0x20) sorts before 'T' (0x54), any
+        same-calendar-day row satisfies the '<=' comparison regardless of
+        its actual time-of-day, a pre-existing latent bug in database.py
+        (confirmed directly, not assumed). This does NOT reproduce in
+        Postgres: `scheduled_at` is a real TIMESTAMP column, and passing
+        `current_time` as a native Python datetime (rather than a
+        pre-formatted string) makes this a genuine chronological
+        comparison — Postgres will correctly withhold a same-day drip
+        until its actual scheduled hour. Worth knowing for Phase 3's
+        dual-write validation: the two backends can legitimately return
+        different rows for this narrow same-day edge case, and that's the
+        Postgres side being MORE correct, not a translation bug."""
+        if current_time is None:
+            current_time = datetime.now()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT * FROM user_drips
+                   WHERE status = 'pending'
+                   AND scheduled_at <= %s
+                   ORDER BY scheduled_at ASC""",
+                (current_time,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_drip_sent(self, user_id: str, drip_number: int):
+        """Mark a drip email as sent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_drips
+                   SET status = 'sent', sent_at = %s
+                   WHERE user_id = %s AND drip_number = %s""",
+                (datetime.now(), user_id, drip_number)
+            )
+
+    def get_all_user_events(self, user_id: str, days_back: int = 90, days_forward: int = 90) -> List[Dict]:
+        """Get all pending_events for a user within a date range (for the
+        calendar feed). Both confirmed and unconfirmed. start_date/
+        end_date are plain 'YYYY-MM-DD' strings compared against
+        start_time (a TEXT column) — a direct text-to-text comparison, no
+        casting needed (unlike §2.17's case, which compared against a
+        computed date/timestamp expression, not another plain string)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            now = datetime.now()
+            start_date = (now - timedelta(days=days_back)).strftime('%Y-%m-%d')
+            end_date = (now + timedelta(days=days_forward)).strftime('%Y-%m-%d')
+            cursor.execute(
+                """SELECT * FROM pending_events
+                   WHERE user_id = %s
+                   AND start_time >= %s
+                   AND start_time <= %s
+                   AND dismissed_at IS NULL
+                   ORDER BY start_time ASC""",
+                (user_id, start_date, end_date)
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     # ============ TOKEN MANAGEMENT ============
     # upsert_user_tokens is gotcha §2.3's easy case: SQLite's
@@ -4125,44 +4398,56 @@ class PostgresDatabase:
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (141 of database.py's 364 methods): the full USERS
+# Translated so far (153 of database.py's 364 methods): the full USERS
 # group, token management, Stripe webhook idempotency, the full CHILDREN
 # CRUD and KID_PROFILES, the full read/lifecycle surface of pending_events
 # + action_items, PROCESSED_EMAILS, DIGEST_JOBS, DIGEST_HISTORY,
 # CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS, ITEM_ASSIGNMENTS,
 # DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS, BLOCKED_SENDERS/
 # BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS, CONTENT_CATEGORIES,
-# REFERRALS, and — as of this update — the full LUP backing store
-# (`learned_patterns`, `lup_aggregator_runs`, `filtered_items` — see
-# LUP.md, read first, for the architecture; the actual math/decision
-# logic lives in lup_aggregator.py, pure Python, not part of this
-# translation surface). This closes out every remaining cold "core
-# account" table from §1's inventory except the rest of HOUSEHOLDS, and
-# every hot-write table except the radar-layer logging tables.
+# REFERRALS, the full LUP backing store (learned_patterns/
+# lup_aggregator_runs/filtered_items — see LUP.md first), and — as of this
+# update — the rest of HOUSEHOLDS (sync_household_schedule_from_primary,
+# create_household_invite/fetch_household_invite_by_token/
+# mark_household_invite_accepted, count_household_members/
+# fetch_active_users_for_household, household_is_onboarded,
+# fetch_household_recipients), the full USER_DRIPS table
+# (schedule_user_drips/get_pending_drips/mark_drip_sent), and
+# get_all_user_events (a pending_events read for the calendar feed). This
+# closes out every table in §1's core-account + digest-pipeline groups
+# except email_events and the admin/QA/founder-tooling tables, and every
+# hot-write table except the radar-layer logging tables.
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha shapes this batch — none
-# of the three LUP tables' user_id columns carry an FK (plain TEXT), so
-# §2.20's class doesn't apply here. insert_learned_pattern/
-# start_aggregator_run introduce one small, deliberate implementation
-# refinement over the established `INSERT OR IGNORE -> ON CONFLICT DO
-# NOTHING` idiom: since both need the row's id whether inserted or
-# pre-existing, they use `RETURNING id` directly on the INSERT and check
-# `fetchone()` instead of `cursor.rowcount` (add_pending_event's idiom,
-# which only needed to know IF a row existed, not fetch an id in the same
-# round trip) — same conflict semantics, one fewer query in the common
-# case.
+# footer stays a compact pointer. household_is_onboarded's dynamic
+# `IN (?, ?, ...)` placeholder building becomes `= ANY(%s)` (the by-now-
+# standard simplification). One genuine, non-obvious finding, NOT a
+# gotcha needing a fix — a divergence worth knowing about: get_pending_
+# drips's `scheduled_at <= ?` comparison in SQLite is actually a
+# lexicographic TEXT comparison between two DIFFERENTLY-FORMATTED
+# datetime strings (stored space-separated by SQLite's own adapter,
+# queried 'T'-separated via `current_time.isoformat()`), which makes
+# every same-calendar-day row match regardless of its actual
+# time-of-day — a latent database.py bug, confirmed directly. This does
+# NOT reproduce in Postgres, where scheduled_at is a real TIMESTAMP and
+# the comparison is genuinely chronological — the Postgres side is
+# actually MORE correct here, not a translation bug, but worth flagging
+# for Phase 3's dual-write validation so a legitimate same-day-edge-case
+# difference isn't mistaken for drift.
 #
-# Verified: tests/test_database_dual.py passes both backends (150 test
-# functions x 2 backends = 300 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 311) against local Postgres
-# 18.4 and the real Render dev instance (full file, all 300 dual-backend
-# cases, not just this batch's subset).
+# Verified: tests/test_database_dual.py passes both backends (165 test
+# functions x 2 backends = 330 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 341) against local Postgres
+# 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~223 of database.py's other methods) — next
-# targets: the rest of households (partial today — only what
-# create_user's side effect needs), user_drips, email_events, and the
-# admin/QA/founder-tooling tables, ahead of the high-volume radar/logging
-# tables. Continue the established batch-by-batch, test-every-batch
-# discipline. See the plan doc's "What's NOT done yet" section for the
-# exact resumption point.
+# NOT yet translated (~211 of database.py's other methods) — next
+# targets: email_events (Resend webhook events, ~17K rows), and the
+# admin/QA/founder-tooling tables (admin_actions, qa_findings/
+# digest_quality_events, radar_compare_results/radar_run_snapshots,
+# briefing_snapshots, draft_events, social_posts, processed_stripe_events'
+# remaining methods, code_test_sends), ahead of the high-volume
+# radar/logging tables (observations/capture_log/claude_calls/etc., the
+# two the hub already flagged as needing a retention-policy conversation
+# before their shape gets locked in). Continue the established
+# batch-by-batch, test-every-batch discipline. See the plan doc's "What's
+# NOT done yet" section for the exact resumption point.
