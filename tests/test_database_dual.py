@@ -66,7 +66,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'watched_senders', 'blocked_senders', 'blocked_domains',
                         'digest_recipients', 'content_categories', 'referrals',
                         'learned_patterns', 'lup_aggregator_runs', 'filtered_items',
-                        'household_invites', 'user_drips']
+                        'household_invites', 'user_drips', 'email_events']
 
 
 def _truncate_pg(instance):
@@ -2217,3 +2217,65 @@ def test_get_all_user_events_excludes_dismissed(db):
                   dismissed_at=datetime.now(timezone.utc))
     events = db.get_all_user_events(user_id)
     assert events == []
+
+
+# ============ email_events ============
+
+def test_record_email_event_is_idempotent(db):
+    user_id = _make_user(db)
+    result1 = db.record_email_event("evt-1", "email.delivered", recipient_email="p@x.com")
+    result2 = db.record_email_event("evt-1", "email.delivered", recipient_email="p@x.com")
+    assert result1['inserted'] is True
+    assert result2['inserted'] is False
+
+
+def test_record_email_event_matches_by_resend_message_id(db):
+    user_id = _make_user(db)
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id,
+                   resend_message_id="msg-1")
+    result = db.record_email_event("evt-1", "email.delivered", resend_message_id="msg-1")
+    assert result['matched_digest_history_id'] is not None
+
+
+def test_record_email_event_opened_denormalizes_onto_digest_history(db):
+    user_id = _make_user(db)
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id,
+                   resend_message_id="msg-1")
+    db.record_email_event("evt-1", "email.opened", resend_message_id="msg-1",
+                           occurred_at="2026-07-21 10:00:00")
+
+    history = db.get_user_digest_history(user_id)
+    assert history[0]['opens_count'] == 1
+    assert history[0]['opened_at'] is not None
+
+    # A second open increments the count but doesn't overwrite the first
+    # opened_at (COALESCE keeps the earliest).
+    db.record_email_event("evt-2", "email.opened", resend_message_id="msg-1",
+                           occurred_at="2026-07-21 11:00:00")
+    history = db.get_user_digest_history(user_id)
+    assert history[0]['opens_count'] == 2
+
+
+def test_record_email_event_no_id_or_type_is_noop(db):
+    assert db.record_email_event(None, "email.opened") == {
+        'inserted': False, 'matched_digest_history_id': None}
+    assert db.record_email_event("evt-1", None) == {
+        'inserted': False, 'matched_digest_history_id': None}
+
+
+def test_get_open_rate_metrics(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, digest_time="07:00")
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id,
+                   digest_state="today_populated", resend_message_id="msg-1")
+    db.record_email_event("evt-1", "email.opened", resend_message_id="msg-1",
+                           occurred_at="2026-07-21 07:05:00")
+
+    metrics = db.get_open_rate_metrics(days_back=7)
+    assert metrics['total_sent'] == 1
+    assert metrics['total_opened'] == 1
+    assert metrics['open_rate_pct'] == 100.0
+    by_state = {row['state']: row for row in metrics['by_state']}
+    assert by_state['today_populated']['opened'] == 1
+    by_bucket = {row['bucket']: row for row in metrics['by_time_bucket']}
+    assert by_bucket['morning']['sent'] == 1

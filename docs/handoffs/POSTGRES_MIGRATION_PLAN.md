@@ -1679,21 +1679,40 @@ Verified: `tests/test_database_dual.py` now has 165 test functions (330 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 341 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** `email_events` (Resend webhook events, ~17K rows — the
-one remaining hot-ish table in the "digest send + user interaction" group) and the admin/QA/
-founder-tooling tables (`admin_actions`, `qa_findings`/`digest_quality_events`,
-`radar_compare_results`/`radar_run_snapshots`, `briefing_snapshots`, `draft_events`,
-`social_posts`, the rest of `processed_stripe_events`, `code_test_sends`), ahead of the
-high-volume radar/logging tables (`observations`/`capture_log`/`claude_calls`/etc. — the two
-the hub already flagged as needing a retention-policy conversation before their shape gets
-locked in by a migration), continuing the same batch-by-batch discipline. Each new batch
-should keep getting its own test coverage in `tests/test_database_dual.py` and should
-specifically try to break any gotcha category it's the first to touch — that's the pattern
-that found §2.16 through §2.20 (now with two distinct instances) and the get_pending_drips
-divergence, none of which were visible from reading the schema first. Treat that as the
-standing method, not a one-off — but also don't force a new finding where none exists, as
-several recent batches have demonstrated (a good sign: the catalog is maturing, and most
-remaining tables are smaller and simpler than what's already done).
+**Update 2026-07-21 (later still): `email_events` fully translated — 155 of 364 methods.**
+`record_email_event` (the Resend webhook handler — idempotent on `resend_event_id`, matches
+to a `digest_history` row by `resend_message_id` then a recipient-email+7-day-window fallback,
+denormalizes first-open onto `digest_history.opened_at`/`opens_count`) and
+`get_open_rate_metrics` (its natural analytics companion — reads only `digest_history`/`users`,
+translated in the same batch rather than split across two). This closes out every table in
+§1's core-account + digest-pipeline groups except the admin/QA/founder-tooling tables.
+
+No new gotcha shapes — straight applications of §2.3 (`INSERT OR IGNORE` -> `ON CONFLICT
+(resend_event_id) DO NOTHING`, targeting the column's `UNIQUE` constraint) and §2.4/§2.9
+(inlined interval, `substr()` on an already-TEXT column). Worth noting: three batches running
+now with zero new catalog entries (LUP, households/user_drips beyond the one documented
+divergence, and this one) — a good sign the remaining ~209 methods should mostly be
+mechanical from here, modulo whatever the admin/QA tables and the two flagged high-volume
+logging tables turn up.
+
+Verified: `tests/test_database_dual.py` now has 170 test functions (340 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 351 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** the admin/QA/founder-tooling tables (`admin_actions`,
+`qa_findings`/`digest_quality_events`, `radar_compare_results`/`radar_run_snapshots`,
+`briefing_snapshots`, `draft_events`, `social_posts`, the rest of `processed_stripe_events`,
+`code_test_sends`), ahead of the high-volume radar/logging tables (`observations`/
+`capture_log`/`claude_calls`/etc. — the two the hub already flagged as needing a
+retention-policy conversation before their shape gets locked in by a migration), continuing
+the same batch-by-batch discipline. Each new batch should keep getting its own test coverage
+in `tests/test_database_dual.py` and should specifically try to break any gotcha category
+it's the first to touch — that's the pattern that found §2.16 through §2.20 (now with two
+distinct instances) and the get_pending_drips divergence, none of which were visible from
+reading the schema first. Treat that as the standing method, not a one-off — but also don't
+force a new finding where none exists, as several recent batches have demonstrated (a good
+sign: the catalog is maturing, and most remaining tables are smaller and simpler than what's
+already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

@@ -2514,6 +2514,166 @@ class PostgresDatabase:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    # ============ EMAIL_EVENTS (Resend webhook) ============
+
+    def record_email_event(self, resend_event_id: str, event_type: str,
+                            recipient_email: str = None,
+                            resend_message_id: str = None,
+                            occurred_at: str = None,
+                            user_agent: str = None,
+                            raw_payload: str = None) -> Dict:
+        """Record an inbound Resend webhook event. Idempotent on
+        resend_event_id (§2.3: INSERT OR IGNORE -> ON CONFLICT
+        (resend_event_id) DO NOTHING, targeting the column's UNIQUE
+        constraint).
+
+        Side effect: when event_type == 'email.opened', denormalizes
+        first-open onto the matching digest_history row."""
+        out = {'inserted': False, 'matched_digest_history_id': None}
+        if not resend_event_id or not event_type:
+            return out
+
+        digest_history_id = None
+        user_id = None
+        try:
+            with self._connection() as conn:
+                cur = self._dict_cursor(conn)
+                if resend_message_id:
+                    cur.execute(
+                        "SELECT id, user_id FROM digest_history "
+                        "WHERE resend_message_id = %s ORDER BY sent_at DESC LIMIT 1",
+                        (resend_message_id,),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        digest_history_id = row['id']
+                        user_id = row['user_id']
+                if not digest_history_id and recipient_email:
+                    cur.execute(
+                        """SELECT dh.id, dh.user_id FROM digest_history dh
+                           LEFT JOIN users u ON u.id = dh.user_id
+                           WHERE LOWER(u.email) = LOWER(%s)
+                             AND dh.sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-7 days'
+                           ORDER BY dh.sent_at DESC LIMIT 1""",
+                        (recipient_email,),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        digest_history_id = row['id']
+                        user_id = row['user_id']
+        except Exception as e:
+            print(f"[email_event] match failed: {e}")
+
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """INSERT INTO email_events
+                       (resend_event_id, resend_message_id, event_type,
+                        recipient_email, digest_history_id, user_id,
+                        user_agent, occurred_at, raw_payload)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (resend_event_id) DO NOTHING""",
+                    (resend_event_id, resend_message_id, event_type,
+                     (recipient_email or '').lower() or None,
+                     digest_history_id, user_id,
+                     (user_agent or '')[:500] or None,
+                     occurred_at, (raw_payload or '')[:4000] or None),
+                )
+                if cur.rowcount > 0:
+                    out['inserted'] = True
+
+                if out['inserted'] and event_type == 'email.opened' and digest_history_id:
+                    cur.execute(
+                        """UPDATE digest_history
+                           SET opens_count = COALESCE(opens_count, 0) + 1,
+                               opened_at = COALESCE(opened_at, %s)
+                           WHERE id = %s""",
+                        (occurred_at, digest_history_id),
+                    )
+        except Exception as e:
+            print(f"[email_event] insert failed: {e}")
+
+        out['matched_digest_history_id'] = digest_history_id
+        return out
+
+    def get_open_rate_metrics(self, days_back: int = 7) -> Dict:
+        """Aggregate digest open metrics over the last N days (sent/opened
+        totals, by digest_state, by send-time bucket). Reads digest_history
+        + users only — email_events itself isn't queried here, but this is
+        the natural analytics companion to record_email_event's opened_at
+        denormalization, so it's translated in the same batch.
+
+        CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER): digest_time is TEXT
+        (§2.9 — substr() on an already-TEXT column needs no translation),
+        and CAST(... AS INTEGER) is standard portable SQL in both engines."""
+        out = {
+            'total_sent': 0, 'total_opened': 0, 'open_rate_pct': 0.0,
+            'by_state': [], 'by_time_bucket': [],
+        }
+        try:
+            with self._connection() as conn:
+                cur = self._dict_cursor(conn)
+                cur.execute(
+                    f"""SELECT COUNT(*) AS sent,
+                              SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history
+                       WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'""",
+                )
+                row = cur.fetchone()
+                if row:
+                    out['total_sent'] = row['sent'] or 0
+                    out['total_opened'] = row['opened'] or 0
+                    if out['total_sent']:
+                        out['open_rate_pct'] = round(100.0 * out['total_opened'] / out['total_sent'], 1)
+
+                cur.execute(
+                    f"""SELECT digest_state AS state,
+                              COUNT(*) AS sent,
+                              SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history
+                       WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                         AND digest_state IS NOT NULL
+                       GROUP BY digest_state
+                       ORDER BY sent DESC""",
+                )
+                for r in cur.fetchall():
+                    s = r['sent'] or 0
+                    o = r['opened'] or 0
+                    out['by_state'].append({
+                        'state': r['state'],
+                        'sent': s, 'opened': o,
+                        'open_rate_pct': round(100.0 * o / s, 1) if s else 0.0,
+                    })
+
+                cur.execute(
+                    f"""SELECT
+                          CASE
+                            WHEN CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER) BETWEEN 5 AND 10 THEN 'morning'
+                            WHEN CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER) BETWEEN 11 AND 14 THEN 'midday'
+                            WHEN CAST(SUBSTR(u.digest_time, 1, 2) AS INTEGER) BETWEEN 15 AND 20 THEN 'evening'
+                            ELSE 'night'
+                          END AS bucket,
+                          COUNT(*) AS sent,
+                          SUM(CASE WHEN dh.opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                       FROM digest_history dh
+                       LEFT JOIN users u ON u.id = dh.user_id
+                       WHERE dh.sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                       GROUP BY bucket
+                       ORDER BY bucket""",
+                )
+                for r in cur.fetchall():
+                    s = r['sent'] or 0
+                    o = r['opened'] or 0
+                    out['by_time_bucket'].append({
+                        'bucket': r['bucket'],
+                        'sent': s, 'opened': o,
+                        'open_rate_pct': round(100.0 * o / s, 1) if s else 0.0,
+                    })
+        except Exception as e:
+            print(f"[open_rate] aggregate failed: {e}")
+        return out
+
 
     # ============ CHILD_HISTORY (timeline) ============
 
@@ -4398,56 +4558,51 @@ class PostgresDatabase:
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (153 of database.py's 364 methods): the full USERS
+# Translated so far (155 of database.py's 364 methods): the full USERS
 # group, token management, Stripe webhook idempotency, the full CHILDREN
 # CRUD and KID_PROFILES, the full read/lifecycle surface of pending_events
 # + action_items, PROCESSED_EMAILS, DIGEST_JOBS, DIGEST_HISTORY,
 # CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS, ITEM_ASSIGNMENTS,
 # DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS, BLOCKED_SENDERS/
 # BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS, CONTENT_CATEGORIES,
-# REFERRALS, the full LUP backing store (learned_patterns/
-# lup_aggregator_runs/filtered_items — see LUP.md first), and — as of this
-# update — the rest of HOUSEHOLDS (sync_household_schedule_from_primary,
-# create_household_invite/fetch_household_invite_by_token/
-# mark_household_invite_accepted, count_household_members/
-# fetch_active_users_for_household, household_is_onboarded,
-# fetch_household_recipients), the full USER_DRIPS table
-# (schedule_user_drips/get_pending_drips/mark_drip_sent), and
-# get_all_user_events (a pending_events read for the calendar feed). This
-# closes out every table in §1's core-account + digest-pipeline groups
-# except email_events and the admin/QA/founder-tooling tables, and every
-# hot-write table except the radar-layer logging tables.
+# REFERRALS, the full LUP backing store, the rest of HOUSEHOLDS,
+# USER_DRIPS, get_all_user_events, and — as of this update — the full
+# EMAIL_EVENTS table (record_email_event, the Resend webhook handler with
+# its digest_history opened_at/opens_count denormalization side effect)
+# plus get_open_rate_metrics (digest-open analytics, its natural
+# companion). This closes out every table in §1's core-account +
+# digest-pipeline groups except the admin/QA/founder-tooling tables, and
+# every hot-write table except the radar-layer logging tables.
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. household_is_onboarded's dynamic
+# footer stays a compact pointer. No new gotcha shapes this batch —
+# straight applications of §2.3 (INSERT OR IGNORE -> ON CONFLICT
+# (resend_event_id) DO NOTHING) and §2.4/§2.9 (inlined interval,
+# substr() on a TEXT column). household_is_onboarded's dynamic
 # `IN (?, ?, ...)` placeholder building becomes `= ANY(%s)` (the by-now-
-# standard simplification). One genuine, non-obvious finding, NOT a
-# gotcha needing a fix — a divergence worth knowing about: get_pending_
+# standard simplification). One genuine, non-obvious finding from the
+# PRIOR batch worth repeating here since it's easy to miss: get_pending_
 # drips's `scheduled_at <= ?` comparison in SQLite is actually a
 # lexicographic TEXT comparison between two DIFFERENTLY-FORMATTED
-# datetime strings (stored space-separated by SQLite's own adapter,
-# queried 'T'-separated via `current_time.isoformat()`), which makes
-# every same-calendar-day row match regardless of its actual
-# time-of-day — a latent database.py bug, confirmed directly. This does
-# NOT reproduce in Postgres, where scheduled_at is a real TIMESTAMP and
-# the comparison is genuinely chronological — the Postgres side is
-# actually MORE correct here, not a translation bug, but worth flagging
-# for Phase 3's dual-write validation so a legitimate same-day-edge-case
-# difference isn't mistaken for drift.
+# datetime strings, making every same-calendar-day row match regardless
+# of its actual time-of-day — a latent database.py bug that does NOT
+# reproduce in Postgres (genuinely chronological there, MORE correct, not
+# a translation bug) — worth flagging for Phase 3's dual-write
+# validation.
 #
-# Verified: tests/test_database_dual.py passes both backends (165 test
-# functions x 2 backends = 330 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 341) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (170 test
+# functions x 2 backends = 340 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 351) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~211 of database.py's other methods) — next
-# targets: email_events (Resend webhook events, ~17K rows), and the
-# admin/QA/founder-tooling tables (admin_actions, qa_findings/
-# digest_quality_events, radar_compare_results/radar_run_snapshots,
-# briefing_snapshots, draft_events, social_posts, processed_stripe_events'
-# remaining methods, code_test_sends), ahead of the high-volume
-# radar/logging tables (observations/capture_log/claude_calls/etc., the
-# two the hub already flagged as needing a retention-policy conversation
-# before their shape gets locked in). Continue the established
-# batch-by-batch, test-every-batch discipline. See the plan doc's "What's
-# NOT done yet" section for the exact resumption point.
+# NOT yet translated (~209 of database.py's other methods) — next
+# targets: the admin/QA/founder-tooling tables (admin_actions,
+# qa_findings/digest_quality_events, radar_compare_results/
+# radar_run_snapshots, briefing_snapshots, draft_events, social_posts,
+# processed_stripe_events' remaining methods, code_test_sends), ahead of
+# the high-volume radar/logging tables (observations/capture_log/
+# claude_calls/etc., the two the hub already flagged as needing a
+# retention-policy conversation before their shape gets locked in).
+# Continue the established batch-by-batch, test-every-batch discipline.
+# See the plan doc's "What's NOT done yet" section for the exact
+# resumption point.
