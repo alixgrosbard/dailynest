@@ -1549,6 +1549,26 @@ def _false_quiet_actions_check_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _all_quiet_overdue_guard_enabled() -> bool:
+    """ALL_QUIET_OVERDUE_GUARD (default OFF). Prevents 'All quiet' hero text from
+    firing when the digest contains open action items whose deadlines are in the past
+    (overdue but still undone and visible in the digest body).
+
+    Root defect: _v2_hero_horizon computes 'All quiet, {name}' when state is
+    TODAY_EMPTY_NO_TOMORROW/TOMORROW_EMPTY and _v2_soonest_future_item returns None
+    (no future-dated items). But _v2_soonest_future_item only considers deadlines
+    strictly AFTER today — so overdue open actions (deadline < today) pass through
+    undetected. The result: 'All quiet, Shireen' above 2 open action items (2026-07-20
+    spot-check, ranked #1 most important). The fix intercepts the soonest-is-None
+    branch and returns a non-quiet hero+narrative when overdue actions are visible.
+
+    When ON: _v2_hero_horizon checks for overdue actions before returning 'All quiet'
+    and substitutes a plaintext 'items on your plate' hero instead. Fail-open: flag
+    off = byte-identical to current behavior. Read at call time."""
+    v = (os.environ.get('ALL_QUIET_OVERDUE_GUARD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _horizon_action_poss_fix_enabled() -> bool:
     """HORIZON_ACTION_POSS_FIX (default OFF). Fixes the 'Next up' countdown
     narrative in _v2_hero_horizon: when the soonest item is an action whose
@@ -15690,6 +15710,23 @@ class DigestSender:
             soonest = self._v2_soonest_future_item(
                 this_week, actions, coming_up, today_str)
             if soonest is None:
+                # ALL_QUIET_OVERDUE_GUARD (default OFF): before declaring 'All quiet',
+                # check whether open action items with PAST deadlines are visible in the
+                # digest. _v2_soonest_future_item only considers d > today_str, so
+                # overdue items are invisible to it — but they ARE rendered below the
+                # hero. Returning 'All quiet' above them directly contradicts the body
+                # (2026-07-20 spot-check, shireen.husain12, ranked #1 most important).
+                if _all_quiet_overdue_guard_enabled():
+                    _overdue = [
+                        a for a in (actions or [])
+                        if (a.get('deadline') or '')[:10]
+                        and (a.get('deadline') or '')[:10] < today_str
+                    ]
+                    if _overdue:
+                        n = len(_overdue)
+                        hero = (f"{n} item{'s' if n > 1 else ''} still "
+                                f"need{'s' if n == 1 else ''} you")
+                        return (hero, "Here's what's still on your plate.")
                 # Truly empty — nothing today, tomorrow, or ahead.
                 hero = f"All quiet, {first_name}" if first_name else "All quiet"
                 return (hero,
