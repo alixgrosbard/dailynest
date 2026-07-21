@@ -3403,52 +3403,361 @@ class PostgresDatabase:
                 return None
 
 
+    # ============ WATCHED_SENDERS ============
+
+    def add_watched_sender(self, user_id: str, sender_pattern: str, label: str = None) -> int:
+        """Add a watched sender for a user.
+
+        §2.11: cursor.lastrowid -> INSERT ... RETURNING id +
+        cursor.fetchone()[0]."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO watched_senders (user_id, sender_pattern, label)
+                   VALUES (%s, %s, %s)
+                   RETURNING id""",
+                (user_id, sender_pattern, label)
+            )
+            return cursor.fetchone()[0]
+
+    def get_user_watched_senders(self, user_id: str) -> List[Dict]:
+        """Get all watched senders for a user."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM watched_senders WHERE user_id = %s ORDER BY label, sender_pattern",
+                (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def delete_watched_sender(self, sender_id: int):
+        """Delete a watched sender."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM watched_senders WHERE id = %s", (sender_id,))
+
+    # ============ BLOCKED SENDERS / DOMAINS ============
+
+    def block_sender(self, user_id: str, sender_email: str) -> int:
+        """Block a single sender email for a user. Idempotent — §2.3's
+        INSERT OR IGNORE -> ON CONFLICT (user_id, sender_email) DO
+        NOTHING, targeting the table's UNIQUE(user_id, sender_email)."""
+        normalized = (sender_email or '').strip().lower()
+        if not normalized:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO blocked_senders (user_id, sender_email) VALUES (%s, %s) "
+                "ON CONFLICT (user_id, sender_email) DO NOTHING",
+                (user_id, normalized),
+            )
+            cursor.execute(
+                "SELECT id FROM blocked_senders WHERE user_id = %s AND sender_email = %s",
+                (user_id, normalized),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
+    def block_domain(self, user_id: str, domain: str) -> int:
+        """Block a whole email domain for a user."""
+        normalized = (domain or '').strip().lower().lstrip('@')
+        if not normalized:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO blocked_domains (user_id, domain) VALUES (%s, %s) "
+                "ON CONFLICT (user_id, domain) DO NOTHING",
+                (user_id, normalized),
+            )
+            cursor.execute(
+                "SELECT id FROM blocked_domains WHERE user_id = %s AND domain = %s",
+                (user_id, normalized),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
+    def unblock_sender(self, user_id: str, block_id: int):
+        """Remove a blocked_senders row. user_id check enforces ownership."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM blocked_senders WHERE id = %s AND user_id = %s",
+                (block_id, user_id),
+            )
+
+    def unblock_domain(self, user_id: str, block_id: int):
+        """Remove a blocked_domains row. user_id check enforces ownership."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM blocked_domains WHERE id = %s AND user_id = %s",
+                (block_id, user_id),
+            )
+
+    def get_blocked_senders(self, user_id: str) -> List[Dict]:
+        """List all blocked single senders for a user."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM blocked_senders WHERE user_id = %s ORDER BY created_at DESC",
+                (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_blocked_domains(self, user_id: str) -> List[Dict]:
+        """List all blocked whole-domain entries for a user."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM blocked_domains WHERE user_id = %s ORDER BY created_at DESC",
+                (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    # ============ DIGEST_RECIPIENTS ============
+
+    def add_recipient(self, user_id: str, email: str, name: str = None, relationship: str = None) -> str:
+        """Add a digest recipient for a user. Also creates a digest_parents
+        row so the recipient is immediately assignable in On Deck pickers."""
+        recipient_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO digest_recipients (id, user_id, email, name, relationship)
+                   VALUES (%s, %s, %s, %s, %s)""",
+                (recipient_id, user_id, email, name, relationship)
+            )
+        try:
+            self.ensure_recipient_parent(user_id, recipient_id)
+        except Exception as e:
+            print(f"[OnDeck] ensure_recipient_parent on add_recipient failed: {e}")
+        return recipient_id
+
+    def get_user_recipients(self, user_id: str) -> List[Dict]:
+        """Get all active digest recipients for a user."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_recipients WHERE user_id = %s AND is_active = 1 ORDER BY name",
+                (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def update_recipient(self, recipient_id: str, **kwargs):
+        """Update a digest recipient's information."""
+        allowed_fields = ['email', 'name', 'relationship', 'is_active']
+        updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
+        if not updates:
+            return
+
+        set_clause = ', '.join(f'{k} = %s' for k in updates.keys())
+        values = list(updates.values()) + [recipient_id]
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE digest_recipients SET {set_clause} WHERE id = %s", values)
+
+    def delete_recipient(self, recipient_id: str):
+        """Delete a digest recipient."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM digest_recipients WHERE id = %s", (recipient_id,))
+
+    # ============ ON DECK (digest_parents) ============
+
+    def get_digest_parents(self, user_id: str) -> List[Dict]:
+        """Get all assignable parents for a user — owner + active
+        recipients + custom labels."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT p.*
+                   FROM digest_parents p
+                   LEFT JOIN digest_recipients r ON p.recipient_id = r.id
+                   WHERE p.user_id = %s
+                     AND (p.kind != 'recipient' OR r.is_active = 1)
+                   ORDER BY
+                     CASE p.kind
+                       WHEN 'owner' THEN 0
+                       WHEN 'recipient' THEN 1
+                       WHEN 'label' THEN 2
+                       ELSE 3
+                     END,
+                     p.created_at ASC""",
+                (user_id,)
+            )
+            rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    def get_digest_parent(self, parent_id: str, user_id: str = None) -> Optional[Dict]:
+        """Get a single digest_parent. If user_id is provided, scope to
+        that user."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            if user_id:
+                cursor.execute(
+                    "SELECT * FROM digest_parents WHERE parent_id = %s AND user_id = %s",
+                    (parent_id, user_id)
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM digest_parents WHERE parent_id = %s",
+                    (parent_id,)
+                )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def ensure_recipient_parent(self, user_id: str, recipient_id: str) -> Optional[str]:
+        """Ensure a recipient has a digest_parents row. Returns parent_id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT parent_id FROM digest_parents WHERE recipient_id = %s",
+                (recipient_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0]
+            cursor.execute(
+                "SELECT email, name FROM digest_recipients WHERE id = %s AND user_id = %s",
+                (recipient_id, user_id)
+            )
+            r = cursor.fetchone()
+            if not r:
+                return None
+            email = r[0] or ''
+            rname = r[1] or ''
+            if not rname:
+                rname = email.split('@')[0] if email else 'Recipient'
+            first = rname.split()[0]
+            parent_uuid = str(uuid.uuid4())
+            try:
+                cursor.execute(
+                    "INSERT INTO digest_parents "
+                    "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                    "VALUES (%s, %s, NULL, %s, %s, %s, 'recipient')",
+                    (parent_uuid, user_id, recipient_id, first, email)
+                )
+                return parent_uuid
+            except Exception as e:
+                print(f"[DB] ensure_recipient_parent failed for recipient {recipient_id}: {e}")
+                return None
+
+    # ============ CONTENT_CATEGORIES ============
+
+    def set_content_categories(self, user_id: str, categories: List[str]):
+        """Set the content categories for a user (replaces existing)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM content_categories WHERE user_id = %s", (user_id,))
+            for category in categories:
+                cursor.execute(
+                    "INSERT INTO content_categories (user_id, category) VALUES (%s, %s)",
+                    (user_id, category)
+                )
+
+    def get_user_content_categories(self, user_id: str) -> List[str]:
+        """Get active content categories for a user."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT category FROM content_categories WHERE user_id = %s AND is_active = 1",
+                (user_id,)
+            )
+            return [row[0] for row in cursor.fetchall()]
+
+    # ============ REFERRALS ============
+
+    def create_referral(self, referrer_id: str, referred_id: str, status: str = 'converted') -> str:
+        """Create a referral record. Returns the referral ID."""
+        referral_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO referrals (id, referrer_user_id, referred_user_id, status)
+                   VALUES (%s, %s, %s, %s)""",
+                (referral_id, referrer_id, referred_id, status)
+            )
+        return referral_id
+
+    def get_user_referral_count(self, user_id: str) -> int:
+        """Get the number of users this user has referred."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) FROM referrals WHERE referrer_user_id = %s",
+                (user_id,)
+            )
+            return cursor.fetchone()[0]
+
+    def get_referral_by_referred_user(self, referred_id: str) -> Optional[Dict]:
+        """Return the referral row where this user was the one referred, if any."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM referrals WHERE referred_user_id = %s", (referred_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mark_referral_converted(self, referral_id: str) -> None:
+        """Flip a pending referral to converted. Scoped to status='pending'
+        so a retried Stripe webhook can't grant the reward twice."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE referrals SET status = 'converted' WHERE id = %s AND status = 'pending'",
+                (referral_id,)
+            )
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (105 of database.py's 364 methods): the full USERS
+# Translated so far (127 of database.py's 364 methods): the full USERS
 # group, token management, Stripe webhook idempotency, the full CHILDREN
 # CRUD and KID_PROFILES, the full read/lifecycle surface of pending_events
 # + action_items, PROCESSED_EMAILS, DIGEST_JOBS, DIGEST_HISTORY,
-# CHILD_HISTORY, HELD_DIGESTS, and — as of this update — AFFORDANCE_CLICKS
-# (record/count/rates + get_per_user_engagement), ITEM_ASSIGNMENTS
-# (set/get/batch-get, incl. its digest_parents JOIN), DISMISS_SIGNALS
-# (log + the A1 recent-dismiss-count lookup), and ENGAGEMENT_EVENTS
-# (log_engagement_event). This closes out the full "digest send + user
-# interaction" group except learned_patterns/LUP (see LUP.md before
-# touching that one) and a few small admin-adjacent tables, and every
-# hot-write table in §1's inventory except the radar-layer logging tables
-# (observations/capture_log/claude_calls/etc.), which are lower priority
-# per the plan doc (unbounded-growth logging, not customer-facing state).
+# CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS, ITEM_ASSIGNMENTS,
+# DISMISS_SIGNALS, ENGAGEMENT_EVENTS, and — as of this update —
+# WATCHED_SENDERS, BLOCKED_SENDERS/BLOCKED_DOMAINS, DIGEST_RECIPIENTS
+# (incl. its digest_parents side effect), the rest of DIGEST_PARENTS
+# (get_digest_parents/get_digest_parent/ensure_recipient_parent),
+# CONTENT_CATEGORIES, and REFERRALS. This closes out every remaining cold
+# "core account" table from §1's inventory except the rest of HOUSEHOLDS,
+# and every hot-write table except the radar-layer logging tables and
+# learned_patterns/LUP (see LUP.md before touching that one).
 #
-# Full narrative for every batch (gotcha-by-gotcha, test-writing lessons,
-# exact commit-by-commit history) lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer, not a duplicate. Highlights: §2.16-§2.20
-# (composite-PK-as-UNIQUE, TEXT-vs-date comparisons, substr()/COALESCE
-# type mismatches, the permanent-sentinel-FK class), the `= ANY(%s)`
-# simplification for every SQLite chunked-IN-clause delete, the
-# parameter-base (not 'now') relative-date shape in
-# expire_stale_digest_jobs, and `cur.lastrowid` -> `INSERT ... RETURNING
-# id` (create_held_digest, log_engagement_event — 2 of §2.11's 10 call
-# sites now done). This batch's own translations were all straight
-# applications of already-catalogued patterns — no new gotcha shapes,
-# just more mileage on §2.3 (INSERT OR REPLACE -> ON CONFLICT ... DO
-# UPDATE, applied to item_assignments' composite PK) and §2.4's inlined-
-# interval row (get_affordance_click_rates/get_per_user_engagement's
-# whitelisted-int days_back, matching the SQLite original's own
-# f-string-embedding convention rather than parametrizing it).
+# Full narrative for every batch lives in the plan doc's §5/§6 — this
+# footer stays a compact pointer. This batch's translations were mostly
+# direct applications of already-catalogued patterns (§2.3's upsert rule
+# for block_sender/block_domain's INSERT OR IGNORE -> ON CONFLICT DO
+# NOTHING, §2.11's lastrowid rule for add_watched_sender), but surfaced a
+# SECOND real instance of §2.20's class — not a repeat of the exact same
+# bug, a distinct sub-shape: `digest_parents.recipient_id` is a genuine
+# parent-child relationship (not a fabricated sentinel) whose one deletion
+# path (`delete_recipient`) never cleaned up the child row
+# `ensure_recipient_parent` created. Silently orphaned-and-invisible in
+# SQLite; a real `ForeignKeyViolation` crash in Postgres the moment ANY
+# user removes a co-parent. Fixed via `migrations/versions/
+# 0006_digest_parents_drop_recipient_fk.py` (same drop-the-FK move as
+# 0005), applied and verified against all three Postgres targets. Did a
+# partial follow-up sweep of every `user_id REFERENCES users(id)` column
+# against `delete_user`'s cleanup list — that path is already a
+# deliberately maintained cleanup (unlike the two bugs found, which had
+# ZERO cleanup code anywhere), so lower urgency, but a full completeness
+# audit of that list is still a real follow-up item. See plan doc §2.20
+# for the complete writeup of both instances and the sweep findings.
 #
-# Verified: tests/test_database_dual.py passes both backends (117 test
-# functions x 2 backends = 234 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 245) against local Postgres 18.4
+# Verified: tests/test_database_dual.py passes both backends (136 test
+# functions x 2 backends = 272 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 283) against local Postgres 18.4
 # and the real Render dev instance.
 #
-# NOT yet translated (~259 of database.py's other methods) — next targets:
-# round out remaining hot-write and cold tables per the plan doc's §1
-# inventory. Reasonable next batches: learned_patterns/LUP (read LUP.md
-# first), the remaining cold "core account" tables (watched_senders/
-# blocked_senders, digest_recipients, digest_parents's own CRUD beyond the
-# raw-insert test helper, content_categories, the rest of households,
-# referrals), user_drips, and email_events — ahead of the high-volume
-# radar/logging tables. Continue the established batch-by-batch,
-# test-every-batch discipline. See the plan doc's "What's NOT done yet"
-# section for the exact resumption point.
+# NOT yet translated (~237 of database.py's other methods) — next targets:
+# learned_patterns/LUP (read LUP.md first — the most architecturally
+# sensitive table left), the rest of households (partial today — only
+# what create_user's side effect needs), user_drips, email_events, and the
+# admin/QA/founder-tooling tables, ahead of the high-volume radar/logging
+# tables. Continue the established batch-by-batch, test-every-batch
+# discipline. See the plan doc's "What's NOT done yet" section for the
+# exact resumption point.

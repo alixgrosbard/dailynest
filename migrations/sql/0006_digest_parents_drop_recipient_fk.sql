@@ -1,0 +1,28 @@
+-- 0006_digest_parents_drop_recipient_fk
+--
+-- digest_parents.recipient_id references digest_recipients(id), but
+-- delete_recipient (database.py ~7744) deletes the digest_recipients row
+-- with no corresponding cleanup of the digest_parents row that
+-- ensure_recipient_parent created for it. In SQLite this is silently
+-- harmless (§2.2: FK enforcement is off), leaving a dangling digest_parents
+-- row that get_digest_parents' own WHERE clause already filters out
+-- (p.kind != 'recipient' OR r.is_active = 1 — an unmatched LEFT JOIN makes
+-- r.is_active NULL, and NULL != 1 is NULL/falsy in SQL, so the row is
+-- invisible in the picker either way). Under real Postgres FK enforcement
+-- this is NOT harmless: delete_recipient raises a ForeignKeyViolation and
+-- crashes outright the moment a user removes any co-parent recipient that
+-- already has a digest_parents row — which is every recipient, since
+-- add_recipient always calls ensure_recipient_parent. Found translating
+-- delete_recipient (2026-07-21), confirmed against real Postgres, not
+-- assumed from reading the schema.
+--
+-- This is the SECOND instance of the §2.20 class (the first was
+-- held_digests.user_id) — this time a genuine, not-a-sentinel parent-child
+-- relationship whose one deletion path was simply never wired to clean up
+-- the child row, rather than a fabricated non-existent parent. Same fix
+-- as §2.20 applies: drop the FK rather than change delete_recipient's
+-- behavior (which would diverge from database.py's actual, if imperfect,
+-- current behavior — this migration project mirrors, it doesn't fix
+-- product bugs it merely surfaces). Fully reversible; changes nothing
+-- about current behavior since SQLite never enforced it either.
+ALTER TABLE digest_parents DROP CONSTRAINT IF EXISTS digest_parents_recipient_id_fkey;

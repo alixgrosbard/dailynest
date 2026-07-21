@@ -654,6 +654,50 @@ column, the way `'system'` was here) should get the same treatment — the orpha
 only caught *historical* data-driven orphans, not code-driven ones like this, so it's not
 guaranteed to have found every instance of this class.
 
+**Second instance found, 2026-07-21 (later same day), a distinct sub-shape worth naming
+separately: a genuine parent-child relationship whose one deletion path was never wired to
+clean up the child row** — not a fabricated sentinel parent like the case above, but the same
+practical result. `digest_parents.recipient_id REFERENCES digest_recipients(id)`, and
+`delete_recipient` (`database.py:7744`) deletes the `digest_recipients` row with no
+corresponding delete of the `digest_parents` row `ensure_recipient_parent` created for it.
+Silently harmless in SQLite (the orphaned `digest_parents` row is invisible anyway —
+`get_digest_parents`'s own `LEFT JOIN ... WHERE (p.kind != 'recipient' OR r.is_active = 1)`
+evaluates `NULL != 1` as falsy against an unmatched join, so the row never renders in the
+picker), but a real `ForeignKeyViolation` under Postgres — confirmed directly, this would
+crash `delete_recipient` the moment ANY user removes a co-parent recipient, since every
+recipient gets a `digest_parents` row via `add_recipient`'s `ensure_recipient_parent` call.
+Fixed the same way: `migrations/versions/0006_digest_parents_drop_recipient_fk.py` drops the
+FK rather than adding cleanup logic to `delete_recipient` — this migration project mirrors
+`database.py`'s actual behavior (including its imperfections), it doesn't fix product bugs it
+merely surfaces; see the `save_history_items` multi-kid-fanout finding in the `child_history`
+batch for the same principle applied elsewhere. Applied and verified against all three
+Postgres targets.
+
+**Finding this twice in one day upgrades the "worth a broader sweep" note above from a nice-
+to-have to something worth doing before Phase 2 actually starts**, not just before cutover —
+a systematic pass looking for every `*_id REFERENCES` column whose only writer never has a
+matching delete/cleanup path (not just sentinel-value writes) would catch this whole class
+before the backfill has to discover it live.
+
+**Did a partial version of that sweep same-day (2026-07-21), scoped to the highest-risk
+category — every `user_id REFERENCES users(id)` column, since `delete_user` is the one place
+`database.py` actually hard-deletes a row that dozens of tables reference.** Good news:
+`delete_user` (`database.py:3582`) is already a deliberate, self-documenting cleanup path —
+its own comment says "IMPORTANT: keep this list complete... Verified via: grep 'user_id.*
+REFERENCES users'" — and a spot-check confirms it covers `watched_senders`, `digest_recipients`,
+`digest_jobs`, `digest_history`, `pending_events`, `action_items`, `processed_emails`,
+`child_history`, and 8 more tables by explicit name, plus `referrals`' two differently-named
+columns as a special case. This is a different shape than the two bugs found today: both of
+those had **zero** cleanup code anywhere for the child table; `delete_user` has an actively
+maintained list precisely because someone already thought about this failure mode. Did not do
+a column-by-column completeness audit of that list against the full 42-relationship schema
+(that's a real remaining task, just a smaller and lower-urgency one now that the pattern is
+confirmed to be handled deliberately rather than accidentally, unlike the two bugs above) —
+worth a quick pass before Phase 2's backfill, but not urgent enough to block the current
+method-translation cadence. The `held_digests`/`digest_parents` shape (a child row created by
+one write path with literally no delete/cleanup path anywhere) remains the pattern most worth
+hunting for specifically, since that's what both real findings had in common.
+
 ---
 
 ## 3. Row counts — done
@@ -1536,21 +1580,54 @@ Verified: `tests/test_database_dual.py` now has 117 test functions (234 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 245 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** every hot-write table in §1's inventory is now
-substantively covered except the radar-layer logging tables. Next up: `learned_patterns`/LUP
-(read `LUP.md` first — this is the most architecturally sensitive table left, with its own
-math/safety-stack documentation), the remaining cold "core account" tables (`watched_senders`/
-`blocked_senders`, `digest_recipients`, `digest_parents`'s own CRUD, `content_categories`, the
-rest of `households`, `referrals`), `user_drips`, and `email_events`, continuing the same
-batch-by-batch discipline. Each new batch should keep getting its own test coverage in
-`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's the pattern that found §2.16 through §2.20, the cascade-gap
-finding, the expression-index conflict target, and the parameter-base relative-date shape,
-none of which were visible from reading the schema first. Treat that as the standing method,
-not a one-off — but also don't force a new finding where none exists, per this batch. Also
-worth a standalone pass at some point (not urgent, not blocking): the broader "any other
-sentinel-value FK write" sweep §2.20 recommends, since the orphan-scan methodology doesn't
-cover code-driven orphans by construction.
+**Update 2026-07-21 (later still): `watched_senders`, `blocked_senders`/`blocked_domains`,
+`digest_recipients`, the rest of `digest_parents`, `content_categories`, and `referrals` fully
+translated — 127 of 364 methods.** This closes out every remaining cold "core account" table
+except the rest of `households`, and every hot-write table except the radar-layer logging
+tables and `learned_patterns`/LUP.
+
+`watched_senders`: `add_watched_sender` (§2.11's `lastrowid` rule, a 3rd site down),
+`get_user_watched_senders`, `delete_watched_sender`. `blocked_senders`/`blocked_domains`:
+`block_sender`/`block_domain` (§2.3's `INSERT OR IGNORE` -> `ON CONFLICT DO NOTHING` against
+each table's `UNIQUE(user_id, ...)`), `unblock_sender`/`unblock_domain`,
+`get_blocked_senders`/`get_blocked_domains`. `digest_recipients`: `add_recipient` (incl. its
+`ensure_recipient_parent` side effect), `get_user_recipients`, `update_recipient`,
+`delete_recipient`. `digest_parents`: `get_digest_parents`, `get_digest_parent`,
+`ensure_recipient_parent`. `content_categories`: `set_content_categories`,
+`get_user_content_categories`. `referrals`: `create_referral`, `get_user_referral_count`,
+`get_referral_by_referred_user`, `mark_referral_converted`.
+
+**A second real instance of §2.20's class, written up in full there** — `delete_recipient`
+deletes a `digest_recipients` row without ever cleaning up the `digest_parents` row
+`ensure_recipient_parent` created for it, silently orphaning (and hiding, via
+`get_digest_parents`'s own filter) that row in SQLite, but raising a real
+`ForeignKeyViolation` in Postgres the moment ANY user removes a co-parent — which every user
+with a recipient can do. Fixed via `migrations/versions/
+0006_digest_parents_drop_recipient_fk.py`, applied and verified against all three Postgres
+targets. This is a genuine parent-child relationship (unlike `held_digests`' fabricated
+sentinel), just one whose deletion path was never wired to clean up its own child row — same
+fix, different root cause, worth distinguishing in the catalog entry. Also did a partial
+follow-up sweep of every `user_id REFERENCES users(id)` column against `delete_user`'s cleanup
+list (§2.20's "worth a broader sweep" note) — found that path is already a deliberately
+maintained, self-documenting cleanup (not a bug), lowering urgency there, though a full
+completeness audit of that specific list remains a real (lower-priority) follow-up.
+
+Verified: `tests/test_database_dual.py` now has 136 test functions (272 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 283 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** `learned_patterns`/LUP (read `LUP.md` first — the most
+architecturally sensitive table left, with its own math/safety-stack documentation), the rest
+of `households` (partial today — only what `create_user`'s side effect needs), `user_drips`,
+`email_events`, and the admin/QA/founder-tooling tables, ahead of the high-volume
+radar/logging tables, continuing the same batch-by-batch discipline. Each new batch should
+keep getting its own test coverage in `tests/test_database_dual.py` and should specifically
+try to break any gotcha category it's the first to touch — that's the pattern that found
+§2.16 through §2.20 (now with two distinct instances), the cascade-gap finding, the
+expression-index conflict target, and the parameter-base relative-date shape, none of which
+were visible from reading the schema first. Treat that as the standing method, not a one-off
+— but also don't force a new finding where none exists, as this batch (beyond §2.20's second
+instance) mostly demonstrated.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

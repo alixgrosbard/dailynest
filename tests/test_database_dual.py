@@ -62,7 +62,9 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'households', 'users', 'pending_events', 'action_items',
                         'digest_jobs', 'digest_history', 'child_history',
                         'held_digests', 'affordance_clicks', 'item_assignments',
-                        'digest_parents', 'dismiss_signals', 'engagement_events']
+                        'digest_parents', 'dismiss_signals', 'engagement_events',
+                        'watched_senders', 'blocked_senders', 'blocked_domains',
+                        'digest_recipients', 'content_categories', 'referrals']
 
 
 def _truncate_pg(instance):
@@ -1687,3 +1689,194 @@ def test_log_engagement_event_returns_id(db):
 def test_log_engagement_event_rejects_unknown_type(db):
     user_id = _make_user(db)
     assert db.log_engagement_event(user_id, "event", "e1", "bogus_type") is None
+
+
+# ============ watched_senders ============
+
+def test_add_get_delete_watched_sender(db):
+    user_id = _make_user(db)
+    sender_id = db.add_watched_sender(user_id, "camp@example.com", label="Camp")
+    assert sender_id is not None
+
+    senders = db.get_user_watched_senders(user_id)
+    assert len(senders) == 1
+    assert senders[0]['sender_pattern'] == "camp@example.com"
+    assert senders[0]['label'] == "Camp"
+
+    db.delete_watched_sender(sender_id)
+    assert db.get_user_watched_senders(user_id) == []
+
+
+# ============ blocked_senders / blocked_domains ============
+
+def test_block_sender_is_idempotent(db):
+    user_id = _make_user(db)
+    id1 = db.block_sender(user_id, "Spam@Example.com")
+    id2 = db.block_sender(user_id, "spam@example.com")  # same, different case
+    assert id1 == id2
+    blocked = db.get_blocked_senders(user_id)
+    assert len(blocked) == 1
+    assert blocked[0]['sender_email'] == "spam@example.com"
+
+
+def test_block_sender_empty_returns_zero(db):
+    user_id = _make_user(db)
+    assert db.block_sender(user_id, "") == 0
+
+
+def test_block_domain_strips_at_sign(db):
+    user_id = _make_user(db)
+    block_id = db.block_domain(user_id, "@Fieldston.org")
+    domains = db.get_blocked_domains(user_id)
+    assert len(domains) == 1
+    assert domains[0]['domain'] == "fieldston.org"
+    assert domains[0]['id'] == block_id
+
+
+def test_unblock_sender_scoped_to_user(db):
+    user_id = _make_user(db)
+    other_user = _make_user(db)
+    block_id = db.block_sender(user_id, "spam@example.com")
+
+    db.unblock_sender(other_user, block_id)  # wrong user, no-op
+    assert len(db.get_blocked_senders(user_id)) == 1
+
+    db.unblock_sender(user_id, block_id)
+    assert db.get_blocked_senders(user_id) == []
+
+
+def test_unblock_domain_scoped_to_user(db):
+    user_id = _make_user(db)
+    other_user = _make_user(db)
+    block_id = db.block_domain(user_id, "fieldston.org")
+
+    db.unblock_domain(other_user, block_id)  # wrong user, no-op
+    assert len(db.get_blocked_domains(user_id)) == 1
+
+    db.unblock_domain(user_id, block_id)
+    assert db.get_blocked_domains(user_id) == []
+
+
+# ============ digest_recipients / digest_parents ============
+
+def test_add_recipient_creates_digest_parent(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam Jones")
+
+    recipients = db.get_user_recipients(user_id)
+    assert len(recipients) == 1
+    assert recipients[0]['email'] == "coparent@example.com"
+
+    parents = db.get_digest_parents(user_id)
+    parent_kinds = {p['kind'] for p in parents}
+    assert 'recipient' in parent_kinds
+    recipient_parent = next(p for p in parents if p['kind'] == 'recipient')
+    assert recipient_parent['display_name'] == "Sam"  # first name only
+    assert recipient_parent['recipient_id'] == recipient_id
+
+
+def test_update_recipient_only_touches_allowed_fields(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    db.update_recipient(recipient_id, name="Samantha", not_a_real_field="ignored")
+    recipients = db.get_user_recipients(user_id)
+    assert recipients[0]['name'] == "Samantha"
+
+
+def test_update_recipient_no_allowed_fields_is_noop(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    db.update_recipient(recipient_id, not_a_real_field="ignored")  # should not raise
+    recipients = db.get_user_recipients(user_id)
+    assert recipients[0]['name'] == "Sam"
+
+
+def test_delete_recipient(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    db.delete_recipient(recipient_id)
+    assert db.get_user_recipients(user_id) == []
+
+
+def test_get_user_recipients_excludes_inactive(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    db.update_recipient(recipient_id, is_active=0)
+    assert db.get_user_recipients(user_id) == []
+
+
+def test_get_digest_parents_excludes_inactive_recipient(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    db.update_recipient(recipient_id, is_active=0)
+    parents = db.get_digest_parents(user_id)
+    assert all(p['kind'] != 'recipient' for p in parents)
+
+
+def test_get_digest_parent_scoped_to_user(db):
+    user_id = _make_user(db)
+    other_user = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    parents = db.get_digest_parents(user_id)
+    parent_id = next(p for p in parents if p['kind'] == 'recipient')['parent_id']
+
+    assert db.get_digest_parent(parent_id, user_id=user_id) is not None
+    assert db.get_digest_parent(parent_id, user_id=other_user) is None
+    assert db.get_digest_parent(parent_id) is not None  # no scope = any user
+
+
+def test_ensure_recipient_parent_is_idempotent(db):
+    user_id = _make_user(db)
+    recipient_id = db.add_recipient(user_id, "coparent@example.com", name="Sam")
+    parents_before = db.get_digest_parents(user_id)
+    # add_recipient already called ensure_recipient_parent once; calling
+    # again must return the SAME parent_id, not create a duplicate.
+    parent_id_again = db.ensure_recipient_parent(user_id, recipient_id)
+    parents_after = db.get_digest_parents(user_id)
+    assert len(parents_before) == len(parents_after)
+    assert parent_id_again == next(
+        p for p in parents_after if p['kind'] == 'recipient')['parent_id']
+
+
+# ============ content_categories ============
+
+def test_set_and_get_content_categories(db):
+    user_id = _make_user(db)
+    db.set_content_categories(user_id, ["SCHOOL", "SPORTS"])
+    assert set(db.get_user_content_categories(user_id)) == {"SCHOOL", "SPORTS"}
+
+
+def test_set_content_categories_replaces_existing(db):
+    user_id = _make_user(db)
+    db.set_content_categories(user_id, ["SCHOOL"])
+    db.set_content_categories(user_id, ["DANCE"])
+    assert db.get_user_content_categories(user_id) == ["DANCE"]
+
+
+# ============ referrals ============
+
+def test_create_and_get_referral(db):
+    referrer = _make_user(db)
+    referred = _make_user(db)
+    referral_id = db.create_referral(referrer, referred, status='pending')
+
+    assert db.get_user_referral_count(referrer) == 1
+    row = db.get_referral_by_referred_user(referred)
+    assert row is not None
+    assert row['id'] == referral_id
+    assert row['status'] == 'pending'
+
+
+def test_mark_referral_converted_only_from_pending(db):
+    referrer = _make_user(db)
+    referred = _make_user(db)
+    referral_id = db.create_referral(referrer, referred, status='pending')
+
+    db.mark_referral_converted(referral_id)
+    row = db.get_referral_by_referred_user(referred)
+    assert row['status'] == 'converted'
+
+
+def test_get_referral_by_referred_user_none(db):
+    user_id = _make_user(db)
+    assert db.get_referral_by_referred_user(user_id) is None
