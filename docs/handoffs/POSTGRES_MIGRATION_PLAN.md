@@ -625,6 +625,35 @@ its own catalog entry since a search for "date comparison" or "substr" wouldn't 
 Check every `COALESCE(...)` call site that mixes a stored TEXT date-ish column with a real
 TIMESTAMP column, not just the ones already flagged for `substr()`/direct comparison.
 
+### 2.20 A few FKs are permanently, by-design orphan-producing — not a one-time historical artifact, a live functional break under real enforcement
+
+Found translating `record_pause_alert`/`record_contract_alert`/`record_contract_alert_suppressed`
+(2026-07-21): `held_digests.user_id REFERENCES users(id)`, but these three call sites write the
+literal sentinel string `'system'` as `user_id` for fleet-wide throttle markers — no
+corresponding `users` row exists, and none is ever intended to. §2.2 already flagged that FK
+enforcement is off in SQLite (so this is silently harmless there); §5's FK orphan-scan found
+16 *historical* orphan cases from real, one-time data anomalies. **This is a different, more
+serious category: a structural pattern that recurs on every future pause-alert or
+contract-alert write**, not a one-time backfill cleanup problem. Confirmed directly: inserting
+this literal marker row against real Postgres raised a `ForeignKeyViolation` and would crash
+the alerting path outright the first time either alert fires post-cutover — proven by test,
+not assumed from reading the schema.
+
+**Fix applied:** `migrations/versions/0005_held_digests_drop_user_fk.py` drops the
+Postgres-side FK (`ALTER TABLE held_digests DROP CONSTRAINT held_digests_user_id_fkey`) —
+the same move §2.16 already made for a different unenforceable-as-designed constraint. This
+changes nothing about current behavior (SQLite never enforced it) and is fully reversible (the
+constraint can be re-added if these markers are ever rewired to a real system-user row instead
+of a sentinel string). Applied and verified against all three Postgres targets (local dev,
+local test, the real Render dev instance).
+
+**Worth a broader sweep before Phase 2's backfill, not just this one column:** any other
+`user_id`/`*_id REFERENCES` column with a similar sentinel-value write pattern (grep
+`database.py` for other hardcoded non-UUID/non-real-id string literals passed as a FK-target
+column, the way `'system'` was here) should get the same treatment — the orphan-scan (§5)
+only caught *historical* data-driven orphans, not code-driven ones like this, so it's not
+guaranteed to have found every instance of this class.
+
 ---
 
 ## 3. Row counts — done
@@ -1436,20 +1465,64 @@ Verified: `tests/test_database_dual.py` now has 86 test functions (172 across bo
 plus schema_drift's 4 and relative_date_translation's 7 — 183 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
+**Update 2026-07-21: `held_digests` fully translated — 95 of 364 methods.** The full pre-send
+digest safety gate backing store: `create_held_digest`/`get_held_digest`/
+`get_open_hold_for_user`/`list_held_digests`/`update_held_digest_status`,
+`mark_hold_rerun_attempted`/`mark_hold_reminder_sent`, `get_holds_needing_resolved_followup`/
+`mark_hold_resolved_followup_sent`, `get_stale_holds`, `update_held_digest_reasons`, and the
+four throttle-marker families (`record_gate_alert`/`gate_alert_sent_today`,
+`record_pause_alert`/`pause_alert_sent_today`, `record_contract_alert`/
+`record_contract_alert_suppressed`/`contract_alert_sent_today`/
+`count_contract_alerts_suppressed_since_last`). This closes out every hot-write table in §1's
+inventory except the radar-layer logging tables.
+
+Two things worth flagging beyond the method count:
+
+- **`cur.lastrowid` translated for the first time** (`create_held_digest`) — `INSERT ...
+  RETURNING id` + `cursor.fetchone()[0]`, exactly as §2.11 predicted before any of its 10
+  call sites had actually been done. One down, nine to go across the rest of `database.py`.
+- **New catalog entry, §2.20 — a real, live-breaking finding, not a style nit.** Three writes
+  (`record_pause_alert`/`record_contract_alert`/`record_contract_alert_suppressed`) hardcode
+  `user_id='system'`, a sentinel with no corresponding `users` row. `held_digests.user_id
+  REFERENCES users(id)` is decorative in SQLite (§2.2), so this has always been silently fine
+  there — but it's a **permanent, by-design pattern** (every future pause/contract alert
+  repeats it), not a one-time historical orphan like the 16 cases §5's FK orphan-scan already
+  found. Confirmed directly: this insert raises a real `ForeignKeyViolation` against Postgres
+  and would have crashed the alerting path the first time either alert fired post-cutover.
+  Fixed via `migrations/versions/0005_held_digests_drop_user_fk.py` (drops the FK — the same
+  move §2.16 made for a different unenforceable-as-designed constraint), applied and verified
+  against all three Postgres targets. Swept `database.py` for other sentinel-`user_id`
+  patterns (`'admin'`, `'global'`, etc.) — found no other instances, but flagged in §2.20 that
+  the orphan-scan only caught *historical* data-driven orphans, not this *code-driven* class,
+  so it's not guaranteed to have found everything of this shape.
+
+Verified: `tests/test_database_dual.py` now has 102 test functions (204 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 215 total, all green — against local
+Postgres 18.4 and the real Render dev instance. One test-writing note: an early version of the
+contract-alert throttle test derived timestamps by subtracting minutes from live wall-clock
+`datetime.now(timezone.utc)` — this happened to run within minutes of a real UTC midnight, so
+the derived "5 minutes ago" landed on the PREVIOUS calendar day and broke a same-day assertion
+for a reason having nothing to do with the code under test. Fixed by anchoring to noon UTC on
+the current day instead of live "now" — a lesson worth generalizing: any test asserting
+same-UTC-day behavior should anchor away from midnight, not derive offsets from the actual
+moment the test happens to run.
+
 **Next targets, in priority order:** `pending_events`, `action_items`, `children`,
-`kid_profiles`, `users`, `processed_emails`, `digest_jobs`/`digest_history`, and
-`child_history` are now all substantively covered — every hot-write table in §1's inventory
-except the radar-layer logging tables. Next up: the "digest send + user interaction" group
-(`held_digests`, `item_assignments`, `dismiss_signals`, `engagement_events`,
+`kid_profiles`, `users`, `processed_emails`, `digest_jobs`/`digest_history`, `child_history`,
+and `held_digests` are now all substantively covered — every hot-write table in §1's inventory
+except the radar-layer logging tables. Next up: the rest of the "digest send + user
+interaction" group (`item_assignments`, `dismiss_signals`, `engagement_events`,
 `affordance_clicks`, `learned_patterns`/LUP — see `LUP.md` before touching that one) and the
 remaining cold "core account" tables (`watched_senders`/`blocked_senders`, `digest_recipients`,
 `digest_parents`, `content_categories`, the rest of `households`, `referrals`), continuing the
 same batch-by-batch discipline. Each new batch should keep getting its own test coverage in
 `tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's the pattern that found §2.16, §2.17, §2.18, §2.19, the
-cascade-gap finding, the expression-index conflict target, and the parameter-base relative-date
-shape, none of which were visible from reading the schema first. Treat that as the standing
-method, not a one-off.
+the first to touch — that's the pattern that found §2.16 through §2.20, the cascade-gap
+finding, the expression-index conflict target, and the parameter-base relative-date shape,
+none of which were visible from reading the schema first. Treat that as the standing method,
+not a one-off. Also worth a standalone pass at some point (not urgent, not blocking): the
+broader "any other sentinel-value FK write" sweep §2.20 recommends, since the orphan-scan
+methodology doesn't cover code-driven orphans by construction.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

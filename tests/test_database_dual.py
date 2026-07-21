@@ -60,7 +60,8 @@ _PG_SKIP_REASON = (
 
 _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_tokens',
                         'households', 'users', 'pending_events', 'action_items',
-                        'digest_jobs', 'digest_history', 'child_history']
+                        'digest_jobs', 'digest_history', 'child_history',
+                        'held_digests']
 
 
 def _truncate_pg(instance):
@@ -142,6 +143,21 @@ def _set_digest_job_created_at(db_, job_id, dt):
         cursor.execute(
             f"UPDATE digest_jobs SET created_at = {placeholder} WHERE id = {placeholder}",
             (dt, job_id),
+        )
+
+
+def _set_held_digest_fields(db_, hold_id, **fields):
+    """Direct-SQL setter for held_digests columns that no public method
+    writes with a caller-controlled value (created_at, reminder_sent_at,
+    released_at) — needed to construct specific age/race scenarios for the
+    julianday/EXTRACT-based staleness and resolved-followup queries."""
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    set_clause = ', '.join(f"{col} = {placeholder}" for col in fields)
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE held_digests SET {set_clause} WHERE id = {placeholder}",
+            (*fields.values(), hold_id),
         )
 
 
@@ -1304,3 +1320,197 @@ def test_get_history_stats(db):
     assert stats['by_child']['Lucie'] == 1
     assert stats['by_type']['event'] == 2
     assert stats['by_type']['action'] == 1
+
+
+# ============ held_digests ============
+
+def test_create_and_get_held_digest(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "parent@example.com", reasons="[\"major\"]",
+                                     html="<html>digest</html>", subject="Your week")
+    hold = db.get_held_digest(hold_id)
+    assert hold is not None
+    assert hold['user_email'] == "parent@example.com"
+    assert hold['html'] == "<html>digest</html>"
+    assert hold['status'] == 'held'
+
+
+def test_get_open_hold_for_user_returns_newest_held(db):
+    user_id = _make_user(db)
+    older = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+    db.update_held_digest_status(older, 'released')
+    newer = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="b")
+
+    open_hold = db.get_open_hold_for_user(user_id)
+    assert open_hold is not None
+    assert open_hold['id'] == newer
+
+
+def test_get_open_hold_for_user_none_when_nothing_held(db):
+    user_id = _make_user(db)
+    assert db.get_open_hold_for_user(user_id) is None
+
+
+def test_list_held_digests_excludes_throttle_markers_by_default(db):
+    user_id = _make_user(db)
+    db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a", status='held')
+    db.record_gate_alert(user_id, "p@x.com", reasons="[]")
+    db.record_pause_alert()
+
+    listing = db.list_held_digests()
+    statuses = {row['status'] for row in listing}
+    assert 'held' in statuses
+    assert 'alerted' not in statuses
+    assert 'pause_alert' not in statuses
+
+    only_alerted = db.list_held_digests(status='alerted')
+    assert all(row['status'] == 'alerted' for row in only_alerted)
+    assert len(only_alerted) == 1
+
+
+def test_update_held_digest_status_stamps_released_at_only_for_release_statuses(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+
+    db.update_held_digest_status(hold_id, 'held')  # non-release status
+    hold = db.get_held_digest(hold_id)
+    assert hold['released_at'] is None
+
+    db.update_held_digest_status(hold_id, 'released')
+    hold = db.get_held_digest(hold_id)
+    assert hold['status'] == 'released'
+    assert hold['released_at'] is not None
+
+
+def test_mark_hold_rerun_attempted(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+    assert db.mark_hold_rerun_attempted(hold_id, commit="abc123") is True
+    hold = db.get_held_digest(hold_id)
+    assert hold['rerun_attempted_at'] is not None
+    assert hold['rerun_attempted_commit'] == "abc123"
+
+
+def test_mark_hold_reminder_sent_is_idempotent(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+    assert db.mark_hold_reminder_sent(hold_id) is True
+    # Second call: reminder_sent_at is already set, so the WHERE guard
+    # means this claims nothing.
+    assert db.mark_hold_reminder_sent(hold_id) is False
+
+
+def test_get_holds_needing_resolved_followup(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+    db.update_held_digest_status(hold_id, 'released')
+    now = datetime.now(timezone.utc)
+    _set_held_digest_fields(
+        db, hold_id,
+        reminder_sent_at=now - timedelta(minutes=10),
+        released_at=now - timedelta(minutes=5),  # released 5 min after reminder
+    )
+
+    followups = db.get_holds_needing_resolved_followup(within_minutes=30)
+    assert len(followups) == 1
+    assert followups[0]['id'] == hold_id
+
+
+def test_get_holds_needing_resolved_followup_excludes_already_sent(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+    db.update_held_digest_status(hold_id, 'released')
+    now = datetime.now(timezone.utc)
+    _set_held_digest_fields(
+        db, hold_id,
+        reminder_sent_at=now - timedelta(minutes=10),
+        released_at=now - timedelta(minutes=5),
+    )
+    db.mark_hold_resolved_followup_sent(hold_id)
+
+    followups = db.get_holds_needing_resolved_followup(within_minutes=30)
+    assert followups == []
+
+
+def test_mark_hold_resolved_followup_sent_is_idempotent(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="a")
+    assert db.mark_hold_resolved_followup_sent(hold_id) is True
+    assert db.mark_hold_resolved_followup_sent(hold_id) is False
+
+
+def test_get_stale_holds_age_and_html_bytes(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[]", html="hello")
+    _set_held_digest_fields(
+        db, hold_id, created_at=datetime.now(timezone.utc) - timedelta(hours=5))
+
+    stale = db.get_stale_holds(min_age_hours=2)
+    assert len(stale) == 1
+    assert stale[0]['id'] == hold_id
+    assert stale[0]['html_bytes'] == 5
+    assert stale[0]['age_hours'] >= 4.9
+
+
+def test_get_stale_holds_excludes_recent(db):
+    user_id = _make_user(db)
+    db.create_held_digest(user_id, "p@x.com", reasons="[]", html="hello")
+    assert db.get_stale_holds(min_age_hours=2) == []
+
+
+def test_update_held_digest_reasons(db):
+    user_id = _make_user(db)
+    hold_id = db.create_held_digest(user_id, "p@x.com", reasons="[\"first\"]", html="a")
+    db.update_held_digest_reasons(hold_id, "[\"second\", \"third\"]")
+    hold = db.get_held_digest(hold_id)
+    assert hold['reasons'] == "[\"second\", \"third\"]"
+
+
+def test_gate_alert_throttle(db):
+    user_id = _make_user(db)
+    assert db.gate_alert_sent_today(user_id) is False
+    db.record_gate_alert(user_id, "p@x.com", reasons="[\"major\"]")
+    assert db.gate_alert_sent_today(user_id) is True
+    # A different user isn't affected by another user's throttle marker.
+    other_user = _make_user(db)
+    assert db.gate_alert_sent_today(other_user) is False
+
+
+def test_pause_alert_throttle(db):
+    assert db.pause_alert_sent_today() is False
+    db.record_pause_alert()
+    assert db.pause_alert_sent_today() is True
+
+
+def test_contract_alert_throttle_and_suppressed_count(db):
+    """created_at values are set explicitly, anchored to NOON UTC today
+    rather than derived from live wall-clock 'now', for two independent
+    reasons: (1) SQLite's CURRENT_TIMESTAMP has only second-granularity, so
+    rapid inserts within one test can tie and make the >= last_at boundary
+    check flaky (the same class of issue the digest_history ordering test
+    hit earlier); (2) subtracting minutes from live 'now' risks crossing a
+    real UTC midnight boundary if the test happens to run close to one,
+    which would break contract_alert_sent_today's date(created_at) =
+    date('now') check for a reason having nothing to do with the code
+    under test. Noon UTC keeps every timestamp in this test safely on the
+    same calendar day regardless of when it actually runs."""
+    assert db.contract_alert_sent_today() is False
+    assert db.count_contract_alerts_suppressed_since_last() == 0
+
+    anchor = datetime.now(timezone.utc).replace(
+        hour=12, minute=0, second=0, microsecond=0)
+    s1 = db.record_contract_alert_suppressed("first violation")
+    _set_held_digest_fields(db, s1, created_at=anchor - timedelta(minutes=10))
+    s2 = db.record_contract_alert_suppressed("second violation")
+    _set_held_digest_fields(db, s2, created_at=anchor - timedelta(minutes=9))
+    assert db.count_contract_alerts_suppressed_since_last() == 2
+
+    sent_id = db.record_contract_alert("alert sent")
+    _set_held_digest_fields(db, sent_id, created_at=anchor - timedelta(minutes=5))
+    assert db.contract_alert_sent_today() is True
+    # Suppressed count resets relative to the just-sent alert.
+    assert db.count_contract_alerts_suppressed_since_last() == 0
+
+    s3 = db.record_contract_alert_suppressed("third violation, after the sent alert")
+    _set_held_digest_fields(db, s3, created_at=anchor - timedelta(minutes=1))
+    assert db.count_contract_alerts_suppressed_since_last() == 1

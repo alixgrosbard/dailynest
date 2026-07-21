@@ -2752,84 +2752,354 @@ class PostgresDatabase:
             return {'by_child': by_child, 'by_type': by_type, 'total': total}
 
 
+    # ============ HELD_DIGESTS (pre-send digest safety gate) ============
+    # Backing store for digest_safety_gate.py. 'held' rows carry the exact
+    # HTML snapshot for one-click release; 'alerted'/'pause_alert'/
+    # 'contract_alert'/'contract_alert_suppressed' rows are lightweight
+    # throttle markers (no html).
+    #
+    # held_digests.id is BIGINT GENERATED ALWAYS AS IDENTITY (§2.11) —
+    # SQLite's `cur.lastrowid` becomes `INSERT ... RETURNING id` +
+    # `cursor.fetchone()[0]`, exactly as §2.11 anticipated before any of
+    # these 10 lastrowid call sites had actually been translated yet.
+
+    def create_held_digest(self, user_id: str, user_email: str, reasons: str,
+                           html: str, subject: str = None,
+                           text_body: str = None, recipients: str = None,
+                           status: str = 'held') -> int:
+        """Persist a held digest (or an 'alerted' throttle marker). Returns
+        the new row id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO held_digests
+                       (user_id, user_email, reasons, html, subject,
+                        text_body, recipients, status)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
+                (user_id, (user_email or '').lower().strip(), reasons, html,
+                 subject, text_body, recipients, status))
+            return cursor.fetchone()[0]
+
+    def get_held_digest(self, hold_id) -> Optional[Dict]:
+        """Full row (including the html snapshot) for the release endpoint."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM held_digests WHERE id = %s", (hold_id,)
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Newest still-held row for a user (None when nothing is held)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = %s AND status = 'held' "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def list_held_digests(self, status: str = None, limit: int = 50) -> List[Dict]:
+        """Light listing for /admin/digest-gate/held — no html snapshot.
+        status=None lists hold-lifecycle rows (everything except the
+        'alerted'/'pause_alert' throttle markers)."""
+        q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
+             "       rerun_attempted_at, reminder_sent_at, released_at "
+             "FROM held_digests ")
+        params = []
+        if status:
+            q += "WHERE status = %s "
+            params.append(status)
+        else:
+            q += "WHERE status NOT IN ('alerted', 'pause_alert') "
+        q += "ORDER BY created_at DESC, id DESC LIMIT %s"
+        params.append(int(limit))
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(q, params)
+            rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    def update_held_digest_status(self, hold_id, status: str) -> bool:
+        """Flip a hold's status; release-style statuses also stamp
+        released_at."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if status in ('released', 'released_auto', 'expired'):
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s, "
+                    "released_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (status, hold_id))
+            else:
+                cursor.execute(
+                    "UPDATE held_digests SET status = %s WHERE id = %s",
+                    (status, hold_id))
+            return cursor.rowcount > 0
+
+    def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
+        """Stamp BEFORE attempting the fresh re-render; also records the
+        running build's commit for the per-commit re-arm."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE held_digests SET rerun_attempted_at = CURRENT_TIMESTAMP, "
+                "rerun_attempted_commit = %s WHERE id = %s", (commit, hold_id))
+            return cursor.rowcount > 0
+
+    def mark_hold_reminder_sent(self, hold_id) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE held_digests SET reminder_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND reminder_sent_at IS NULL", (hold_id,))
+            return cursor.rowcount > 0
+
+    def get_holds_needing_resolved_followup(self,
+                                            within_minutes: float = 30) -> List[Dict]:
+        """Holds that RELEASED within `within_minutes` AFTER a STILL-HELD
+        reminder was sent, with no resolved-followup sent yet. Fail-safe
+        -> [].
+
+        §2.4 catalog: julianday(a) - julianday(b) (two stored-column
+        day-diff, both real TIMESTAMP columns here, no UTC-anchoring
+        needed) -> EXTRACT(EPOCH FROM (a - b)), scaled to minutes (/60
+        instead of the day-diff's /86400). datetime('now', '-1 day')
+        (inlined interval) -> (NOW() AT TIME ZONE 'UTC') + INTERVAL
+        '-1 day'."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT id, user_id, user_email, reminder_sent_at, released_at "
+                    "FROM held_digests "
+                    "WHERE status IN ('released', 'released_auto') "
+                    "  AND reminder_sent_at IS NOT NULL "
+                    "  AND released_at IS NOT NULL "
+                    "  AND resolved_followup_sent_at IS NULL "
+                    "  AND EXTRACT(EPOCH FROM (released_at - reminder_sent_at)) / 60.0 "
+                    "      BETWEEN 0 AND %s "
+                    "  AND released_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-1 day'",
+                    (float(within_minutes),)
+                )
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[DB] get_holds_needing_resolved_followup failed: {e}")
+            return []
+
+    def mark_hold_resolved_followup_sent(self, hold_id) -> bool:
+        """Stamp the follow-up ONCE (WHERE it IS NULL) so concurrent sweeps
+        can't double-send."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE held_digests SET resolved_followup_sent_at = "
+                    "CURRENT_TIMESTAMP WHERE id = %s AND "
+                    "resolved_followup_sent_at IS NULL", (hold_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_hold_resolved_followup_sent failed: {e}")
+            return False
+
+    def get_stale_holds(self, min_age_hours: float = 2) -> List[Dict]:
+        """Still-held rows at least min_age_hours old, with computed
+        age_hours, for the auto-expiry sweep.
+
+        §2.4 catalog: julianday('now') - julianday(created_at) (hours-
+        elapsed from now) -> EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC')
+        - created_at)) / 3600.
+
+        length(CAST(html AS BLOB)) (SQLite byte-length of a TEXT column,
+        not character length) -> octet_length(html) — Postgres's direct
+        byte-length function for a text column; `length(html)` would count
+        characters, not bytes, and diverge on any multi-byte UTF-8 content."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, user_id, user_email, created_at, status, reasons, "
+                "       rerun_attempted_at, rerun_attempted_commit, "
+                "       reminder_sent_at, "
+                "       octet_length(html) AS html_bytes, "
+                "       EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 3600.0 "
+                "           AS age_hours "
+                "FROM held_digests WHERE status = 'held' "
+                "  AND EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 3600.0 >= %s "
+                "ORDER BY created_at ASC",
+                (float(min_age_hours),)
+            )
+            rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    def update_held_digest_reasons(self, hold_id, reasons: str) -> bool:
+        """Refresh a hold's reasons with the LATEST failed attempt's
+        findings."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE held_digests SET reasons = %s WHERE id = %s",
+                (reasons, hold_id))
+            return cursor.rowcount > 0
+
+    def record_gate_alert(self, user_id: str, user_email: str,
+                          reasons: str) -> int:
+        """Throttle marker for the send+alert path (status='alerted', no
+        html snapshot)."""
+        return self.create_held_digest(
+            user_id=user_id, user_email=user_email, reasons=reasons,
+            html=None, status='alerted')
+
+    def gate_alert_sent_today(self, user_id: str) -> bool:
+        """True when a send+alert email already went out for this user
+        today (UTC day) — the <=1 alert per user per day throttle.
+
+        §2.4 catalog: date(created_at) = date('now') (is-today check) ->
+        created_at::date = (NOW() AT TIME ZONE 'UTC')::date."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM held_digests WHERE user_id = %s "
+                "  AND status = 'alerted' "
+                "  AND created_at::date = (NOW() AT TIME ZONE 'UTC')::date LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+        return row is not None
+
+    # -------- DIGESTS_PAUSED full-pause switch
+
+    def pause_alert_sent_today(self) -> bool:
+        """True when the once-a-day 'digests are PAUSED' founder alert
+        already went out today (UTC day)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM held_digests WHERE status = 'pause_alert' "
+                "  AND created_at::date = (NOW() AT TIME ZONE 'UTC')::date LIMIT 1"
+            )
+            row = cursor.fetchone()
+        return row is not None
+
+    def record_pause_alert(self) -> int:
+        """Daily marker row for the pause alert (status='pause_alert', no
+        html — a throttle marker like 'alerted', never a hold)."""
+        return self.create_held_digest(
+            user_id='system', user_email='digests-paused',
+            reasons='DIGESTS_PAUSED daily founder alert marker',
+            html=None, status='pause_alert')
+
+    # ---------- ASSEMBLY_CONTRACT fleet-wide daily alert throttle
+
+    def contract_alert_sent_today(self) -> bool:
+        """True when today's fleet-wide contract-violation alert email
+        already went out (UTC day) — the <=1 alert per calendar day
+        throttle."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM held_digests WHERE status = 'contract_alert' "
+                "  AND created_at::date = (NOW() AT TIME ZONE 'UTC')::date LIMIT 1"
+            )
+            row = cursor.fetchone()
+        return row is not None
+
+    def record_contract_alert(self, reasons: str = None) -> int:
+        """Daily marker for a SENT contract-violation alert (throttle
+        marker, no html — never a hold). One per calendar day fleet-wide."""
+        return self.create_held_digest(
+            user_id='system', user_email='assembly-contract',
+            reasons=(reasons or 'ASSEMBLY_CONTRACT daily alert marker'),
+            html=None, status='contract_alert')
+
+    def record_contract_alert_suppressed(self, reasons: str = None) -> int:
+        """Marker for a contract violation whose alert email was
+        THROTTLED (a later occurrence the same calendar day)."""
+        return self.create_held_digest(
+            user_id='system', user_email='assembly-contract',
+            reasons=(reasons or 'ASSEMBLY_CONTRACT suppressed occurrence'),
+            html=None, status='contract_alert_suppressed')
+
+    def count_contract_alerts_suppressed_since_last(self) -> int:
+        """How many contract violations had their alert email throttled
+        since the last SENT alert — the batch count the next alert reports
+        so no occurrence is silently dropped."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT MAX(created_at) FROM held_digests "
+                "WHERE status = 'contract_alert'"
+            )
+            last = cursor.fetchone()
+            last_at = last[0] if last else None
+            if last_at:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM held_digests "
+                    "WHERE status = 'contract_alert_suppressed' "
+                    "  AND created_at >= %s", (last_at,)
+                )
+            else:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM held_digests "
+                    "WHERE status = 'contract_alert_suppressed'"
+                )
+            row = cursor.fetchone()
+        return int(row[0] if row else 0)
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (76 of database.py's 364 methods): the full USERS group,
-# token management, Stripe webhook idempotency (including the C1 disposition
-# ledger columns), the full CHILDREN CRUD and KID_PROFILES, the full
-# read/lifecycle surface of pending_events + action_items INCLUDING
-# add_pending_event/add_action_item and their full child-name-
-# canonicalization dependency chain, the rest of PROCESSED_EMAILS
-# (forget_processed_email_ids), the full DIGEST_JOBS
-# (create/complete/get/expire_stale/get_latest/count_paused) and
-# DIGEST_HISTORY (log_digest/get_recent_digest_subjects/
-# get_user_digest_history) tables, and — as of this update — the full
-# CHILD_HISTORY table: save_history_items, dedupe_child_history,
-# hygiene_child_history, get_child_history, get_history_stats. This closes
-# out every hot-write table from §1's inventory except the radar-layer
-# logging tables (observations/capture_log/claude_calls/etc.), which are
-# lower priority per the plan doc (unbounded-growth logging, not
-# customer-facing state).
+# Translated so far (95 of database.py's 364 methods): the full USERS group,
+# token management, Stripe webhook idempotency, the full CHILDREN CRUD and
+# KID_PROFILES, the full read/lifecycle surface of pending_events +
+# action_items (incl. add_pending_event/add_action_item + the child-name-
+# canonicalization dependency chain), PROCESSED_EMAILS, DIGEST_JOBS,
+# DIGEST_HISTORY, the full CHILD_HISTORY table (save/dedupe/hygiene/read),
+# and — as of this update — the full HELD_DIGESTS table (the pre-send
+# digest safety gate's backing store: create/get/list/update-status,
+# rerun/reminder/resolved-followup stamping, the stale-hold sweep, and the
+# pause/gate/contract-alert throttle markers). This closes out every
+# hot-write table in §1's inventory except the radar-layer logging tables
+# (observations/capture_log/claude_calls/etc.), which are lower priority
+# per the plan doc (unbounded-growth logging, not customer-facing state).
 #
-# CHILD_HISTORY's four methods are pure translations of already-catalogued
-# patterns — no new gotcha *shapes*, but one new catalog entry: §2.19,
-# `COALESCE(item_date, created_at)` (TEXT, TIMESTAMP) needs
-# `COALESCE(item_date, created_at::text)` — Postgres's COALESCE requires a
-# common type across all arguments and errors outright rather than
-# SQLite's silent dynamic-typing coercion. Found writing get_child_history/
-# get_history_stats, confirmed against real Postgres before landing the
-# fix. dedupe_child_history's and hygiene_child_history's chunked
-# `IN (...)` deletes both simplify to the by-now-standard `= ANY(%s)`
-# single-query idiom (same reasoning as forget_processed_email_ids).
+# Full narrative for every batch (gotcha-by-gotcha, test-writing lessons,
+# exact commit-by-commit history) lives in the plan doc's §5/§6 — this
+# footer stays a compact pointer, not a duplicate. Highlights from this
+# and the two preceding batches: §2.16-§2.19 (composite-PK-as-UNIQUE,
+# TEXT-vs-date comparisons, substr()/COALESCE type mismatches), the
+# `= ANY(%s)` simplification for every SQLite chunked-IN-clause delete
+# (forget_processed_email_ids, dedupe/hygiene_child_history), the
+# parameter-base (not 'now') relative-date shape in
+# expire_stale_digest_jobs, and — new this batch — **§2.20**: three
+# held_digests writes (record_pause_alert/record_contract_alert/
+# record_contract_alert_suppressed) hardcode a sentinel `user_id='system'`
+# with no real `users` row, which is silently fine under SQLite's
+# unenforced FK but raises a real `ForeignKeyViolation` under Postgres —
+# not a historical orphan, a PERMANENT pattern that would crash the
+# alerting path the first time either alert fires post-cutover. Fixed via
+# `migrations/versions/0005_held_digests_drop_user_fk.py` (drops the FK,
+# same move as §2.16's constraint-relaxation, applied to all three
+# Postgres targets). Also `cur.lastrowid` (create_held_digest) becomes
+# `INSERT ... RETURNING id` + `cursor.fetchone()[0]`, per §2.11 — the
+# first of that section's 10 call sites actually translated.
 #
-# forget_processed_email_ids simplifies on Postgres: SQLite's 400-id
-# chunking existed only to stay under its one-`?`-per-value bound-variable
-# limit; Postgres's `= ANY(%s)` sends the whole id list as a single array
-# parameter, so no chunking is needed for this driver (not a behavior
-# change). expire_stale_digest_jobs introduced a relative-date shape NOT in
-# the original §2.4 catalog: `datetime(<param>, '+N minutes')`, where the
-# base is a bound parameter (a job's own created_at) rather than the
-# literal 'now'. No UTC-anchoring needed there (it's arithmetic on an
-# already-stored timestamp, not a "current time" query) — translates to
-# `%s::timestamp + INTERVAL 'N minutes'`, reusing the same parameter. Also
-# added to the plan doc's §2.4 catalog. The `IN (...)/NOT IN (...)` trigger-
-# source checks became `= ANY(%s)` / `NOT (... = ANY(%s))` over a Python
-# list, for the same reason as the forget_processed_email_ids
-# simplification — no dynamic placeholder-count string building needed.
+# Verified: tests/test_database_dual.py passes both backends (102 test
+# functions x 2 backends = 204 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 215) against local Postgres 18.4
+# and the real Render dev instance.
 #
-# update_kid_profile's multi-kid comma fan-out and activity-list merge
-# (dedup case-insensitive, not replace) are pure Python over already-
-# translated reads — no new gotchas. add_child's write-time dedup reuses
-# _resolve_to_existing_child (already translated); school_aliases.
-# normalize_school_name (external pure module) imported as-is, confirmed
-# no DB dependency first.
-#
-# Verified: tests/test_database_dual.py passes both backends (86 test
-# functions x 2 backends = 172 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 183) against local Postgres 18.4
-# and the real Render dev instance. Test-writing notes worth keeping: (a) a
-# test asserted school="Riverdale" stays "Riverdale" after update_child —
-# failed because school_aliases actually normalizes it to "Riverdale
-# Country School" (the feature working correctly, not a translation bug);
-# fixed by using a school name absent from that alias table. (b) a digest-
-# history ordering test relied on log_digest's default CURRENT_TIMESTAMP
-# sent_at across three rapid inserts within one test — ties at
-# second-granularity made ORDER BY sent_at DESC nondeterministic; fixed by
-# inserting rows with explicit, distinct sent_at values instead of relying
-# on wall-clock insertion order. (c) a multi-kid-fanout test for
-# save_history_items initially shared one gmail_id across both kid clones —
-# database.py's exact-dedup guard (user_id, source_email_id, title) is NOT
-# scoped by child_name, so the second clone was silently skipped as an
-# "already saved" twin of the first. This is real, pre-existing
-# database.py behavior (both backends must reproduce it identically, not
-# fix it) — the test was adjusted to omit source_email_id, isolating the
-# fan-out expansion itself from that unrelated guard.
-#
-# NOT yet translated (~288 of database.py's other methods) — next targets:
+# NOT yet translated (~269 of database.py's other methods) — next targets:
 # round out remaining hot-write and cold tables per the plan doc's §1
-# inventory (the "digest send + user interaction" group — held_digests,
+# inventory (the rest of the "digest send + user interaction" group —
 # item_assignments, dismiss_signals, engagement_events, affordance_clicks,
-# etc. — and the remaining cold "core account" tables are the next
-# natural targets, ahead of the high-volume radar/logging tables), continuing
-# the established batch-by-batch, test-every-batch discipline. See the plan
-# doc's "What's NOT done yet" section for the exact resumption point.
+# learned_patterns/LUP, etc. — and the remaining cold "core account"
+# tables are the next natural targets, ahead of the high-volume
+# radar/logging tables), continuing the established batch-by-batch,
+# test-every-batch discipline. See the plan doc's "What's NOT done yet"
+# section for the exact resumption point.
