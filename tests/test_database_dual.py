@@ -61,7 +61,8 @@ _PG_SKIP_REASON = (
 _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_tokens',
                         'households', 'users', 'pending_events', 'action_items',
                         'digest_jobs', 'digest_history', 'child_history',
-                        'held_digests']
+                        'held_digests', 'affordance_clicks', 'item_assignments',
+                        'digest_parents', 'dismiss_signals', 'engagement_events']
 
 
 def _truncate_pg(instance):
@@ -213,6 +214,26 @@ def _insert_child_history_row(db_, user_id, row_id=None, child_name="Jack",
             list(cols.values()),
         )
     return row_id
+
+
+def _insert_digest_parent(db_, user_id, parent_id=None, display_name="Co-parent",
+                           **overrides):
+    """Raw-SQL row insert for digest_parents — item_assignments FKs to
+    this table, and no add_* method for digest_parents is translated yet,
+    so tests that need a real parent_id insert one directly."""
+    parent_id = parent_id or uuid.uuid4().hex
+    cols = {'parent_id': parent_id, 'user_id': user_id, 'display_name': display_name}
+    cols.update(overrides)
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO digest_parents ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
+    return parent_id
 
 
 # ============ users ============
@@ -1514,3 +1535,155 @@ def test_contract_alert_throttle_and_suppressed_count(db):
     s3 = db.record_contract_alert_suppressed("third violation, after the sent alert")
     _set_held_digest_fields(db, s3, created_at=anchor - timedelta(minutes=1))
     assert db.count_contract_alerts_suppressed_since_last() == 1
+
+
+# ============ affordance_clicks ============
+
+def test_record_and_count_affordance_clicks(db):
+    user_id = _make_user(db)
+    db.record_affordance_click(user_id, "event", "e1", "edit")
+    db.record_affordance_click(user_id, "event", "e1", "edit")
+    db.record_affordance_click(user_id, "action", "a1", "dismiss")
+    db.record_affordance_click(user_id, "event", "e1", "see_email")  # not counted
+
+    counts = db.get_affordance_click_counts(user_id)
+    assert counts == {'edit': 2, 'dismiss': 1}
+
+
+def test_get_affordance_click_counts_no_user_id(db):
+    assert db.get_affordance_click_counts(None) == {'edit': 0, 'dismiss': 0}
+
+
+def test_get_affordance_click_rates(db):
+    user_id = _make_user(db)
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id)
+    db.record_affordance_click(user_id, "event", "e1", "dismiss", source='digest')
+    db.record_affordance_click(user_id, "event", "e2", "dismiss", source='digest')
+    db.record_affordance_click(user_id, "action", "a1", "edit", source='digest')
+    # Different source — excluded from the digest-scoped aggregate.
+    db.record_affordance_click(user_id, "action", "a1", "edit", source='dashboard')
+
+    rates = db.get_affordance_click_rates(days_back=7)
+    assert rates['total_sent'] == 1
+    assert rates['total_clicks'] == 3
+    assert rates['unique_clickers'] == 1
+    by_key = {row['affordance']: row for row in rates['by_affordance']}
+    assert by_key['dismiss']['clicks'] == 2
+    assert by_key['edit']['clicks'] == 1
+
+
+def test_get_per_user_engagement(db):
+    user_id = _make_user(db)
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id)
+    db.record_affordance_click(user_id, "event", "e1", "edit", source='digest')
+    db.record_affordance_click(user_id, "event", "e1", "add_to_calendar", source='digest')
+
+    rows = db.get_per_user_engagement(days_back=7, limit=200)
+    row = next(r for r in rows if r['user_id'] == user_id)
+    assert row['sent'] == 1
+    assert row['edit_clicks'] == 1
+    assert row['calendar_clicks'] == 1
+    assert row['total_clicks'] == 2
+
+
+# ============ item_assignments ============
+
+def test_set_and_get_item_assignment(db):
+    user_id = _make_user(db)
+    parent_id = _insert_digest_parent(db, user_id, display_name="Co-parent Sam")
+
+    assert db.set_item_assignment(user_id, "event", "e1", parent_id) is True
+    assignment = db.get_item_assignment(user_id, "event", "e1")
+    assert assignment is not None
+    assert assignment['display_name'] == "Co-parent Sam"
+    assert assignment['parent_id'] == parent_id
+
+
+def test_set_item_assignment_reassign_upserts(db):
+    user_id = _make_user(db)
+    p1 = _insert_digest_parent(db, user_id, display_name="Parent One")
+    p2 = _insert_digest_parent(db, user_id, display_name="Parent Two")
+
+    db.set_item_assignment(user_id, "event", "e1", p1)
+    db.set_item_assignment(user_id, "event", "e1", p2)  # reassign
+
+    assignment = db.get_item_assignment(user_id, "event", "e1")
+    assert assignment['parent_id'] == p2
+
+
+def test_set_item_assignment_none_unassigns(db):
+    user_id = _make_user(db)
+    parent_id = _insert_digest_parent(db, user_id)
+    db.set_item_assignment(user_id, "event", "e1", parent_id)
+    db.set_item_assignment(user_id, "event", "e1", None)
+    assert db.get_item_assignment(user_id, "event", "e1") is None
+
+
+def test_set_item_assignment_rejects_bad_item_kind(db):
+    user_id = _make_user(db)
+    parent_id = _insert_digest_parent(db, user_id)
+    assert db.set_item_assignment(user_id, "bogus", "e1", parent_id) is False
+
+
+def test_get_assignments_for_items_batch(db):
+    user_id = _make_user(db)
+    parent_id = _insert_digest_parent(db, user_id, display_name="Co-parent")
+    db.set_item_assignment(user_id, "event", "e1", parent_id)
+    db.set_item_assignment(user_id, "action", "a1", parent_id)
+
+    result = db.get_assignments_for_items(
+        user_id, [("e1", "event"), ("a1", "action"), ("e2", "event")])
+    assert set(result.keys()) == {("e1", "event"), ("a1", "action")}
+    assert result[("e1", "event")]['display_name'] == "Co-parent"
+
+
+def test_get_assignments_for_items_empty_input(db):
+    user_id = _make_user(db)
+    assert db.get_assignments_for_items(user_id, []) == {}
+
+
+# ============ dismiss_signals ============
+
+def test_log_dismiss_signal_and_count_recent(db):
+    user_id = _make_user(db)
+    db.log_dismiss_signal(user_id, "event", "e1", sender_domain="chuckecheese.com")
+    db.log_dismiss_signal(user_id, "event", "e2", sender_domain="ChuckECheese.com")
+    # Re-dismiss of the same item shouldn't double-count (DISTINCT item_id).
+    db.log_dismiss_signal(user_id, "event", "e1", sender_domain="chuckecheese.com")
+
+    count = db.count_recent_dismisses_for_sender_domain(user_id, "chuckecheese.com", days=30)
+    assert count == 2
+
+
+def test_count_recent_dismisses_excludes_old(db):
+    user_id = _make_user(db)
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO dismiss_signals (user_id, item_kind, item_id, "
+            f"sender_domain, dismissed_at) VALUES "
+            f"({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
+            (user_id, "event", "e1", "old-sender.com",
+             datetime.now(timezone.utc) - timedelta(days=60)),
+        )
+    count = db.count_recent_dismisses_for_sender_domain(user_id, "old-sender.com", days=30)
+    assert count == 0
+
+
+def test_count_recent_dismisses_no_user_or_domain(db):
+    assert db.count_recent_dismisses_for_sender_domain(None, "x.com") == 0
+    assert db.count_recent_dismisses_for_sender_domain("u1", None) == 0
+
+
+# ============ engagement_events ============
+
+def test_log_engagement_event_returns_id(db):
+    user_id = _make_user(db)
+    row_id = db.log_engagement_event(user_id, "event", "e1", "calendar_added")
+    assert row_id is not None
+
+
+def test_log_engagement_event_rejects_unknown_type(db):
+    user_id = _make_user(db)
+    assert db.log_engagement_event(user_id, "event", "e1", "bogus_type") is None

@@ -1507,22 +1507,50 @@ the current day instead of live "now" — a lesson worth generalizing: any test 
 same-UTC-day behavior should anchor away from midnight, not derive offsets from the actual
 moment the test happens to run.
 
-**Next targets, in priority order:** `pending_events`, `action_items`, `children`,
-`kid_profiles`, `users`, `processed_emails`, `digest_jobs`/`digest_history`, `child_history`,
-and `held_digests` are now all substantively covered — every hot-write table in §1's inventory
-except the radar-layer logging tables. Next up: the rest of the "digest send + user
-interaction" group (`item_assignments`, `dismiss_signals`, `engagement_events`,
-`affordance_clicks`, `learned_patterns`/LUP — see `LUP.md` before touching that one) and the
-remaining cold "core account" tables (`watched_senders`/`blocked_senders`, `digest_recipients`,
-`digest_parents`, `content_categories`, the rest of `households`, `referrals`), continuing the
-same batch-by-batch discipline. Each new batch should keep getting its own test coverage in
+**Update 2026-07-21 (later same day): `affordance_clicks`, `item_assignments`,
+`dismiss_signals`, and `engagement_events` fully translated — 105 of 364 methods.** This
+closes out the full "digest send + user interaction" group except `learned_patterns`/LUP (its
+own doc, `LUP.md`, deliberately not touched without reading it first) and a couple of small
+admin-adjacent tables — and closes out every hot-write table in §1's inventory except the
+radar-layer logging tables.
+
+`affordance_clicks`: `record_affordance_click`, `get_affordance_click_counts`,
+`get_affordance_click_rates`, `get_per_user_engagement` (the last one an admin-analytics
+LEFT-JOIN query against `users`/`digest_history`/`affordance_clicks`, included here since it's
+the natural read companion to the click-rate aggregate and introduced no new gotcha). `item_
+assignments`: `set_item_assignment` (§2.3's `INSERT OR REPLACE` -> `ON CONFLICT (item_id,
+item_kind) DO UPDATE`, its composite PK has no nullable component so §2.16 doesn't apply),
+`get_item_assignment`, `get_assignments_for_items` (both joined against `digest_parents`).
+`dismiss_signals`: `log_dismiss_signal`, `count_recent_dismisses_for_sender_domain` (the A1
+dismiss-rule lookup). `engagement_events`: `log_engagement_event` — the second `cur.lastrowid`
+site translated via `INSERT ... RETURNING id` (§2.11), after `create_held_digest`.
+
+No new gotcha *shapes* this batch — every translation was a direct application of an
+already-catalogued pattern (§2.3's upsert rule, §2.4's inlined-interval row for the two
+whitelisted-`days_back` aggregate queries, §2.11's `lastrowid` rule). Worth noting as a
+milestone in its own right: three batches in, the gotcha catalog is now stable enough that a
+full table's worth of methods translated cleanly with zero new findings — a good sign for the
+remaining ~259 methods, most of which are smaller and simpler than what's already done.
+
+Verified: `tests/test_database_dual.py` now has 117 test functions (234 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 245 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** every hot-write table in §1's inventory is now
+substantively covered except the radar-layer logging tables. Next up: `learned_patterns`/LUP
+(read `LUP.md` first — this is the most architecturally sensitive table left, with its own
+math/safety-stack documentation), the remaining cold "core account" tables (`watched_senders`/
+`blocked_senders`, `digest_recipients`, `digest_parents`'s own CRUD, `content_categories`, the
+rest of `households`, `referrals`), `user_drips`, and `email_events`, continuing the same
+batch-by-batch discipline. Each new batch should keep getting its own test coverage in
 `tests/test_database_dual.py` and should specifically try to break any gotcha category it's
 the first to touch — that's the pattern that found §2.16 through §2.20, the cascade-gap
 finding, the expression-index conflict target, and the parameter-base relative-date shape,
 none of which were visible from reading the schema first. Treat that as the standing method,
-not a one-off. Also worth a standalone pass at some point (not urgent, not blocking): the
-broader "any other sentinel-value FK write" sweep §2.20 recommends, since the orphan-scan
-methodology doesn't cover code-driven orphans by construction.
+not a one-off — but also don't force a new finding where none exists, per this batch. Also
+worth a standalone pass at some point (not urgent, not blocking): the broader "any other
+sentinel-value FK write" sweep §2.20 recommends, since the orphan-scan methodology doesn't
+cover code-driven orphans by construction.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

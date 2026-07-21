@@ -3052,54 +3052,403 @@ class PostgresDatabase:
         return int(row[0] if row else 0)
 
 
+    # ============ AFFORDANCE_CLICKS ============
+
+    def record_affordance_click(self, user_id: str, item_kind: str,
+                                  item_id: str, affordance: str,
+                                  source: str = 'digest',
+                                  user_agent: str = None) -> None:
+        """Log a single Dismiss / Edit / Who's got it? / See email /
+        Mark done click. Idempotency-free by design — every click is its
+        own row."""
+        if not user_id or not affordance:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO affordance_clicks
+                       (user_id, item_kind, item_id, affordance, source, user_agent)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    (user_id, item_kind or '', item_id or '',
+                     affordance, source or 'digest', user_agent or '')
+                )
+        except Exception as e:
+            print(f"[affordance_click] insert failed: {e}")
+
+    def get_affordance_click_counts(self, user_id: str) -> dict:
+        """Return total Edit and Dismiss clicks for a user across all
+        sources. Fail-soft: returns zeros on any read error."""
+        counts = {'edit': 0, 'dismiss': 0}
+        if not user_id:
+            return counts
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT affordance, COUNT(*) FROM affordance_clicks
+                       WHERE user_id = %s AND affordance IN ('edit','dismiss')
+                       GROUP BY affordance""",
+                    (user_id,)
+                )
+                for aff, n in cursor.fetchall():
+                    if aff in counts:
+                        counts[aff] = n
+        except Exception as e:
+            print(f"[affordance_click counts] read failed: {e}")
+        return counts
+
+    def get_affordance_click_rates(self, days_back: int = 7) -> Dict:
+        """Aggregate per-button click usage over the last N days.
+
+        §2.4 catalog: datetime('now', '-N days') (inlined interval) ->
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'. days_back is a
+        trusted int (whitelisted by the caller per the SQLite docstring),
+        embedded directly in the SQL text same as the original — not a
+        bound parameter, so no placeholder-style change needed there."""
+        out = {
+            'total_sent': 0, 'total_clicks': 0, 'unique_clickers': 0,
+            'by_affordance': [],
+        }
+        AFFORDANCE_LABELS = [
+            ('add_to_calendar', '+ Calendar'),
+            ('edit',            'Edit'),
+            ('dismiss',         'Dismiss'),
+            ('whos_got_it',     "Who's got it?"),
+            ('see_email',       'See email'),
+        ]
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT COUNT(*) AS sent
+                       FROM digest_history
+                       WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'""",
+                )
+                row = cursor.fetchone()
+                if row:
+                    out['total_sent'] = row['sent'] or 0
+
+                cursor.execute(
+                    f"""SELECT affordance,
+                              COUNT(*) AS clicks,
+                              COUNT(DISTINCT user_id) AS unique_users
+                       FROM affordance_clicks
+                       WHERE clicked_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                         AND source = 'digest'
+                       GROUP BY affordance""",
+                )
+                by_aff = {r['affordance']: (r['clicks'] or 0, r['unique_users'] or 0)
+                          for r in cursor.fetchall()}
+
+                cursor.execute(
+                    f"""SELECT COUNT(*) AS clicks,
+                              COUNT(DISTINCT user_id) AS unique_users
+                       FROM affordance_clicks
+                       WHERE clicked_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                         AND source = 'digest'""",
+                )
+                row = cursor.fetchone()
+                if row:
+                    out['total_clicks'] = row['clicks'] or 0
+                    out['unique_clickers'] = row['unique_users'] or 0
+
+                sent = out['total_sent']
+                clickers = out['unique_clickers']
+                for key, label in AFFORDANCE_LABELS:
+                    clicks, unique_users = by_aff.get(key, (0, 0))
+                    out['by_affordance'].append({
+                        'affordance': key,
+                        'label': label,
+                        'clicks': clicks,
+                        'unique_users': unique_users,
+                        'per_send_pct': round(100.0 * clicks / sent, 1) if sent else 0.0,
+                        'pct_of_clickers': round(100.0 * unique_users / clickers, 1) if clickers else 0.0,
+                    })
+        except Exception as e:
+            print(f"[click_rate] aggregate failed: {e}")
+        return out
+
+    def get_per_user_engagement(self, days_back: int = 7,
+                                  limit: int = 200) -> List[Dict]:
+        """Per-user open + per-button click rollup over the last N days,
+        for the /admin customer list. Same datetime('now', '-N days')
+        translation as get_affordance_click_rates above; days_back/limit
+        are both trusted ints embedded directly, matching the SQLite
+        original's own f-string convention."""
+        rows = []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT u.id AS user_id, u.email AS email,
+                              COALESCE(d.sent, 0)            AS sent,
+                              COALESCE(d.opened, 0)          AS opened,
+                              COALESCE(a.edit_clicks, 0)     AS edit_clicks,
+                              COALESCE(a.dismiss_clicks, 0)  AS dismiss_clicks,
+                              COALESCE(a.whos_clicks, 0)     AS whos_clicks,
+                              COALESCE(a.see_email_clicks, 0) AS see_email_clicks,
+                              COALESCE(a.calendar_clicks, 0) AS calendar_clicks
+                       FROM users u
+                       LEFT JOIN (
+                         SELECT user_id,
+                                COUNT(*) AS sent,
+                                SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened
+                         FROM digest_history
+                         WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                         GROUP BY user_id
+                       ) d ON d.user_id = u.id
+                       LEFT JOIN (
+                         SELECT user_id,
+                                SUM(CASE WHEN affordance='edit'            THEN 1 ELSE 0 END) AS edit_clicks,
+                                SUM(CASE WHEN affordance='dismiss'         THEN 1 ELSE 0 END) AS dismiss_clicks,
+                                SUM(CASE WHEN affordance='whos_got_it'     THEN 1 ELSE 0 END) AS whos_clicks,
+                                SUM(CASE WHEN affordance='see_email'       THEN 1 ELSE 0 END) AS see_email_clicks,
+                                SUM(CASE WHEN affordance='add_to_calendar' THEN 1 ELSE 0 END) AS calendar_clicks
+                         FROM affordance_clicks
+                         WHERE clicked_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                           AND source = 'digest'
+                         GROUP BY user_id
+                       ) a ON a.user_id = u.id
+                       WHERE u.is_active = 1
+                       ORDER BY sent DESC
+                       LIMIT {int(limit)}""",
+                )
+                for r in cursor.fetchall():
+                    sent = r['sent'] or 0
+                    opened = r['opened'] or 0
+                    rows.append({
+                        'user_id':          r['user_id'],
+                        'email':            r['email'],
+                        'sent':             sent,
+                        'opened':           opened,
+                        'open_rate_pct':    round(100.0 * opened / sent, 1) if sent else 0.0,
+                        'edit_clicks':      r['edit_clicks'] or 0,
+                        'dismiss_clicks':   r['dismiss_clicks'] or 0,
+                        'whos_clicks':      r['whos_clicks'] or 0,
+                        'see_email_clicks': r['see_email_clicks'] or 0,
+                        'calendar_clicks':  r['calendar_clicks'] or 0,
+                        'total_clicks': (
+                            (r['edit_clicks'] or 0)
+                            + (r['dismiss_clicks'] or 0)
+                            + (r['whos_clicks'] or 0)
+                            + (r['see_email_clicks'] or 0)
+                            + (r['calendar_clicks'] or 0)
+                        ),
+                    })
+        except Exception as e:
+            print(f"[per_user_engagement] aggregate failed: {e}")
+        return rows
+
+    # ============ ITEM_ASSIGNMENTS ============
+
+    def set_item_assignment(self, user_id: str, item_kind: str, item_id: str,
+                             parent_id, assigned_by: str = None) -> bool:
+        """Assign (or unassign — pass parent_id=None) an item to a parent.
+
+        §2.3 catalog: INSERT OR REPLACE -> ON CONFLICT (item_id, item_kind)
+        DO UPDATE. item_assignments' PK (item_id, item_kind) has no
+        nullable component (§2.16 doesn't apply — both columns are
+        NOT NULL), so this is a straight upsert, no UNIQUE-constraint
+        workaround needed."""
+        if item_kind not in ('action', 'event'):
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if parent_id is None:
+                cursor.execute(
+                    "DELETE FROM item_assignments WHERE item_id = %s AND item_kind = %s AND user_id = %s",
+                    (item_id, item_kind, user_id)
+                )
+            else:
+                cursor.execute(
+                    """INSERT INTO item_assignments
+                       (item_id, item_kind, user_id, parent_id, assigned_by, assigned_at)
+                       VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                       ON CONFLICT (item_id, item_kind) DO UPDATE SET
+                       user_id = EXCLUDED.user_id,
+                       parent_id = EXCLUDED.parent_id,
+                       assigned_by = EXCLUDED.assigned_by,
+                       assigned_at = EXCLUDED.assigned_at""",
+                    (item_id, item_kind, user_id, parent_id, assigned_by)
+                )
+            return True
+
+    def get_item_assignment(self, user_id: str, item_kind: str, item_id: str) -> Optional[Dict]:
+        """Get the current assignment for an item (or None if unassigned),
+        joined with digest_parents for display_name etc."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT a.parent_id, a.assigned_at, a.assigned_by,
+                          p.display_name, p.email, p.kind
+                   FROM item_assignments a
+                   JOIN digest_parents p ON a.parent_id = p.parent_id
+                   WHERE a.item_id = %s AND a.item_kind = %s AND a.user_id = %s""",
+                (item_id, item_kind, user_id)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_assignments_for_items(self, user_id: str, item_specs: List[tuple]) -> Dict[tuple, Dict]:
+        """Batch fetch assignments for many items at once (for digest
+        render). item_specs is a list of (item_id, item_kind) tuples."""
+        if not item_specs:
+            return {}
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            placeholders = ' OR '.join(['(a.item_id = %s AND a.item_kind = %s)'] * len(item_specs))
+            params = [user_id]
+            for iid, ikind in item_specs:
+                params.extend([iid, ikind])
+            cursor.execute(
+                f"""SELECT a.item_id, a.item_kind, a.parent_id, a.assigned_at,
+                           p.display_name, p.email, p.kind
+                    FROM item_assignments a
+                    JOIN digest_parents p ON a.parent_id = p.parent_id
+                    WHERE a.user_id = %s AND ({placeholders})""",
+                params
+            )
+            out = {}
+            for row in cursor.fetchall():
+                d = dict(row)
+                out[(d['item_id'], d['item_kind'])] = d
+            return out
+
+    # ============ DISMISS_SIGNALS ============
+
+    def log_dismiss_signal(self, user_id: str, item_kind: str, item_id: str,
+                            sender_domain: str = '', sender_normalized: str = '',
+                            title_hash: str = '', source: str = 'row') -> None:
+        """Append a row to dismiss_signals for the learning loop. Failure
+        is non-fatal."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO dismiss_signals
+                       (user_id, item_kind, item_id, sender_domain,
+                        sender_normalized, title_hash, source)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    (user_id, item_kind, item_id, sender_domain,
+                     sender_normalized, title_hash, source or 'row'),
+                )
+        except Exception as e:
+            print(f"[DB] log_dismiss_signal failed: {e}")
+
+    def count_recent_dismisses_for_sender_domain(
+        self, user_id: str, sender_domain: str, days: int = 30
+    ) -> int:
+        """A1 dismiss-rule lookup. Counts DISTINCT items dismissed by this
+        user from this sender_domain in the last `days` days. Fail-soft
+        to 0.
+
+        §2.4 catalog: datetime('now', ?) (parametrized interval) ->
+        (NOW() AT TIME ZONE 'UTC') + %s::interval, bound parameter string
+        reused verbatim."""
+        if not user_id or not sender_domain:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT COUNT(DISTINCT item_id)
+                       FROM dismiss_signals
+                       WHERE user_id = %s
+                         AND LOWER(sender_domain) = LOWER(%s)
+                         AND dismissed_at > (NOW() AT TIME ZONE 'UTC') + %s::interval""",
+                    (user_id, sender_domain, f'-{int(days)} days'),
+                )
+                row = cursor.fetchone()
+                return int(row[0] or 0)
+        except Exception as e:
+            print(f"[A1] count_recent_dismisses query failed: {e}")
+            return 0
+
+    # ============ ENGAGEMENT_EVENTS ============
+
+    def log_engagement_event(
+        self,
+        user_id: str,
+        item_kind: str,
+        item_id: str,
+        event_type: str,
+        target_value: str = None,
+        source: str = None,
+    ) -> Optional[int]:
+        """Append a row to engagement_events. Best-effort — a failure here
+        MUST NOT block the user-facing assignment / calendar-add flow.
+
+        §2.11: cursor.lastrowid -> INSERT ... RETURNING id +
+        cursor.fetchone()[0], same idiom as create_held_digest."""
+        if event_type not in ('assigned', 'calendar_added', 'email_viewed',
+                               'item_edited', 'restored', 'marked_done'):
+            print(f"[log_engagement_event] unknown event_type={event_type!r}")
+            return None
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT INTO engagement_events
+                       (user_id, item_kind, item_id, event_type,
+                        target_value, source)
+                       VALUES (%s, %s, %s, %s, %s, %s)
+                       RETURNING id""",
+                    (user_id, item_kind, item_id, event_type,
+                     target_value, source),
+                )
+                return cursor.fetchone()[0]
+            except Exception as e:
+                print(f"[log_engagement_event] failed: {e}")
+                return None
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (95 of database.py's 364 methods): the full USERS group,
-# token management, Stripe webhook idempotency, the full CHILDREN CRUD and
-# KID_PROFILES, the full read/lifecycle surface of pending_events +
-# action_items (incl. add_pending_event/add_action_item + the child-name-
-# canonicalization dependency chain), PROCESSED_EMAILS, DIGEST_JOBS,
-# DIGEST_HISTORY, the full CHILD_HISTORY table (save/dedupe/hygiene/read),
-# and — as of this update — the full HELD_DIGESTS table (the pre-send
-# digest safety gate's backing store: create/get/list/update-status,
-# rerun/reminder/resolved-followup stamping, the stale-hold sweep, and the
-# pause/gate/contract-alert throttle markers). This closes out every
+# Translated so far (105 of database.py's 364 methods): the full USERS
+# group, token management, Stripe webhook idempotency, the full CHILDREN
+# CRUD and KID_PROFILES, the full read/lifecycle surface of pending_events
+# + action_items, PROCESSED_EMAILS, DIGEST_JOBS, DIGEST_HISTORY,
+# CHILD_HISTORY, HELD_DIGESTS, and — as of this update — AFFORDANCE_CLICKS
+# (record/count/rates + get_per_user_engagement), ITEM_ASSIGNMENTS
+# (set/get/batch-get, incl. its digest_parents JOIN), DISMISS_SIGNALS
+# (log + the A1 recent-dismiss-count lookup), and ENGAGEMENT_EVENTS
+# (log_engagement_event). This closes out the full "digest send + user
+# interaction" group except learned_patterns/LUP (see LUP.md before
+# touching that one) and a few small admin-adjacent tables, and every
 # hot-write table in §1's inventory except the radar-layer logging tables
 # (observations/capture_log/claude_calls/etc.), which are lower priority
 # per the plan doc (unbounded-growth logging, not customer-facing state).
 #
 # Full narrative for every batch (gotcha-by-gotcha, test-writing lessons,
 # exact commit-by-commit history) lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer, not a duplicate. Highlights from this
-# and the two preceding batches: §2.16-§2.19 (composite-PK-as-UNIQUE,
-# TEXT-vs-date comparisons, substr()/COALESCE type mismatches), the
-# `= ANY(%s)` simplification for every SQLite chunked-IN-clause delete
-# (forget_processed_email_ids, dedupe/hygiene_child_history), the
+# footer stays a compact pointer, not a duplicate. Highlights: §2.16-§2.20
+# (composite-PK-as-UNIQUE, TEXT-vs-date comparisons, substr()/COALESCE
+# type mismatches, the permanent-sentinel-FK class), the `= ANY(%s)`
+# simplification for every SQLite chunked-IN-clause delete, the
 # parameter-base (not 'now') relative-date shape in
-# expire_stale_digest_jobs, and — new this batch — **§2.20**: three
-# held_digests writes (record_pause_alert/record_contract_alert/
-# record_contract_alert_suppressed) hardcode a sentinel `user_id='system'`
-# with no real `users` row, which is silently fine under SQLite's
-# unenforced FK but raises a real `ForeignKeyViolation` under Postgres —
-# not a historical orphan, a PERMANENT pattern that would crash the
-# alerting path the first time either alert fires post-cutover. Fixed via
-# `migrations/versions/0005_held_digests_drop_user_fk.py` (drops the FK,
-# same move as §2.16's constraint-relaxation, applied to all three
-# Postgres targets). Also `cur.lastrowid` (create_held_digest) becomes
-# `INSERT ... RETURNING id` + `cursor.fetchone()[0]`, per §2.11 — the
-# first of that section's 10 call sites actually translated.
+# expire_stale_digest_jobs, and `cur.lastrowid` -> `INSERT ... RETURNING
+# id` (create_held_digest, log_engagement_event — 2 of §2.11's 10 call
+# sites now done). This batch's own translations were all straight
+# applications of already-catalogued patterns — no new gotcha shapes,
+# just more mileage on §2.3 (INSERT OR REPLACE -> ON CONFLICT ... DO
+# UPDATE, applied to item_assignments' composite PK) and §2.4's inlined-
+# interval row (get_affordance_click_rates/get_per_user_engagement's
+# whitelisted-int days_back, matching the SQLite original's own
+# f-string-embedding convention rather than parametrizing it).
 #
-# Verified: tests/test_database_dual.py passes both backends (102 test
-# functions x 2 backends = 204 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 215) against local Postgres 18.4
+# Verified: tests/test_database_dual.py passes both backends (117 test
+# functions x 2 backends = 234 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 245) against local Postgres 18.4
 # and the real Render dev instance.
 #
-# NOT yet translated (~269 of database.py's other methods) — next targets:
+# NOT yet translated (~259 of database.py's other methods) — next targets:
 # round out remaining hot-write and cold tables per the plan doc's §1
-# inventory (the rest of the "digest send + user interaction" group —
-# item_assignments, dismiss_signals, engagement_events, affordance_clicks,
-# learned_patterns/LUP, etc. — and the remaining cold "core account"
-# tables are the next natural targets, ahead of the high-volume
-# radar/logging tables), continuing the established batch-by-batch,
+# inventory. Reasonable next batches: learned_patterns/LUP (read LUP.md
+# first), the remaining cold "core account" tables (watched_senders/
+# blocked_senders, digest_recipients, digest_parents's own CRUD beyond the
+# raw-insert test helper, content_categories, the rest of households,
+# referrals), user_drips, and email_events — ahead of the high-volume
+# radar/logging tables. Continue the established batch-by-batch,
 # test-every-batch discipline. See the plan doc's "What's NOT done yet"
 # section for the exact resumption point.
