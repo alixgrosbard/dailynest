@@ -46,6 +46,9 @@ from database import (
     _extract_payment_amount,
     _action_tasks_are_similar,
     _derive_camp_from_programs,
+    _title_is_raw_dump,
+    _title_is_catalog_option,
+    _history_action_too_far_future,
 )
 
 import psycopg2
@@ -2239,19 +2242,545 @@ class PostgresDatabase:
             return [dict(row) for row in cursor.fetchall()]
 
 
+    # ============ CHILD_HISTORY (timeline) ============
+
+    # Timeline hidden-twin suppression — copied verbatim from database.py.
+    # Plain standard SQL (EXISTS subqueries only, no SQLite-specific
+    # functions), so it's portable to Postgres unchanged.
+    _HISTORY_HIDDEN_TWIN_FILTER = (
+        " AND NOT ("
+        " (EXISTS (SELECT 1 FROM pending_events ph WHERE ph.user_id = child_history.user_id"
+        "   AND ph.title = child_history.title AND ph.hidden_at IS NOT NULL)"
+        "  OR EXISTS (SELECT 1 FROM action_items ah WHERE ah.user_id = child_history.user_id"
+        "   AND ah.task = child_history.title AND ah.hidden_at IS NOT NULL))"
+        " AND NOT EXISTS (SELECT 1 FROM pending_events pv WHERE pv.user_id = child_history.user_id"
+        "   AND pv.title = child_history.title AND pv.hidden_at IS NULL AND pv.dismissed_at IS NULL)"
+        " AND NOT EXISTS (SELECT 1 FROM action_items av WHERE av.user_id = child_history.user_id"
+        "   AND av.task = child_history.title AND av.hidden_at IS NULL AND av.dismissed_at IS NULL)"
+        " )"
+    )
+
+    def save_history_items(self, user_id: str, parsed_data: dict):
+        """Save parsed digest items to child_history for the timeline. See
+        database.py's docstring for the full memory_type/dedup rationale —
+        this is a straight translation, no new gotchas: every query here is
+        a simple parametrized SELECT/INSERT, and all the branching (multi-
+        kid comma fan-out, marketing-sender/far-future write-path guards) is
+        pure Python over already-translated helpers."""
+        items_to_insert = []
+
+        def _canon(raw):
+            return self._canonicalize_for_write(
+                user_id, raw, log_prefix='save_history_items'
+            )
+
+        for event in parsed_data.get('events', []):
+            mtype = (event.get('memory_type') or '').strip().lower()
+            if mtype not in ('durable', 'milestone', 'transactional'):
+                mtype = 'durable'
+            items_to_insert.append({
+                'child_name': _canon(event.get('child', 'Family')),
+                'item_type': 'event',
+                'title': event.get('title', event.get('event', '')),
+                'detail': event.get('description', ''),
+                'item_date': event.get('date', ''),
+                'source_email_id': event.get('gmail_id', ''),
+                'source_sender': event.get('source_sender', ''),
+                'memory_type': mtype,
+            })
+
+        for item in parsed_data.get('action_items', []):
+            items_to_insert.append({
+                'child_name': _canon(item.get('child', 'Family')),
+                'item_type': 'action',
+                'title': item.get('task', ''),
+                'detail': item.get('details', ''),
+                'item_date': item.get('deadline', ''),
+                'source_email_id': item.get('gmail_id', ''),
+                'source_sender': item.get('source_sender', ''),
+                'memory_type': 'transactional',
+            })
+
+        for change in parsed_data.get('schedule_changes', []):
+            items_to_insert.append({
+                'child_name': _canon(change.get('child', 'Family')),
+                'item_type': 'change',
+                'title': change.get('change', ''),
+                'detail': f"New time: {change.get('new_time')}" if change.get('new_time') else '',
+                'item_date': change.get('date', ''),
+                'source_email_id': change.get('gmail_id', ''),
+                'source_sender': change.get('source_sender', ''),
+                'memory_type': 'durable',
+            })
+
+        for item in parsed_data.get('items_to_bring', []):
+            items_to_insert.append({
+                'child_name': _canon(item.get('child', 'Family')),
+                'item_type': 'bring',
+                'title': item.get('item', ''),
+                'detail': '',
+                'item_date': item.get('date_needed', ''),
+                'source_email_id': item.get('gmail_id', ''),
+                'source_sender': item.get('source_sender', ''),
+                'memory_type': 'transactional',
+            })
+
+        _expanded = []
+        for item in items_to_insert:
+            _cn = str(item.get('child_name') or '')
+            if ',' in _cn:
+                _seen = set()
+                for _part in _cn.split(','):
+                    _toks = _part.strip().split()
+                    if not _toks:
+                        continue
+                    _first = _toks[0]
+                    if _first.lower() in _seen:
+                        continue
+                    _seen.add(_first.lower())
+                    _clone = dict(item)
+                    _clone['child_name'] = _first
+                    _expanded.append(_clone)
+            else:
+                _expanded.append(item)
+        items_to_insert = _expanded
+
+        try:
+            from attribution_rules import is_marketing_sender as _is_mkt
+        except Exception:
+            _is_mkt = None
+        _kept = []
+        for item in items_to_insert:
+            sender = item.get('source_sender') or ''
+            try:
+                if _is_mkt is not None and sender and _is_mkt(sender):
+                    print(f"[History] Skipped marketing-sender twin "
+                          f"(user {user_id}, sender {sender!r}, "
+                          f"title {(item.get('title') or '')[:60]!r})")
+                    continue
+            except Exception:
+                pass
+            try:
+                if _history_action_too_far_future(item.get('item_type'),
+                                                  item.get('item_date')):
+                    print(f"[History] Skipped far-future action "
+                          f"(user {user_id}, date {item.get('item_date')!r}, "
+                          f"title {(item.get('title') or '')[:60]!r})")
+                    continue
+            except Exception:
+                pass
+            _kept.append(item)
+        items_to_insert = _kept
+
+        if not items_to_insert:
+            return
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            inserted = 0
+            for item in items_to_insert:
+                if not item['title']:
+                    continue
+                src_id = item.get('source_email_id') or ''
+                if src_id:
+                    cursor.execute(
+                        """SELECT 1 FROM child_history
+                           WHERE user_id = %s AND source_email_id = %s
+                             AND title = %s LIMIT 1""",
+                        (user_id, src_id, item['title'])
+                    )
+                    if cursor.fetchone():
+                        continue
+                normalized_new = _normalize_event_title(item['title'])
+                cursor.execute(
+                    """SELECT title FROM child_history
+                       WHERE user_id = %s AND child_name = %s AND item_date = %s""",
+                    (user_id, item['child_name'], item['item_date'])
+                )
+                is_duplicate = False
+                for row in cursor.fetchall():
+                    existing_title = row[0] or ''
+                    if _events_are_similar(
+                        _normalize_event_title(existing_title), normalized_new,
+                        raw_a=existing_title, raw_b=item['title'] or '',
+                    ):
+                        is_duplicate = True
+                        break
+                if is_duplicate:
+                    continue
+                cursor.execute(
+                    """INSERT INTO child_history
+                       (id, user_id, child_name, item_type, title, detail,
+                        item_date, source_email_id, source_sender, memory_type)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        item['child_name'],
+                        item['item_type'],
+                        item['title'],
+                        item['detail'],
+                        item['item_date'],
+                        item['source_email_id'],
+                        item.get('source_sender') or '',
+                        item['memory_type'],
+                    )
+                )
+                inserted += 1
+            if inserted:
+                print(f"[History] Saved {inserted} new items for user {user_id}")
+
+    def dedupe_child_history(self, user_id: str = None,
+                             execute: bool = False) -> Dict:
+        """Retro cleanup of duplicate child_history rows. See database.py's
+        docstring for the full grouping/tiebreak rationale.
+
+        The chunked `IN (...)` delete with dynamic `?`-per-value placeholder
+        strings (SQLite's workaround for its bound-variable limit) becomes a
+        single `= ANY(%s)` query over the full id list — same simplification
+        already applied to forget_processed_email_ids, no chunking needed
+        for this driver."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            query = (
+                "SELECT id, user_id, source_email_id, title, created_at "
+                "FROM child_history "
+                "WHERE source_email_id IS NOT NULL AND source_email_id != ''"
+            )
+            params = []
+            if user_id:
+                query += " AND user_id = %s"
+                params.append(user_id)
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+
+        groups = {}
+        for r in rows:
+            key = (r['user_id'], r['source_email_id'],
+                   _normalize_event_title(r['title'] or ''))
+            groups.setdefault(key, []).append(r)
+
+        to_delete = []
+        sample = []
+        for key, members in groups.items():
+            if len(members) < 2:
+                continue
+            ordered = sorted(
+                members,
+                key=lambda x: ((x['created_at'] or ''), (x['id'] or '')),
+            )
+            keep = ordered[0]
+            for dup in ordered[1:]:
+                to_delete.append(dup['id'])
+                if len(sample) < 25:
+                    sample.append({
+                        'user_id': dup['user_id'],
+                        'title': dup['title'],
+                        'source_email_id': dup['source_email_id'],
+                        'deleted_id': dup['id'],
+                        'kept_id': keep['id'],
+                    })
+
+        deleted = 0
+        if execute and to_delete:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM child_history WHERE id = ANY(%s)", (to_delete,)
+                )
+                deleted = cursor.rowcount
+
+        return {
+            'scope': user_id or 'ALL',
+            'executed': bool(execute),
+            'groups_scanned': len(groups),
+            'duplicate_rows_found': len(to_delete),
+            'rows_deleted': deleted,
+            'sample': sample,
+        }
+
+    def hygiene_child_history(self, user_id: str = None,
+                              execute: bool = False) -> Dict:
+        """Retro hygiene sweep over child_history. See database.py's
+        docstring for the five delete classes (cross_kid_family_twin,
+        marketing_junk, far_future_action, catalog_explosion,
+        catalog_ambiguous — kept, not deleted). Pure-Python grouping/
+        classification, unchanged; only the SQL placeholder style and the
+        final chunked delete (same `= ANY(%s)` simplification as
+        dedupe_child_history above) differ from the SQLite version."""
+        try:
+            from attribution_rules import is_marketing_sender as _is_mkt
+        except Exception:
+            _is_mkt = None
+
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            q = ("SELECT id, user_id, child_name, item_type, title, "
+                 "item_date, source_email_id, source_sender "
+                 "FROM child_history")
+            params = []
+            if user_id:
+                q += " WHERE user_id = %s"
+                params.append(user_id)
+            cursor.execute(q, params)
+            rows = [dict(r) for r in cursor.fetchall()]
+
+            sender_cache = {}
+            for r in rows:
+                s = (r.get('source_sender') or '').strip()
+                if s:
+                    r['_resolved_sender'] = s
+                    continue
+                src_id = r.get('source_email_id') or ''
+                if not src_id:
+                    r['_resolved_sender'] = ''
+                    continue
+                key = (r['user_id'], src_id)
+                if key not in sender_cache:
+                    cursor.execute(
+                        """SELECT source_sender FROM pending_events
+                           WHERE user_id = %s AND source_email_id = %s
+                             AND source_sender IS NOT NULL AND source_sender != ''
+                           LIMIT 1""",
+                        (r['user_id'], src_id),
+                    )
+                    got = cursor.fetchone()
+                    sender_cache[key] = (got['source_sender'] if got else '') or ''
+                r['_resolved_sender'] = sender_cache[key]
+
+        def _sender_for(row):
+            return row.get('_resolved_sender') or ''
+
+        fam_groups = {}
+        for r in rows:
+            if not (r.get('source_email_id') or ''):
+                continue
+            key = (r['user_id'], r['source_email_id'],
+                   _normalize_event_title(r.get('title') or ''),
+                   (r.get('item_date') or ''))
+            fam_groups.setdefault(key, []).append(r)
+
+        cross_kid_ids = set()
+        cross_kid_sample = []
+        _GENERIC = {'family', 'both', 'unknown', ''}
+        for key, members in fam_groups.items():
+            fam = [m for m in members
+                   if (m.get('child_name') or '').strip().lower() in _GENERIC]
+            kid = [m for m in members
+                   if (m.get('child_name') or '').strip().lower() not in _GENERIC]
+            if fam and kid:
+                for m in fam:
+                    cross_kid_ids.add(m['id'])
+                    if len(cross_kid_sample) < 25:
+                        cross_kid_sample.append({
+                            'title': m.get('title'),
+                            'dropped_child': m.get('child_name'),
+                            'kept_child': kid[0].get('child_name'),
+                        })
+
+        marketing_ids = set()
+        junk_title_ids = set()
+        marketing_sample = []
+        junk_sample = []
+        for r in rows:
+            title = r.get('title') or ''
+            if _title_is_raw_dump(title):
+                junk_title_ids.add(r['id'])
+                if len(junk_sample) < 25:
+                    junk_sample.append({'title': title,
+                                        'child': r.get('child_name')})
+                continue
+            if _is_mkt is not None:
+                sender = _sender_for(r)
+                try:
+                    if sender and _is_mkt(sender):
+                        marketing_ids.add(r['id'])
+                        if len(marketing_sample) < 25:
+                            marketing_sample.append({'title': title,
+                                                     'sender': sender})
+                except Exception:
+                    pass
+
+        far_future_ids = set()
+        far_future_sample = []
+        for r in rows:
+            if _history_action_too_far_future(r.get('item_type'),
+                                              r.get('item_date')):
+                far_future_ids.add(r['id'])
+                if len(far_future_sample) < 25:
+                    far_future_sample.append({'title': r.get('title'),
+                                              'item_date': r.get('item_date')})
+
+        by_source = {}
+        for r in rows:
+            src = r.get('source_email_id') or ''
+            if not src:
+                continue
+            by_source.setdefault(src, []).append(r)
+
+        catalog_option_ids = set()
+        catalog_option_sample = []
+        catalog_ambiguous = []
+        for src, members in by_source.items():
+            if len(members) <= 15:
+                continue
+            for m in members:
+                if _title_is_catalog_option(m.get('title')):
+                    catalog_option_ids.add(m['id'])
+                    if len(catalog_option_sample) < 25:
+                        catalog_option_sample.append({
+                            'title': m.get('title'),
+                            'source_email_id': src,
+                            'child': m.get('child_name'),
+                        })
+                else:
+                    if len(catalog_ambiguous) < 100:
+                        catalog_ambiguous.append({
+                            'title': m.get('title'),
+                            'source_email_id': src,
+                            'child': m.get('child_name'),
+                            'item_date': m.get('item_date'),
+                        })
+
+        all_ids = (cross_kid_ids | marketing_ids | junk_title_ids
+                   | far_future_ids | catalog_option_ids)
+
+        deleted = 0
+        if execute and all_ids:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM child_history WHERE id = ANY(%s)",
+                    (list(all_ids),),
+                )
+                deleted = cursor.rowcount
+
+        return {
+            'scope': user_id or 'ALL',
+            'executed': bool(execute),
+            'rows_scanned': len(rows),
+            'cross_kid_family_twin': {
+                'count': len(cross_kid_ids), 'sample': cross_kid_sample},
+            'marketing_sender': {
+                'count': len(marketing_ids), 'sample': marketing_sample},
+            'raw_dump_title': {
+                'count': len(junk_title_ids), 'sample': junk_sample},
+            'far_future_action': {
+                'count': len(far_future_ids), 'sample': far_future_sample},
+            'catalog_explosion': {
+                'count': len(catalog_option_ids),
+                'sample': catalog_option_sample},
+            'catalog_ambiguous': {
+                'count': len(catalog_ambiguous),
+                'rows': catalog_ambiguous},
+            'total_to_delete': len(all_ids),
+            'rows_deleted': deleted,
+        }
+
+    def get_child_history(self, user_id: str, child_name: str = None,
+                          search: str = None, limit: int = 50, offset: int = 0,
+                          exclude_undated_actions: bool = False,
+                          timeline_order: bool = False) -> List[Dict]:
+        """Return child history items, newest first. See database.py's
+        docstring for exclude_undated_actions/timeline_order semantics.
+
+        §2.4/§2.9 catalog: date(substr(item_date,1,10)) is unchanged (parses
+        an ISO date substring into a real Postgres `date` value, same as the
+        pending_events translation); date('now') -> (NOW() AT TIME ZONE
+        'UTC')::date. Both sides end up genuinely `date`-typed here (unlike
+        §2.17's start_time case), so this is a real date comparison in both
+        engines, not a lexicographic string one — no extra ::text cast
+        needed."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            query = ("SELECT * FROM child_history WHERE user_id = %s"
+                     + self._HISTORY_HIDDEN_TWIN_FILTER)
+            params = [user_id]
+
+            if child_name:
+                query += " AND child_name = %s"
+                params.append(child_name)
+
+            if exclude_undated_actions:
+                query += " AND NOT (item_type = 'action' AND " \
+                         "(item_date IS NULL OR item_date = ''))"
+
+            if search:
+                query += " AND (title LIKE %s OR detail LIKE %s)"
+                like = f"%{search}%"
+                params.extend([like, like])
+
+            if timeline_order:
+                is_future = ("(item_date IS NOT NULL AND item_date != '' AND "
+                             "date(substr(item_date,1,10)) > (NOW() AT TIME ZONE 'UTC')::date)")
+                query += (
+                    f" ORDER BY {is_future} ASC,"
+                    f" CASE WHEN {is_future} THEN COALESCE(item_date, created_at::text) END ASC,"
+                    f" COALESCE(item_date, created_at::text) DESC"
+                    f" LIMIT %s OFFSET %s"
+                )
+            else:
+                query += " ORDER BY COALESCE(item_date, created_at::text) DESC LIMIT %s OFFSET %s"
+            params.extend([limit, offset])
+
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_history_stats(self, user_id: str) -> Dict:
+        """Return counts per child and per item type for the history
+        timeline. Reuses _HISTORY_HIDDEN_TWIN_FILTER so the counts stay in
+        sync with what get_child_history actually renders."""
+        undated_action = "NOT (item_type = 'action' AND (item_date IS NULL OR item_date = ''))"
+        hidden_twin = self._HISTORY_HIDDEN_TWIN_FILTER
+        with self._connection() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute(
+                f"SELECT child_name, COUNT(*) as cnt FROM child_history WHERE user_id = %s AND {undated_action}{hidden_twin} GROUP BY child_name ORDER BY cnt DESC",
+                (user_id,)
+            )
+            by_child = {row[0]: row[1] for row in cursor.fetchall()}
+
+            cursor.execute(
+                f"SELECT item_type, COUNT(*) as cnt FROM child_history WHERE user_id = %s AND {undated_action}{hidden_twin} GROUP BY item_type ORDER BY cnt DESC",
+                (user_id,)
+            )
+            by_type = {row[0]: row[1] for row in cursor.fetchall()}
+
+            total = sum(by_child.values())
+
+            return {'by_child': by_child, 'by_type': by_type, 'total': total}
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (71 of database.py's 364 methods): the full USERS group,
+# Translated so far (76 of database.py's 364 methods): the full USERS group,
 # token management, Stripe webhook idempotency (including the C1 disposition
 # ledger columns), the full CHILDREN CRUD and KID_PROFILES, the full
 # read/lifecycle surface of pending_events + action_items INCLUDING
 # add_pending_event/add_action_item and their full child-name-
-# canonicalization dependency chain, and — as of this update — the rest of
-# PROCESSED_EMAILS (forget_processed_email_ids) plus the full DIGEST_JOBS
+# canonicalization dependency chain, the rest of PROCESSED_EMAILS
+# (forget_processed_email_ids), the full DIGEST_JOBS
 # (create/complete/get/expire_stale/get_latest/count_paused) and
 # DIGEST_HISTORY (log_digest/get_recent_digest_subjects/
-# get_user_digest_history) tables — the last hot-write tables from §1's
-# inventory not yet touched.
+# get_user_digest_history) tables, and — as of this update — the full
+# CHILD_HISTORY table: save_history_items, dedupe_child_history,
+# hygiene_child_history, get_child_history, get_history_stats. This closes
+# out every hot-write table from §1's inventory except the radar-layer
+# logging tables (observations/capture_log/claude_calls/etc.), which are
+# lower priority per the plan doc (unbounded-growth logging, not
+# customer-facing state).
+#
+# CHILD_HISTORY's four methods are pure translations of already-catalogued
+# patterns — no new gotcha *shapes*, but one new catalog entry: §2.19,
+# `COALESCE(item_date, created_at)` (TEXT, TIMESTAMP) needs
+# `COALESCE(item_date, created_at::text)` — Postgres's COALESCE requires a
+# common type across all arguments and errors outright rather than
+# SQLite's silent dynamic-typing coercion. Found writing get_child_history/
+# get_history_stats, confirmed against real Postgres before landing the
+# fix. dedupe_child_history's and hygiene_child_history's chunked
+# `IN (...)` deletes both simplify to the by-now-standard `= ANY(%s)`
+# single-query idiom (same reasoning as forget_processed_email_ids).
 #
 # forget_processed_email_ids simplifies on Postgres: SQLite's 400-id
 # chunking existed only to stay under its one-`?`-per-value bound-variable
@@ -2275,9 +2804,9 @@ class PostgresDatabase:
 # normalize_school_name (external pure module) imported as-is, confirmed
 # no DB dependency first.
 #
-# Verified: tests/test_database_dual.py passes both backends (74 test
-# functions x 2 backends = 148 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 159) against local Postgres 18.4
+# Verified: tests/test_database_dual.py passes both backends (86 test
+# functions x 2 backends = 172 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 183) against local Postgres 18.4
 # and the real Render dev instance. Test-writing notes worth keeping: (a) a
 # test asserted school="Riverdale" stays "Riverdale" after update_child —
 # failed because school_aliases actually normalizes it to "Riverdale
@@ -2287,10 +2816,20 @@ class PostgresDatabase:
 # sent_at across three rapid inserts within one test — ties at
 # second-granularity made ORDER BY sent_at DESC nondeterministic; fixed by
 # inserting rows with explicit, distinct sent_at values instead of relying
-# on wall-clock insertion order.
+# on wall-clock insertion order. (c) a multi-kid-fanout test for
+# save_history_items initially shared one gmail_id across both kid clones —
+# database.py's exact-dedup guard (user_id, source_email_id, title) is NOT
+# scoped by child_name, so the second clone was silently skipped as an
+# "already saved" twin of the first. This is real, pre-existing
+# database.py behavior (both backends must reproduce it identically, not
+# fix it) — the test was adjusted to omit source_email_id, isolating the
+# fan-out expansion itself from that unrelated guard.
 #
-# NOT yet translated (~293 of database.py's other methods) — next targets:
+# NOT yet translated (~288 of database.py's other methods) — next targets:
 # round out remaining hot-write and cold tables per the plan doc's §1
-# inventory, continuing the established batch-by-batch, test-every-batch
-# discipline. See the plan
+# inventory (the "digest send + user interaction" group — held_digests,
+# item_assignments, dismiss_signals, engagement_events, affordance_clicks,
+# etc. — and the remaining cold "core account" tables are the next
+# natural targets, ahead of the high-volume radar/logging tables), continuing
+# the established batch-by-batch, test-every-batch discipline. See the plan
 # doc's "What's NOT done yet" section for the exact resumption point.

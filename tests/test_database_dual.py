@@ -60,7 +60,7 @@ _PG_SKIP_REASON = (
 
 _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_tokens',
                         'households', 'users', 'pending_events', 'action_items',
-                        'digest_jobs', 'digest_history']
+                        'digest_jobs', 'digest_history', 'child_history']
 
 
 def _truncate_pg(instance):
@@ -176,6 +176,27 @@ def _insert_action(db_, user_id, item_id=None, task="Test Task", **overrides):
             list(cols.values()),
         )
     return item_id
+
+
+def _insert_child_history_row(db_, user_id, row_id=None, child_name="Jack",
+                               item_type="event", title="Test Event", **overrides):
+    """Raw-SQL row insert for child_history, bypassing save_history_items's
+    dedup/canonicalization logic — used by dedupe/hygiene tests that need
+    exact control over what rows exist, independent of the write path."""
+    row_id = row_id or uuid.uuid4().hex
+    cols = {'id': row_id, 'user_id': user_id, 'child_name': child_name,
+            'item_type': item_type, 'title': title}
+    cols.update(overrides)
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO child_history ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
+    return row_id
 
 
 # ============ users ============
@@ -1136,3 +1157,150 @@ def test_get_recent_digest_subjects_window(db):
 
 def test_get_recent_digest_subjects_no_user_id_returns_empty(db):
     assert db.get_recent_digest_subjects(None) == []
+
+
+# ============ child_history ============
+
+def test_save_history_items_creates_rows_per_type(db):
+    user_id = _make_user(db)
+    parsed = {
+        'events': [{'child': 'Jack', 'title': 'Field Day', 'description': 'bring hat',
+                    'date': '2026-08-01', 'gmail_id': 'g1'}],
+        'action_items': [{'child': 'Jack', 'task': 'Sign form', 'details': '',
+                           'deadline': '2026-08-02', 'gmail_id': 'g2'}],
+        'schedule_changes': [{'child': 'Jack', 'change': 'Early dismissal',
+                               'new_time': '1pm', 'date': '2026-08-03', 'gmail_id': 'g3'}],
+        'items_to_bring': [{'child': 'Jack', 'item': 'Water bottle',
+                             'date_needed': '2026-08-04', 'gmail_id': 'g4'}],
+    }
+    db.save_history_items(user_id, parsed)
+    history = db.get_child_history(user_id, child_name="Jack")
+    by_type = {h['item_type']: h for h in history}
+    assert set(by_type) == {'event', 'action', 'change', 'bring'}
+    assert by_type['event']['memory_type'] == 'durable'
+    assert by_type['action']['memory_type'] == 'transactional'
+    assert by_type['change']['detail'] == "New time: 1pm"
+
+
+def test_save_history_items_exact_dedup_same_source_email(db):
+    user_id = _make_user(db)
+    parsed = {'events': [{'child': 'Jack', 'title': 'Field Day', 'date': '2026-08-01',
+                          'gmail_id': 'same-email'}]}
+    db.save_history_items(user_id, parsed)
+    db.save_history_items(user_id, parsed)  # re-run of the same digest
+    history = db.get_child_history(user_id, child_name="Jack")
+    assert len(history) == 1
+
+
+def test_save_history_items_fuzzy_dedup_similar_title_same_date(db):
+    user_id = _make_user(db)
+    db.save_history_items(user_id, {'events': [
+        {'child': 'Jack', 'title': 'Field Day 2026', 'date': '2026-08-01', 'gmail_id': 'a'}]})
+    db.save_history_items(user_id, {'events': [
+        {'child': 'Jack', 'title': 'Field Day', 'date': '2026-08-01', 'gmail_id': 'b'}]})
+    history = db.get_child_history(user_id, child_name="Jack")
+    assert len(history) == 1  # similar title + same date collapses
+
+
+def test_save_history_items_multikid_fanout(db):
+    """No source_email_id on purpose: the write-path's exact-dedup guard
+    (user_id, source_email_id, title) is NOT scoped by child_name, so two
+    fan-out clones sharing one gmail_id would have the second silently
+    skipped as an 'already saved' twin of the first — a real, pre-existing
+    quirk of database.py, not something this test is trying to fix.
+    Leaving source_email_id blank isolates the fan-out expansion itself
+    from that unrelated guard."""
+    user_id = _make_user(db)
+    db.save_history_items(user_id, {'events': [
+        {'child': 'Lucie,Jack', 'title': 'Sibling Day', 'date': '2026-08-01'}]})
+    assert len(db.get_child_history(user_id, child_name="Lucie")) == 1
+    assert len(db.get_child_history(user_id, child_name="Jack")) == 1
+
+
+def test_save_history_items_skips_marketing_sender(db):
+    user_id = _make_user(db)
+    db.save_history_items(user_id, {'events': [
+        {'child': 'Jack', 'title': 'Big Sale', 'date': '2026-08-01', 'gmail_id': 'a',
+         'source_sender': 'deals@mg.chuckecheese.com'}]})
+    assert db.get_child_history(user_id, child_name="Jack") == []
+
+
+def test_save_history_items_skips_far_future_action(db):
+    user_id = _make_user(db)
+    db.save_history_items(user_id, {'action_items': [
+        {'child': 'Jack', 'task': 'Sign form', 'deadline': '2030-01-01', 'gmail_id': 'a'}]})
+    assert db.get_child_history(user_id, child_name="Jack") == []
+
+
+def test_get_child_history_excludes_undated_actions(db):
+    user_id = _make_user(db)
+    _insert_child_history_row(db, user_id, item_type='action', title="Undated to-do",
+                               item_date='')
+    _insert_child_history_row(db, user_id, item_type='action', title="Dated to-do",
+                               item_date='2026-08-01')
+    history = db.get_child_history(user_id, exclude_undated_actions=True)
+    titles = {h['title'] for h in history}
+    assert titles == {"Dated to-do"}
+
+
+def test_get_child_history_search_matches_title_and_detail(db):
+    user_id = _make_user(db)
+    _insert_child_history_row(db, user_id, title="Field Day", detail="bring a hat")
+    _insert_child_history_row(db, user_id, title="Something Else", detail="unrelated")
+    results = db.get_child_history(user_id, search="hat")
+    assert len(results) == 1
+    assert results[0]['title'] == "Field Day"
+
+
+def test_dedupe_child_history_dry_run_then_execute(db):
+    user_id = _make_user(db)
+    _insert_child_history_row(db, user_id, title="Field Day", source_email_id="same-email",
+                               created_at=datetime(2026, 1, 1))
+    _insert_child_history_row(db, user_id, title="Field Day", source_email_id="same-email",
+                               created_at=datetime(2026, 1, 2))
+
+    dry = db.dedupe_child_history(user_id=user_id, execute=False)
+    assert dry['duplicate_rows_found'] == 1
+    assert dry['rows_deleted'] == 0
+    assert len(db.get_child_history(user_id)) == 2  # dry run touched nothing
+
+    result = db.dedupe_child_history(user_id=user_id, execute=True)
+    assert result['rows_deleted'] == 1
+    assert len(db.get_child_history(user_id)) == 1
+
+
+def test_hygiene_child_history_cross_kid_family_twin(db):
+    user_id = _make_user(db)
+    _insert_child_history_row(db, user_id, child_name="Family", title="Field Day",
+                               item_date="2026-08-01", source_email_id="same-email")
+    _insert_child_history_row(db, user_id, child_name="Jack", title="Field Day",
+                               item_date="2026-08-01", source_email_id="same-email")
+    result = db.hygiene_child_history(user_id=user_id, execute=True)
+    assert result['cross_kid_family_twin']['count'] == 1
+    remaining = db.get_child_history(user_id)
+    assert len(remaining) == 1
+    assert remaining[0]['child_name'] == "Jack"
+
+
+def test_hygiene_child_history_far_future_action(db):
+    user_id = _make_user(db)
+    _insert_child_history_row(db, user_id, item_type='action', title="Far future to-do",
+                               item_date="2030-01-01")
+    result = db.hygiene_child_history(user_id=user_id, execute=True)
+    assert result['far_future_action']['count'] == 1
+    assert db.get_child_history(user_id) == []
+
+
+def test_get_history_stats(db):
+    user_id = _make_user(db)
+    _insert_child_history_row(db, user_id, child_name="Jack", item_type='event', title="A")
+    _insert_child_history_row(db, user_id, child_name="Jack", item_type='action',
+                               title="B", item_date="2026-08-01")
+    _insert_child_history_row(db, user_id, child_name="Lucie", item_type='event', title="C")
+
+    stats = db.get_history_stats(user_id)
+    assert stats['total'] == 3
+    assert stats['by_child']['Jack'] == 2
+    assert stats['by_child']['Lucie'] == 1
+    assert stats['by_type']['event'] == 2
+    assert stats['by_type']['action'] == 1

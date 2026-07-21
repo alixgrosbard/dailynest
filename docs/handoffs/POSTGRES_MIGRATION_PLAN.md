@@ -609,6 +609,22 @@ assume every `substr(col, ...)` in the schema is the TEXT case. Both are found b
 against real Postgres, not by re-reading the SQLite source and reasoning about it — the same
 lesson §2.16 already drew, showing up a second time in the same session.
 
+### 2.19 `COALESCE` across a TEXT column and a TIMESTAMP column needs an explicit `::text` cast on the timestamp side
+
+Found translating `get_child_history`/`get_history_stats` (2026-07-20): both order by
+`COALESCE(item_date, created_at)`, where `item_date` is `TEXT` and `created_at` is a real
+`TIMESTAMP`. SQLite's dynamic typing lets `COALESCE` return either operand regardless of
+declared type; Postgres's `COALESCE` requires all arguments to resolve to one common type and
+fails outright — `COALESCE types text and timestamp without time zone cannot be matched` —
+rather than silently coercing one side. Fix: cast the timestamp side, `COALESCE(item_date,
+created_at::text)`. Confirmed directly against real Postgres before writing the method (same
+discipline as §2.16's expression-index check), not assumed from the error message alone.
+Same family as §2.17/§2.18 (a SQLite dynamic-typing convenience that Postgres's static typing
+doesn't extend) but a distinct function (`COALESCE` vs a direct comparison/`substr()`) — worth
+its own catalog entry since a search for "date comparison" or "substr" wouldn't surface it.
+Check every `COALESCE(...)` call site that mixes a stored TEXT date-ish column with a real
+TIMESTAMP column, not just the ones already flagged for `substr()`/direct comparison.
+
 ---
 
 ## 3. Row counts — done
@@ -1387,15 +1403,53 @@ Verified: `tests/test_database_dual.py` now has 74 test functions (148 across bo
 plus schema_drift's 4 and relative_date_translation's 7 — 159 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
+**Update 2026-07-20 (later still): `child_history` fully translated — 76 of 364 methods.**
+`save_history_items` (the parser-output writer — memory_type tagging, multi-kid comma
+fan-out, marketing-sender/far-future write-path guards), `dedupe_child_history` and
+`hygiene_child_history` (retro cleanup/hygiene sweeps, five delete classes between them),
+`get_child_history` (the `/history` page read path, including the `timeline_order`
+past/future story-sort mode), and `get_history_stats`. This closes out every hot-write table
+in §1's inventory except the radar-layer logging tables (`observations`, `capture_log`,
+`claude_calls`, etc.) — those are lower priority (unbounded-growth logs, not customer-facing
+state) and, per §1, one of the two candidates the hub already flagged as needing a
+retention-policy conversation before their shape gets locked in by a migration anyway.
+
+One new catalog entry, **§2.19**: `COALESCE(item_date, created_at)` — a TEXT column and a real
+TIMESTAMP column — needs `COALESCE(item_date, created_at::text)` in Postgres. SQLite's
+dynamic typing lets `COALESCE` return either side regardless of declared type; Postgres
+requires a common type and errors outright (`COALESCE types text and timestamp without time
+zone cannot be matched`) rather than coercing silently. Confirmed directly against real
+Postgres before landing the fix, same discipline as §2.16/§2.17/§2.18.
+
+One test-writing note worth keeping (not a translation bug, a real pre-existing quirk both
+backends must reproduce identically): a multi-kid-fanout test for `save_history_items`
+initially gave both kid clones the same `gmail_id`. `save_history_items`'s exact-dedup guard
+(`user_id, source_email_id, title`) is **not** scoped by `child_name`, so the second clone was
+silently skipped as an "already saved" twin of the first — meaning multi-kid events sharing
+one source email only ever persist under the FIRST kid in the comma list, today, in
+production, on SQLite. Confirmed this isn't a translation-introduced bug by reproducing it
+against the unmodified `Database` class first. Left as-is (mirroring production behavior is
+the job here, not fixing an unrelated bug); worth flagging to the hub separately as a possible
+real product bug, not a migration concern.
+
+Verified: `tests/test_database_dual.py` now has 86 test functions (172 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 183 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
 **Next targets, in priority order:** `pending_events`, `action_items`, `children`,
-`kid_profiles`, `users`, `processed_emails`, and `digest_jobs`/`digest_history` are now all
-substantively covered — round out the remaining hot-write and cold tables per §1's inventory,
-continuing the same batch-by-batch discipline. Each new batch should keep getting its own test
-coverage in `tests/test_database_dual.py` and should specifically try to break any gotcha
-category it's the first to touch — that's the pattern that found §2.16, §2.17, §2.18, the
-cascade-gap finding, the expression-index conflict target, and this update's parameter-base
-relative-date shape, none of which were visible from reading the schema first. Treat that as
-the standing method, not a one-off.
+`kid_profiles`, `users`, `processed_emails`, `digest_jobs`/`digest_history`, and
+`child_history` are now all substantively covered — every hot-write table in §1's inventory
+except the radar-layer logging tables. Next up: the "digest send + user interaction" group
+(`held_digests`, `item_assignments`, `dismiss_signals`, `engagement_events`,
+`affordance_clicks`, `learned_patterns`/LUP — see `LUP.md` before touching that one) and the
+remaining cold "core account" tables (`watched_senders`/`blocked_senders`, `digest_recipients`,
+`digest_parents`, `content_categories`, the rest of `households`, `referrals`), continuing the
+same batch-by-batch discipline. Each new batch should keep getting its own test coverage in
+`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
+the first to touch — that's the pattern that found §2.16, §2.17, §2.18, §2.19, the
+cascade-gap finding, the expression-index conflict target, and the parameter-base relative-date
+shape, none of which were visible from reading the schema first. Treat that as the standing
+method, not a one-off.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The
