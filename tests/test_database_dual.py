@@ -64,7 +64,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'held_digests', 'affordance_clicks', 'item_assignments',
                         'digest_parents', 'dismiss_signals', 'engagement_events',
                         'watched_senders', 'blocked_senders', 'blocked_domains',
-                        'digest_recipients', 'content_categories', 'referrals']
+                        'digest_recipients', 'content_categories', 'referrals',
+                        'learned_patterns', 'lup_aggregator_runs', 'filtered_items']
 
 
 def _truncate_pg(instance):
@@ -1880,3 +1881,159 @@ def test_mark_referral_converted_only_from_pending(db):
 def test_get_referral_by_referred_user_none(db):
     user_id = _make_user(db)
     assert db.get_referral_by_referred_user(user_id) is None
+
+
+# ============ learned_patterns (LUP) ============
+
+def test_insert_learned_pattern_is_idempotent(db):
+    user_id = _make_user(db)
+    id1 = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    id2 = db.insert_learned_pattern(user_id, "activity_type", "sports",
+                                     exposure_count=99)  # should be ignored
+    assert id1 == id2
+    pattern = db.get_pattern(id1)
+    assert pattern['exposure_count'] == 0  # untouched by the second call
+
+
+def test_get_active_candidate_observed_patterns(db):
+    user_id = _make_user(db)
+    active_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    candidate_id = db.insert_learned_pattern(user_id, "grade", "3rd")
+    observed_id = db.insert_learned_pattern(user_id, "kid_match", "unregistered")
+    db.update_pattern_state(active_id, "candidate")
+    db.update_pattern_state(active_id, "active")
+    db.update_pattern_state(candidate_id, "candidate")
+
+    active = db.get_active_patterns(user_id)
+    candidate = db.get_candidate_patterns(user_id)
+    observed = db.get_observed_patterns(user_id)
+
+    assert {p['id'] for p in active} == {active_id}
+    assert {p['id'] for p in candidate} == {candidate_id}
+    assert {p['id'] for p in observed} == {observed_id}
+
+
+def test_update_pattern_state_sets_timestamps_once(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    db.update_pattern_state(pattern_id, "candidate")
+    first = db.get_pattern(pattern_id)
+    assert first['became_candidate_at'] is not None
+
+    # Demote back to observed, then re-promote — became_candidate_at must
+    # NOT change (COALESCE preserves first-entry timestamp).
+    db.update_pattern_state(pattern_id, "observed")
+    db.update_pattern_state(pattern_id, "candidate")
+    second = db.get_pattern(pattern_id)
+    assert second['became_candidate_at'] == first['became_candidate_at']
+
+
+def test_update_pattern_state_refuses_revoked(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    db.revoke_pattern(pattern_id)
+    assert db.update_pattern_state(pattern_id, "active") is False
+    assert db.get_pattern(pattern_id)['state'] == 'revoked'
+
+
+def test_update_pattern_state_rejects_invalid_state(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    assert db.update_pattern_state(pattern_id, "bogus") is False
+
+
+def test_mark_activation_footer_sent_fires_once(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    assert db.mark_activation_footer_sent(pattern_id) is True
+    assert db.mark_activation_footer_sent(pattern_id) is False  # already set
+
+
+def test_revoke_pattern_is_idempotent_and_terminal(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    assert db.revoke_pattern(pattern_id) is True
+    assert db.revoke_pattern(pattern_id) is False  # already revoked
+    assert db.get_pattern(pattern_id)['state'] == 'revoked'
+
+
+def test_update_pattern_counters(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    db.update_pattern_counters(pattern_id, exposure_count=10, dismiss_count=8,
+                                positive_count=0, baseline_dismiss_rate=0.3,
+                                net_signal=0.5)
+    pattern = db.get_pattern(pattern_id)
+    assert pattern['exposure_count'] == 10
+    assert pattern['dismiss_count'] == 8
+    assert pattern['baseline_dismiss_rate'] == 0.3
+
+
+def test_update_pattern_evidence_preserves_unset_fields(db):
+    user_id = _make_user(db)
+    pattern_id = db.insert_learned_pattern(user_id, "activity_type", "sports")
+    db.update_pattern_evidence(pattern_id, display_label="Sports",
+                                evidence_dismisses=6, evidence_exposures=8,
+                                evidence_window_days=180)
+    db.update_pattern_evidence(pattern_id, evidence_dismisses=7)  # partial update
+    pattern = db.get_pattern(pattern_id)
+    assert pattern['display_label'] == "Sports"  # unchanged
+    assert pattern['evidence_dismisses'] == 7  # updated
+    assert pattern['evidence_exposures'] == 8  # unchanged
+
+
+def test_get_pattern_not_found(db):
+    assert db.get_pattern(999999) is None
+
+
+# ============ lup_aggregator_runs ============
+
+def test_start_aggregator_run_is_idempotent(db):
+    user_id = _make_user(db)
+    id1 = db.start_aggregator_run("run-1", user_id)
+    id2 = db.start_aggregator_run("run-1", user_id)  # same run_id+user_id
+    assert id1 == id2
+
+
+def _cutoff_str(dt):
+    """Match the codebase's own cutoff_iso convention (grep web_server.py:
+    `.strftime('%Y-%m-%d %H:%M:%S')`) — space-separated, naive, no
+    microseconds/offset. A Python .isoformat() string ('T' separator,
+    '+00:00' offset, microseconds) lexicographically compares WRONG
+    against SQLite's CURRENT_TIMESTAMP format ('2026-07-21 23:24:40' <
+    '2026-07-21T23:19:40...' string-sorts before it despite being
+    chronologically later, since ' ' < 'T' in ASCII) — a test-writing
+    trap, not a translation bug."""
+    return dt.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def test_complete_aggregator_run(db):
+    user_id = _make_user(db)
+    row_id = db.start_aggregator_run("run-1", user_id)
+    ok = db.complete_aggregator_run(
+        row_id, status='completed',
+        stats={'patterns_observed': 3, 'patterns_active': 1})
+    assert ok is True
+
+    assert db.aggregator_user_completed_since(
+        user_id, _cutoff_str(datetime.now(timezone.utc) - timedelta(minutes=5))) is True
+    assert db.aggregator_user_completed_since(
+        user_id, _cutoff_str(datetime.now(timezone.utc) + timedelta(minutes=5))) is False
+
+
+def test_aggregator_user_completed_since_false_when_not_completed(db):
+    user_id = _make_user(db)
+    db.start_aggregator_run("run-1", user_id)  # still in_progress
+    assert db.aggregator_user_completed_since(
+        user_id, _cutoff_str(datetime.now(timezone.utc) - timedelta(minutes=5))) is False
+
+
+# ============ filtered_items ============
+
+def test_log_filtered_item_returns_id(db):
+    user_id = _make_user(db)
+    row_id = db.log_filtered_item(
+        user_id, "action", "a1", matched_patterns='[["activity_type","sports"]]',
+        final_score=0.9, item_title_snapshot="Soccer practice",
+        source_sender_snapshot="coach@example.com")
+    assert row_id is not None

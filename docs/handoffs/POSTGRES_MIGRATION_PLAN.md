@@ -1616,18 +1616,44 @@ Verified: `tests/test_database_dual.py` now has 136 test functions (272 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 283 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** `learned_patterns`/LUP (read `LUP.md` first — the most
-architecturally sensitive table left, with its own math/safety-stack documentation), the rest
-of `households` (partial today — only what `create_user`'s side effect needs), `user_drips`,
-`email_events`, and the admin/QA/founder-tooling tables, ahead of the high-volume
-radar/logging tables, continuing the same batch-by-batch discipline. Each new batch should
-keep getting its own test coverage in `tests/test_database_dual.py` and should specifically
-try to break any gotcha category it's the first to touch — that's the pattern that found
-§2.16 through §2.20 (now with two distinct instances), the cascade-gap finding, the
-expression-index conflict target, and the parameter-base relative-date shape, none of which
-were visible from reading the schema first. Treat that as the standing method, not a one-off
-— but also don't force a new finding where none exists, as this batch (beyond §2.20's second
-instance) mostly demonstrated.
+**Update 2026-07-21 (later still): the full LUP backing store translated — 141 of 364
+methods.** Read `LUP.md` first, per this project's own convention, before touching anything
+LUP-adjacent — summarized here: LUP is a trust-first dismiss-learning system (`Observed →
+Candidate → Active` state machine per user per feature, with math protections, hysteresis
+demotion, a sparse-user floor, an activation footer, and user-facing revoke — see the doc for
+the full safety-net stack). The actual decision math lives in `lup_aggregator.py` (pure
+Python, no DB access) and was NOT touched — only the backing-store CRUD/read surface in
+`database.py` was translated: `learned_patterns` (`insert_learned_pattern`,
+`get_active_patterns`/`get_candidate_patterns`/`get_observed_patterns`, `get_pattern`,
+`update_pattern_state`, `mark_activation_footer_sent`, `revoke_pattern`,
+`update_pattern_counters`, `update_pattern_evidence`), `lup_aggregator_runs`
+(`start_aggregator_run`, `complete_aggregator_run`, `aggregator_user_completed_since`), and
+`filtered_items` (`log_filtered_item`).
+
+No new gotcha shapes — none of the three tables' `user_id` columns carry an FK (plain `TEXT`),
+so §2.20's class doesn't apply here. One small, deliberate refinement over the established
+upsert idiom: `insert_learned_pattern`/`start_aggregator_run` use `RETURNING id` directly on
+the `INSERT ... ON CONFLICT DO NOTHING` and check `fetchone()` rather than `cursor.rowcount`
+(`add_pending_event`'s idiom) — both need the row's id whether freshly inserted or
+pre-existing, so this saves a round trip in the common case; documented in `database_pg.py`'s
+footer as the reasoning, not a new pattern that needs its own catalog entry.
+
+Verified: `tests/test_database_dual.py` now has 150 test functions (300 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 311 total, all green — against local
+Postgres 18.4 and the real Render dev instance (ran the FULL file against Render this time,
+not just the new batch's subset, given the LUP tables' relative sensitivity).
+
+**Next targets, in priority order:** the rest of `households` (partial today — only what
+`create_user`'s side effect needs), `user_drips`, `email_events`, and the admin/QA/
+founder-tooling tables, ahead of the high-volume radar/logging tables, continuing the same
+batch-by-batch discipline. Each new batch should keep getting its own test coverage in
+`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
+the first to touch — that's the pattern that found §2.16 through §2.20 (now with two distinct
+instances), the cascade-gap finding, the expression-index conflict target, and the
+parameter-base relative-date shape, none of which were visible from reading the schema first.
+Treat that as the standing method, not a one-off — but also don't force a new finding where
+none exists, as both this batch and the LUP batch mostly demonstrated (a good sign: the
+catalog is maturing, most remaining tables are smaller and simpler than what's already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

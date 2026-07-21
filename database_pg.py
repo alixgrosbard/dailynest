@@ -3711,52 +3711,457 @@ class PostgresDatabase:
             )
 
 
+    # ============ LUP: learned_patterns / lup_aggregator_runs / filtered_items ============
+    # See LUP.md (repo root) for the full architecture — read before changing
+    # anything LUP-adjacent. These are pure CRUD/read translations of the
+    # dismiss-learning state machine's backing store; the math/decision
+    # logic itself lives in lup_aggregator.py (pure Python, no DB access,
+    # not part of this translation surface). No FK on any of these three
+    # tables' user_id (plain TEXT, unlike most other tables) — so none of
+    # §2.20's class applies here.
+
+    def insert_learned_pattern(
+        self,
+        user_id: str,
+        feature_type: str,
+        feature_value: str,
+        state: str = 'observed',
+        exposure_count: int = 0,
+        dismiss_count: int = 0,
+        positive_count: int = 0,
+        baseline_dismiss_rate: float = None,
+        net_signal: float = None,
+    ) -> Optional[int]:
+        """Seed-only insert for a (user_id, feature_type, feature_value)
+        bucket. Idempotent via the UNIQUE index — returns the existing
+        row's id without touching it on conflict.
+
+        §2.3 + §2.11 combined: INSERT OR IGNORE -> ON CONFLICT DO NOTHING,
+        and rather than a separate lastrowid fetch, RETURNING id doubles as
+        both "was a row actually inserted" and "what's its id" in one round
+        trip — a small optimization over the plain-rowcount check
+        add_pending_event uses, since this method needs the id itself
+        either way (inserted or pre-existing)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT INTO learned_patterns
+                       (user_id, feature_type, feature_value, state,
+                        exposure_count, dismiss_count, positive_count,
+                        baseline_dismiss_rate, net_signal)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (user_id, feature_type, feature_value) DO NOTHING
+                       RETURNING id""",
+                    (user_id, feature_type, feature_value, state,
+                     exposure_count, dismiss_count, positive_count,
+                     baseline_dismiss_rate, net_signal),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return row[0]
+                cursor.execute(
+                    """SELECT id FROM learned_patterns
+                       WHERE user_id = %s AND feature_type = %s
+                         AND feature_value = %s""",
+                    (user_id, feature_type, feature_value),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return int(row[0])
+                print(
+                    f"[insert_learned_pattern] insert ignored but "
+                    f"recovery select found no row: "
+                    f"user_id={user_id!r} feature_type={feature_type!r} "
+                    f"feature_value={feature_value!r}"
+                )
+                return None
+            except Exception as e:
+                print(f"[insert_learned_pattern] failed: {e}")
+                return None
+
+    def get_active_patterns(self, user_id: str) -> List[Dict]:
+        """Return all learned_patterns rows for the user where
+        state = 'active' AND revoked_at IS NULL."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            try:
+                cursor.execute(
+                    """SELECT * FROM learned_patterns
+                       WHERE user_id = %s
+                         AND state = 'active'
+                         AND revoked_at IS NULL
+                       ORDER BY became_active_at DESC""",
+                    (user_id,),
+                )
+                return [dict(r) for r in cursor.fetchall()]
+            except Exception as e:
+                print(f"[get_active_patterns] failed: {e}")
+                return []
+
+    def get_candidate_patterns(self, user_id: str) -> List[Dict]:
+        """Return all learned_patterns rows for the user where
+        state = 'candidate' AND revoked_at IS NULL."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            try:
+                cursor.execute(
+                    """SELECT * FROM learned_patterns
+                       WHERE user_id = %s
+                         AND state = 'candidate'
+                         AND revoked_at IS NULL
+                       ORDER BY became_candidate_at DESC""",
+                    (user_id,),
+                )
+                return [dict(r) for r in cursor.fetchall()]
+            except Exception as e:
+                print(f"[get_candidate_patterns] failed: {e}")
+                return []
+
+    def get_observed_patterns(self, user_id: str, limit: int = 50) -> List[Dict]:
+        """Return learned_patterns rows for the user in the 'observed'
+        state (revoked_at IS NULL), newest-first by first_observed_at."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            try:
+                cursor.execute(
+                    """SELECT * FROM learned_patterns
+                       WHERE user_id = %s
+                         AND state = 'observed'
+                         AND revoked_at IS NULL
+                       ORDER BY first_observed_at DESC
+                       LIMIT %s""",
+                    (user_id, limit),
+                )
+                return [dict(r) for r in cursor.fetchall()]
+            except Exception as e:
+                print(f"[get_observed_patterns] failed: {e}")
+                return []
+
+    def get_pattern(self, pattern_id: int) -> Optional[Dict]:
+        """Look up a single learned_patterns row by id."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            try:
+                cursor.execute(
+                    "SELECT * FROM learned_patterns WHERE id = %s",
+                    (pattern_id,),
+                )
+                row = cursor.fetchone()
+                return dict(row) if row else None
+            except Exception as e:
+                print(f"[get_pattern] failed: {e}")
+                return None
+
+    def update_pattern_state(self, pattern_id: int, new_state: str) -> bool:
+        """Advance a learned_patterns row's state. Refuses to mutate a row
+        whose state is already 'revoked'. On first transition to
+        'candidate'/'active' sets the matching timestamp; always bumps
+        last_computed_at."""
+        if new_state not in ('observed', 'candidate', 'active'):
+            print(f"[update_pattern_state] invalid new_state={new_state!r}")
+            return False
+        if new_state == 'candidate':
+            ts_clause = (
+                ", became_candidate_at = COALESCE(became_candidate_at, "
+                "CURRENT_TIMESTAMP)"
+            )
+        elif new_state == 'active':
+            ts_clause = (
+                ", became_active_at = COALESCE(became_active_at, "
+                "CURRENT_TIMESTAMP)"
+            )
+        else:
+            ts_clause = ""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    f"""UPDATE learned_patterns
+                        SET state = %s,
+                            last_computed_at = CURRENT_TIMESTAMP
+                            {ts_clause}
+                        WHERE id = %s
+                          AND state != 'revoked'""",
+                    (new_state, pattern_id),
+                )
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[update_pattern_state] failed: {e}")
+                return False
+
+    def mark_activation_footer_sent(self, pattern_id: int) -> bool:
+        """Set activation_footer_sent_at, but only if currently NULL — the
+        'fire once per pattern, ever' guard."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET activation_footer_sent_at = CURRENT_TIMESTAMP
+                       WHERE id = %s AND activation_footer_sent_at IS NULL""",
+                    (pattern_id,),
+                )
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[mark_activation_footer_sent] failed: {e}")
+                return False
+
+    def revoke_pattern(
+        self,
+        pattern_id: int,
+        reason: str = 'user_revoked',
+    ) -> bool:
+        """Set state='revoked', revoked_at=CURRENT_TIMESTAMP,
+        revoked_reason=reason. Idempotent — re-revoking returns False."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET state = 'revoked',
+                           revoked_at = CURRENT_TIMESTAMP,
+                           revoked_reason = %s,
+                           last_computed_at = CURRENT_TIMESTAMP
+                       WHERE id = %s AND revoked_at IS NULL""",
+                    (reason, pattern_id),
+                )
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[revoke_pattern] failed: {e}")
+                return False
+
+    def update_pattern_counters(
+        self,
+        pattern_id: int,
+        exposure_count: int,
+        dismiss_count: int,
+        positive_count: int,
+        baseline_dismiss_rate: float,
+        net_signal: float,
+    ) -> bool:
+        """Overwrite the cached rate snapshot on a learned_patterns row and
+        bump last_computed_at. Does NOT change state."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET exposure_count = %s,
+                           dismiss_count = %s,
+                           positive_count = %s,
+                           baseline_dismiss_rate = %s,
+                           net_signal = %s,
+                           last_computed_at = CURRENT_TIMESTAMP
+                       WHERE id = %s""",
+                    (exposure_count, dismiss_count, positive_count,
+                     baseline_dismiss_rate, net_signal, pattern_id),
+                )
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[update_pattern_counters] failed: {e}")
+                return False
+
+    def update_pattern_evidence(
+        self,
+        pattern_id: int,
+        display_label: str = None,
+        evidence_dismisses: int = None,
+        evidence_exposures: int = None,
+        evidence_window_days: int = None,
+    ) -> bool:
+        """Update the B.0 evidence columns (display_label +
+        numerator/denominator/window triplet) on a learned_patterns row.
+        Separate from update_pattern_counters so callers can refresh the
+        rate snapshot without touching the persisted display_label."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE learned_patterns
+                       SET display_label        = COALESCE(%s, display_label),
+                           evidence_dismisses   = COALESCE(%s, evidence_dismisses),
+                           evidence_exposures   = COALESCE(%s, evidence_exposures),
+                           evidence_window_days = COALESCE(%s, evidence_window_days),
+                           last_computed_at     = CURRENT_TIMESTAMP
+                       WHERE id = %s""",
+                    (display_label, evidence_dismisses, evidence_exposures,
+                     evidence_window_days, pattern_id),
+                )
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[update_pattern_evidence] failed: {e}")
+                return False
+
+    def start_aggregator_run(self, run_id: str, user_id: str) -> Optional[int]:
+        """Insert an 'in_progress' lup_aggregator_runs row for one
+        (run_id, user_id) pair. Idempotent — same RETURNING-id-doubles-as-
+        insert-check idiom as insert_learned_pattern above."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT INTO lup_aggregator_runs
+                       (run_id, user_id, status)
+                       VALUES (%s, %s, 'in_progress')
+                       ON CONFLICT (run_id, user_id) DO NOTHING
+                       RETURNING id""",
+                    (run_id, user_id),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return row[0]
+                cursor.execute(
+                    """SELECT id FROM lup_aggregator_runs
+                       WHERE run_id = %s AND user_id = %s""",
+                    (run_id, user_id),
+                )
+                row = cursor.fetchone()
+                return int(row[0]) if row else None
+            except Exception as e:
+                print(f"[start_aggregator_run] failed: {e}")
+                return None
+
+    def complete_aggregator_run(
+        self,
+        row_id: int,
+        status: str,
+        stats: Dict = None,
+        error: str = None,
+    ) -> bool:
+        """Mark a lup_aggregator_runs row complete with final stats."""
+        if stats is None:
+            stats = {}
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """UPDATE lup_aggregator_runs
+                       SET completed_at        = CURRENT_TIMESTAMP,
+                           status              = %s,
+                           patterns_observed   = %s,
+                           patterns_candidate  = %s,
+                           patterns_active     = %s,
+                           patterns_revoked    = %s,
+                           items_in_window     = %s,
+                           duration_ms         = %s,
+                           error               = %s
+                       WHERE id = %s""",
+                    (
+                        status,
+                        stats.get('patterns_observed', 0),
+                        stats.get('patterns_candidate', 0),
+                        stats.get('patterns_active', 0),
+                        stats.get('patterns_revoked', 0),
+                        stats.get('items_in_window', 0),
+                        stats.get('duration_ms'),
+                        error,
+                        row_id,
+                    ),
+                )
+                return cursor.rowcount > 0
+            except Exception as e:
+                print(f"[complete_aggregator_run] failed: {e}")
+                return False
+
+    def log_filtered_item(
+        self,
+        user_id: str,
+        item_kind: str,
+        item_id: str,
+        matched_patterns: str,
+        final_score: float,
+        digest_send_id: int = None,
+        item_title_snapshot: str = None,
+        source_sender_snapshot: str = None,
+    ) -> Optional[int]:
+        """Append a row to filtered_items when the renderer silently hides
+        an item. Best-effort — failure here MUST NOT block the digest send.
+
+        §2.11: cursor.lastrowid -> INSERT ... RETURNING id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """INSERT INTO filtered_items
+                       (user_id, item_kind, item_id, matched_patterns,
+                        final_score, digest_send_id,
+                        item_title_snapshot, source_sender_snapshot)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                       RETURNING id""",
+                    (user_id, item_kind, item_id, matched_patterns,
+                     final_score, digest_send_id,
+                     item_title_snapshot, source_sender_snapshot),
+                )
+                return cursor.fetchone()[0]
+            except Exception as e:
+                print(f"[log_filtered_item] failed: {e}")
+                return None
+
+    def aggregator_user_completed_since(
+        self,
+        user_id: str,
+        cutoff_iso: str,
+    ) -> bool:
+        """True if the user has a 'completed' aggregator run since
+        cutoff_iso. Lets the paginated cron endpoint skip users already
+        processed in the current cycle."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """SELECT 1 FROM lup_aggregator_runs
+                       WHERE user_id = %s
+                         AND status = 'completed'
+                         AND completed_at >= %s
+                       LIMIT 1""",
+                    (user_id, cutoff_iso),
+                )
+                return cursor.fetchone() is not None
+            except Exception as e:
+                print(f"[aggregator_user_completed_since] failed: {e}")
+                return False
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (127 of database.py's 364 methods): the full USERS
+# Translated so far (141 of database.py's 364 methods): the full USERS
 # group, token management, Stripe webhook idempotency, the full CHILDREN
 # CRUD and KID_PROFILES, the full read/lifecycle surface of pending_events
 # + action_items, PROCESSED_EMAILS, DIGEST_JOBS, DIGEST_HISTORY,
 # CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS, ITEM_ASSIGNMENTS,
-# DISMISS_SIGNALS, ENGAGEMENT_EVENTS, and — as of this update —
-# WATCHED_SENDERS, BLOCKED_SENDERS/BLOCKED_DOMAINS, DIGEST_RECIPIENTS
-# (incl. its digest_parents side effect), the rest of DIGEST_PARENTS
-# (get_digest_parents/get_digest_parent/ensure_recipient_parent),
-# CONTENT_CATEGORIES, and REFERRALS. This closes out every remaining cold
-# "core account" table from §1's inventory except the rest of HOUSEHOLDS,
-# and every hot-write table except the radar-layer logging tables and
-# learned_patterns/LUP (see LUP.md before touching that one).
+# DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS, BLOCKED_SENDERS/
+# BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS, CONTENT_CATEGORIES,
+# REFERRALS, and — as of this update — the full LUP backing store
+# (`learned_patterns`, `lup_aggregator_runs`, `filtered_items` — see
+# LUP.md, read first, for the architecture; the actual math/decision
+# logic lives in lup_aggregator.py, pure Python, not part of this
+# translation surface). This closes out every remaining cold "core
+# account" table from §1's inventory except the rest of HOUSEHOLDS, and
+# every hot-write table except the radar-layer logging tables.
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. This batch's translations were mostly
-# direct applications of already-catalogued patterns (§2.3's upsert rule
-# for block_sender/block_domain's INSERT OR IGNORE -> ON CONFLICT DO
-# NOTHING, §2.11's lastrowid rule for add_watched_sender), but surfaced a
-# SECOND real instance of §2.20's class — not a repeat of the exact same
-# bug, a distinct sub-shape: `digest_parents.recipient_id` is a genuine
-# parent-child relationship (not a fabricated sentinel) whose one deletion
-# path (`delete_recipient`) never cleaned up the child row
-# `ensure_recipient_parent` created. Silently orphaned-and-invisible in
-# SQLite; a real `ForeignKeyViolation` crash in Postgres the moment ANY
-# user removes a co-parent. Fixed via `migrations/versions/
-# 0006_digest_parents_drop_recipient_fk.py` (same drop-the-FK move as
-# 0005), applied and verified against all three Postgres targets. Did a
-# partial follow-up sweep of every `user_id REFERENCES users(id)` column
-# against `delete_user`'s cleanup list — that path is already a
-# deliberately maintained cleanup (unlike the two bugs found, which had
-# ZERO cleanup code anywhere), so lower urgency, but a full completeness
-# audit of that list is still a real follow-up item. See plan doc §2.20
-# for the complete writeup of both instances and the sweep findings.
+# footer stays a compact pointer. No new gotcha shapes this batch — none
+# of the three LUP tables' user_id columns carry an FK (plain TEXT), so
+# §2.20's class doesn't apply here. insert_learned_pattern/
+# start_aggregator_run introduce one small, deliberate implementation
+# refinement over the established `INSERT OR IGNORE -> ON CONFLICT DO
+# NOTHING` idiom: since both need the row's id whether inserted or
+# pre-existing, they use `RETURNING id` directly on the INSERT and check
+# `fetchone()` instead of `cursor.rowcount` (add_pending_event's idiom,
+# which only needed to know IF a row existed, not fetch an id in the same
+# round trip) — same conflict semantics, one fewer query in the common
+# case.
 #
-# Verified: tests/test_database_dual.py passes both backends (136 test
-# functions x 2 backends = 272 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 283) against local Postgres 18.4
-# and the real Render dev instance.
+# Verified: tests/test_database_dual.py passes both backends (150 test
+# functions x 2 backends = 300 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 311) against local Postgres
+# 18.4 and the real Render dev instance (full file, all 300 dual-backend
+# cases, not just this batch's subset).
 #
-# NOT yet translated (~237 of database.py's other methods) — next targets:
-# learned_patterns/LUP (read LUP.md first — the most architecturally
-# sensitive table left), the rest of households (partial today — only
-# what create_user's side effect needs), user_drips, email_events, and the
+# NOT yet translated (~223 of database.py's other methods) — next
+# targets: the rest of households (partial today — only what
+# create_user's side effect needs), user_drips, email_events, and the
 # admin/QA/founder-tooling tables, ahead of the high-volume radar/logging
 # tables. Continue the established batch-by-batch, test-every-batch
 # discipline. See the plan doc's "What's NOT done yet" section for the
