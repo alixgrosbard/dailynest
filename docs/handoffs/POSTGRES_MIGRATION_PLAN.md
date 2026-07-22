@@ -1859,26 +1859,39 @@ Verified: `tests/test_database_dual.py` now has 259 test functions (518 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 529 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Remaining scope (~118 of 364 methods):** a long tail of smaller, more specialized
-subsystems — `demo_funnel_leads`, `discovered_kids`, `learned_senders`/
-`learned_marketing_senders`, `sender_kid_signals`/bindings, the `extracted_entities`/
-`entity_links` surface, `scan_jobs`, `pdf_retry_queue`, `camp_backfill_queue`,
-`pending_form_submissions`, the grade-advance system, the survey system, critic/judge review
-flags + date-demotion/restore, and assorted digest-scheduling/user-priority/billing-eligibility
-helpers. `claude_calls`' two methods (`record_claude_call`/`get_claude_spend_rollup`) are
-plain CRUD and NOT gated by the hub's retention-policy conversation — that conversation is
-about whether to ADD a new TTL/purge mechanism, not a blocker on translating the methods that
-already exist, so they can be picked up whenever convenient rather than being deliberately
-saved for last. `_get_connection`/`_init_db` and `backfill_household_schedules`/
-`backfill_households`/`normalize_school_names` remain deliberately unported — SQLite
-boot-only machinery with no Postgres equivalent (schema comes from Alembic). Continuing the
-same batch-by-batch discipline. Each new batch should keep getting its own test coverage in
-`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's the pattern that found §2.16 through §2.21 and the
-get_pending_drips divergence, none of which were visible from reading the schema first. Treat
-that as the standing method, not a one-off — but also don't force a new finding where none
-exists, as several recent batches have demonstrated (a good sign: the catalog is maturing, and
-most remaining tables are smaller and simpler than what's already done).
+**Update 2026-07-22 (later still): `demo_funnel_leads` and two sender-lookup reads translated
+— 257 of 364 methods, ~71%.** `upsert_demo_funnel_lead`/`get_demo_funnel_lead`/
+`get_demo_funnel_lead_by_email`, the three `mark_demo_funnel_lead_*` lifecycle stamps
+(briefing-sent, click, unsubscribed, converted — all idempotent, matching the SQLite
+original's check-before-write guards), `get_demo_funnel_leads_due`, `list_demo_funnel_leads`,
+plus `is_sender_blocked` and `get_active_senders_for_user` (both read against
+`blocked_senders`/`blocked_domains`/`processed_emails`, already-translated tables). No new
+gotcha shapes.
+
+Verified: `tests/test_database_dual.py` now has 275 test functions (550 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 561 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Remaining scope (~107 of 364 methods):** a long tail of smaller, more specialized
+subsystems — `discovered_kids`, `learned_senders`/`learned_marketing_senders`,
+`sender_kid_signals`/bindings, the `extracted_entities`/`entity_links` surface, `scan_jobs`,
+`pdf_retry_queue`, `camp_backfill_queue`, `pending_form_submissions`, the grade-advance system,
+the survey system, critic/judge review flags + date-demotion/restore, and assorted
+digest-scheduling/user-priority/billing-eligibility helpers. `claude_calls`' two methods
+(`record_claude_call`/`get_claude_spend_rollup`) are plain CRUD and NOT gated by the hub's
+retention-policy conversation — that conversation is about whether to ADD a new TTL/purge
+mechanism, not a blocker on translating the methods that already exist, so they can be picked
+up whenever convenient rather than being deliberately saved for last. `_get_connection`/
+`_init_db` and `backfill_household_schedules`/`backfill_households`/`normalize_school_names`
+remain deliberately unported — SQLite boot-only machinery with no Postgres equivalent (schema
+comes from Alembic). Continuing the same batch-by-batch discipline. Each new batch should keep
+getting its own test coverage in `tests/test_database_dual.py` and should specifically try to
+break any gotcha category it's the first to touch — that's the pattern that found §2.16
+through §2.21 and the get_pending_drips divergence, none of which were visible from reading
+the schema first. Treat that as the standing method, not a one-off — but also don't force a
+new finding where none exists, as several recent batches have demonstrated (a good sign: the
+catalog is maturing, and most remaining tables are smaller and simpler than what's already
+done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

@@ -6558,9 +6558,272 @@ class PostgresDatabase:
             return []
 
 
+    # ============ DEMO_FUNNEL_LEADS ============
+
+    def upsert_demo_funnel_lead(self, email: str,
+                                 utm_source: str = None, utm_medium: str = None,
+                                 utm_campaign: str = None, utm_content: str = None) -> int:
+        """Insert a new demo-funnel lead, or return the existing row's id.
+        Idempotent. §2.11: lastrowid -> RETURNING id."""
+        normalized = (email or '').strip().lower()
+        if not normalized:
+            raise ValueError('email required')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id FROM demo_funnel_leads WHERE email = %s",
+                (normalized,),
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0]
+            cursor.execute(
+                """INSERT INTO demo_funnel_leads
+                       (email, utm_source, utm_medium, utm_campaign, utm_content)
+                   VALUES (%s, %s, %s, %s, %s)
+                   RETURNING id""",
+                (normalized, utm_source, utm_medium, utm_campaign, utm_content),
+            )
+            return cursor.fetchone()[0]
+
+    def get_demo_funnel_lead(self, lead_id: int) -> Dict:
+        """Fetch a single demo-funnel lead by id. Returns None if absent."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM demo_funnel_leads WHERE id = %s", (lead_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_demo_funnel_lead_by_email(self, email: str) -> Dict:
+        """Fetch a lead by email."""
+        normalized = (email or '').strip().lower()
+        if not normalized:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM demo_funnel_leads WHERE email = %s", (normalized,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mark_demo_funnel_briefing_sent(self, lead_id: int, briefing_num: int,
+                                        error: str = None):
+        """Mark a briefing as sent (or failed) on the lead row."""
+        if briefing_num not in (1, 2, 3):
+            raise ValueError('briefing_num must be 1, 2, or 3')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if error:
+                cursor.execute(
+                    f"UPDATE demo_funnel_leads "
+                    f"SET briefing_{briefing_num}_error = %s "
+                    f"WHERE id = %s",
+                    (error[:500], lead_id),
+                )
+            else:
+                cursor.execute(
+                    f"UPDATE demo_funnel_leads "
+                    f"SET briefing_{briefing_num}_sent_at = CURRENT_TIMESTAMP, "
+                    f"    briefing_{briefing_num}_error = NULL "
+                    f"WHERE id = %s",
+                    (lead_id,),
+                )
+
+    def mark_demo_funnel_lead_click(self, lead_id: int, briefing_num: int = None):
+        """Mark that the lead clicked the OAuth CTA. Doesn't overwrite an
+        earlier click."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT clicked_oauth_at FROM demo_funnel_leads WHERE id = %s",
+                (lead_id,),
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                return
+            cursor.execute(
+                """UPDATE demo_funnel_leads
+                   SET clicked_oauth_from_briefing = %s,
+                       clicked_oauth_at = CURRENT_TIMESTAMP
+                   WHERE id = %s""",
+                (briefing_num, lead_id),
+            )
+
+    def mark_demo_funnel_lead_unsubscribed(self, lead_id: int):
+        """Lead clicked 'Skip the rest of the samples'. Idempotent, only
+        fires for active demo leads."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE demo_funnel_leads
+                   SET status = 'unsubscribed_demo'
+                   WHERE id = %s AND status = 'demo_funnel'""",
+                (lead_id,),
+            )
+
+    def mark_demo_funnel_lead_converted(self, lead_id: int, user_id: str,
+                                         conversion_briefing: int = None):
+        """Lead has completed OAuth -> real account. Idempotent — re-
+        converting preserves the original conversion data."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT converted_at FROM demo_funnel_leads WHERE id = %s",
+                (lead_id,),
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                return
+            cursor.execute(
+                """UPDATE demo_funnel_leads
+                   SET status = 'converted_oauth',
+                       converted_at = CURRENT_TIMESTAMP,
+                       converted_user_id = %s,
+                       conversion_briefing = COALESCE(%s, conversion_briefing)
+                   WHERE id = %s""",
+                (user_id, conversion_briefing, lead_id),
+            )
+
+    def get_demo_funnel_leads_due(self, briefing_num: int) -> List[Dict]:
+        """Fetch leads due for briefing N. See database.py's docstring for
+        the full filter rationale.
+
+        §2.4 catalog: datetime('now', '-20 hours') (inlined interval) ->
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-20 hours'."""
+        if briefing_num not in (2, 3):
+            raise ValueError('briefing_num must be 2 or 3 for due query')
+        prev_num = briefing_num - 1
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                f"""SELECT * FROM demo_funnel_leads
+                    WHERE status = 'demo_funnel'
+                      AND briefing_{prev_num}_sent_at IS NOT NULL
+                      AND briefing_{briefing_num}_sent_at IS NULL
+                      AND briefing_{prev_num}_sent_at <= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-20 hours'
+                """,
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def list_demo_funnel_leads(self, limit: int = 200) -> List[Dict]:
+        """For the /admin/demo-funnel page. Most-recent first."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM demo_funnel_leads ORDER BY signup_at DESC LIMIT %s",
+                (limit,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    # ============ SENDER LOOKUPS (blocked_senders/blocked_domains/processed_emails) ============
+
+    def is_sender_blocked(self, user_id: str, sender: str) -> bool:
+        """Is this sender blocked for this user (exact email in
+        blocked_senders, or its domain in blocked_domains)? Tolerant of
+        malformed sender strings (returns False)."""
+        if not sender:
+            return False
+        import re as _re
+        m = _re.search(r'<?([\w.+\-]+@[\w.\-]+)>?', sender)
+        if not m:
+            return False
+        email_addr = m.group(1).strip().lower()
+        try:
+            from sender_utils import extract_domain
+            domain = (extract_domain(sender) or '').strip().lower()
+        except Exception:
+            domain = email_addr.rsplit('@', 1)[-1] if '@' in email_addr else ''
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM blocked_senders WHERE user_id = %s AND sender_email = %s LIMIT 1",
+                    (user_id, email_addr),
+                )
+                if cursor.fetchone():
+                    return True
+                if domain:
+                    cursor.execute(
+                        "SELECT 1 FROM blocked_domains WHERE user_id = %s AND domain = %s LIMIT 1",
+                        (user_id, domain),
+                    )
+                    if cursor.fetchone():
+                        return True
+        except Exception as e:
+            print(f"[DB] is_sender_blocked failed for {sender!r}: {e}")
+            return False
+        return False
+
+    def get_active_senders_for_user(self, user_id: str, days_back: int = 30, limit: int = 100) -> List[Dict]:
+        """Deduped list of senders actually feeding this user's digest
+        from processed_emails over the recent window, filtered to exclude
+        blocked senders/domains.
+
+        §2.4 catalog: datetime('now', '-N days') (inlined interval) ->
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'."""
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            extract_domain = lambda s: ''
+        import re as _re
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT sender, MAX(processed_at) AS last_seen, COUNT(*) AS n
+                        FROM processed_emails
+                        WHERE user_id = %s
+                          AND processed_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                        GROUP BY sender
+                        ORDER BY last_seen DESC
+                        LIMIT %s""",
+                    (user_id, limit),
+                )
+                for row in cursor.fetchall():
+                    raw_sender, last_seen, n = row[0], row[1], row[2]
+                    if not raw_sender:
+                        continue
+                    m = _re.search(r'<?([\w.+\-]+@[\w.\-]+)>?', raw_sender)
+                    if not m:
+                        continue
+                    email_addr = m.group(1).strip().lower()
+                    if email_addr in out:
+                        out[email_addr]['count'] += n
+                        if last_seen and (not out[email_addr]['last_seen']
+                                          or last_seen > out[email_addr]['last_seen']):
+                            out[email_addr]['last_seen'] = last_seen
+                        continue
+                    name_match = _re.match(r'^\s*"?([^<"]+?)"?\s*<', raw_sender)
+                    display = name_match.group(1).strip() if name_match else email_addr
+                    domain = (extract_domain(raw_sender) or '').strip().lower()
+                    out[email_addr] = {
+                        'sender_email': email_addr,
+                        'display_name': display,
+                        'domain': domain,
+                        'count': n,
+                        'last_seen': last_seen,
+                    }
+        except Exception as e:
+            print(f"[DB] get_active_senders_for_user failed: {e}")
+            return []
+        blocked_emails = {b['sender_email'] for b in self.get_blocked_senders(user_id)}
+        blocked_doms = {b['domain'] for b in self.get_blocked_domains(user_id)}
+        filtered = [
+            v for v in out.values()
+            if v['sender_email'] not in blocked_emails
+            and v['domain'] not in blocked_doms
+        ]
+        filtered.sort(key=lambda x: (x['last_seen'] or ''), reverse=True)
+        return filtered
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (246 of database.py's 364 methods, ~68%): the full
+# Translated so far (257 of database.py's 364 methods, ~71%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -6575,40 +6838,34 @@ class PostgresDatabase:
 # EDITOR_ACTIONS surface, the full QA_FINDINGS + finding-fingerprint
 # subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS,
 # get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, the full
-# DETECTED_CAMPS subsystem, and — as of this update — the full SMS surface
-# (sms_optouts, sms_log, sms_moments, sms_pending_confirms, plus the two
-# pending_events/action_items "moment candidate" reads).
+# DETECTED_CAMPS subsystem, the full SMS surface, and — as of this update —
+# the full DEMO_FUNNEL_LEADS table (upsert/get/get-by-email, the three
+# mark_* lifecycle stamps, get_demo_funnel_leads_due,
+# list_demo_funnel_leads) plus two sender-lookup reads (is_sender_blocked,
+# get_active_senders_for_user).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha shapes — all four SMS
-# tables already use a real autoincrement `id` in their own ORDER BY
-# clauses (never SQLite's `rowid`), so §2.21 doesn't apply anywhere here.
-# `_phone_last4` is copied verbatim (not imported) since it's a
-# `@staticmethod` bound to the `Database` class in database.py, not a
-# module-level function, so it wasn't in the pure-helpers import block.
-# `get_moment_candidate_events/actions` confirmed a small extension of
-# §2.9: Postgres's function-style `date(text)` parses and truncates a
-# full `'YYYY-MM-DD HH:MM:SS'` string to just the date identically to
-# SQLite, even without an explicit `substr()` pre-truncation — verified
-# directly, not assumed.
+# footer stays a compact pointer. No new gotcha shapes — straight
+# applications of §2.4 (inlined interval) and §2.11 (lastrowid ->
+# RETURNING id for upsert_demo_funnel_lead's insert branch).
 #
-# Verified: tests/test_database_dual.py passes both backends (259 test
-# functions x 2 backends = 518 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 529) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (275 test
+# functions x 2 backends = 550 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 561) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~118 of database.py's other methods) — a long tail
-# of smaller, more specialized subsystems: demo_funnel_leads,
-# discovered_kids, learned_senders/learned_marketing_senders, sender_kid_
-# signals/bindings, the extracted_entities/entity_links surface, scan_jobs,
-# pdf_retry_queue, camp_backfill_queue, pending_form_submissions, the
-# grade-advance system, the survey system, critic/judge review flags +
-# date-demotion/restore, and assorted digest-scheduling/user-priority/
-# billing-eligibility helpers. `claude_calls`' two methods
-# (record_claude_call/get_claude_spend_rollup) are plain CRUD, not gated
-# by the hub's retention-policy conversation (that's about ADDING a new
-# TTL mechanism, not blocking translation of what exists) — safe to
-# translate whenever convenient. `_get_connection`/`_init_db` and
+# NOT yet translated (~107 of database.py's other methods) — a long tail
+# of smaller, more specialized subsystems: discovered_kids, learned_senders/
+# learned_marketing_senders, sender_kid_signals/bindings, the
+# extracted_entities/entity_links surface, scan_jobs, pdf_retry_queue,
+# camp_backfill_queue, pending_form_submissions, the grade-advance system,
+# the survey system, critic/judge review flags + date-demotion/restore,
+# and assorted digest-scheduling/user-priority/billing-eligibility
+# helpers. `claude_calls`' two methods (record_claude_call/
+# get_claude_spend_rollup) are plain CRUD, not gated by the hub's
+# retention-policy conversation (that's about ADDING a new TTL mechanism,
+# not blocking translation of what exists) — safe to translate whenever
+# convenient. `_get_connection`/`_init_db` and
 # `backfill_household_schedules`/`backfill_households`/
 # `normalize_school_names` remain deliberately unported —
 # `_init_db()`-boot-only SQLite bootstrap machinery database_pg.py has no

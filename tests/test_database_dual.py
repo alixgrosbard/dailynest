@@ -73,7 +73,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'qa_findings', 'editor_actions', 'radar_items',
                         'observations', 'obs_links', 'capture_log',
                         'detected_camps', 'sms_optouts', 'sms_log',
-                        'sms_moments', 'sms_pending_confirms']
+                        'sms_moments', 'sms_pending_confirms', 'demo_funnel_leads']
 
 
 def _truncate_pg(instance):
@@ -3196,3 +3196,137 @@ def test_get_moment_candidate_actions_excludes_done(db):
     _insert_action(db, user_id, task="Done task", deadline="2026-08-01", done=1)
     actions = db.get_moment_candidate_actions(user_id, "2026-08-01")
     assert actions == []
+
+
+# ============ demo_funnel_leads ============
+
+def test_upsert_demo_funnel_lead_is_idempotent(db):
+    id1 = db.upsert_demo_funnel_lead("Lead@Example.com", utm_source="ig")
+    id2 = db.upsert_demo_funnel_lead("lead@example.com", utm_source="fb")
+    assert id1 == id2
+    lead = db.get_demo_funnel_lead(id1)
+    assert lead['utm_source'] == "ig"  # first submission wins
+
+
+def test_upsert_demo_funnel_lead_requires_email(db):
+    with pytest.raises(ValueError):
+        db.upsert_demo_funnel_lead("")
+
+
+def test_get_demo_funnel_lead_by_email(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    lead = db.get_demo_funnel_lead_by_email("LEAD@example.com")
+    assert lead['id'] == lead_id
+
+
+def test_get_demo_funnel_lead_by_email_none(db):
+    assert db.get_demo_funnel_lead_by_email("nobody@example.com") is None
+    assert db.get_demo_funnel_lead_by_email("") is None
+
+
+def test_mark_demo_funnel_briefing_sent_success_and_error(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    db.mark_demo_funnel_briefing_sent(lead_id, 1)
+    lead = db.get_demo_funnel_lead(lead_id)
+    assert lead['briefing_1_sent_at'] is not None
+    assert lead['briefing_1_error'] is None
+
+    db.mark_demo_funnel_briefing_sent(lead_id, 2, error="SMTP timeout")
+    lead = db.get_demo_funnel_lead(lead_id)
+    assert lead['briefing_2_error'] == "SMTP timeout"
+    assert lead['briefing_2_sent_at'] is None
+
+
+def test_mark_demo_funnel_briefing_sent_rejects_bad_num(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    with pytest.raises(ValueError):
+        db.mark_demo_funnel_briefing_sent(lead_id, 4)
+
+
+def test_mark_demo_funnel_lead_click_first_click_wins(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    db.mark_demo_funnel_lead_click(lead_id, briefing_num=1)
+    db.mark_demo_funnel_lead_click(lead_id, briefing_num=2)  # should not overwrite
+    lead = db.get_demo_funnel_lead(lead_id)
+    assert lead['clicked_oauth_from_briefing'] == 1
+
+
+def test_mark_demo_funnel_lead_unsubscribed_only_from_demo_funnel_status(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    db.mark_demo_funnel_lead_unsubscribed(lead_id)
+    lead = db.get_demo_funnel_lead(lead_id)
+    assert lead['status'] == 'unsubscribed_demo'
+
+
+def test_mark_demo_funnel_lead_converted_is_idempotent(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    user_id = _make_user(db)
+    db.mark_demo_funnel_lead_converted(lead_id, user_id, conversion_briefing=1)
+    first = db.get_demo_funnel_lead(lead_id)
+    assert first['status'] == 'converted_oauth'
+    assert first['converted_user_id'] == user_id
+
+    other_user = _make_user(db)
+    db.mark_demo_funnel_lead_converted(lead_id, other_user, conversion_briefing=2)
+    second = db.get_demo_funnel_lead(lead_id)
+    assert second['converted_user_id'] == user_id  # unchanged, already converted
+
+
+def test_get_demo_funnel_leads_due(db):
+    lead_id = db.upsert_demo_funnel_lead("lead@example.com")
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"UPDATE demo_funnel_leads SET briefing_1_sent_at = {placeholder} WHERE id = {placeholder}",
+            (datetime.now(timezone.utc) - timedelta(hours=25), lead_id))
+
+    due = db.get_demo_funnel_leads_due(2)
+    assert lead_id in {d['id'] for d in due}
+
+
+def test_get_demo_funnel_leads_due_rejects_bad_briefing_num(db):
+    with pytest.raises(ValueError):
+        db.get_demo_funnel_leads_due(1)
+
+
+def test_list_demo_funnel_leads(db):
+    db.upsert_demo_funnel_lead("a@example.com")
+    db.upsert_demo_funnel_lead("b@example.com")
+    leads = db.list_demo_funnel_leads()
+    assert len(leads) == 2
+
+
+# ============ sender lookups ============
+
+def test_is_sender_blocked_by_email(db):
+    user_id = _make_user(db)
+    db.block_sender(user_id, "spam@example.com")
+    assert db.is_sender_blocked(user_id, "Spammer <spam@example.com>") is True
+    assert db.is_sender_blocked(user_id, "friend@example.com") is False
+
+
+def test_is_sender_blocked_by_domain(db):
+    user_id = _make_user(db)
+    db.block_domain(user_id, "spamdomain.com")
+    assert db.is_sender_blocked(user_id, "anyone@spamdomain.com") is True
+
+
+def test_is_sender_blocked_malformed_sender(db):
+    user_id = _make_user(db)
+    assert db.is_sender_blocked(user_id, "not-an-email") is False
+    assert db.is_sender_blocked(user_id, "") is False
+
+
+def test_get_active_senders_for_user_excludes_blocked(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Subject", "Teacher <teacher@school.org>",
+                             user_id=user_id)
+    db.mark_email_processed("gmail-2", "Subject", "Spam <spam@spammer.com>",
+                             user_id=user_id)
+    db.block_sender(user_id, "spam@spammer.com")
+
+    senders = db.get_active_senders_for_user(user_id)
+    emails = {s['sender_email'] for s in senders}
+    assert emails == {"teacher@school.org"}
+    assert senders[0]['display_name'] == "Teacher"
