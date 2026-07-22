@@ -7038,9 +7038,273 @@ class PostgresDatabase:
             return results
 
 
+    # ============ LEARNED_SENDERS / SENDER_KID_BINDINGS ============
+
+    def upsert_learned_sender(self, user_id: str, domain: str,
+                              classification: str) -> None:
+        """Bind a sender domain to a classification, or increment its
+        confidence if the same binding already exists. A different
+        classification REPLACES and resets confidence to 1."""
+        domain = (domain or '').strip().lower()
+        if not domain or not classification:
+            return
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, classification FROM learned_senders WHERE user_id = %s AND domain = %s",
+                (user_id, domain),
+            )
+            row = cursor.fetchone()
+            if row:
+                if row['classification'] == classification:
+                    cursor.execute(
+                        "UPDATE learned_senders SET confidence = confidence + 1, "
+                        "last_seen = CURRENT_TIMESTAMP WHERE id = %s",
+                        (row['id'],),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE learned_senders SET classification = %s, confidence = 1, "
+                        "last_seen = CURRENT_TIMESTAMP WHERE id = %s",
+                        (classification, row['id']),
+                    )
+            else:
+                cursor.execute(
+                    "INSERT INTO learned_senders (user_id, domain, classification) "
+                    "VALUES (%s, %s, %s)",
+                    (user_id, domain, classification),
+                )
+
+    def get_learned_sender(self, user_id: str, domain: str) -> Optional[Dict]:
+        """Look up a binding by exact domain (case-insensitive)."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM learned_senders WHERE user_id = %s AND domain = %s",
+                (user_id, domain),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def list_learned_senders(self, user_id: str) -> List[Dict]:
+        """Return every learned sender binding for a user, newest first."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM learned_senders WHERE user_id = %s "
+                "ORDER BY last_seen DESC",
+                (user_id,),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def list_sender_kid_bindings_grouped(
+        self, user_id: str, limit: int = 30
+    ) -> List[Dict]:
+        """Fetch sender-kid bindings for a user, grouped by domain, with
+        binding-strength logic applied. See database.py's docstring for
+        the full mode/threshold rationale — pure Python grouping over an
+        already-translated-pattern SELECT, no new gotchas."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT domain, kid_name, correction_count,
+                              created_at, last_corrected_at
+                       FROM sender_kid_bindings
+                       WHERE user_id = %s
+                       ORDER BY domain ASC, last_corrected_at DESC""",
+                    (user_id,),
+                )
+                rows = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[Bindings] list_sender_kid_bindings_grouped failed: {e}")
+            return []
+
+        by_domain: Dict[str, List[Dict]] = {}
+        for row in rows:
+            d = (row.get('domain') or '').strip().lower()
+            if not d:
+                continue
+            by_domain.setdefault(d, []).append(row)
+
+        results = []
+        for domain, group in by_domain.items():
+            kids = [(r.get('kid_name') or '').strip() for r in group]
+            most_recent = max((str(r.get('last_corrected_at') or '')) for r in group)
+
+            if len(group) >= 2:
+                mode = 'multi'
+                default_kid = None
+            else:
+                sorted_group = sorted(
+                    group,
+                    key=lambda r: (
+                        -(r.get('correction_count') or 0),
+                        str(r.get('created_at') or ''),
+                    ),
+                )
+                mode = 'single'
+                default_kid = (sorted_group[0].get('kid_name') or '').strip() or None
+
+            results.append({
+                'domain': domain,
+                'mode': mode,
+                'default_kid': default_kid,
+                'kids': kids,
+                'last_corrected_at': most_recent,
+            })
+
+        results.sort(key=lambda r: r['last_corrected_at'], reverse=True)
+        return results[:limit]
+
+    def get_user_corrected_bindings(self, user_id: str) -> Dict[str, set]:
+        """Map of {domain_lower: {kid_name, ...}} for USER-CORRECTED
+        bindings only (source='correction'). Fail-open to {}."""
+        out: Dict[str, set] = {}
+        if not user_id:
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT domain, kid_name FROM sender_kid_bindings
+                       WHERE user_id = %s
+                         AND (source = 'correction' OR source IS NULL)""",
+                    (user_id,),
+                )
+                for domain, kid_name in cursor.fetchall():
+                    d = (domain or '').strip().lower()
+                    k = (kid_name or '').strip()
+                    if d and k:
+                        out.setdefault(d, set()).add(k)
+        except Exception as e:
+            print(f"[Bindings] get_user_corrected_bindings failed: {e}")
+            return {}
+        return out
+
+    def delete_learned_sender(self, user_id: str, domain: str) -> int:
+        """Remove a single binding (admin tool). Returns rows deleted."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM learned_senders WHERE user_id = %s AND domain = %s",
+                (user_id, domain),
+            )
+            return cursor.rowcount
+
+    # ============ LEARNED_MARKETING_SENDERS ============
+
+    def get_active_marketing_domains(self) -> set:
+        """Set of domains the learner has confirmed as marketing
+        (suppressed)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT domain FROM learned_marketing_senders WHERE status = 'active'"
+            )
+            rows = cursor.fetchall()
+            return {r[0] for r in rows}
+
+    def get_cleared_marketing_domains(self) -> set:
+        """Domains manually/AI exonerated — sticky, never re-flag."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT domain FROM learned_marketing_senders WHERE status = 'cleared'"
+            )
+            rows = cursor.fetchall()
+            return {r[0] for r in rows}
+
+    def upsert_learned_marketing_sender(self, domain: str, *, status: str,
+                                        score: int = 0, reason: str = '',
+                                        sample_subjects: str = '',
+                                        user_count: int = 0,
+                                        family_events: int = 0) -> None:
+        """Insert/update a learned marketing sender. §2.3's easy case:
+        SQLite's modern `ON CONFLICT(domain) DO UPDATE ... excluded.col`
+        is already Postgres-compatible almost verbatim (unquoted
+        identifiers are case-insensitive in both, so `excluded.col` works
+        unchanged)."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO learned_marketing_senders
+                       (domain, status, score, reason, sample_subjects,
+                        user_count, family_events, first_flagged_at, last_evaluated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                   ON CONFLICT(domain) DO UPDATE SET
+                       status = excluded.status,
+                       score = excluded.score,
+                       reason = excluded.reason,
+                       sample_subjects = excluded.sample_subjects,
+                       user_count = excluded.user_count,
+                       family_events = excluded.family_events,
+                       last_evaluated_at = CURRENT_TIMESTAMP""",
+                (domain, status, score, reason, sample_subjects,
+                 user_count, family_events),
+            )
+
+    def clear_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
+        """Exonerate a domain (status='cleared', sticky). Returns rows
+        touched."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO learned_marketing_senders (domain, status, reason)
+                   VALUES (%s, 'cleared', %s)
+                   ON CONFLICT(domain) DO UPDATE SET
+                       status = 'cleared', reason = excluded.reason,
+                       last_evaluated_at = CURRENT_TIMESTAMP""",
+                (domain, f'cleared: {reason}'[:80]),
+            )
+            return cursor.rowcount
+
+    def activate_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
+        """Promote a reviewed SHADOW suspect to enforced status='active'
+        without clobbering its accrued stats. Never resurrects a
+        'cleared' sender."""
+        domain = (domain or '').strip().lower()
+        if not domain:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE learned_marketing_senders
+                       SET status = 'active', reason = %s,
+                           last_evaluated_at = CURRENT_TIMESTAMP
+                   WHERE domain = %s AND status != 'cleared'""",
+                (f'activated: {reason}'[:80], domain),
+            )
+            return cursor.rowcount
+
+    def list_learned_marketing_senders(self) -> List[Dict]:
+        """All rows for the audit endpoint."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM learned_marketing_senders "
+                "ORDER BY status, score DESC"
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (267 of database.py's 364 methods, ~73%): the full
+# Translated so far (279 of database.py's 364 methods, ~77%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -7056,47 +7320,48 @@ class PostgresDatabase:
 # subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS,
 # get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, the full
 # DETECTED_CAMPS subsystem, the full SMS surface, the full DEMO_FUNNEL_LEADS
-# table, two sender-lookup reads, and — as of this update — the full
-# DISCOVERED_KIDS/DISCOVERY_TELEMETRY surface (dismiss_grade_prompt,
-# update_discovered_kid_mention_count, get_discovery_signal_counts,
-# list_pending_discovered_kids, mark_discovered_kid,
-# dismiss_all_discovered_kids, get_discovered_kid,
-# purge_old_discovery_telemetry, expire_old_discovered_kids,
-# get_distinct_pending_child_names).
+# table, two sender-lookup reads, the full DISCOVERED_KIDS/
+# DISCOVERY_TELEMETRY surface, and — as of this update — the full
+# LEARNED_SENDERS table (upsert/get/list/delete),
+# LIST_SENDER_KID_BINDINGS_GROUPED + get_user_corrected_bindings (reads
+# against sender_kid_bindings), and the full LEARNED_MARKETING_SENDERS
+# table (get-active/get-cleared domains, upsert, clear, activate, list).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. New catalog entry, **§2.22**: SQLite's
-# scalar 2-argument `MAX(a, b)` (distinct from `MAX()` as an aggregate)
-# doesn't exist in Postgres — `MAX()` there is aggregate-only, and calling
-# it with two plain scalars fails outright
-# (`function max(integer, integer) does not exist`). Found translating
-# `update_discovered_kid_mention_count`'s `SET mention_count =
-# MAX(mention_count, ?)`; the fix is `GREATEST(a, b)` (with `LEAST(a, b)`
-# as the untested MIN counterpart). Confirmed directly against real
-# Postgres. Grepped for the same shape elsewhere in database.py — this is
-# the only site, not a widespread pattern, but a genuinely different
-# function family worth flagging if a `MIN(col, ?)` site turns up later.
+# footer stays a compact pointer. No new catalog entry, but one worth
+# noting: `list_sender_kid_bindings_grouped`'s `max(... or '')` /
+# sort-by-string-key logic explicitly wraps `last_corrected_at`/
+# `created_at` in `str(...)` before comparing — psycopg2's RealDictCursor
+# returns native `datetime.datetime` objects for TIMESTAMP columns
+# (SQLite's plain-string reads don't), so mixing a `''` fallback with a
+# real `datetime` would raise `TypeError` on comparison. Casting
+# explicitly to `str()` sidesteps it and produces the same
+# lexicographically-sortable format either way — the same class of
+# native-type awareness as `dedupe_child_history`'s sort earlier in this
+# project, applied here proactively rather than found by a failing test.
 #
-# Verified: tests/test_database_dual.py passes both backends (290 test
-# functions x 2 backends = 580 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 591) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (307 test
+# functions x 2 backends = 614 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 625) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~97 of database.py's other methods) — a long tail
-# of smaller, more specialized subsystems: learned_senders/
-# learned_marketing_senders, sender_kid_signals/bindings, the
-# extracted_entities/entity_links surface, scan_jobs, pdf_retry_queue,
-# camp_backfill_queue, pending_form_submissions, the grade-advance system,
-# the survey system, critic/judge review flags + date-demotion/restore,
-# and assorted digest-scheduling/user-priority/billing-eligibility
-# helpers. `claude_calls`' two methods (record_claude_call/
-# get_claude_spend_rollup) are plain CRUD, not gated by the hub's
-# retention-policy conversation (that's about ADDING a new TTL mechanism,
-# not blocking translation of what exists) — safe to translate whenever
-# convenient. `_get_connection`/`_init_db` and
-# `backfill_household_schedules`/`backfill_households`/
-# `normalize_school_names` remain deliberately unported —
-# `_init_db()`-boot-only SQLite bootstrap machinery database_pg.py has no
-# equivalent of (Postgres schema comes from Alembic). Continue the
-# established batch-by-batch, test-every-batch discipline. See the plan
-# doc's "What's NOT done yet" section for the exact resumption point.
+# NOT yet translated (~85 of database.py's other methods) — a long tail
+# of smaller, more specialized subsystems: sender_kid_signals/bindings'
+# WRITE paths (log_sender_kid_signals, aggregate_sender_kid_signals,
+# auto_bind_sender_from_signals, propagate_kid_correction — this batch
+# only did the reads), the extracted_entities/entity_links surface,
+# scan_jobs, pdf_retry_queue, camp_backfill_queue,
+# pending_form_submissions, the grade-advance system, the survey system,
+# critic/judge review flags + date-demotion/restore, and assorted
+# digest-scheduling/user-priority/billing-eligibility helpers.
+# `claude_calls`' two methods (record_claude_call/get_claude_spend_rollup)
+# are plain CRUD, not gated by the hub's retention-policy conversation
+# (that's about ADDING a new TTL mechanism, not blocking translation of
+# what exists) — safe to translate whenever convenient.
+# `_get_connection`/`_init_db` and `backfill_household_schedules`/
+# `backfill_households`/`normalize_school_names` remain deliberately
+# unported — `_init_db()`-boot-only SQLite bootstrap machinery
+# database_pg.py has no equivalent of (Postgres schema comes from
+# Alembic). Continue the established batch-by-batch, test-every-batch
+# discipline. See the plan doc's "What's NOT done yet" section for the
+# exact resumption point.

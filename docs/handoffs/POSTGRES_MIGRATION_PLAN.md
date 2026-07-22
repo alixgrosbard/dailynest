@@ -1905,12 +1905,35 @@ Verified: `tests/test_database_dual.py` now has 290 test functions (580 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 591 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Remaining scope (~97 of 364 methods):** a long tail of smaller, more specialized subsystems
-— `learned_senders`/`learned_marketing_senders`, `sender_kid_signals`/bindings, the
-`extracted_entities`/`entity_links` surface, `scan_jobs`, `pdf_retry_queue`,
-`camp_backfill_queue`, `pending_form_submissions`, the grade-advance system, the survey system,
-critic/judge review flags + date-demotion/restore, and assorted digest-scheduling/
-user-priority/billing-eligibility helpers. `claude_calls`' two methods
+**Update 2026-07-22 (later still): `learned_senders`, `learned_marketing_senders`, and the
+`sender_kid_bindings` reads fully translated — 279 of 364 methods, ~77%.**
+`upsert_learned_sender`/`get_learned_sender`/`list_learned_senders`/`delete_learned_sender`,
+`list_sender_kid_bindings_grouped`/`get_user_corrected_bindings` (reads against
+`sender_kid_bindings` — its writers, `auto_bind_sender_from_signals` and
+`propagate_kid_correction`, are still pending), and the full `learned_marketing_senders` table
+(`get_active_marketing_domains`/`get_cleared_marketing_domains`,
+`upsert_learned_marketing_sender`, `clear_marketing_sender`, `activate_marketing_sender`,
+`list_learned_marketing_senders`).
+
+No new numbered gotcha, but one worth a note: `list_sender_kid_bindings_grouped`'s
+`max(...)`/sort-by-timestamp logic explicitly casts `last_corrected_at`/`created_at` to
+`str(...)` before comparing, since psycopg2's `RealDictCursor` returns native
+`datetime.datetime` objects for `TIMESTAMP` columns (unlike SQLite's plain-string reads) —
+mixing an `or ''` fallback with a real `datetime` would raise `TypeError` on comparison.
+Same class of native-type awareness as `dedupe_child_history`'s sort earlier in this project,
+applied proactively here rather than discovered by a failing test.
+
+Verified: `tests/test_database_dual.py` now has 307 test functions (614 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 625 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Remaining scope (~85 of 364 methods):** a long tail of smaller, more specialized subsystems
+— `sender_kid_signals`/bindings' WRITE paths (`log_sender_kid_signals`,
+`aggregate_sender_kid_signals`, `auto_bind_sender_from_signals`, `propagate_kid_correction` —
+this batch only did the reads), the `extracted_entities`/`entity_links` surface, `scan_jobs`,
+`pdf_retry_queue`, `camp_backfill_queue`, `pending_form_submissions`, the grade-advance system,
+the survey system, critic/judge review flags + date-demotion/restore, and assorted
+digest-scheduling/user-priority/billing-eligibility helpers. `claude_calls`' two methods
 (`record_claude_call`/`get_claude_spend_rollup`) are plain CRUD and NOT gated by the hub's
 retention-policy conversation — that conversation is about whether to ADD a new TTL/purge
 mechanism, not a blocker on translating the methods that already exist, so they can be picked

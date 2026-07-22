@@ -74,7 +74,9 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'observations', 'obs_links', 'capture_log',
                         'detected_camps', 'sms_optouts', 'sms_log',
                         'sms_moments', 'sms_pending_confirms', 'demo_funnel_leads',
-                        'discovered_kids', 'discovery_telemetry']
+                        'discovered_kids', 'discovery_telemetry',
+                        'learned_senders', 'learned_marketing_senders',
+                        'sender_kid_bindings']
 
 
 def _truncate_pg(instance):
@@ -267,6 +269,23 @@ def _insert_discovered_kid(db_, user_id, name, row_id=None, status='pending',
             list(cols.values()),
         )
     return row_id
+
+
+def _insert_sender_kid_binding(db_, user_id, domain, kid_name, row_id=None, **overrides):
+    """Raw-SQL row insert for sender_kid_bindings — its real writers
+    (auto_bind_sender_from_signals, propagate_kid_correction) aren't
+    translated yet, so tests insert rows directly."""
+    cols = {'user_id': user_id, 'domain': domain, 'kid_name': kid_name}
+    cols.update(overrides)
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO sender_kid_bindings ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
 
 
 def _insert_quality_event(db_, kind, user_id=None, user_email=None, detail=None,
@@ -3504,3 +3523,138 @@ def test_get_distinct_pending_child_names(db):
 
     names = db.get_distinct_pending_child_names(user_id)
     assert set(names) == {"Oliver", "Ava"}
+
+
+# ============ learned_senders ============
+
+def test_upsert_learned_sender_insert_then_reinforce(db):
+    user_id = _make_user(db)
+    db.upsert_learned_sender(user_id, "School.org", "school:Riverdale")
+    binding = db.get_learned_sender(user_id, "school.org")
+    assert binding['classification'] == "school:Riverdale"
+    assert binding['confidence'] == 1
+
+    db.upsert_learned_sender(user_id, "school.org", "school:Riverdale")  # same
+    binding = db.get_learned_sender(user_id, "school.org")
+    assert binding['confidence'] == 2
+
+
+def test_upsert_learned_sender_different_classification_resets(db):
+    user_id = _make_user(db)
+    db.upsert_learned_sender(user_id, "sender.com", "skip")
+    db.upsert_learned_sender(user_id, "sender.com", "skip")
+    db.upsert_learned_sender(user_id, "sender.com", "school:Foo")  # switch
+    binding = db.get_learned_sender(user_id, "sender.com")
+    assert binding['classification'] == "school:Foo"
+    assert binding['confidence'] == 1
+
+
+def test_upsert_learned_sender_noop_bad_args(db):
+    user_id = _make_user(db)
+    db.upsert_learned_sender(user_id, "", "skip")
+    db.upsert_learned_sender(user_id, "domain.com", "")
+    assert db.list_learned_senders(user_id) == []
+
+
+def test_get_learned_sender_not_found(db):
+    user_id = _make_user(db)
+    assert db.get_learned_sender(user_id, "nonexistent.com") is None
+    assert db.get_learned_sender(user_id, "") is None
+
+
+def test_list_learned_senders(db):
+    user_id = _make_user(db)
+    db.upsert_learned_sender(user_id, "a.com", "skip")
+    db.upsert_learned_sender(user_id, "b.com", "school:Foo")
+    senders = db.list_learned_senders(user_id)
+    assert len(senders) == 2
+
+
+def test_delete_learned_sender(db):
+    user_id = _make_user(db)
+    db.upsert_learned_sender(user_id, "a.com", "skip")
+    assert db.delete_learned_sender(user_id, "a.com") == 1
+    assert db.list_learned_senders(user_id) == []
+
+
+def test_delete_learned_sender_empty_domain(db):
+    user_id = _make_user(db)
+    assert db.delete_learned_sender(user_id, "") == 0
+
+
+# ============ sender_kid_bindings ============
+
+def test_list_sender_kid_bindings_grouped_single_mode(db):
+    user_id = _make_user(db)
+    _insert_sender_kid_binding(db, user_id, "school.org", "Jack", correction_count=3)
+    grouped = db.list_sender_kid_bindings_grouped(user_id)
+    assert len(grouped) == 1
+    assert grouped[0]['mode'] == 'single'
+    assert grouped[0]['default_kid'] == "Jack"
+    assert grouped[0]['kids'] == ["Jack"]
+
+
+def test_list_sender_kid_bindings_grouped_multi_mode(db):
+    user_id = _make_user(db)
+    _insert_sender_kid_binding(db, user_id, "school.org", "Jack")
+    _insert_sender_kid_binding(db, user_id, "school.org", "Lucie")
+    grouped = db.list_sender_kid_bindings_grouped(user_id)
+    assert len(grouped) == 1
+    assert grouped[0]['mode'] == 'multi'
+    assert grouped[0]['default_kid'] is None
+    assert set(grouped[0]['kids']) == {"Jack", "Lucie"}
+
+
+def test_list_sender_kid_bindings_grouped_no_user(db):
+    assert db.list_sender_kid_bindings_grouped(None) == []
+    assert db.list_sender_kid_bindings_grouped("") == []
+
+
+def test_get_user_corrected_bindings_excludes_auto(db):
+    user_id = _make_user(db)
+    _insert_sender_kid_binding(db, user_id, "school.org", "Jack", source='correction')
+    _insert_sender_kid_binding(db, user_id, "camp.com", "Lucie", source='auto')
+    bindings = db.get_user_corrected_bindings(user_id)
+    assert bindings == {"school.org": {"Jack"}}
+
+
+def test_get_user_corrected_bindings_no_user(db):
+    assert db.get_user_corrected_bindings(None) == {}
+
+
+# ============ learned_marketing_senders ============
+
+def test_upsert_learned_marketing_sender_and_domains(db):
+    db.upsert_learned_marketing_sender("marketing.com", status="active", score=80)
+    assert db.get_active_marketing_domains() == {"marketing.com"}
+    assert db.get_cleared_marketing_domains() == set()
+
+
+def test_upsert_learned_marketing_sender_updates_existing(db):
+    db.upsert_learned_marketing_sender("marketing.com", status="active", score=50)
+    db.upsert_learned_marketing_sender("marketing.com", status="active", score=90)
+    senders = db.list_learned_marketing_senders()
+    assert len(senders) == 1
+    assert senders[0]['score'] == 90
+
+
+def test_clear_marketing_sender_is_sticky(db):
+    db.upsert_learned_marketing_sender("school.org", status="active", score=60)
+    db.clear_marketing_sender("school.org", reason="false positive")
+    assert db.get_cleared_marketing_domains() == {"school.org"}
+    assert db.get_active_marketing_domains() == set()
+
+
+def test_activate_marketing_sender_never_resurrects_cleared(db):
+    db.upsert_learned_marketing_sender("school.org", status="active", score=60)
+    db.clear_marketing_sender("school.org")
+    result = db.activate_marketing_sender("school.org")
+    assert result == 0
+    assert db.get_cleared_marketing_domains() == {"school.org"}
+
+
+def test_activate_marketing_sender_promotes_shadow(db):
+    db.upsert_learned_marketing_sender("suspect.com", status="shadow", score=70)
+    result = db.activate_marketing_sender("suspect.com")
+    assert result == 1
+    assert db.get_active_marketing_domains() == {"suspect.com"}
