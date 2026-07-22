@@ -1781,23 +1781,39 @@ since it recurred: chain `git add && git commit` as one command, and if a commit
 "nothing to commit" unexpectedly, check whether your staged changes already rode along in
 someone else's commit before assuming something was lost.
 
-**Next targets, in priority order:** the radar-layer subsystem (`radar_items`, `observations`,
-`obs_links`, `capture_log` — the single highest-volume table, `detected_camps` — a whole
-subsystem with health-checks/cleanup/person-name-cleanup), then `sms_optouts`/`sms_log`/
-`sms_moments`, ahead of `claude_calls` (the two the hub already flagged needing a
-retention-policy conversation before their shape gets locked in — that conversation is about
-whether to ADD a retention/TTL mechanism, not a blocker on translating the EXISTING read/write
-methods faithfully; only a NEW purge mechanism would need to wait on that input, so pure
-translation of these two tables' current methods can proceed on schedule). §2.21's
-rowid-tiebreak check applies to essentially every remaining radar-layer method — verify each
-table's actual PK type before translating its `ORDER BY`. Continuing the same batch-by-batch
-discipline. Each new batch should keep getting its own test coverage in
-`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
-the first to touch — that's the pattern that found §2.16 through §2.21 and the
-get_pending_drips divergence, none of which were visible from reading the schema first. Treat
-that as the standing method, not a one-off — but also don't force a new finding where none
-exists, as several recent batches have demonstrated (a good sign: the catalog is maturing, and
-most remaining tables are smaller and simpler than what's already done).
+**Update 2026-07-22 (later still): `radar_items`, `observations`, and `obs_links` fully
+translated — 211 of 364 methods, ~58%.** `add_radar_item`/`get_radar_item`/
+`get_radar_items_for_user`/`update_radar_item_status`/`update_radar_item_fields` (incl. its
+read-modify-write `change_log` append), `add_observation`/`get_observations_for_user`,
+`add_obs_link`/`get_obs_links_for_item`/`get_source_ids_for_radar_items`.
+
+§2.21 (the rowid-tiebreak finding) applied across the whole batch, confirming the pattern:
+all three tables' PKs (`item_id`/`obs_id`/`link_id`) are `TEXT`, not sequential integers, so
+every `ORDER BY created_at DESC, rowid DESC` became `ORDER BY created_at DESC` alone — no
+substitute exists for any of them. `get_source_ids_for_radar_items`'s chunked `IN (?, ?, ...)`
+(400-id SQLite batches) simplified to a single `= ANY(%s)` query, the same idiom used
+throughout this project.
+
+Verified: `tests/test_database_dual.py` now has 217 test functions (434 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 445 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** `capture_log` (the single highest-volume table left, ~107K
+rows — expect the §2.21 rowid pattern again, plus possibly new gotchas given its scale and
+batch-insert methods), `detected_camps` (a whole subsystem with health-checks/cleanup/
+person-name-cleanup), then `sms_optouts`/`sms_log`/`sms_moments`, ahead of `claude_calls` (the
+two the hub already flagged needing a retention-policy conversation before their shape gets
+locked in — that conversation is about whether to ADD a retention/TTL mechanism, not a blocker
+on translating the EXISTING read/write methods faithfully; only a NEW purge mechanism would
+need to wait on that input, so pure translation of these two tables' current methods can
+proceed on schedule). Continuing the same batch-by-batch discipline. Each new batch should
+keep getting its own test coverage in `tests/test_database_dual.py` and should specifically
+try to break any gotcha category it's the first to touch — that's the pattern that found
+§2.16 through §2.21 and the get_pending_drips divergence, none of which were visible from
+reading the schema first. Treat that as the standing method, not a one-off — but also don't
+force a new finding where none exists, as several recent batches have demonstrated (a good
+sign: the catalog is maturing, and most remaining tables are smaller and simpler than what's
+already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

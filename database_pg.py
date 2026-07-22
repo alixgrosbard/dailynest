@@ -5433,9 +5433,254 @@ class PostgresDatabase:
             return []
 
 
+    # ============ RADAR_ITEMS / OBSERVATIONS / OBS_LINKS ============
+    # §2.21 applies to every ORDER BY in this section: all three tables'
+    # PKs (item_id, obs_id, link_id) are TEXT, not sequential integers —
+    # no rowid substitute exists for any of them, so every
+    # `created_at DESC, rowid DESC` becomes `created_at DESC` alone.
+
+    def _deserialize_radar_item(self, row: dict) -> dict:
+        """Deserialize JSON columns on a radar_items row."""
+        item_id = row.get('item_id', '<unknown>')
+        for col in ('kids', 'facets', 'change_log'):
+            val = row.get(col)
+            if isinstance(val, str):
+                try:
+                    row[col] = json.loads(val)
+                except (ValueError, TypeError):
+                    print(f"[radar] bad JSON in {col} for {item_id}")
+                    row[col] = None
+        row.setdefault('description', None)
+        row.setdefault('change_log', None)
+        row.setdefault('org', None)
+        return row
+
+    def add_radar_item(self, item_id: str, user_id: str, kind: str, title: str,
+                       household_id: str = None, date: str = None, time: str = None,
+                       end_date: str = None, kids: list = None, facets: list = None,
+                       status: str = 'active', status_reason: str = None,
+                       category: str = None, description: str = None,
+                       org: str = None) -> str:
+        """Insert a new radar item. Returns item_id."""
+        kids_json = json.dumps(kids) if kids is not None else None
+        facets_json = json.dumps(facets) if facets is not None else None
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO radar_items
+                    (item_id, household_id, user_id, kind, title, date, time,
+                     end_date, kids, facets, status, status_reason, category,
+                     description, org)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (item_id, household_id, user_id, kind, title, date, time,
+                  end_date, kids_json, facets_json, status, status_reason,
+                  category, description, org))
+        return item_id
+
+    def get_radar_item(self, item_id: str) -> Optional[Dict]:
+        """Return a single radar_item by id, or None if not found."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM radar_items WHERE item_id = %s", (item_id,)
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return self._deserialize_radar_item(dict(row))
+
+    def get_radar_items_for_user(self, user_id: str,
+                                 status: str = None) -> List[Dict]:
+        """Return radar_items for a user, optionally filtered by status."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            if status is not None:
+                cursor.execute(
+                    "SELECT * FROM radar_items WHERE user_id = %s AND status = %s "
+                    "ORDER BY created_at DESC",
+                    (user_id, status)
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM radar_items WHERE user_id = %s "
+                    "ORDER BY created_at DESC",
+                    (user_id,)
+                )
+            rows = cursor.fetchall()
+        return [self._deserialize_radar_item(dict(r)) for r in rows]
+
+    def update_radar_item_status(self, item_id: str, status: str,
+                                 reason: str = None) -> None:
+        """Update the status (and optional reason) of a radar item, bumping
+        updated_at."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE radar_items
+                      SET status = %s, status_reason = %s,
+                          updated_at = CURRENT_TIMESTAMP
+                    WHERE item_id = %s""",
+                (status, reason, item_id)
+            )
+
+    def update_radar_item_fields(self, item_id: str, title: str = None,
+                                 date: str = None, time: str = None,
+                                 end_date: str = None, kids: list = None,
+                                 facets: list = None, kind: str = None,
+                                 description: str = None, org: str = None,
+                                 change_log_entries: list = None) -> None:
+        """Update mutable fields on a radar item. Only non-None arguments
+        are applied. change_log_entries is APPENDED to the existing
+        change_log (read-modify-write under the same connection), never
+        overwritten."""
+        updates = {}
+        if title is not None:
+            updates['title'] = title
+        if date is not None:
+            updates['date'] = date
+        if time is not None:
+            updates['time'] = time
+        if end_date is not None:
+            updates['end_date'] = end_date
+        if kind is not None:
+            updates['kind'] = kind
+        if description is not None:
+            updates['description'] = description
+        if org is not None:
+            updates['org'] = org
+        if kids is not None:
+            updates['kids'] = json.dumps(kids)
+        if facets is not None:
+            updates['facets'] = json.dumps(facets)
+        if not updates and not change_log_entries:
+            return
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if change_log_entries:
+                cursor.execute(
+                    "SELECT change_log FROM radar_items WHERE item_id = %s",
+                    (item_id,)
+                )
+                row = cursor.fetchone()
+                existing = []
+                if row and row[0]:
+                    try:
+                        existing = json.loads(row[0]) or []
+                    except (ValueError, TypeError):
+                        existing = []
+                if not isinstance(existing, list):
+                    existing = []
+                existing.extend(change_log_entries)
+                updates['change_log'] = json.dumps(existing)
+            set_clause = ', '.join(f"{k} = %s" for k in updates)
+            values = list(updates.values()) + [item_id]
+            cursor.execute(
+                f"UPDATE radar_items SET {set_clause}, updated_at = CURRENT_TIMESTAMP "
+                f"WHERE item_id = %s",
+                values
+            )
+
+    # ---- observations ----
+
+    def _deserialize_observation(self, row: dict) -> dict:
+        """Deserialize JSON columns on an observations row."""
+        obs_id = row.get('obs_id', '<unknown>')
+        for col in ('extracted', 'spans'):
+            val = row.get(col)
+            if isinstance(val, str):
+                try:
+                    row[col] = json.loads(val)
+                except (ValueError, TypeError):
+                    print(f"[radar] bad JSON in {col} for {obs_id}")
+                    row[col] = None
+        return row
+
+    def add_observation(self, obs_id: str, user_id: str, source_email_id: str,
+                        doc_ref: str, extracted, spans,
+                        parse_version: int) -> str:
+        """Insert an immutable observation record. Returns obs_id."""
+        extracted_json = json.dumps(extracted) if extracted is not None else None
+        spans_json = json.dumps(spans) if spans is not None else None
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO observations
+                    (obs_id, user_id, source_email_id, doc_ref, extracted, spans, parse_version)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (obs_id, user_id, source_email_id, doc_ref,
+                  extracted_json, spans_json, parse_version))
+        return obs_id
+
+    def get_observations_for_user(self, user_id: str) -> List[Dict]:
+        """Return all observations for a user, newest first."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM observations WHERE user_id = %s ORDER BY created_at DESC",
+                (user_id,)
+            )
+            rows = cursor.fetchall()
+        return [self._deserialize_observation(dict(r)) for r in rows]
+
+    # ---- obs_links ----
+
+    def add_obs_link(self, link_id: str, obs_id: str, item_id: str,
+                     decision: str, confidence: float = None,
+                     decided_by: str = None, guard_verdict: str = None) -> str:
+        """Insert an obs -> item link record. Returns link_id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO obs_links
+                    (link_id, obs_id, item_id, decision, confidence, decided_by, guard_verdict)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (link_id, obs_id, item_id, decision, confidence, decided_by, guard_verdict))
+        return link_id
+
+    def get_obs_links_for_item(self, item_id: str) -> List[Dict]:
+        """Return all obs_links for a given radar item, newest first."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM obs_links WHERE item_id = %s ORDER BY created_at DESC",
+                (item_id,)
+            )
+            rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    def get_source_ids_for_radar_items(self, item_ids) -> Dict[str, set]:
+        """item_id -> set of source_email_ids of the observations linked to
+        that radar item (via obs_links).
+
+        The chunked `IN (?, ?, ...)` (400-id batches, working around
+        SQLite's bound-variable limit) becomes a single `= ANY(%s)` query
+        over the full id list — same simplification used throughout this
+        project; Postgres has no per-statement placeholder-count limit
+        here since the whole list travels as one array parameter."""
+        out: Dict[str, set] = {}
+        ids = [str(i) for i in (item_ids or []) if i]
+        if not ids:
+            return out
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT l.item_id, o.source_email_id
+                      FROM obs_links l
+                      JOIN observations o ON o.obs_id = l.obs_id
+                     WHERE l.item_id = ANY(%s)
+                       AND o.source_email_id IS NOT NULL
+                       AND o.source_email_id != ''""",
+                (ids,),
+            )
+            rows = cursor.fetchall()
+        for r in rows:
+            out.setdefault(r['item_id'], set()).add(r['source_email_id'])
+        return out
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (199 of database.py's 364 methods, ~55%): the full
+# Translated so far (211 of database.py's 364 methods, ~58%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -5446,38 +5691,36 @@ class PostgresDatabase:
 # HOUSEHOLDS, USER_DRIPS, get_all_user_events, EMAIL_EVENTS, reauth/
 # vacation-pause/report-a-mistake, reengagement flows, WAITLIST,
 # draft_events/briefing_snapshots, ADMIN_ACTIONS, CODE_TEST_SENDS,
-# RADAR_RUN_SNAPSHOTS/RADAR_COMPARE_RESULTS, and — as of this update —
-# the full DIGEST_QUALITY_EVENTS/EDITOR_ACTIONS surface (log_quality_event,
-# log_editor_action, quality_events_summary, render_contract_events_last_24h,
-# date_conflict_events_last_24h) and the full QA_FINDINGS +
-# finding-fingerprint subsystem (record_qa_findings/get_qa_findings/
-# get_recent_qa_findings, record_finding_sighting/
-# get_finding_sighting_history/finding_fix_signals_since).
+# RADAR_RUN_SNAPSHOTS/RADAR_COMPARE_RESULTS, the full DIGEST_QUALITY_EVENTS/
+# EDITOR_ACTIONS surface, the full QA_FINDINGS + finding-fingerprint
+# subsystem, and — as of this update — RADAR_ITEMS (add/get/get-for-user/
+# update-status/update-fields incl. change_log append), OBSERVATIONS
+# (add/get-for-user), and OBS_LINKS (add/get-for-item/
+# get_source_ids_for_radar_items).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha shapes this batch —
-# `conn.executemany()` (a sqlite3-specific Connection convenience method)
-# became `cursor.executemany()` (psycopg2 only exposes it on the cursor),
-# otherwise straight applications of §2.4 (inlined + parametrized
-# interval, date-range comparisons) and the `= ANY(%s)` simplification
-# for a fixed-tuple `IN (...)` (finding_fix_signals_since).
+# footer stays a compact pointer. §2.21 (rowid-tiebreak) applied across
+# this whole batch: all three tables' PKs (item_id/obs_id/link_id) are
+# TEXT, not sequential — every `ORDER BY created_at DESC, rowid DESC`
+# became `ORDER BY created_at DESC` alone. get_source_ids_for_radar_items'
+# chunked `IN (?, ?, ...)` (400-id SQLite batches) simplified to a single
+# `= ANY(%s)` query, same idiom used throughout this project.
 #
-# Verified: tests/test_database_dual.py passes both backends (206 test
-# functions x 2 backends = 412 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 423) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (217 test
+# functions x 2 backends = 434 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 445) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~165 of database.py's other methods) — next
-# targets: the radar-layer subsystem (radar_items, observations,
-# obs_links, capture_log — the single highest-volume table,
-# detected_camps — a whole subsystem with health-checks/cleanup),
+# NOT yet translated (~153 of database.py's other methods) — next
+# targets: capture_log (the single highest-volume table left, ~107K
+# rows — expect the §2.21 rowid pattern again plus possibly new gotchas
+# given its scale/batch-insert methods), detected_camps (a whole
+# subsystem: health-checks, cleanup, person-name cleanup), then
 # sms_optouts/sms_log/sms_moments, ahead of claude_calls (the two the hub
 # already flagged as needing a retention-policy conversation before their
 # shape gets locked in — that conversation is about whether to ADD a
 # retention/TTL mechanism, not a blocker on translating the EXISTING
 # read/write methods faithfully; only a NEW purge mechanism needs to wait
-# on that input). §2.21's rowid-tiebreak check applies to essentially
-# every remaining radar-layer method — verify each table's actual PK type
-# before translating its ORDER BY. Continue the established
-# batch-by-batch, test-every-batch discipline. See the plan doc's "What's
-# NOT done yet" section for the exact resumption point.
+# on that input). Continue the established batch-by-batch, test-every-
+# batch discipline. See the plan doc's "What's NOT done yet" section for
+# the exact resumption point.

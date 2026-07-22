@@ -70,7 +70,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'waitlist', 'draft_events', 'briefing_snapshots',
                         'admin_actions', 'code_test_sends', 'radar_run_snapshots',
                         'radar_compare_results', 'digest_quality_events',
-                        'qa_findings', 'editor_actions']
+                        'qa_findings', 'editor_actions', 'radar_items',
+                        'observations', 'obs_links']
 
 
 def _truncate_pg(instance):
@@ -2645,3 +2646,123 @@ def test_finding_fix_signals_since(db):
     signals = db.finding_fix_signals_since(lookback_days=45)
     assert len(signals) == 1
     assert signals[0]['kind'] == 'auto_fixed'
+
+
+# ============ radar_items ============
+
+def test_add_and_get_radar_item(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="Field Day",
+                       date="2026-08-01", kids=["Jack"], facets=["school"])
+    item = db.get_radar_item(item_id)
+    assert item['title'] == "Field Day"
+    assert item['kids'] == ["Jack"]
+    assert item['facets'] == ["school"]
+    assert item['status'] == 'active'
+
+
+def test_get_radar_item_not_found(db):
+    assert db.get_radar_item("nonexistent") is None
+
+
+def test_get_radar_items_for_user_filters_by_status(db):
+    user_id = _make_user(db)
+    id1 = uuid.uuid4().hex
+    id2 = uuid.uuid4().hex
+    db.add_radar_item(id1, user_id, kind="event", title="A", status="active")
+    db.add_radar_item(id2, user_id, kind="event", title="B", status="resolved")
+
+    active = db.get_radar_items_for_user(user_id, status="active")
+    assert {i['item_id'] for i in active} == {id1}
+
+    all_items = db.get_radar_items_for_user(user_id)
+    assert {i['item_id'] for i in all_items} == {id1, id2}
+
+
+def test_update_radar_item_status(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="A")
+    db.update_radar_item_status(item_id, "resolved", reason="dismissed")
+    item = db.get_radar_item(item_id)
+    assert item['status'] == 'resolved'
+    assert item['status_reason'] == 'dismissed'
+
+
+def test_update_radar_item_fields_only_applies_non_none(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="Original",
+                       description="orig desc")
+    db.update_radar_item_fields(item_id, title="Updated")
+    item = db.get_radar_item(item_id)
+    assert item['title'] == "Updated"
+    assert item['description'] == "orig desc"  # untouched
+
+
+def test_update_radar_item_fields_appends_change_log(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="A")
+    db.update_radar_item_fields(item_id, change_log_entries=[
+        {'field': 'title', 'from': 'A', 'to': 'B', 'source_obs': 'obs1', 'at': 'now'}])
+    db.update_radar_item_fields(item_id, change_log_entries=[
+        {'field': 'date', 'from': None, 'to': '2026-08-01', 'source_obs': 'obs2', 'at': 'later'}])
+    item = db.get_radar_item(item_id)
+    assert len(item['change_log']) == 2
+    assert item['change_log'][0]['field'] == 'title'
+    assert item['change_log'][1]['field'] == 'date'
+
+
+def test_update_radar_item_fields_noop_when_nothing_to_update(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="A")
+    db.update_radar_item_fields(item_id)  # must not raise
+    assert db.get_radar_item(item_id)['title'] == "A"
+
+
+# ============ observations / obs_links ============
+
+def test_add_and_get_observations_for_user(db):
+    user_id = _make_user(db)
+    db.add_observation("obs-1", user_id, "gmail-1", "doc-ref-1",
+                        extracted={'title': 'Field Day'}, spans=[[0, 10]],
+                        parse_version=1)
+    observations = db.get_observations_for_user(user_id)
+    assert len(observations) == 1
+    assert observations[0]['extracted'] == {'title': 'Field Day'}
+    assert observations[0]['spans'] == [[0, 10]]
+
+
+def test_add_and_get_obs_links_for_item(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="A")
+    db.add_observation("obs-1", user_id, "gmail-1", "doc-ref-1", {}, [], 1)
+    db.add_obs_link("link-1", "obs-1", item_id, decision="matched",
+                     confidence=0.9, decided_by="rule_x")
+
+    links = db.get_obs_links_for_item(item_id)
+    assert len(links) == 1
+    assert links[0]['decision'] == 'matched'
+    assert links[0]['confidence'] == 0.9
+
+
+def test_get_source_ids_for_radar_items(db):
+    user_id = _make_user(db)
+    item_id = uuid.uuid4().hex
+    db.add_radar_item(item_id, user_id, kind="event", title="A")
+    db.add_observation("obs-1", user_id, "gmail-1", "doc-ref-1", {}, [], 1)
+    db.add_observation("obs-2", user_id, "gmail-2", "doc-ref-2", {}, [], 1)
+    db.add_obs_link("link-1", "obs-1", item_id, decision="matched")
+    db.add_obs_link("link-2", "obs-2", item_id, decision="matched")
+
+    result = db.get_source_ids_for_radar_items([item_id])
+    assert result[item_id] == {"gmail-1", "gmail-2"}
+
+
+def test_get_source_ids_for_radar_items_empty_input(db):
+    assert db.get_source_ids_for_radar_items([]) == {}
+    assert db.get_source_ids_for_radar_items(None) == {}
