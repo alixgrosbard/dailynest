@@ -8251,10 +8251,65 @@ class PostgresDatabase:
             print(f"[DB] cleanup_expired_pending_forms failed: {e}")
             return 0
 
+    # ============ SURVEY (in-digest school-recap survey) ============
+
+    def mark_survey_answered(self, user_id: str, answer: str,
+                             days_per_kid: dict = None) -> bool:
+        ans = (answer or '').strip().lower()
+        if ans not in ('yes', 'no', 'sometimes'):
+            return False
+        days_json = json.dumps(days_per_kid) if days_per_kid else None
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE users
+                   SET receives_school_weekly_recap = %s,
+                       school_recap_days_per_kid = %s,
+                       survey_answered_at = CURRENT_TIMESTAMP
+                   WHERE id = %s""",
+                (ans, days_json, user_id),
+            )
+            return cursor.rowcount > 0
+
+    def mark_survey_dismissed(self, user_id: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET survey_dismissed_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_survey_state(self, user_id: str) -> dict:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT receives_school_weekly_recap, school_recap_days_per_kid,
+                          survey_answered_at, survey_dismissed_at
+                   FROM users WHERE id = %s""",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return {'answered_at': None, 'dismissed_at': None, 'answer': None, 'days_per_kid': None}
+            d = dict(row)
+            days = None
+            if d.get('school_recap_days_per_kid'):
+                try:
+                    days = json.loads(d['school_recap_days_per_kid'])
+                except Exception:
+                    days = None
+            return {
+                'answered_at': d.get('survey_answered_at'),
+                'dismissed_at': d.get('survey_dismissed_at'),
+                'answer': d.get('receives_school_weekly_recap'),
+                'days_per_kid': days,
+            }
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (316 of database.py's 371 methods, ~85%): the full
+# Translated so far (319 of database.py's 371 methods, ~86%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8289,28 +8344,25 @@ class PostgresDatabase:
 # and backfill_child_programs_from_camp (list_camp_email_ids,
 # list_camp_users, list_camp_emails_with_meta, enqueue_camp_backfill,
 # claim_camp_backfill_batch, mark_camp_backfill, camp_backfill_counts,
-# reset_camp_backfill, backfill_child_programs_from_camp), and — as of
-# this update — the full PENDING_FORM_SUBMISSIONS table (stash_pending_form,
-# consume_pending_form, cleanup_expired_pending_forms).
+# reset_camp_backfill, backfill_child_programs_from_camp), the full
+# PENDING_FORM_SUBMISSIONS table (stash_pending_form, consume_pending_form,
+# cleanup_expired_pending_forms), and — as of this update — the full
+# SURVEY system (mark_survey_answered, mark_survey_dismissed,
+# get_survey_state).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
 # footer stays a compact pointer. No new gotcha-catalog entry this batch;
-# consume_pending_form's expiry check does a lexical created_at < cutoff_str
-# comparison (mirroring SQLite's own approach, not a SQL-side date
-# function), so the Postgres translation str()-casts row['created_at']
-# first, since psycopg2 returns a real datetime for TIMESTAMP columns
-# where SQLite returns the stored string — already-known rule, no new
-# finding.
+# plain columns on users, entirely already-catalogued patterns.
 #
-# Verified: tests/test_database_dual.py passes both backends (736 test
+# Verified: tests/test_database_dual.py passes both backends (746 test
 # functions across both backends, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 747) against local Postgres
+# test_relative_date_translation.py's 7 = 757) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~51 of database.py's other methods, excluding 5
+# NOT yet translated (~48 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of smaller, more
 # specialized subsystems:
-# the grade-advance system, the survey system,
+# the grade-advance system,
 # critic/judge review flags + date-demotion/restore, and assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution
 # helpers. `claude_calls`' two methods (record_claude_call/

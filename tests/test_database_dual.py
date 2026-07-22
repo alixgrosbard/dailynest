@@ -4390,3 +4390,51 @@ def test_cleanup_expired_pending_forms_deletes_old_rows(db):
 def test_cleanup_expired_pending_forms_no_expired_rows(db):
     db.stash_pending_form(uuid.uuid4().hex, "/fresh", {})
     assert db.cleanup_expired_pending_forms(max_age_minutes=15) == 0
+
+
+# ============ survey (in-digest school-recap survey) ============
+
+def test_mark_survey_answered_and_get_survey_state(db):
+    user_id = _make_user(db)
+    ok = db.mark_survey_answered(user_id, "yes",
+                                  days_per_kid={"family": ["mon", "wed"]})
+    assert ok is True
+
+    state = db.get_survey_state(user_id)
+    assert state['answer'] == "yes"
+    assert state['days_per_kid'] == {"family": ["mon", "wed"]}
+    assert state['answered_at'] is not None
+    assert state['dismissed_at'] is None
+
+
+def test_mark_survey_answered_rejects_invalid_answer(db):
+    user_id = _make_user(db)
+    ok = db.mark_survey_answered(user_id, "maybe")
+    assert ok is False
+
+    state = db.get_survey_state(user_id)
+    assert state['answer'] is None
+
+
+def test_mark_survey_answered_no_days_per_kid(db):
+    user_id = _make_user(db)
+    db.mark_survey_answered(user_id, "no")
+    state = db.get_survey_state(user_id)
+    assert state['answer'] == "no"
+    assert state['days_per_kid'] is None
+
+
+def test_mark_survey_dismissed(db):
+    user_id = _make_user(db)
+    ok = db.mark_survey_dismissed(user_id)
+    assert ok is True
+
+    state = db.get_survey_state(user_id)
+    assert state['dismissed_at'] is not None
+    assert state['answer'] is None
+
+
+def test_get_survey_state_missing_user(db):
+    state = db.get_survey_state("does-not-exist")
+    assert state == {'answered_at': None, 'dismissed_at': None,
+                      'answer': None, 'days_per_kid': None}

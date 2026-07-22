@@ -2114,10 +2114,19 @@ added to `_PG_TRUNCATE_TABLES`. Verified: 736 test functions across both backend
 schema_drift's 4 and relative_date_translation's 7 — 747 total, all green — against local
 Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
 
-**Remaining scope (~51 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** the grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`, 
-`advance_child_grade`), the survey system (`get_survey_state`, `mark_survey_answered`,
-`mark_survey_dismissed`), critic/judge review flags + date-demotion/restore
+**Update 2026-07-22 (later still): the full survey system translated — 319 of 371 methods
+(~86%).** `mark_survey_answered`, `mark_survey_dismissed`, `get_survey_state` — the in-digest
+school-recap survey, plain columns on `users` (no dedicated table). No new gotcha; entirely
+already-catalogued patterns. 5 new test functions (10 across both backends): answer + state
+round trip with a `days_per_kid` JSON blob, invalid-answer rejection, the no-`days_per_kid`
+path, dismiss, and missing-user default state. No `_PG_TRUNCATE_TABLES` change needed (`users`
+already truncated). Verified: 746 test functions across both backends, plus schema_drift's 4
+and relative_date_translation's 7 — 757 total, all green — against local Postgres 18.4 and the
+real Render dev instance; full local suite re-run clean.
+
+**Remaining scope (~48 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** the grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`,
+`advance_child_grade`), critic/judge review flags + date-demotion/restore
 (`mark_event_critic_reviewed`, `mark_action_critic_reviewed`, `mark_event_judge_reviewed`,
 `mark_action_judge_reviewed`, `demote_event_dateless`, `demote_action_dateless`,
 `restore_event_date`, `restore_action_date`, `get_renderable_items_for_critic_sweep`,
