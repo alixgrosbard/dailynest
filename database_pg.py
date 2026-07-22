@@ -5879,9 +5879,352 @@ class PostgresDatabase:
         return out
 
 
+    # ============ DETECTED_CAMPS ============
+
+    def upsert_detected_camp(self, user_id: str, domain: str,
+                             camp_name: str = None, confidence: float = None,
+                             signals: str = None, email_count: int = None,
+                             first_seen=None, last_seen=None) -> None:
+        """Insert or refresh a detected camp row keyed on (user_id, domain).
+        Idempotent. Preserves dismissed_at. Fail-soft. Mirrors the SQLite
+        original's manual SELECT-then-branch (not ON CONFLICT) exactly —
+        this table's UNIQUE(user_id, domain) would support an upsert, but
+        the original doesn't use one, so this doesn't either."""
+        if not user_id or not domain:
+            return
+        domain = domain.strip().lower()
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM detected_camps WHERE user_id = %s AND domain = %s",
+                    (user_id, domain))
+                exists = cursor.fetchone() is not None
+                if exists:
+                    cursor.execute(
+                        "UPDATE detected_camps SET "
+                        "camp_name = COALESCE(%s, camp_name), "
+                        "confidence = COALESCE(%s, confidence), "
+                        "signals = COALESCE(%s, signals), "
+                        "email_count = COALESCE(%s, email_count), "
+                        "first_seen = COALESCE(%s, first_seen), "
+                        "last_seen = COALESCE(%s, last_seen) "
+                        "WHERE user_id = %s AND domain = %s",
+                        (camp_name, confidence, signals, email_count,
+                         first_seen, last_seen, user_id, domain))
+                else:
+                    cursor.execute(
+                        "INSERT INTO detected_camps "
+                        "(user_id, domain, camp_name, confidence, signals, "
+                        " email_count, first_seen, last_seen) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (user_id, domain, camp_name, confidence, signals,
+                         email_count or 0, first_seen, last_seen))
+        except Exception as e:
+            print(f"[DB] upsert_detected_camp failed: {e}")
+
+    def get_detected_camps(self, user_id: str,
+                           include_dismissed: bool = False) -> List[Dict]:
+        """Detected camps for a user, highest-confidence first. Excludes
+        dismissed rows by default."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                q = ("SELECT * FROM detected_camps WHERE user_id = %s "
+                     + ("" if include_dismissed else "AND dismissed_at IS NULL ")
+                     + "ORDER BY confidence DESC, domain ASC")
+                cursor.execute(q, (user_id,))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[DB] get_detected_camps failed: {e}")
+            return []
+
+    def get_detected_camp_domains(self, user_id: str) -> set:
+        """The set of ACTIVE (non-dismissed) detected camp domains for a
+        user. Fail-open to empty set."""
+        return {r['domain'] for r in self.get_detected_camps(user_id)
+                if r.get('domain')}
+
+    def dismiss_detected_camp(self, user_id: str, domain: str) -> None:
+        """Soft-dismiss a detected camp (sets dismissed_at). Never deletes."""
+        if not user_id or not domain:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE detected_camps SET dismissed_at = %s "
+                    "WHERE user_id = %s AND domain = %s",
+                    (datetime.now(), user_id, domain.strip().lower()))
+        except Exception as e:
+            print(f"[DB] dismiss_detected_camp failed: {e}")
+
+    def camp_unhide_sweep(self, camp_roots, today_iso: str,
+                          execute: bool = False) -> Dict:
+        """Find pending_events + action_items hidden as marketing_sender
+        whose sending domain matches a camp-platform registrable root AND
+        whose date/deadline is TODAY-or-future, then (when execute) un-hide
+        them. DRY by default. See database.py's docstring for the full
+        rationale.
+
+        substr(...) comparisons here are TEXT-to-TEXT (start_time/deadline
+        stay TEXT columns in Postgres, `today` is a plain 'YYYY-MM-DD'
+        string parameter) — no cast needed, unlike §2.17's case which
+        compared a TEXT column against a COMPUTED date/timestamp
+        expression."""
+        roots = {(r or '').lower().strip() for r in (camp_roots or set()) if r}
+        today = (today_iso or '')[:10]
+        out = {'events': [], 'actions': [], 'per_user': {},
+               'executed': bool(execute)}
+        if not roots or not today:
+            return out
+
+        def _root_of(sender):
+            import re as _re
+            m = _re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+            if not m:
+                return ''
+            dom = m.group(1).rstrip('.>')
+            parts = dom.split('.')
+            return '.'.join(parts[-2:]) if len(parts) >= 2 else dom
+
+        def _bump(uid, title):
+            u = out['per_user'].setdefault(
+                uid, {'count': 0, 'titles': []})
+            u['count'] += 1
+            if len(u['titles']) < 25:
+                u['titles'].append(title)
+
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT event_id, user_id, title, source_sender, start_time "
+                    "FROM pending_events "
+                    "WHERE hidden_reason = 'marketing_sender' "
+                    "AND source_sender IS NOT NULL "
+                    "AND substr(COALESCE(start_time,''),1,10) >= %s",
+                    (today,))
+                ev_rows = cursor.fetchall()
+                for r in ev_rows:
+                    if _root_of(r['source_sender']) in roots:
+                        out['events'].append(
+                            {'event_id': r['event_id'], 'user_id': r['user_id'],
+                             'title': r['title'], 'date': r['start_time']})
+                        _bump(r['user_id'], r['title'])
+
+                cursor.execute(
+                    "SELECT a.item_id, a.user_id, a.task, a.deadline, "
+                    "       p.sender AS snd "
+                    "FROM action_items a "
+                    "JOIN processed_emails p "
+                    "  ON a.source_email_id = p.email_id "
+                    " AND a.user_id = p.user_id "
+                    "WHERE a.hidden_reason = 'marketing_sender' "
+                    "AND (a.deadline IS NULL OR a.deadline = '' "
+                    "     OR substr(a.deadline,1,10) >= %s)",
+                    (today,))
+                ac_rows = cursor.fetchall()
+                for r in ac_rows:
+                    if _root_of(r['snd']) in roots:
+                        out['actions'].append(
+                            {'item_id': r['item_id'], 'user_id': r['user_id'],
+                             'task': r['task'], 'deadline': r['deadline']})
+                        _bump(r['user_id'], r['task'])
+
+                if execute:
+                    for e in out['events']:
+                        cursor.execute(
+                            "UPDATE pending_events SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "WHERE event_id = %s AND user_id = %s",
+                            (datetime.now(), e['event_id'], e['user_id']))
+                    for a in out['actions']:
+                        cursor.execute(
+                            "UPDATE action_items SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "WHERE item_id = %s AND user_id = %s",
+                            (datetime.now(), a['item_id'], a['user_id']))
+        except Exception as e:
+            print(f"[DB] camp_unhide_sweep failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
+    def camp_dated_items_health(self, camp_roots, days: int = 7) -> Dict:
+        """Measure dated camp items created in the last `days`, split by
+        whether they reached a digest or were hidden as marketing_sender.
+        Read-only, fail-open to zeros. See database.py's docstring for the
+        full rationale.
+
+        `since` is passed as a native Python datetime (not a pre-formatted
+        string) — psycopg2 adapts it directly against the TIMESTAMP
+        column, no format-mismatch risk like get_pending_drips's."""
+        roots = {(r or '').lower().strip() for r in (camp_roots or set()) if r}
+        out = {'days': days, 'reached': 0, 'hidden_marketing': 0,
+               'hidden_senders': [], 'dated_roots': []}
+        if not roots:
+            return out
+        producing_roots = set()
+
+        def _root_of(sender):
+            import re as _re
+            m = _re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+            if not m:
+                return ''
+            dom = m.group(1).rstrip('.>')
+            parts = dom.split('.')
+            return '.'.join(parts[-2:]) if len(parts) >= 2 else dom
+
+        since = (datetime.now() - timedelta(days=days))
+        sender_counts = {}
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT source_sender AS snd, hidden_reason, "
+                    "       (start_time IS NOT NULL AND start_time != '') AS dated "
+                    "FROM pending_events "
+                    "WHERE created_at >= %s AND source_sender IS NOT NULL",
+                    (since,))
+                ev = cursor.fetchall()
+                for r in ev:
+                    if not r['dated']:
+                        continue
+                    rt = _root_of(r['snd'])
+                    if rt not in roots:
+                        continue
+                    producing_roots.add(rt)
+                    if r['hidden_reason'] == 'marketing_sender':
+                        out['hidden_marketing'] += 1
+                        sender_counts[r['snd']] = sender_counts.get(r['snd'], 0) + 1
+                    elif not r['hidden_reason']:
+                        out['reached'] += 1
+
+                cursor.execute(
+                    "SELECT p.sender AS snd, a.hidden_reason, "
+                    "       (a.deadline IS NOT NULL AND a.deadline != '') AS dated "
+                    "FROM action_items a "
+                    "JOIN processed_emails p "
+                    "  ON a.source_email_id = p.email_id "
+                    " AND a.user_id = p.user_id "
+                    "WHERE a.created_at >= %s",
+                    (since,))
+                ac = cursor.fetchall()
+                for r in ac:
+                    if not r['dated']:
+                        continue
+                    rt = _root_of(r['snd'])
+                    if rt not in roots:
+                        continue
+                    producing_roots.add(rt)
+                    if r['hidden_reason'] == 'marketing_sender':
+                        out['hidden_marketing'] += 1
+                        sender_counts[r['snd']] = sender_counts.get(r['snd'], 0) + 1
+                    elif not r['hidden_reason']:
+                        out['reached'] += 1
+        except Exception as e:
+            print(f"[DB] camp_dated_items_health failed: {e}")
+            out['error'] = str(e)[:200]
+
+        out['dated_roots'] = sorted(producing_roots)
+        out['hidden_senders'] = sorted(
+            ({'sender': s, 'n': n} for s, n in sender_counts.items()),
+            key=lambda x: -x['n'])[:10]
+        return out
+
+    def detected_camps_cleanup(self, denylist_fn, execute: bool = False) -> Dict:
+        """Soft-dismiss detected_camps rows whose domain is denylisted.
+        Never hard-deletes. DRY by default."""
+        out = {'matched': [], 'count': 0, 'executed': bool(execute)}
+        if not callable(denylist_fn):
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "WHERE dismissed_at IS NULL")
+                rows = cursor.fetchall()
+                for r in rows:
+                    try:
+                        hit = denylist_fn(r['domain'])
+                    except Exception:
+                        hit = False
+                    if hit:
+                        out['matched'].append(
+                            {'user_id': r['user_id'], 'domain': r['domain'],
+                             'camp_name': r['camp_name']})
+                out['count'] = len(out['matched'])
+                if execute and out['matched']:
+                    now = datetime.now()
+                    for m in out['matched']:
+                        cursor.execute(
+                            "UPDATE detected_camps SET dismissed_at = %s "
+                            "WHERE user_id = %s AND domain = %s "
+                            "AND dismissed_at IS NULL",
+                            (now, m['user_id'], m['domain']))
+        except Exception as e:
+            print(f"[DB] detected_camps_cleanup failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
+    def detected_camps_person_name_cleanup(self, classify_fn,
+                                            execute: bool = False) -> Dict:
+        """Rewrite/dismiss detected_camps.camp_name values that are person
+        names, not camp names. Never hard-deletes. DRY by default. See
+        database.py's docstring for the classify_fn contract."""
+        out = {'matched': [], 'count': 0, 'executed': bool(execute)}
+        if not callable(classify_fn):
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "WHERE dismissed_at IS NULL")
+                rows = cursor.fetchall()
+                plan = []
+                for r in rows:
+                    try:
+                        action, value = classify_fn(r['camp_name'])
+                    except Exception:
+                        action, value = ('keep', r['camp_name'])
+                    if action == 'keep':
+                        continue
+                    plan.append({
+                        'user_id': r['user_id'], 'domain': r['domain'],
+                        'camp_name': r['camp_name'], 'action': action,
+                        'new_name': value if action == 'normalize' else None,
+                    })
+                out['matched'] = plan
+                out['count'] = len(plan)
+                if execute and plan:
+                    now = datetime.now()
+                    for m in plan:
+                        if m['action'] == 'normalize' and m['new_name']:
+                            cursor.execute(
+                                "UPDATE detected_camps SET camp_name = %s "
+                                "WHERE user_id = %s AND domain = %s "
+                                "AND dismissed_at IS NULL",
+                                (m['new_name'], m['user_id'], m['domain']))
+                        else:
+                            cursor.execute(
+                                "UPDATE detected_camps SET dismissed_at = %s "
+                                "WHERE user_id = %s AND domain = %s "
+                                "AND dismissed_at IS NULL",
+                                (now, m['user_id'], m['domain']))
+        except Exception as e:
+            print(f"[DB] detected_camps_person_name_cleanup failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (219 of database.py's 364 methods, ~60%): the full
+# Translated so far (227 of database.py's 364 methods, ~62%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -5894,39 +6237,38 @@ class PostgresDatabase:
 # draft_events/briefing_snapshots, ADMIN_ACTIONS, CODE_TEST_SENDS,
 # RADAR_RUN_SNAPSHOTS/RADAR_COMPARE_RESULTS, the full DIGEST_QUALITY_EVENTS/
 # EDITOR_ACTIONS surface, the full QA_FINDINGS + finding-fingerprint
-# subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS, and — as of this update —
-# get_legacy_rows_for_source_email (a pending_events/action_items read for
-# the radar_resolver side-by-side period) and the full CAPTURE_LOG surface
-# (log_capture/log_captures_batch + its per-user prune, get_dropped_
-# capture_log_since, get_capture_log_sender_domains,
-# get_capture_log_for_user, get_scanner_seen_mail). This was the single
-# highest-volume table left (~107K rows) — no new gotchas turned up
-# despite the batch-insert/prune complexity; the scale itself doesn't
-# introduce translation risk, just runtime cost, which is Phase 2's
-# concern, not Phase 1's.
+# subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS,
+# get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, and — as
+# of this update — the full DETECTED_CAMPS subsystem (upsert_detected_camp,
+# get_detected_camps/get_detected_camp_domains, dismiss_detected_camp,
+# camp_unhide_sweep, camp_dated_items_health, detected_camps_cleanup,
+# detected_camps_person_name_cleanup).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. §2.21 (rowid-tiebreak) applied again:
-# capture_log's PK (log_id) is TEXT, so every `ORDER BY created_at DESC,
-# rowid DESC` (including inside `_prune_capture_log`'s own subquery)
-# became `ORDER BY created_at DESC` alone — 4th table in a row confirming
-# this pattern. `_prune_capture_log` takes an open `conn` as a parameter
-# (not opening its own connection) so it shares one transaction with the
-# insert that triggers it — same private-helper-with-conn-param shape as
-# earlier private deserializers, just for a write instead of a read.
+# footer stays a compact pointer. No new gotcha shapes — upsert_
+# detected_camp mirrors the SQLite original's manual SELECT-then-branch
+# exactly (not translated to ON CONFLICT, even though the table's
+# UNIQUE(user_id, domain) would support it, since the original doesn't use
+# one either — mirror, don't improve). camp_unhide_sweep's substr(...)
+# comparisons are TEXT-to-TEXT (a plain 'YYYY-MM-DD' string parameter, not
+# a computed date/timestamp expression), so no §2.17-style cast needed.
+# camp_dated_items_health passes `since` as a native Python datetime
+# (not a pre-formatted string), so no format-mismatch risk like
+# get_pending_drips's divergence.
 #
-# Verified: tests/test_database_dual.py passes both backends (227 test
-# functions x 2 backends = 454 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 465) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (239 test
+# functions x 2 backends = 478 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 489) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~145 of database.py's other methods) — next
-# targets: detected_camps (a whole subsystem: health-checks, cleanup,
-# person-name cleanup), then sms_optouts/sms_log/sms_moments, ahead of
-# claude_calls (the two the hub already flagged as needing a
-# retention-policy conversation before their shape gets locked in — that
-# conversation is about whether to ADD a retention/TTL mechanism, not a
-# blocker on translating the EXISTING read/write methods faithfully; only
-# a NEW purge mechanism needs to wait on that input). Continue the
-# established batch-by-batch, test-every-batch discipline. See the plan
-# doc's "What's NOT done yet" section for the exact resumption point.
+# NOT yet translated (~137 of database.py's other methods) — next
+# targets: sms_optouts/sms_log/sms_moments, ahead of claude_calls (the two
+# the hub already flagged as needing a retention-policy conversation
+# before their shape gets locked in — that conversation is about whether
+# to ADD a retention/TTL mechanism, not a blocker on translating the
+# EXISTING read/write methods faithfully; only a NEW purge mechanism needs
+# to wait on that input). After those two, what remains is mostly smaller
+# admin/founder-tooling odds and ends per the plan doc's §1 inventory.
+# Continue the established batch-by-batch, test-every-batch discipline.
+# See the plan doc's "What's NOT done yet" section for the exact
+# resumption point.

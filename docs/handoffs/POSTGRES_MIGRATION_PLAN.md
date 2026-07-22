@@ -1817,20 +1817,41 @@ Verified: `tests/test_database_dual.py` now has 227 test functions (454 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 465 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** `detected_camps` (a whole subsystem with health-checks/
-cleanup/person-name-cleanup), then `sms_optouts`/`sms_log`/`sms_moments`, ahead of
+**Update 2026-07-22 (later still): `detected_camps` fully translated — 227 of 364 methods,
+~62%.** `upsert_detected_camp`, `get_detected_camps`/`get_detected_camp_domains`,
+`dismiss_detected_camp`, `camp_unhide_sweep` (FIX 2 — un-hides real camp logistics wrongly
+hidden by the marketing-sender heuristic), `camp_dated_items_health` (FIX 5 — measures the
+drop layer, not just detection), `detected_camps_cleanup` (FIX 4 — soft-dismisses denylisted
+domains), `detected_camps_person_name_cleanup` (rewrites/dismisses person-named camp entries).
+
+No new gotcha shapes. Three things worth noting for future reference: (1) `upsert_detected_camp`
+mirrors the SQLite original's manual SELECT-then-branch exactly rather than switching to `ON
+CONFLICT`, even though the table's `UNIQUE(user_id, domain)` would support it — this project
+mirrors, it doesn't improve, unless a specific gotcha requires the change. (2)
+`camp_unhide_sweep`'s `substr(...)` comparisons are TEXT-to-TEXT (a plain `'YYYY-MM-DD'` string
+parameter, not a computed date/timestamp expression), so §2.17's cast rule doesn't apply here.
+(3) `camp_dated_items_health` passes its `since` cutoff as a native Python `datetime` rather
+than a pre-formatted string, avoiding the format-mismatch class that caused the
+`get_pending_drips` divergence.
+
+Verified: `tests/test_database_dual.py` now has 239 test functions (478 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 489 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** `sms_optouts`/`sms_log`/`sms_moments`, ahead of
 `claude_calls` (the two the hub already flagged needing a retention-policy conversation before
 their shape gets locked in — that conversation is about whether to ADD a retention/TTL
 mechanism, not a blocker on translating the EXISTING read/write methods faithfully; only a NEW
 purge mechanism would need to wait on that input, so pure translation of these two tables'
-current methods can proceed on schedule). Continuing the same batch-by-batch discipline. Each
-new batch should keep getting its own test coverage in `tests/test_database_dual.py` and
-should specifically try to break any gotcha category it's the first to touch — that's the
-pattern that found §2.16 through §2.21 and the get_pending_drips divergence, none of which
-were visible from reading the schema first. Treat that as the standing method, not a one-off
-— but also don't force a new finding where none exists, as several recent batches have
-demonstrated (a good sign: the catalog is maturing, and most remaining tables are smaller and
-simpler than what's already done).
+current methods can proceed on schedule). After those two, what remains is mostly smaller
+admin/founder-tooling odds and ends per §1's inventory. Continuing the same batch-by-batch
+discipline. Each new batch should keep getting its own test coverage in
+`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
+the first to touch — that's the pattern that found §2.16 through §2.21 and the
+get_pending_drips divergence, none of which were visible from reading the schema first. Treat
+that as the standing method, not a one-off — but also don't force a new finding where none
+exists, as several recent batches have demonstrated (a good sign: the catalog is maturing, and
+most remaining tables are smaller and simpler than what's already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

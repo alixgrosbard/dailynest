@@ -71,7 +71,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'admin_actions', 'code_test_sends', 'radar_run_snapshots',
                         'radar_compare_results', 'digest_quality_events',
                         'qa_findings', 'editor_actions', 'radar_items',
-                        'observations', 'obs_links', 'capture_log']
+                        'observations', 'obs_links', 'capture_log',
+                        'detected_camps']
 
 
 def _truncate_pg(instance):
@@ -2872,3 +2873,154 @@ def test_get_scanner_seen_mail_unions_processed_and_capture(db):
 def test_get_scanner_seen_mail_no_user_id(db):
     assert db.get_scanner_seen_mail(None) == []
     assert db.get_scanner_seen_mail("") == []
+
+
+# ============ detected_camps ============
+
+def test_upsert_detected_camp_insert_then_update(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "Camp-Example.com", camp_name="Camp Example",
+                             confidence=0.8, email_count=3)
+    camps = db.get_detected_camps(user_id)
+    assert len(camps) == 1
+    assert camps[0]['domain'] == "camp-example.com"
+    assert camps[0]['camp_name'] == "Camp Example"
+
+    # Re-upsert: COALESCE means passing None leaves camp_name untouched,
+    # but a new confidence value overwrites.
+    db.upsert_detected_camp(user_id, "camp-example.com", confidence=0.95)
+    camps = db.get_detected_camps(user_id)
+    assert camps[0]['camp_name'] == "Camp Example"
+    assert camps[0]['confidence'] == 0.95
+
+
+def test_upsert_detected_camp_missing_args_noop(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "")  # no domain
+    db.upsert_detected_camp("", "camp.com")  # no user_id
+    assert db.get_detected_camps(user_id) == []
+
+
+def test_get_detected_camps_excludes_dismissed_by_default(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "camp-a.com", camp_name="Camp A", confidence=0.9)
+    db.upsert_detected_camp(user_id, "camp-b.com", camp_name="Camp B", confidence=0.5)
+    db.dismiss_detected_camp(user_id, "camp-a.com")
+
+    active = db.get_detected_camps(user_id)
+    assert {c['domain'] for c in active} == {"camp-b.com"}
+
+    everything = db.get_detected_camps(user_id, include_dismissed=True)
+    assert {c['domain'] for c in everything} == {"camp-a.com", "camp-b.com"}
+
+
+def test_get_detected_camp_domains(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "camp-a.com", camp_name="Camp A")
+    db.upsert_detected_camp(user_id, "camp-b.com", camp_name="Camp B")
+    db.dismiss_detected_camp(user_id, "camp-b.com")
+    assert db.get_detected_camp_domains(user_id) == {"camp-a.com"}
+
+
+def test_camp_unhide_sweep_dry_run_vs_execute(db):
+    user_id = _make_user(db)
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    future_date = (datetime.now(timezone.utc) + timedelta(days=5)).strftime('%Y-%m-%d %H:%M:%S')
+    _insert_event(db, user_id, title="Camp Bus Schedule",
+                   source_sender="news@mg.campexample.com",
+                   start_time=future_date, hidden_reason='marketing_sender',
+                   hidden_at=datetime.now(timezone.utc))
+
+    dry = db.camp_unhide_sweep({"campexample.com"}, today, execute=False)
+    assert len(dry['events']) == 1
+    assert dry['executed'] is False
+
+    # Dry run must not have mutated anything.
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT hidden_at FROM pending_events WHERE user_id = {placeholder}",
+            (user_id,))
+        still_hidden = cursor.fetchone()[0]
+    assert still_hidden is not None
+
+    result = db.camp_unhide_sweep({"campexample.com"}, today, execute=True)
+    assert result['executed'] is True
+    assert len(result['events']) == 1
+
+
+def test_camp_unhide_sweep_no_roots_or_date_returns_empty(db):
+    result = db.camp_unhide_sweep(set(), "2026-08-01")
+    assert result == {'events': [], 'actions': [], 'per_user': {}, 'executed': False}
+
+
+def test_camp_dated_items_health(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Reached Camp Item",
+                   source_sender="news@mg.campexample.com",
+                   start_time=(datetime.now(timezone.utc) + timedelta(days=2)).strftime('%Y-%m-%d %H:%M:%S'))
+    _insert_event(db, user_id, title="Hidden Camp Item",
+                   source_sender="news@mg.campexample.com",
+                   start_time=(datetime.now(timezone.utc) + timedelta(days=2)).strftime('%Y-%m-%d %H:%M:%S'),
+                   hidden_reason='marketing_sender')
+
+    health = db.camp_dated_items_health({"campexample.com"}, days=7)
+    assert health['reached'] == 1
+    assert health['hidden_marketing'] == 1
+    assert health['hidden_senders'][0]['sender'] == "news@mg.campexample.com"
+
+
+def test_camp_dated_items_health_no_roots_returns_zeros(db):
+    health = db.camp_dated_items_health(set(), days=7)
+    assert health['reached'] == 0
+    assert health['hidden_marketing'] == 0
+
+
+def test_detected_camps_cleanup_dry_run_and_execute(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "personal-gmail.com", camp_name="Personal")
+    db.upsert_detected_camp(user_id, "realcamp.org", camp_name="Real Camp")
+
+    denylist_fn = lambda domain: domain == "personal-gmail.com"
+
+    dry = db.detected_camps_cleanup(denylist_fn, execute=False)
+    assert dry['count'] == 1
+    assert len(db.get_detected_camps(user_id)) == 2  # dry run: nothing dismissed yet
+
+    result = db.detected_camps_cleanup(denylist_fn, execute=True)
+    assert result['count'] == 1
+    active = db.get_detected_camps(user_id)
+    assert {c['domain'] for c in active} == {"realcamp.org"}
+
+
+def test_detected_camps_cleanup_not_callable_returns_empty(db):
+    result = db.detected_camps_cleanup(None)
+    assert result == {'matched': [], 'count': 0, 'executed': False}
+
+
+def test_detected_camps_person_name_cleanup_normalize(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "ecfs.org", camp_name="Erik Landgren at ECFS")
+
+    def classify(name):
+        if "at ECFS" in name:
+            return ('normalize', 'ECFS')
+        return ('keep', name)
+
+    result = db.detected_camps_person_name_cleanup(classify, execute=True)
+    assert result['count'] == 1
+    camps = db.get_detected_camps(user_id)
+    assert camps[0]['camp_name'] == "ECFS"
+
+
+def test_detected_camps_person_name_cleanup_dismiss(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "domain.com", camp_name="Layla DeLuca")
+
+    def classify(name):
+        return ('dismiss', None)
+
+    db.detected_camps_person_name_cleanup(classify, execute=True)
+    assert db.get_detected_camps(user_id) == []
+    assert len(db.get_detected_camps(user_id, include_dismissed=True)) == 1
