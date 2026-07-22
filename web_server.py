@@ -1313,8 +1313,12 @@ def landing_picture_day():
 @app.route('/back-to-school')
 def landing_back_to_school():
     """September back-to-school landing variant, 'The first week of school.
-    Already handled.' headline. Shares the same body, sections, pricing, footer;
-    only the hero copy, the three September proof points, and meta tags differ.
+    Already handled.' headline. hero_variant='back-to-school' is checked before
+    the shared preview_r2 branches in every meta/hero block, so this route's own
+    headline, proof points, CTA, and meta tags are untouched by preview_r2=True
+    below; that flag only promotes the SHARED middle sections (how-it-works,
+    capture cards, security, texting demo, share-the-load, pricing order) to
+    the current homepage design system instead of the pre-R2 layout.
 
     Dark until BACK_TO_SCHOOL_ENABLED is set, read at call time so Alix can flip
     the Render env var to go live without a redeploy. Flag off = redirect to /
@@ -1338,7 +1342,12 @@ def landing_back_to_school():
     if ref:
         session['referrer_id'] = ref
     _capture_attribution(landing_path='/back-to-school')
-    return render_template('landing.html', hero_variant='back-to-school')
+    return render_template(
+        'landing.html',
+        hero_variant='back-to-school',
+        landing_v3=_landing_v3_active(),
+        preview_r2=True,
+    )
 
 
 @app.route('/r/<code>')

@@ -11,7 +11,7 @@ never competes with the real homepage in search.
 # Anchors that identify the R2 copy/layout.
 R2_STRINGS = [
     'You do nothing',
-    'The school inbox, handled',
+    'The kid inbox, handled',
     'No new app. No forwarding. Nothing to type in. Ever.',
     'One step for you',
     'the half day nobody told you about',
@@ -58,7 +58,7 @@ class TestHomepageR2:
     def test_homepage_hero_headline(self, client, app):
         body = client.get('/').get_data(as_text=True)
         assert 'You do nothing' in body
-        assert 'The school inbox, handled' in body
+        assert 'The kid inbox, handled' in body
 
     def test_homepage_section_order(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -191,11 +191,11 @@ class TestSharePreviewMetadata:
 
     def test_homepage_title_matches_r2_hero(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert '<title>The school inbox, handled. You do nothing. DailyNest.</title>' in body
+        assert '<title>The kid inbox, handled. You do nothing. DailyNest.</title>' in body
 
     def test_homepage_og_tags_match_r2(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'The school inbox, handled. You do nothing.' in body
+        assert 'The kid inbox, handled. You do nothing.' in body
         assert 'og-image-r2.png' in body
         assert 'og-image-v2.png' not in body
 

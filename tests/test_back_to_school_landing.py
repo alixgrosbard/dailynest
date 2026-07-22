@@ -52,3 +52,62 @@ class TestBackToSchoolFlagOn:
             resp = client.get("/back-to-school?ref=abc123")
             assert resp.status_code == 200
             assert session.get("referrer_id") == "abc123"
+
+
+class TestBackToSchoolR2Layout:
+    """BTS keeps its own campaign hero/proof-points/CTA (checked before the
+    shared preview_r2 branches in every block) but inherits the current
+    homepage design system for the shared middle sections: capture cards,
+    security block, texting demo, share-the-load, and their new order."""
+
+    def test_hero_and_cta_unchanged(self, client, app, monkeypatch):
+        monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
+        body = client.get("/back-to-school").get_data(as_text=True)
+        assert "The first week of school." in body
+        assert "Already handled." in body
+        assert "Start before the first bell" in body
+
+    def test_does_not_use_homepage_kid_inbox_copy(self, client, app, monkeypatch):
+        # BTS's own hero_variant branch is checked before preview_r2 in every
+        # title/hero/meta block, so it must never show the homepage's copy.
+        monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
+        body = client.get("/back-to-school").get_data(as_text=True)
+        assert "kid inbox" not in body
+        assert "<title>The first week of school, already handled. DailyNest.</title>" in body
+
+    def test_shared_sections_use_r2_layout(self, client, app, monkeypatch):
+        monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
+        body = client.get("/back-to-school").get_data(as_text=True)
+        assert "Reminder: early pick up tomorrow for Ethan" in body
+        assert "Got it. Will add these dates to your Digest." in body
+        assert "Claude, built by Anthropic" in body
+        assert "Read-only by design" in body
+        assert "<h3>Text it to us" not in body  # old third capture card dropped
+        assert "timeline of their year" not in body  # replaced by texting demo
+
+    def test_shared_section_order_matches_homepage(self, client, app, monkeypatch):
+        monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
+        body = client.get("/back-to-school").get_data(as_text=True)
+        order = ['One step for you', 'However it arrives', 'CASA VERIFIED',
+                 'It texts you first.', 'Two parents,', 'One membership.']
+        positions = [body.find(s) for s in order]
+        for s, p in zip(order, positions):
+            assert p != -1, f"missing on /back-to-school: {s!r}"
+        assert positions == sorted(positions)
+
+    def test_uses_generic_share_image_not_homepage_image(self, client, app, monkeypatch):
+        # BTS doesn't have its own OG image yet; it must fall back to the
+        # generic v2 image, never the homepage's kid-inbox-specific one.
+        monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
+        body = client.get("/back-to-school").get_data(as_text=True)
+        assert "og-image-v2.png" in body
+        assert "og-image-r2.png" not in body
+
+    def test_ignores_homepage_kill_switch(self, client, app, monkeypatch):
+        # /back-to-school sets preview_r2=True unconditionally (like /preview),
+        # independent of HOMEPAGE_R2, so rolling back the homepage doesn't
+        # also roll back the campaign page.
+        monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
+        monkeypatch.setenv("HOMEPAGE_R2", "0")
+        body = client.get("/back-to-school").get_data(as_text=True)
+        assert "Reminder: early pick up tomorrow for Ethan" in body
