@@ -1,5 +1,21 @@
 # DailyNest Paid Media Plan — September 2026
 
+> **REVISED 2026-07-21 (founder directive: "do not gate on quality, let's start small now").**
+> Section (0)'s hard accuracy gate is **SUPERSEDED**: spend is no longer blocked on the
+> 70%-recall / 85%-precision bar. The governing buy is now the start-small ladder in
+> `PAID_MEDIA_REVIEW_2026-07-21.md` (Phase 0 at $25/day begins on founder go, scale
+> tiers entered on signal, weekly caps $175/$420/$525, wrong-date incident freeze and
+> paid-cohort churn tripwire replace the gate's protective function; quality must be
+> TRENDING up to enter each next tier, but no fixed threshold gates the start).
+> Creative is now `AD_COPY_2026-09.md` (new "kid inbox, handled / you do nothing"
+> positioning, concept-to-page matched pairs across `/`, `/remember`, and
+> `/back-to-school`), superseding section (c)'s single-page instruction and its
+> creative angles. Sections (a) and (b) (account forensics and the three fixes)
+> remain the factual record and still govern mechanics: conversions objective,
+> manual placements, no Audience Network, three concepts, audiences built before
+> spend. The invented $25-target CPA is retired; $40/trial stays as a kill
+> tripwire only.
+
 Written 2026-07-21. Grounded in the real Meta Ads account (`act_11421181`, DailyNest business, USD). Every number below the "what happened" line was pulled live from the account, not assumed. This plan is read-only analysis plus a written buy. Nothing here creates, pauses, or changes a live ad. Founder approves spend before anything runs.
 
 This plan sits under `BTS_META_PLAN_2026.md` (the master calendar) and `BTS_MASTER_PLAN_2026.md` (the paid post-mortem, lines 61-69). The diagnosis of the two prior campaigns is already settled in that post-mortem: objective, placement, and funnel drove the outcomes, not creative. This plan does not rediscover that. It verifies the post-mortem against the live account (the ad-level actuals confirm every number), turns its rules into an actual buy with target-CPA math, and puts the one thing that outranks all of it at the top: the accuracy gate.

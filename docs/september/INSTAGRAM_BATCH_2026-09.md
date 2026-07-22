@@ -63,7 +63,7 @@ The supply list. The emergency card. The media release. The room parent you have
 **Eyebrow (slide 1):** HOW IT WORKS
 
 **On-tile text:**
-- **Slide 1 (cream):** Your school inbox. *Handled by breakfast.*
+- **Slide 1 (cream):** Your kid inbox. *Handled by breakfast.*
 - **Slide 2 (blue, white text):** 01 / Connect your Gmail. We watch for school and activity email. Nothing else.
 - **Slide 3 (cream):** 02 / Read one briefing a day. Sorted by kid. Deadlines pulled out. Picture day flagged.
 
@@ -100,7 +100,7 @@ The emergency card. The media release. The volunteer signup. The field trip slip
 
 **On-tile text:**
 - **Slide 1 (cream):** "I thought you had it." *Not this school year.*
-- **Slide 2 (blue, white text):** Two parents. One briefing. Both inboxes scanned, so nothing lives in only one person's head.
+- **Slide 2 (blue, white text):** You sign up. They just get the briefing. Nobody has to remember a login.
 - **Slide 3 (cream):** Tap once to say who's got it. Pickup, the form, the party.
 
 **Visual direction:** Slide 3 carries the assignment-UI mockup (asset package) with two colored name dots, one blue one coral. Keep the dots as the visual hook. No stock family photo. Cream, blue, cream rhythm.
@@ -140,7 +140,7 @@ This is the whole product. *One email a day.*
 **Visual direction:** Cream background, small coral/blue headline at top, and the majority of the tile is a clean, real DailyNest digest phone mockup (asset package). The digest shows believable September content: a SCHOOL pill item ("Back-to-school night, Thursday 6pm"), a MEDICAL pill item ("Return signed health form, due Fri, Maya"), a SPORTS pill item ("Soccer moved to Field 7, Saturday, Ethan"). Use the exact category pill colors from the brief below. Never placeholder rows.
 
 **Caption:**
-People ask what DailyNest actually looks like, so here it is. Nothing new to check, no app to open. One email lands each morning with your kids' school and activity items, sorted, with the deadlines pulled out. You read it with your coffee and you're caught up. That's the entire product.
+People ask what DailyNest actually looks like, so here it is. Nothing new to check, no app to open. One email lands each morning with your kids' school, camp, sports, and doctor email, sorted, with the deadlines pulled out. You read it with your coffee and you're caught up. That's the entire product.
 
 **Why this post:** Showing the actual product with realistic content is the strongest "this is a working thing, not a coming-soon landing page" signal on the whole grid.
 
@@ -156,7 +156,7 @@ Read-only access. *We never keep your full inbox.*
 **Visual direction:** Blue `#4A7AE5` background, white Fraunces headline, emphasis line italic. White logo footer. Clean, no icons, no lock graphics, let the plain statement carry the authority.
 
 **Caption:**
-Fair question before you connect a Gmail account to anything. DailyNest gets read-only access, which means we can't send, delete, or change anything in your inbox, ever. We read your school and activity email to build your daily briefing, and we never keep your full inbox. If you ever want out, you disconnect and we're gone.
+Fair question before you connect a Gmail account to anything. DailyNest gets read-only access, which means we can't send, delete, or change anything in your inbox, ever. We read your school and activity email to build your daily briefing, and we never keep your full inbox. The reading is done by Claude, the AI from Anthropic, and your email is never used to train AI models. If you ever want out, you disconnect and we're gone.
 
 **Why this post:** The Gmail permission is the single biggest objection for this exact audience. Answering it plainly, on brand, is what turns "looks nice but is it safe" into a signup.
 
@@ -254,13 +254,43 @@ You're on top of it. *Enjoy your evening.*
 **Visual direction:** Cream background, coral upright first line, blue italic second line, centered, lots of air. The warm closing note of the batch, so keep it the simplest, quietest tile. Wordmark footer.
 
 **Caption:**
-The point was never the emails. It was getting to close the laptop at night without the low hum of "did I miss something." DailyNest reads the school inbox so you can stop holding all of it in your head. You already do enough. This is one less thing.
+The point was never the emails. It was getting to close the laptop at night without the low hum of "did I miss something." DailyNest reads every email about your kids so you can stop holding all of it in your head. You already do enough. This is one less thing.
 
 **Why this post:** Ends the batch on the real benefit, mental load lifted, in the brand's exact voice.
 
 ---
 
-**Batch mix check:** September anchor (01, 03, 10, 11 + September framing throughout); household/sharing feature (04); founder voice (05); real product (06, plus mockups in 02, 04, 11); trust (07); how-it-works (02); pain tiles (01, 03, 08, 12); social proof (09, real published quote + press). Carousels: 3 (posts 02, 04, 11). Grid-visible blue tiles: 03, 07, 10. No promo, no pricing, no stats.
+### Post 13: You do nothing (the core wedge, new positioning 2026-07-21)
+**Format:** Single tile, statement-led.
+**Eyebrow:** none
+
+**On-tile text:** You do nothing. *It still knows everything.*
+
+**Visual direction:** Cream background, coral upright first line, blue italic second, centered, maximum air (the quietest, most confident tile in the batch). Wordmark footer.
+
+**Caption:**
+That's not our line, it's Lauren's, a mom of two in LA, after her first month. Every other tool she tried needed her to type the events in, forward the emails, or photograph the flyer. DailyNest reads your kids' school, camp, sports, and doctor email on its own and sends one briefing a day, sorted by kid, deadlines pulled out. You don't open anything. You don't enter anything. It just knows.
+
+**Why this post:** the batch predates the "kid inbox, handled, you do nothing" positioning that shipped on the homepage 2026-07-21; this tile states the core wedge with real customer proof behind it.
+
+---
+
+### Post 14: It texts you first (two-way texting, new positioning)
+**Format:** Single tile.
+**Eyebrow:** HOW IT WORKS
+
+**On-tile text:** It texts you first. *You text it anything.*
+
+**Visual direction:** Cream background, coral/blue Fraunces headline. Optional small two-bubble motif under the headline (one incoming gray bubble, one outgoing blue) if it stays uncluttered; otherwise text only. Wordmark footer.
+
+**Caption:**
+DailyNest texts you the morning something's due, before the school has to call. And when your hands are full, you text it back: a photo of the flyer on the fridge, or a quick question about the half day. It reads all of it and folds it into your briefing. One calm thread that already knows your kids, instead of one more app to open.
+
+**Why this post:** two-way texting is live on the site's homepage and unclaimed on the grid; every chat-based competitor waits for the parent to open them, ours reaches out first.
+
+---
+
+**Batch mix check:** September anchor (01, 03, 10, 11 + September framing throughout); household/sharing feature (04); founder voice (05); real product (06, plus mockups in 02, 04, 11); trust (07); how-it-works (02, 14); pain tiles (01, 03, 08, 12); social proof (09, real published quote + press); the do-nothing wedge (13). Carousels: 3 (posts 02, 04, 11). Grid-visible blue tiles: 03, 07, 10. No promo, no pricing, no stats. (The Sep 9 eve-of-first-day tile from the master plan section 8 becomes post 15 when scheduled.)
 
 ---
 
@@ -268,7 +298,7 @@ The point was never the emails. It was getting to close the laptop at night with
 
 Hi, thanks for taking this on. This is the full spec. Please follow it exactly; the review loop at the bottom is required, not optional.
 
-**What we're making:** 12 Instagram posts for @dailynest_ai. Some single tiles, some carousels. All text and per-post visual direction is in Section 4. Post 09 has three quote options; Alix will tell you which one before you design it, and the quote must be set exactly as written. This section is the rules that apply to every post.
+**What we're making:** 14 Instagram posts for @dailynest_ai. Some single tiles, some carousels. All text and per-post visual direction is in Section 4. Post 09 has three quote options; Alix will tell you which one before you design it, and the quote must be set exactly as written. This section is the rules that apply to every post.
 
 **Colors (use these exact values, no others):**
 - Tile background: cream `#FDF8F3`. Never a cool white, never a grey, never pure white.
@@ -312,7 +342,7 @@ Hi, thanks for taking this on. This is the full spec. Please follow it exactly; 
 - 1080 x 1350 px PNG, one file per slide.
 - Filename pattern: `post01-slide01.png`, `post04-slide02.png`. Single tiles are `postNN-slide01.png`.
 
-**Review loop (required):** deliver v1 of posts 01, 02, 05, and 07 first. That's one cream single, one carousel, the founder pullquote, and one blue tile, so we see the full range including the white-on-blue treatment where drift is most likely. We do a style check on those four and confirm before you build the remaining eight.
+**Review loop (required):** deliver v1 of posts 01, 02, 05, and 07 first. That's one cream single, one carousel, the founder pullquote, and one blue tile, so we see the full range including the white-on-blue treatment where drift is most likely. We do a style check on those four and confirm before you build the remaining ten.
 
 **Voice note** if you set any text yourself: calm and specific, contractions on, short sentences, no marketing words like "effortless," "seamless," or "game-changer." When in doubt, name the concrete moment (the permission slip due tomorrow), never the vague benefit ("stay organized").
 
