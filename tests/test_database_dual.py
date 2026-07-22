@@ -4438,3 +4438,109 @@ def test_get_survey_state_missing_user(db):
     state = db.get_survey_state("does-not-exist")
     assert state == {'answered_at': None, 'dismissed_at': None,
                       'answer': None, 'days_per_kid': None}
+
+
+# ============ grade advance ============
+
+def test_advance_child_grade_increments_and_stamps_confirmed(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack", grade=3)
+
+    new_grade = db.advance_child_grade(child_id)
+    assert new_grade == 4
+
+    row = _fetch_one_dict(db, 'children', 'id', child_id)
+    assert row['grade'] == 4
+    assert row['current_grade'] is not None
+    assert row['grade_confirmed_at'] is not None
+
+
+def test_advance_child_grade_refuses_top_grade(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack", grade=12)
+    assert db.advance_child_grade(child_id) is None
+
+
+def test_advance_child_grade_refuses_sentinel_negative(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack", grade=-2)
+    assert db.advance_child_grade(child_id) is None
+
+
+def test_advance_child_grade_missing_child(db):
+    assert db.advance_child_grade("does-not-exist") is None
+
+
+def test_plan_grade_advance_for_child_normal_advance(db):
+    child = {'id': 'c1', 'name': 'Jack Smith', 'grade': 3, 'school': 'PS 1'}
+    plan = db.plan_grade_advance_for_child(child, now=datetime(2026, 9, 1))
+    assert plan['skipped'] is False
+    assert plan['new_grade'] == 4
+    assert plan['old_grade'] == 3
+    assert plan['first_name'] == 'Jack'
+
+
+def test_plan_grade_advance_for_child_skips_unknown_grade(db):
+    child = {'id': 'c1', 'name': 'Jack', 'grade': None}
+    plan = db.plan_grade_advance_for_child(child, now=datetime(2026, 9, 1))
+    assert plan['skipped'] is True
+    assert plan['skip_reason'] == 'grade_unknown'
+
+
+def test_plan_grade_advance_for_child_skips_already_advanced_this_season(db):
+    recent = (datetime(2026, 9, 1) - timedelta(days=30)).strftime('%Y-%m-%d %H:%M:%S')
+    child = {'id': 'c1', 'name': 'Jack', 'grade': 3, 'grade_advanced_at': recent}
+    plan = db.plan_grade_advance_for_child(child, now=datetime(2026, 9, 1))
+    assert plan['skipped'] is True
+    assert plan['skip_reason'] == 'already_advanced_this_season'
+
+
+def test_plan_grade_advance_for_child_nameless_returns_none(db):
+    child = {'id': 'c1', 'name': '', 'grade': 3}
+    assert db.plan_grade_advance_for_child(child, now=datetime(2026, 9, 1)) is None
+
+
+def test_plan_grade_advance_for_child_at_top_grade(db):
+    child = {'id': 'c1', 'name': 'Jack', 'grade': 12}
+    plan = db.plan_grade_advance_for_child(child, now=datetime(2026, 9, 1))
+    assert plan['skipped'] is True
+    assert plan['skip_reason'] == 'at_top_grade'
+
+
+def test_execute_grade_advance_for_child_applies_plan(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack", grade=3)
+    child_row = _fetch_one_dict(db, 'children', 'id', child_id)
+    plan = db.plan_grade_advance_for_child(dict(child_row), now=datetime(2026, 9, 1))
+
+    ok = db.execute_grade_advance_for_child(plan)
+    assert ok is True
+
+    row = _fetch_one_dict(db, 'children', 'id', child_id)
+    assert row['grade'] == 4
+    assert row['grade_advanced_at'] is not None
+
+
+def test_execute_grade_advance_for_child_noop_on_skipped_plan(db):
+    plan = {'skipped': True, 'child_id': 'c1', 'new_grade': 4}
+    assert db.execute_grade_advance_for_child(plan) is False
+
+
+def test_execute_grade_advance_for_child_noop_on_none_plan(db):
+    assert db.execute_grade_advance_for_child(None) is False
+
+
+def test_plan_grade_advance_for_child_idempotent_with_real_db_stamp(db):
+    """Regression: grade_advanced_at as read back from the DB is a real
+    datetime object under Postgres (not the string SQLite returns) — the
+    idempotence check must handle both without raising."""
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack", grade=3)
+    plan1 = db.plan_grade_advance_for_child(
+        dict(_fetch_one_dict(db, 'children', 'id', child_id)))
+    db.execute_grade_advance_for_child(plan1)
+
+    child_row = dict(_fetch_one_dict(db, 'children', 'id', child_id))
+    plan2 = db.plan_grade_advance_for_child(child_row)  # now() defaults to real now
+    assert plan2['skipped'] is True
+    assert plan2['skip_reason'] == 'already_advanced_this_season'

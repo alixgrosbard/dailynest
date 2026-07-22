@@ -50,6 +50,9 @@ from database import (
     _title_is_raw_dump,
     _title_is_catalog_option,
     _history_action_too_far_future,
+    _grade_int_to_current_grade_text,
+    _grade_int_to_current_grade_text_full,
+    grade_label_for,
 )
 
 import psycopg2
@@ -8306,10 +8309,120 @@ class PostgresDatabase:
                 'days_per_kid': days,
             }
 
+    # ============ GRADE ADVANCE ============
+
+    def advance_child_grade(self, child_id: str) -> Optional[int]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT grade FROM children WHERE id = %s", (child_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            cur = row['grade']
+            if cur is None or cur < 0 or cur >= 12:
+                return None
+            new_grade = cur + 1
+            new_text = _grade_int_to_current_grade_text(new_grade)
+            cursor.execute(
+                "UPDATE children SET grade = %s, current_grade = %s, "
+                "grade_confirmed_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (new_grade, new_text, child_id),
+            )
+            return new_grade
+
+    # ---- September grade AUTO-ADVANCE (admin batch) ----
+
+    GRADE_ADVANCE_IDEMPOTENCE_DAYS = 305
+
+    def plan_grade_advance_for_child(self, child: Dict, now=None) -> Optional[Dict]:
+        """PURE planner — identical logic to database.py's, so both
+        backends can never disagree on the plan; only execute_grade_advance_
+        for_child differs (that one writes)."""
+        now = now or datetime.now()
+        name = (child.get('name') or '').strip()
+        first = name.split()[0] if name else ''
+        grade = child.get('grade')
+        school = (child.get('school') or '').strip()
+        base = {
+            'child_id': child.get('id'),
+            'name': name,
+            'first_name': first,
+            'old_grade': grade,
+            'old_label': grade_label_for(grade),
+            'school': school,
+        }
+
+        def _skip(reason):
+            d = dict(base)
+            d.update({'new_grade': grade, 'new_grade_text': None,
+                      'new_label': grade_label_for(grade),
+                      'skipped': True, 'skip_reason': reason})
+            return d
+
+        def _recent(stamp):
+            s = (stamp or '')
+            if not isinstance(s, str):
+                s = str(s)
+            s = s.strip()
+            if not s:
+                return False
+            dt = None
+            try:
+                dt = datetime.strptime(s[:19], '%Y-%m-%d %H:%M:%S')
+            except ValueError:
+                try:
+                    dt = datetime.strptime(s[:10], '%Y-%m-%d')
+                except ValueError:
+                    dt = None
+            return dt is not None and (now - dt) < timedelta(
+                days=self.GRADE_ADVANCE_IDEMPOTENCE_DAYS)
+
+        if not name:
+            return None  # nameless row — nothing to advance or announce
+        if grade is None:
+            return _skip('grade_unknown')
+        if grade <= -3:
+            return _skip('not_in_school_yet')
+        # Idempotence: already auto-advanced recently -> skip (re-run no-op).
+        if _recent(child.get('grade_advanced_at')):
+            return _skip('already_advanced_this_season')
+        # A parent who set the grade in Settings this season already put it at the
+        # correct current-year value — advancing +1 would over-shoot. Skip.
+        if _recent(child.get('grade_confirmed_at')):
+            return _skip('parent_confirmed_this_season')
+        if grade >= 12:
+            return _skip('at_top_grade')
+        if not (-2 <= grade <= 11):
+            return _skip('out_of_range')
+
+        new_grade = grade + 1
+        d = dict(base)
+        d.update({
+            'new_grade': new_grade,
+            'new_grade_text': _grade_int_to_current_grade_text_full(new_grade),
+            'new_label': grade_label_for(new_grade),
+            'skipped': False,
+            'skip_reason': None,
+        })
+        return d
+
+    def execute_grade_advance_for_child(self, plan: Dict) -> bool:
+        if not plan or plan.get('skipped') or not plan.get('child_id'):
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE children SET grade = %s, current_grade = %s, "
+                "grade_advanced_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (plan['new_grade'], plan.get('new_grade_text'),
+                 plan['child_id']),
+            )
+            return cursor.rowcount > 0
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (319 of database.py's 371 methods, ~86%): the full
+# Translated so far (322 of database.py's 371 methods, ~87%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8346,23 +8459,31 @@ class PostgresDatabase:
 # claim_camp_backfill_batch, mark_camp_backfill, camp_backfill_counts,
 # reset_camp_backfill, backfill_child_programs_from_camp), the full
 # PENDING_FORM_SUBMISSIONS table (stash_pending_form, consume_pending_form,
-# cleanup_expired_pending_forms), and — as of this update — the full
-# SURVEY system (mark_survey_answered, mark_survey_dismissed,
-# get_survey_state).
+# cleanup_expired_pending_forms), the full SURVEY system
+# (mark_survey_answered, mark_survey_dismissed, get_survey_state), and —
+# as of this update — the full GRADE-ADVANCE system (advance_child_grade,
+# plan_grade_advance_for_child, execute_grade_advance_for_child).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha-catalog entry this batch;
-# plain columns on users, entirely already-catalogued patterns.
+# footer stays a compact pointer. No new gotcha-catalog entry this batch,
+# but a real fix caught by a dedicated regression test: the planner's
+# _recent() idempotence check called .strip() on
+# child.get('grade_advanced_at') assuming a string (true under SQLite);
+# under Postgres that value can be a real datetime object when the caller
+# built the child dict from a dict-cursor row, and .strip() on a datetime
+# raises AttributeError. Fixed by coercing to str() first when not already
+# a string — same gotcha class as list_sender_kid_bindings_grouped's sort
+# key and consume_pending_form's cutoff comparison, earlier in this
+# project.
 #
-# Verified: tests/test_database_dual.py passes both backends (746 test
+# Verified: tests/test_database_dual.py passes both backends (772 test
 # functions across both backends, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 757) against local Postgres
+# test_relative_date_translation.py's 7 = 783) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~48 of database.py's other methods, excluding 5
+# NOT yet translated (~45 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of smaller, more
 # specialized subsystems:
-# the grade-advance system,
 # critic/judge review flags + date-demotion/restore, and assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution
 # helpers. `claude_calls`' two methods (record_claude_call/

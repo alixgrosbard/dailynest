@@ -2124,9 +2124,36 @@ already truncated). Verified: 746 test functions across both backends, plus sche
 and relative_date_translation's 7 — 757 total, all green — against local Postgres 18.4 and the
 real Render dev instance; full local suite re-run clean.
 
-**Remaining scope (~48 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** the grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`,
-`advance_child_grade`), critic/judge review flags + date-demotion/restore
+**Update 2026-07-22 (later still): the full grade-advance system translated — 322 of 371
+methods (~87%).** `advance_child_grade`, `plan_grade_advance_for_child`,
+`execute_grade_advance_for_child`. `plan_grade_advance_for_child` is a PURE planner (no DB
+access) shared verbatim in spirit between both backends — copied the exact same decision logic
+so the dry-run preview and the real executor can never disagree, same rationale as the SQLite
+docstring. Needed three new pure-helper imports from `database.py`
+(`_grade_int_to_current_grade_text`, `_grade_int_to_current_grade_text_full`,
+`grade_label_for`). One real fix worth flagging, caught by a dedicated regression test rather
+than by inspection: the planner's internal `_recent()` idempotence check does
+`(stamp or '').strip()` on `child.get('grade_advanced_at')` — fine under SQLite, where that
+value is always a string, but the `child` dict this function receives can originate from a
+Postgres dict-cursor row where TIMESTAMP columns come back as real `datetime` objects (the same
+class of gotcha as `list_sender_kid_bindings_grouped`'s sort key and `consume_pending_form`'s
+cutoff comparison, earlier in this project) — calling `.strip()` on a `datetime` raises
+`AttributeError`. Fixed by coercing to `str()` first when the value isn't already a string.
+Added a dedicated regression test (`test_plan_grade_advance_for_child_idempotent_with_real_db_
+stamp`) that advances a real child row, re-fetches it (so `grade_advanced_at` is whatever type
+the backend actually returns), and re-plans — this is the test that would have caught the bug
+had it not been fixed proactively; confirmed it passes on both backends. 13 new test functions
+(26 across both backends): grade increment + confirmed-stamp, top-grade and sentinel-negative
+refusal, missing-child, the planner's normal-advance/skip-unknown-grade/skip-already-advanced/
+nameless/at-top-grade paths, the executor applying a real plan and no-op'ing on
+skipped/`None` plans, and the datetime-vs-string regression test above. No `_PG_TRUNCATE_TABLES`
+change needed (`children` already truncated via `households`/`users` cascade). Verified: 772
+test functions across both backends, plus schema_drift's 4 and relative_date_translation's 7 —
+783 total, all green — against local Postgres 18.4 and the real Render dev instance; full local
+suite re-run clean.
+
+**Remaining scope (~45 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** critic/judge review flags + date-demotion/restore
 (`mark_event_critic_reviewed`, `mark_action_critic_reviewed`, `mark_event_judge_reviewed`,
 `mark_action_judge_reviewed`, `demote_event_dateless`, `demote_action_dateless`,
 `restore_event_date`, `restore_action_date`, `get_renderable_items_for_critic_sweep`,
