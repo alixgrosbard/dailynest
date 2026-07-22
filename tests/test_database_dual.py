@@ -78,7 +78,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'learned_senders', 'learned_marketing_senders',
                         'sender_kid_bindings', 'sender_kid_signals',
                         'extracted_entities', 'event_entities', 'entity_links',
-                        'scan_jobs']
+                        'scan_jobs', 'pdf_retry_queue']
 
 
 def _truncate_pg(instance):
@@ -4109,3 +4109,65 @@ def test_cleanup_scan_jobs_removes_old_rows(db):
 
     assert db.get_scan_job(old_job) is None
     assert db.get_scan_job(fresh_job) is not None
+
+
+# ============ pdf_retry_queue ============
+
+def test_enqueue_and_list_pdf_retry(db):
+    user_id = _make_user(db)
+    db.enqueue_pdf_retry(user_id, "gmail-1")
+    db.enqueue_pdf_retry(user_id, "gmail-2")
+
+    ids = db.list_pdf_retry(user_id)
+    assert ids == ["gmail-1", "gmail-2"]
+
+
+def test_enqueue_pdf_retry_is_idempotent_does_not_reset_attempts(db):
+    user_id = _make_user(db)
+    db.enqueue_pdf_retry(user_id, "gmail-1")
+    db.bump_pdf_retry(user_id, "gmail-1")
+    db.bump_pdf_retry(user_id, "gmail-1")
+
+    db.enqueue_pdf_retry(user_id, "gmail-1")  # re-enqueue must not reset attempts
+
+    row = _fetch_one_dict(db, 'pdf_retry_queue', 'gmail_id', 'gmail-1')
+    assert row['attempts'] == 2
+
+
+def test_enqueue_pdf_retry_missing_args_is_noop(db):
+    db.enqueue_pdf_retry(None, None)  # must not raise
+
+
+def test_list_pdf_retry_respects_max_attempts_cap(db):
+    user_id = _make_user(db)
+    db.enqueue_pdf_retry(user_id, "under-cap")
+    db.enqueue_pdf_retry(user_id, "over-cap")
+    for _ in range(3):
+        db.bump_pdf_retry(user_id, "over-cap")
+
+    ids = db.list_pdf_retry(user_id, max_attempts=3)
+    assert ids == ["under-cap"]
+
+
+def test_list_pdf_retry_no_user(db):
+    assert db.list_pdf_retry(None) == []
+
+
+def test_bump_pdf_retry_increments_attempts_and_last_attempt_at(db):
+    user_id = _make_user(db)
+    db.enqueue_pdf_retry(user_id, "gmail-1")
+
+    db.bump_pdf_retry(user_id, "gmail-1")
+
+    row = _fetch_one_dict(db, 'pdf_retry_queue', 'gmail_id', 'gmail-1')
+    assert row['attempts'] == 1
+    assert row['last_attempt_at'] is not None
+
+
+def test_dequeue_pdf_retry_removes_row(db):
+    user_id = _make_user(db)
+    db.enqueue_pdf_retry(user_id, "gmail-1")
+
+    db.dequeue_pdf_retry(user_id, "gmail-1")
+
+    assert db.list_pdf_retry(user_id) == []

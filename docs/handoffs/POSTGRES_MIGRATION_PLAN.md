@@ -2019,9 +2019,22 @@ jobs), and `cleanup_scan_jobs`'s age-based deletion. `scan_jobs` added to
 schema_drift's 4 and relative_date_translation's 7 — 695 total, all green — against local
 Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
 
-**Remaining scope (~66 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** `pdf_retry_queue` (`enqueue_pdf_retry`,
-`dequeue_pdf_retry`, `bump_pdf_retry`, `list_pdf_retry`), `camp_backfill_queue`
+**Update 2026-07-22 (later still): the full `pdf_retry_queue` table translated — 305 of 371
+methods (~82%).** `enqueue_pdf_retry`, `list_pdf_retry`, `bump_pdf_retry`, `dequeue_pdf_retry`.
+No new gotcha — `INSERT OR IGNORE` maps to `ON CONFLICT (user_id, gmail_id) DO NOTHING` against
+the table's existing `UNIQUE(user_id, gmail_id)` constraint (same pattern as every earlier
+"idempotent enqueue" translation in this project); the one small mechanical note is that
+SQLite's `conn.execute(...)` convenience calls (no explicit cursor) become `cursor =
+conn.cursor(); cursor.execute(...)` since psycopg2 connections don't expose `execute` directly.
+7 new test functions (14 across both backends): enqueue+list, idempotent-re-enqueue-does-not-
+reset-attempts, missing-args no-op, the max-attempts cap filter, bump's attempts+last_attempt_at
+update, and dequeue removal. `pdf_retry_queue` added to `_PG_TRUNCATE_TABLES`. Verified: 349
+test functions (698 across both backends) plus schema_drift's 4 and relative_date_translation's
+7 — 709 total, all green — against local Postgres 18.4 and the real Render dev instance; full
+local suite re-run clean.
+
+**Remaining scope (~62 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** `camp_backfill_queue`
 (`enqueue_camp_backfill`, `claim_camp_backfill_batch`, `mark_camp_backfill`,
 `reset_camp_backfill`, `camp_backfill_counts`, plus the `list_camp_*`/
 `backfill_child_programs_from_camp` reads), `pending_form_submissions`

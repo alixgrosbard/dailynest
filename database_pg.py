@@ -7948,10 +7948,65 @@ class PostgresDatabase:
                 (f'-{hours} hours',)
             )
 
+    # ============ PDF_RETRY_QUEUE ============
+
+    def enqueue_pdf_retry(self, user_id: str, gmail_id: str):
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO pdf_retry_queue (user_id, gmail_id) "
+                    "VALUES (%s, %s) ON CONFLICT (user_id, gmail_id) DO NOTHING",
+                    (user_id, gmail_id))
+        except Exception as e:
+            print(f"[DB] enqueue_pdf_retry failed: {e}")
+
+    def list_pdf_retry(self, user_id: str, max_attempts: int = 3):
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT gmail_id FROM pdf_retry_queue "
+                    "WHERE user_id = %s AND attempts < %s ORDER BY created_at",
+                    (user_id, max_attempts))
+                return [r[0] for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_pdf_retry failed: {e}")
+            return []
+
+    def bump_pdf_retry(self, user_id: str, gmail_id: str):
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pdf_retry_queue SET attempts = attempts + 1, "
+                    "last_attempt_at = CURRENT_TIMESTAMP "
+                    "WHERE user_id = %s AND gmail_id = %s", (user_id, gmail_id))
+        except Exception as e:
+            print(f"[DB] bump_pdf_retry failed: {e}")
+
+    def dequeue_pdf_retry(self, user_id: str, gmail_id: str):
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM pdf_retry_queue WHERE user_id = %s AND gmail_id = %s",
+                    (user_id, gmail_id))
+        except Exception as e:
+            print(f"[DB] dequeue_pdf_retry failed: {e}")
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (301 of database.py's 371 methods, ~81%): the full
+# Translated so far (305 of database.py's 371 methods, ~82%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -7978,23 +8033,26 @@ class PostgresDatabase:
 # update_entity_date, link_item_to_entity, set_entity_block_key,
 # get_links_for_entity) plus the remaining EXTRACTED_ENTITIES methods
 # (upsert_extracted_entity, list_entities_for_child,
-# count_entities_for_child), and — as of this update — the full
-# SCAN_JOBS table (create_scan_job, update_scan_job, get_scan_job,
-# get_latest_scan_results, cleanup_scan_jobs).
+# count_entities_for_child), the full SCAN_JOBS table (create_scan_job,
+# update_scan_job, get_scan_job, get_latest_scan_results,
+# cleanup_scan_jobs), and — as of this update — the full PDF_RETRY_QUEUE
+# table (enqueue_pdf_retry, list_pdf_retry, bump_pdf_retry,
+# dequeue_pdf_retry).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
 # footer stays a compact pointer. No new gotcha-catalog entry this batch;
-# cleanup_scan_jobs's datetime('now', ?) parametrized interval is an
-# exact match for the already-catalogued §2.4 pattern.
+# INSERT OR IGNORE -> ON CONFLICT (user_id, gmail_id) DO NOTHING against
+# the table's existing UNIQUE constraint, same pattern as every earlier
+# idempotent-enqueue translation.
 #
-# Verified: tests/test_database_dual.py passes both backends (342 test
-# functions x 2 backends = 684 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 695) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (349 test
+# functions x 2 backends = 698 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 709) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~66 of database.py's other methods, excluding 5
+# NOT yet translated (~62 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of smaller, more
-# specialized subsystems: pdf_retry_queue, camp_backfill_queue,
+# specialized subsystems: camp_backfill_queue,
 # pending_form_submissions, the grade-advance system, the survey system,
 # critic/judge review flags + date-demotion/restore, and assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution
