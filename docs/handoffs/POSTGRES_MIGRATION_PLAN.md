@@ -2004,9 +2004,23 @@ Render dev instance; full local suite re-run clean (same 5 pre-existing unrelate
 `test_design_refresh_variant.py` failures, confirmed via `git diff --stat` scoping to only this
 batch's three files).
 
-**Remaining scope (~71 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** `scan_jobs` (`create_scan_job`, `get_scan_job`, `update_scan_job`,
-`cleanup_scan_jobs`, `get_latest_scan_results`), `pdf_retry_queue` (`enqueue_pdf_retry`,
+**Update 2026-07-22 (later same day): the full `scan_jobs` table translated — 301 of 371
+methods (~81%).** `create_scan_job`, `update_scan_job`, `get_scan_job`,
+`get_latest_scan_results`, `cleanup_scan_jobs`. Straightforward CRUD, no new gotcha — the one
+relative-date shape (`cleanup_scan_jobs`'s `datetime('now', ?)` parametrized interval) is an
+exact match for the already-catalogued §2.4 pattern (`(NOW() AT TIME ZONE 'UTC') + %s::interval`,
+bound parameter string reused verbatim), same as `count_recent_dismisses_for_sender_domain`. 9
+new test functions (18 across both backends), covering create/get, the three `update_scan_job`
+status branches (`complete` sets results + completed_at, `failed` sets error + completed_at,
+an in-progress status leaves completed_at NULL), `get_latest_scan_results`'s
+most-recent-complete-with-results ordering (and that it correctly skips incomplete/resultless
+jobs), and `cleanup_scan_jobs`'s age-based deletion. `scan_jobs` added to
+`_PG_TRUNCATE_TABLES`. Verified: 342 test functions (684 across both backends) plus
+schema_drift's 4 and relative_date_translation's 7 — 695 total, all green — against local
+Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
+
+**Remaining scope (~66 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** `pdf_retry_queue` (`enqueue_pdf_retry`,
 `dequeue_pdf_retry`, `bump_pdf_retry`, `list_pdf_retry`), `camp_backfill_queue`
 (`enqueue_camp_backfill`, `claim_camp_backfill_batch`, `mark_camp_backfill`,
 `reset_camp_backfill`, `camp_backfill_counts`, plus the `list_camp_*`/

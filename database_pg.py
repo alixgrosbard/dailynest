@@ -7883,10 +7883,75 @@ class PostgresDatabase:
             )
             return {row[0]: row[1] for row in cursor.fetchall()}
 
+    # ============ SCAN_JOBS ============
+
+    def create_scan_job(self, user_id: str) -> str:
+        job_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO scan_jobs (id, user_id, status) VALUES (%s, %s, 'pending')",
+                (job_id, user_id)
+            )
+        return job_id
+
+    def update_scan_job(self, job_id: str, status: str, results: dict = None, error: str = None):
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            completed_at = datetime.now() if status in ('complete', 'failed') else None
+            results_json = json.dumps(results) if results else None
+            cursor.execute(
+                """UPDATE scan_jobs
+                   SET status = %s, results = %s, error = %s, completed_at = %s
+                   WHERE id = %s""",
+                (status, results_json, error, completed_at, job_id)
+            )
+
+    def get_scan_job(self, job_id: str) -> Optional[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM scan_jobs WHERE id = %s", (job_id,))
+            row = cursor.fetchone()
+            if row:
+                result = dict(row)
+                if result.get('results'):
+                    result['results'] = json.loads(result['results'])
+                return result
+            return None
+
+    def get_latest_scan_results(self, user_id: str) -> Optional[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT * FROM scan_jobs
+                   WHERE user_id = %s AND status = 'complete' AND results IS NOT NULL
+                   ORDER BY completed_at DESC
+                   LIMIT 1""",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                result = dict(row)
+                if result.get('results'):
+                    result['results'] = json.loads(result['results'])
+                return result
+            return None
+
+    def cleanup_scan_jobs(self, hours: int = 24):
+        """§2.4 catalog: datetime('now', ?) -> (NOW() AT TIME ZONE 'UTC') +
+        %s::interval, bound parameter string reused verbatim."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM scan_jobs WHERE created_at < "
+                "(NOW() AT TIME ZONE 'UTC') + %s::interval",
+                (f'-{hours} hours',)
+            )
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (296 of database.py's 371 methods, ~80%): the full
+# Translated so far (301 of database.py's 371 methods, ~81%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -7913,27 +7978,23 @@ class PostgresDatabase:
 # update_entity_date, link_item_to_entity, set_entity_block_key,
 # get_links_for_entity) plus the remaining EXTRACTED_ENTITIES methods
 # (upsert_extracted_entity, list_entities_for_child,
-# count_entities_for_child).
+# count_entities_for_child), and — as of this update — the full
+# SCAN_JOBS table (create_scan_job, update_scan_job, get_scan_job,
+# get_latest_scan_results, cleanup_scan_jobs).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
 # footer stays a compact pointer. No new gotcha-catalog entry this batch;
-# one small deliberate simplification worth noting: SQLite's
-# link_item_to_entity wraps its canonical_id back-pointer UPDATE in
-# try/except sqlite3.OperationalError to tolerate a "very old schema"
-# where that column might not exist. Postgres's pending_events/
-# action_items always carry canonical_id per migration 0001, so the
-# Postgres translation updates unconditionally with no try/except —
-# mirrors actual schema reality rather than a defensive branch that can
-# never fire there.
+# cleanup_scan_jobs's datetime('now', ?) parametrized interval is an
+# exact match for the already-catalogued §2.4 pattern.
 #
-# Verified: tests/test_database_dual.py passes both backends (333 test
-# functions x 2 backends = 666 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 677) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (342 test
+# functions x 2 backends = 684 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 695) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~71 of database.py's other methods, excluding 5
+# NOT yet translated (~66 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of smaller, more
-# specialized subsystems: scan_jobs, pdf_retry_queue, camp_backfill_queue,
+# specialized subsystems: pdf_retry_queue, camp_backfill_queue,
 # pending_form_submissions, the grade-advance system, the survey system,
 # critic/judge review flags + date-demotion/restore, and assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution

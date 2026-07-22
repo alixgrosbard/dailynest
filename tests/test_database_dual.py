@@ -77,7 +77,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'discovered_kids', 'discovery_telemetry',
                         'learned_senders', 'learned_marketing_senders',
                         'sender_kid_bindings', 'sender_kid_signals',
-                        'extracted_entities', 'event_entities', 'entity_links']
+                        'extracted_entities', 'event_entities', 'entity_links',
+                        'scan_jobs']
 
 
 def _truncate_pg(instance):
@@ -4008,3 +4009,103 @@ def test_count_entities_for_child(db):
 def test_count_entities_for_child_no_entities(db):
     user_id = _make_user(db)
     assert db.count_entities_for_child(user_id, "Jack") == {}
+
+
+# ============ scan_jobs ============
+
+def test_create_and_get_scan_job(db):
+    user_id = _make_user(db)
+    job_id = db.create_scan_job(user_id)
+    assert job_id
+
+    job = db.get_scan_job(job_id)
+    assert job['user_id'] == user_id
+    assert job['status'] == 'pending'
+    assert job['results'] is None
+    assert job['completed_at'] is None
+
+
+def test_get_scan_job_missing(db):
+    assert db.get_scan_job("does-not-exist") is None
+
+
+def test_update_scan_job_complete_sets_results_and_completed_at(db):
+    user_id = _make_user(db)
+    job_id = db.create_scan_job(user_id)
+
+    db.update_scan_job(job_id, "complete", results={"found": 3})
+
+    job = db.get_scan_job(job_id)
+    assert job['status'] == 'complete'
+    assert job['results'] == {"found": 3}
+    assert job['completed_at'] is not None
+
+
+def test_update_scan_job_failed_sets_error(db):
+    user_id = _make_user(db)
+    job_id = db.create_scan_job(user_id)
+
+    db.update_scan_job(job_id, "failed", error="boom")
+
+    job = db.get_scan_job(job_id)
+    assert job['status'] == 'failed'
+    assert job['error'] == "boom"
+    assert job['completed_at'] is not None
+
+
+def test_update_scan_job_in_progress_leaves_completed_at_null(db):
+    user_id = _make_user(db)
+    job_id = db.create_scan_job(user_id)
+
+    db.update_scan_job(job_id, "in_progress")
+
+    job = db.get_scan_job(job_id)
+    assert job['status'] == 'in_progress'
+    assert job['completed_at'] is None
+
+
+def test_get_latest_scan_results_returns_most_recent_complete(db):
+    user_id = _make_user(db)
+    job_1 = db.create_scan_job(user_id)
+    db.update_scan_job(job_1, "complete", results={"found": 1})
+
+    job_2 = db.create_scan_job(user_id)
+    db.update_scan_job(job_2, "complete", results={"found": 2})
+
+    latest = db.get_latest_scan_results(user_id)
+    assert latest['id'] == job_2
+    assert latest['results'] == {"found": 2}
+
+
+def test_get_latest_scan_results_ignores_incomplete_and_resultless(db):
+    user_id = _make_user(db)
+    pending_job = db.create_scan_job(user_id)  # never completed
+    failed_job = db.create_scan_job(user_id)
+    db.update_scan_job(failed_job, "failed", error="boom")  # no results
+
+    assert db.get_latest_scan_results(user_id) is None
+
+
+def test_get_latest_scan_results_no_jobs(db):
+    user_id = _make_user(db)
+    assert db.get_latest_scan_results(user_id) is None
+
+
+def test_cleanup_scan_jobs_removes_old_rows(db):
+    user_id = _make_user(db)
+    old_job = db.create_scan_job(user_id)
+    fresh_job = db.create_scan_job(user_id)
+
+    old_dt = datetime.now(timezone.utc) - timedelta(hours=48)
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE scan_jobs SET created_at = {placeholder} WHERE id = {placeholder}",
+            (old_dt.replace(tzinfo=None), old_job),
+        )
+
+    db.cleanup_scan_jobs(hours=24)
+
+    assert db.get_scan_job(old_job) is None
+    assert db.get_scan_job(fresh_job) is not None
