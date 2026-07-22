@@ -4530,6 +4530,161 @@ def test_execute_grade_advance_for_child_noop_on_none_plan(db):
     assert db.execute_grade_advance_for_child(None) is False
 
 
+# ============ critic/judge review sweeps + demote/restore ============
+
+def test_get_renderable_items_for_critic_sweep_splits_across_bins(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Event 1")
+    _insert_action(db, user_id, task="Action 1")
+
+    out = db.get_renderable_items_for_critic_sweep(user_id, limit=40)
+    assert len(out['events']) == 1
+    assert len(out['actions']) == 1
+
+
+def test_get_renderable_items_for_critic_sweep_excludes_reviewed(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, title="Event 1")
+    db.mark_event_critic_reviewed(user_id, event_id)
+
+    out = db.get_renderable_items_for_critic_sweep(user_id, limit=40)
+    assert out['events'] == []
+
+
+def test_get_renderable_items_for_critic_sweep_rejects_bad_marker_col(db):
+    user_id = _make_user(db)
+    out = db.get_renderable_items_for_critic_sweep(
+        user_id, marker_col="hidden_at; DROP TABLE users")
+    assert out == {'events': [], 'actions': []}
+
+
+def test_get_renderable_items_for_critic_sweep_zero_limit(db):
+    user_id = _make_user(db)
+    assert db.get_renderable_items_for_critic_sweep(user_id, limit=0) == \
+        {'events': [], 'actions': []}
+
+
+def test_get_renderable_items_for_critic_sweep_judge_marker(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, title="Event 1")
+    db.mark_event_critic_reviewed(user_id, event_id)  # critic done, judge not
+
+    out = db.get_renderable_items_for_critic_sweep(
+        user_id, marker_col="judge_reviewed_at")
+    assert len(out['events']) == 1
+
+
+def test_count_unreviewed_renderable_items(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, title="Event 1")
+    _insert_action(db, user_id, task="Action 1")
+    assert db.count_unreviewed_renderable_items(user_id) == 2
+
+    db.mark_event_critic_reviewed(user_id, event_id)
+    assert db.count_unreviewed_renderable_items(user_id) == 1
+
+
+def test_mark_event_and_action_critic_reviewed(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    item_id = _insert_action(db, user_id)
+
+    assert db.mark_event_critic_reviewed(user_id, event_id) is True
+    assert db.mark_action_critic_reviewed(user_id, item_id) is True
+
+    ev = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    ac = _fetch_one_dict(db, 'action_items', 'item_id', item_id)
+    assert ev['critic_reviewed_at'] is not None
+    assert ac['critic_reviewed_at'] is not None
+
+
+def test_mark_event_and_action_judge_reviewed(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    item_id = _insert_action(db, user_id)
+
+    assert db.mark_event_judge_reviewed(user_id, event_id) is True
+    assert db.mark_action_judge_reviewed(user_id, item_id) is True
+
+    ev = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    ac = _fetch_one_dict(db, 'action_items', 'item_id', item_id)
+    assert ev['judge_reviewed_at'] is not None
+    assert ac['judge_reviewed_at'] is not None
+
+
+def test_mark_event_critic_reviewed_missing_row_returns_false(db):
+    user_id = _make_user(db)
+    assert db.mark_event_critic_reviewed(user_id, "does-not-exist") is False
+
+
+def test_demote_and_restore_event_date(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, start_time="2026-08-01 10:00:00",
+                             end_time="2026-08-01 11:00:00")
+
+    demoted = db.demote_event_dateless(user_id, event_id)
+    assert demoted is True
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['start_time'] == ''
+    assert row['end_time'] is None
+    assert row['demoted_start_time'] == "2026-08-01 10:00:00"
+    assert row['demoted_end_time'] == "2026-08-01 11:00:00"
+    assert row['critic_reviewed_at'] is not None
+
+    restored = db.restore_event_date(user_id, event_id)
+    assert restored is True
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['start_time'] == "2026-08-01 10:00:00"
+    assert row['end_time'] == "2026-08-01 11:00:00"
+    assert row['demoted_start_time'] is None
+    assert row['demoted_end_time'] is None
+
+
+def test_demote_event_dateless_second_demote_does_not_overwrite_stash(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, start_time="2026-08-01 10:00:00",
+                             end_time="2026-08-01 11:00:00")
+    db.demote_event_dateless(user_id, event_id)
+    db.demote_event_dateless(user_id, event_id)  # re-demote: stash unchanged
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['demoted_start_time'] == "2026-08-01 10:00:00"
+
+
+def test_restore_event_date_noop_when_not_demoted(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    assert db.restore_event_date(user_id, event_id) is False
+
+
+def test_demote_and_restore_action_date(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id, deadline="2026-08-01")
+
+    demoted = db.demote_action_dateless(user_id, item_id)
+    assert demoted is True
+
+    row = _fetch_one_dict(db, 'action_items', 'item_id', item_id)
+    assert row['deadline'] is None
+    assert row['demoted_deadline'] == "2026-08-01"
+    assert row['critic_reviewed_at'] is not None
+
+    restored = db.restore_action_date(user_id, item_id)
+    assert restored is True
+
+    row = _fetch_one_dict(db, 'action_items', 'item_id', item_id)
+    assert row['deadline'] == "2026-08-01"
+    assert row['demoted_deadline'] is None
+
+
+def test_restore_action_date_noop_when_not_demoted(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id)
+    assert db.restore_action_date(user_id, item_id) is False
+
+
 def test_plan_grade_advance_for_child_idempotent_with_real_db_stamp(db):
     """Regression: grade_advanced_at as read back from the DB is a real
     datetime object under Postgres (not the string SQLite returns) — the

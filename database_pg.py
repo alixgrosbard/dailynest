@@ -8419,10 +8419,205 @@ class PostgresDatabase:
             )
             return cursor.rowcount > 0
 
+    # ============ CRITIC/JUDGE REVIEW SWEEPS + DATE DEMOTE/RESTORE ============
+
+    _SWEEP_MARKER_COLS = frozenset({'critic_reviewed_at', 'judge_reviewed_at'})
+
+    def get_renderable_items_for_critic_sweep(self, user_id: str,
+                                              limit: int = 40,
+                                              marker_col: str = 'critic_reviewed_at') -> dict:
+        out = {'events': [], 'actions': []}
+        if limit <= 0:
+            return out
+        if marker_col not in self._SWEEP_MARKER_COLS:
+            print(f"[DB] get_renderable_items_for_critic_sweep: "
+                  f"rejected marker_col={marker_col!r} (not whitelisted)")
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT * FROM pending_events
+                       WHERE user_id = %s
+                         AND dismissed_at IS NULL
+                         AND hidden_at IS NULL
+                         AND {marker_col} IS NULL
+                       ORDER BY created_at ASC
+                       LIMIT %s""",
+                    (user_id, int(limit)))
+                out['events'] = [dict(r) for r in cursor.fetchall()]
+                remaining = int(limit) - len(out['events'])
+                if remaining > 0:
+                    cursor.execute(
+                        f"""SELECT * FROM action_items
+                           WHERE user_id = %s
+                             AND dismissed_at IS NULL
+                             AND (done IS NULL OR done = 0)
+                             AND hidden_at IS NULL
+                             AND {marker_col} IS NULL
+                           ORDER BY created_at ASC
+                           LIMIT %s""",
+                        (user_id, remaining))
+                    out['actions'] = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_renderable_items_for_critic_sweep failed: {e}")
+        return out
+
+    def count_unreviewed_renderable_items(self, user_id: str) -> int:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT
+                         (SELECT COUNT(*) FROM pending_events
+                          WHERE user_id = %s AND dismissed_at IS NULL
+                            AND hidden_at IS NULL AND critic_reviewed_at IS NULL)
+                       + (SELECT COUNT(*) FROM action_items
+                          WHERE user_id = %s AND dismissed_at IS NULL
+                            AND (done IS NULL OR done = 0)
+                            AND hidden_at IS NULL AND critic_reviewed_at IS NULL)""",
+                    (user_id, user_id))
+                return int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            print(f"[DB] count_unreviewed_renderable_items failed: {e}")
+            return 0
+
+    def mark_event_critic_reviewed(self, user_id: str, event_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events SET critic_reviewed_at = %s "
+                    "WHERE event_id = %s AND user_id = %s",
+                    (datetime.now(), event_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_event_critic_reviewed failed: {e}")
+            return False
+
+    def mark_action_critic_reviewed(self, user_id: str, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET critic_reviewed_at = %s "
+                    "WHERE item_id = %s AND user_id = %s",
+                    (datetime.now(), item_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_action_critic_reviewed failed: {e}")
+            return False
+
+    def mark_event_judge_reviewed(self, user_id: str, event_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events SET judge_reviewed_at = %s "
+                    "WHERE event_id = %s AND user_id = %s",
+                    (datetime.now(), event_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_event_judge_reviewed failed: {e}")
+            return False
+
+    def mark_action_judge_reviewed(self, user_id: str, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET judge_reviewed_at = %s "
+                    "WHERE item_id = %s AND user_id = %s",
+                    (datetime.now(), item_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_action_judge_reviewed failed: {e}")
+            return False
+
+    def demote_event_dateless(self, user_id: str, event_id: str) -> bool:
+        """REVERSIBLE demote (2026-06-13 never-destroy fix) — see the SQLite
+        docstring for the full rationale. Postgres evaluates every SET
+        right-hand side against the pre-update row within a single UPDATE
+        statement too (same as SQLite), so the CASE-guarded stash still
+        captures the true original start_time even though the same
+        statement also clears it."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events "
+                    "SET demoted_start_time = CASE "
+                    "        WHEN demoted_start_time IS NULL OR demoted_start_time = '' "
+                    "        THEN start_time ELSE demoted_start_time END, "
+                    "    demoted_end_time = CASE "
+                    "        WHEN demoted_end_time IS NULL THEN end_time "
+                    "        ELSE demoted_end_time END, "
+                    "    start_time = '', end_time = NULL, all_day = 0, "
+                    "    critic_reviewed_at = %s "
+                    "WHERE event_id = %s AND user_id = %s "
+                    "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
+                    (datetime.now(), event_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] demote_event_dateless failed: {e}")
+            return False
+
+    def restore_event_date(self, user_id: str, event_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE pending_events "
+                    "SET start_time = demoted_start_time, "
+                    "    end_time = demoted_end_time, "
+                    "    demoted_start_time = NULL, demoted_end_time = NULL "
+                    "WHERE event_id = %s AND user_id = %s "
+                    "  AND demoted_start_time IS NOT NULL "
+                    "  AND demoted_start_time != ''",
+                    (event_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] restore_event_date failed: {e}")
+            return False
+
+    def demote_action_dateless(self, user_id: str, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items "
+                    "SET demoted_deadline = CASE "
+                    "        WHEN demoted_deadline IS NULL OR demoted_deadline = '' "
+                    "        THEN deadline ELSE demoted_deadline END, "
+                    "    deadline = NULL, critic_reviewed_at = %s "
+                    "WHERE item_id = %s AND user_id = %s "
+                    "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
+                    (datetime.now(), item_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] demote_action_dateless failed: {e}")
+            return False
+
+    def restore_action_date(self, user_id: str, item_id: str) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items "
+                    "SET deadline = demoted_deadline, demoted_deadline = NULL "
+                    "WHERE item_id = %s AND user_id = %s "
+                    "  AND demoted_deadline IS NOT NULL "
+                    "  AND demoted_deadline != ''",
+                    (item_id, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] restore_action_date failed: {e}")
+            return False
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (322 of database.py's 371 methods, ~87%): the full
+# Translated so far (332 of database.py's 371 methods, ~90%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8462,29 +8657,29 @@ class PostgresDatabase:
 # cleanup_expired_pending_forms), the full SURVEY system
 # (mark_survey_answered, mark_survey_dismissed, get_survey_state), and —
 # as of this update — the full GRADE-ADVANCE system (advance_child_grade,
-# plan_grade_advance_for_child, execute_grade_advance_for_child).
+# plan_grade_advance_for_child, execute_grade_advance_for_child) and the
+# full critic/judge review + date-demotion/restore surface
+# (get_renderable_items_for_critic_sweep, count_unreviewed_renderable_items,
+# mark_event_critic_reviewed, mark_action_critic_reviewed,
+# mark_event_judge_reviewed, mark_action_judge_reviewed,
+# demote_event_dateless, restore_event_date, demote_action_dateless,
+# restore_action_date).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha-catalog entry this batch,
-# but a real fix caught by a dedicated regression test: the planner's
-# _recent() idempotence check called .strip() on
-# child.get('grade_advanced_at') assuming a string (true under SQLite);
-# under Postgres that value can be a real datetime object when the caller
-# built the child dict from a dict-cursor row, and .strip() on a datetime
-# raises AttributeError. Fixed by coercing to str() first when not already
-# a string — same gotcha class as list_sender_kid_bindings_grouped's sort
-# key and consume_pending_form's cutoff comparison, earlier in this
-# project.
+# footer stays a compact pointer. No new gotcha-catalog entry this batch;
+# demote_event_dateless's CASE-guarded stash relies on every SET
+# right-hand side in one UPDATE being evaluated against the pre-update
+# row (standard SQL-spec behavior both engines share, not a SQLite
+# quirk) — confirmed via the demote-then-restore round-trip test rather
+# than assumed.
 #
-# Verified: tests/test_database_dual.py passes both backends (772 test
+# Verified: tests/test_database_dual.py passes both backends (800 test
 # functions across both backends, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 783) against local Postgres
+# test_relative_date_translation.py's 7 = 811) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~45 of database.py's other methods, excluding 5
-# deliberately-unported bootstrap methods) — a long tail of smaller, more
-# specialized subsystems:
-# critic/judge review flags + date-demotion/restore, and assorted
+# NOT yet translated (~35 of database.py's other methods, excluding 5
+# deliberately-unported bootstrap methods) — a long tail of assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution
 # helpers. `claude_calls`' two methods (record_claude_call/
 # get_claude_spend_rollup) are plain CRUD, not gated by the hub's

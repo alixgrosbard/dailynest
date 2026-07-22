@@ -2152,12 +2152,32 @@ test functions across both backends, plus schema_drift's 4 and relative_date_tra
 783 total, all green — against local Postgres 18.4 and the real Render dev instance; full local
 suite re-run clean.
 
-**Remaining scope (~45 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** critic/judge review flags + date-demotion/restore
-(`mark_event_critic_reviewed`, `mark_action_critic_reviewed`, `mark_event_judge_reviewed`,
-`mark_action_judge_reviewed`, `demote_event_dateless`, `demote_action_dateless`,
-`restore_event_date`, `restore_action_date`, `get_renderable_items_for_critic_sweep`,
-`count_unreviewed_renderable_items`), and a long tail of assorted digest-scheduling/
+**Update 2026-07-22 (later still): the full critic/judge review + date-demotion/restore
+surface translated — 332 of 371 methods (~90%).** `get_renderable_items_for_critic_sweep`,
+`count_unreviewed_renderable_items`, `mark_event_critic_reviewed`, `mark_action_critic_reviewed`,
+`mark_event_judge_reviewed`, `mark_action_judge_reviewed`, `demote_event_dateless`,
+`restore_event_date`, `demote_action_dateless`, `restore_action_date`. No new gotcha — the one
+thing worth confirming explicitly rather than assuming: `demote_event_dateless`'s CASE-guarded
+stash (`demoted_start_time = CASE WHEN ... THEN start_time ELSE demoted_start_time END`) relies
+on every SET right-hand side in a single UPDATE being evaluated against the PRE-update row, even
+though the same statement's `start_time = ''` clears that column moments later. This is standard
+SQL-spec behavior both engines implement identically (not a SQLite quirk this migration had to
+work around), but it's exactly the kind of "seems too clever to just work" pattern this project
+verifies rather than assumes — the round-trip demote-then-restore test (which would fail loudly
+if Postgres evaluated SET clauses sequentially instead of atomically) passed clean on the first
+try against both local and real Render Postgres. 14 new test functions (28 across both
+backends): the critic-sweep bin-split and reviewed-row exclusion, the marker_col whitelist
+rejection (a literal SQL-injection-shaped string, confirmed harmlessly rejected before it ever
+reaches a query), zero-limit and judge-marker variants, the unreviewed count, both mark-reviewed
+methods on both item kinds, the missing-row false path, and the full demote/restore round trip
+for both events and actions (including the second-demote-doesn't-overwrite-the-stash case and
+the noop-when-never-demoted case). No `_PG_TRUNCATE_TABLES` change needed (`pending_events`/
+`action_items` already truncated). Verified: 800 test functions across both backends, plus
+schema_drift's 4 and relative_date_translation's 7 — 811 total, all green — against local
+Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
+
+**Remaining scope (~35 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** a long tail of assorted digest-scheduling/
 user-priority/billing-eligibility/attribution helpers (`get_users_due_for_digest`,
 `claim_first_digest`, `release_first_digest`, `get_user_priorities`, `set_user_priorities`,
 `get_abandoned_billing_eligible_users`, `mark_abandoned_billing_email_sent`,
