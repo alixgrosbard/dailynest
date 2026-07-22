@@ -233,6 +233,108 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def claim_first_digest(self, user_id: str) -> bool:
+        """Atomically claim the one-time post-onboarding first digest.
+        Returns True for exactly ONE caller per user — a single UPDATE
+        matching only a NULL first_digest_started_at is atomic under
+        Postgres too (row-level locking serializes concurrent UPDATEs),
+        same guarantee as SQLite's single-writer model."""
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET first_digest_started_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND first_digest_started_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount == 1
+
+    def release_first_digest(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET first_digest_started_at = NULL WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def mark_roster_confirmed(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET roster_confirmed_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def unmark_roster_confirmed(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET roster_confirmed_at = NULL WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def delete_user(self, user_id: str) -> bool:
+        """Delete a user and all associated data across every table, in a
+        single transaction. §2.11-adjacent: SQLite's sqlite_master table
+        existence check becomes information_schema.tables (Postgres's
+        standard-SQL catalog view) — pg_tables would also work but
+        information_schema is the portable choice already used by
+        test_schema_drift.py elsewhere in this project."""
+        user_id_tables = [
+            'watched_senders',
+            'digest_recipients',
+            'children',
+            'digest_jobs',
+            'digest_history',
+            'pending_events',
+            'action_items',
+            'processed_emails',
+            'child_history',
+            'scan_jobs',
+            'content_categories',
+            'user_drips',
+            'user_tokens',
+            'learned_senders',
+            'discovered_kids',
+            'extracted_entities',
+            'kid_profiles',
+            'class_life_history',
+        ]
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public'"
+            )
+            existing = {row[0] for row in cursor.fetchall()}
+
+            for table in user_id_tables:
+                if table not in existing:
+                    print(f"[delete_user] Warning: table '{table}' does not exist, skipping")
+                    continue
+                cursor.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
+
+            if 'referrals' in existing:
+                cursor.execute(
+                    "DELETE FROM referrals WHERE referrer_user_id = %s OR referred_user_id = %s",
+                    (user_id, user_id)
+                )
+
+            cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            deleted = cursor.rowcount > 0
+
+        return deleted
+
     def get_active_users(self) -> List[Dict]:
         """Get all active users."""
         with self._connection() as conn:
@@ -4045,6 +4147,59 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def ensure_owner_parent(self, user_id: str) -> Optional[str]:
+        """Ensure the user has an 'owner' digest_parents row. Returns the
+        parent_id of the owner row (creates if missing)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT parent_id FROM digest_parents WHERE user_id = %s AND kind = 'owner'",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0]
+            user = self.get_user(user_id)
+            if not user:
+                return None
+            name = user.get('display_name') or ''
+            email = user.get('email') or ''
+            first = name.split()[0] if name else (email.split('@')[0] if email else 'You')
+            parent_uuid = str(uuid.uuid4())
+            try:
+                cursor.execute(
+                    "INSERT INTO digest_parents "
+                    "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                    "VALUES (%s, %s, %s, NULL, %s, %s, 'owner')",
+                    (parent_uuid, user_id, user_id, first, email)
+                )
+                return parent_uuid
+            except Exception as e:
+                print(f"[DB] ensure_owner_parent insert failed for {user_id}: {e}")
+                return None
+
+    def add_label_parent(self, user_id: str, display_name: str) -> Optional[str]:
+        """Create a 'label' kind digest_parents row for a custom name like
+        Grandma, Nanny, or Coach — assignable but not a recipient. Returns
+        the new parent_id, or None on failure."""
+        clean = (display_name or '').strip()[:60]
+        if not clean:
+            return None
+        parent_uuid = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "INSERT INTO digest_parents "
+                    "(parent_id, user_id, user_account_id, recipient_id, display_name, email, kind) "
+                    "VALUES (%s, %s, NULL, NULL, %s, NULL, 'label')",
+                    (parent_uuid, user_id, clean)
+                )
+                return parent_uuid
+            except Exception as e:
+                print(f"[DB] add_label_parent failed for {user_id}: {e}")
+                return None
+
     def ensure_recipient_parent(self, user_id: str, recipient_id: str) -> Optional[str]:
         """Ensure a recipient has a digest_parents row. Returns parent_id."""
         with self._connection() as conn:
@@ -4560,6 +4715,22 @@ class PostgresDatabase:
 
 
     # ============ REAUTH / VACATION PAUSE / REPORT-A-MISTAKE (users columns) ============
+
+    def mark_reauth_required(self, user_id: str) -> bool:
+        """Stamp reauth_required_at on FIRST detection only (WHERE it IS
+        NULL), so the founder gets exactly ONE alert per episode. Fail-safe
+        -> False."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = %s "
+                    "WHERE id = %s AND reauth_required_at IS NULL",
+                    (datetime.now().isoformat(), user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_reauth_required failed: {e}")
+            return False
 
     def clear_reauth(self, user_id: str):
         """Clear BOTH reauth columns on a successful re-auth. Idempotent;
@@ -8820,10 +8991,182 @@ class PostgresDatabase:
             print(f"[DB] hidden-box package-pickup filter skipped: {_pe}")
         return out
 
+    # ============ DIGEST SCHEDULING / BILLING-ELIGIBILITY / MISC ============
+
+    def get_users_due_for_digest(self, current_time: datetime) -> List[Dict]:
+        time_str = current_time.strftime('%H:%M')
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT * FROM users
+                   WHERE is_active = 1
+                   AND onboarding_complete = 1
+                   AND digest_time = %s""",
+                (time_str,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_abandoned_billing_eligible_users(self) -> List[Dict]:
+        """Named finding (not fixed here, mirrored faithfully): the SQLite
+        original compares created_at (a stored TIMESTAMP-typed column) to a
+        Python .isoformat() cutoff string ('T' separator) via lexical TEXT
+        comparison — SQLite has no real date type, so this is a plain
+        string compare, and the same-day 'T' vs space-separator mismatch
+        can misjudge time-of-day within a shared calendar day (the same
+        class of divergence as get_pending_drips, flagged separately).
+        Under Postgres, comparing a real TIMESTAMP column to a bound text
+        parameter parses the ISO string as an actual timestamp and compares
+        chronologically — MORE correct here, not a bug this migration
+        needs to work around. Not fixed on the SQLite side (out of this
+        migration's scope); flagged for the same Phase 3 dual-write
+        validation as get_pending_drips."""
+        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT id, email, display_name
+                FROM users
+                WHERE is_active = 1
+                  AND onboarding_complete = 1
+                  AND created_at <= %s
+                  AND (grandfathered IS NULL OR grandfathered = 0)
+                  AND (stripe_customer_id IS NULL OR stripe_customer_id = '')
+                  AND abandoned_billing_email_sent_at IS NULL
+            """, (cutoff,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_abandoned_billing_email_sent(self, user_id: str):
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET abandoned_billing_email_sent_at = %s WHERE id = %s",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def disengaged_winback_segment(self, days_back: int = 21,
+                                    exclude_emails=None) -> Dict:
+        """READ-ONLY win-back segment. §2.4 catalog: datetime('now',
+        '-N days') (inlined interval) -> (NOW() AT TIME ZONE 'UTC') +
+        INTERVAL '-N days'; datetime('now') -> (NOW() AT TIME ZONE 'UTC').
+        days_back is a trusted int, embedded directly in the SQL text same
+        as the original.
+
+        One extra fix vs the SQLite original: the sort key's
+        last_opened_at fallback (`item['last_opened_at'] or ''`) mixes a
+        real datetime (Postgres's dict-cursor return for a TIMESTAMP
+        column) with a str fallback — comparing datetime to str in a sort
+        raises TypeError in Python 3. str()-cast first, same gotcha class
+        as list_sender_kid_bindings_grouped's sort key elsewhere in this
+        project."""
+        exclude = {(e or '').lower().strip() for e in (exclude_emails or [])}
+        out = {'open_data_available': True, 'days_back': int(days_back),
+               'count': 0, 'segment': []}
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT u.id AS user_id, u.email AS email,
+                              COALESCE(d.sent, 0)   AS sent,
+                              COALESCE(d.opened, 0) AS opened,
+                              d.last_opened_at      AS last_opened_at
+                       FROM users u
+                       LEFT JOIN (
+                         SELECT user_id,
+                                COUNT(*) AS sent,
+                                SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened,
+                                MAX(opened_at) AS last_opened_at
+                         FROM digest_history
+                         WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days_back)} days'
+                         GROUP BY user_id
+                       ) d ON d.user_id = u.id
+                       WHERE u.is_active = 1
+                         AND (
+                              u.stripe_subscription_id IS NOT NULL
+                              OR u.grandfathered = 1
+                              OR (u.trial_ends_at IS NOT NULL
+                                  AND u.trial_ends_at > (NOW() AT TIME ZONE 'UTC'))
+                         )""",
+                )
+                rows = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[winback_segment] query failed: {e}")
+            return out
+
+        segment = []
+        for r in rows:
+            email = (r.get('email') or '').lower().strip()
+            if not email or email in exclude:
+                continue
+            sent = r.get('sent') or 0
+            opened = r.get('opened') or 0
+            open_rate = round(100.0 * opened / sent, 1) if sent else 0.0
+            if sent == 0:
+                reason = (f'No digests sent in the last {int(days_back)} days — '
+                          'unengaged (no recent delivery to open).')
+            elif opened == 0:
+                reason = (f'Received {sent} digest(s) in the last '
+                          f'{int(days_back)} days, opened none.')
+            else:
+                reason = (f'Opened {opened} of {sent} digests '
+                          f'({open_rate}% open rate) in the last '
+                          f'{int(days_back)} days.')
+            segment.append({
+                'email': r.get('email'),
+                'user_id': r.get('user_id'),
+                'sent': sent,
+                'opened': opened,
+                'open_rate_pct': open_rate,
+                'last_opened_at': r.get('last_opened_at'),
+                'reason': reason,
+            })
+
+        def _rank(item):
+            zero_open = 0 if item['opened'] == 0 else 1
+            last = item['last_opened_at']
+            last = str(last) if last else ''
+            return (zero_open, item['open_rate_pct'], last, item['email'] or '')
+        segment.sort(key=_rank)
+
+        out['segment'] = segment
+        out['count'] = len(segment)
+        return out
+
+    def get_digest_content(self, digest_id, user_id: str = None) -> Optional[str]:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if user_id:
+                cursor.execute(
+                    "SELECT digest_content FROM digest_history WHERE id = %s AND user_id = %s",
+                    (digest_id, user_id)
+                )
+            else:
+                cursor.execute(
+                    "SELECT digest_content FROM digest_history WHERE id = %s",
+                    (digest_id,)
+                )
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def verify_ownership(self, table: str, record_id, user_id: str) -> bool:
+        allowed_tables = {'children', 'watched_senders', 'digest_recipients'}
+        if table not in allowed_tables:
+            raise ValueError(f"Table '{table}' is not allowed for ownership checks")
+        pk_col = 'id'
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"SELECT user_id FROM {table} WHERE {pk_col} = %s",
+                (record_id,)
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+            return row[0] == user_id
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (337 of database.py's 371 methods, ~91%): the full
+# Translated so far (350 of database.py's 371 methods, ~94%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8872,27 +9215,51 @@ class PostgresDatabase:
 # restore_action_date), and — as of this update — the full HIDDEN-ITEMS
 # surface (get_hidden_judge_relevance_rows, get_hidden_topics,
 # get_user_unhidden_topics, mass_unhide_topic_rematch,
-# get_hidden_items_for_user_since).
+# get_hidden_items_for_user_since), and — as of this update — the
+# digest-scheduling/billing-eligibility/user-management core
+# (claim_first_digest, release_first_digest, mark_roster_confirmed,
+# unmark_roster_confirmed, delete_user, get_users_due_for_digest,
+# get_abandoned_billing_eligible_users, mark_abandoned_billing_email_sent,
+# mark_reauth_required, disengaged_winback_segment, get_digest_content,
+# verify_ownership, ensure_owner_parent, add_label_parent).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. Another §2.24 hit: get_hidden_topics's
-# LIKE 'judge_relevance:%' runs with bound params, doubled to '%%'.
-# Also a NAMED FINDING (not a translation bug, see the plan doc's
-# writeup right after §2.24): get_hidden_judge_relevance_rows's
-# action_items query selects a source_sender column that table has
-# never had on EITHER backend — the query always raises, caught by the
-# method's own fail-safe, so its actions half is always empty. Mirrored
-# faithfully, not fixed, per this project's standing rule.
+# footer stays a compact pointer.
 #
-# Verified: tests/test_database_dual.py passes both backends (814 test
-# functions across both backends, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 825) against local Postgres
-# 18.4 and the real Render dev instance.
+# ⚠️ MOST IMPORTANT FINDING THIS BATCH, flagged prominently in the plan
+# doc (search "MUST-FIX-BEFORE-CUTOVER"): delete_user is 100% broken
+# under Postgres for every normal user. Its cleanup-table list has never
+# included `households`, and every signed-up user has one
+# (households.primary_user_id REFERENCES users(id) NOT NULL, no ON
+# DELETE clause). SQLite never enforces FKs (§2.2) so the original
+# silently orphans the households row; Postgres enforces for real and
+# raises ForeignKeyViolation on every call. Mirrored faithfully (same
+# table list), NOT fixed — the correct fix is a product decision
+# (delete vs. reassign the household) outside this migration's scope.
+# The dual-backend test branches per backend to document the actual
+# divergence rather than asserting a success neither backend can
+# honestly deliver as currently written.
 #
-# NOT yet translated (~30 of database.py's other methods, excluding 5
-# deliberately-unported bootstrap methods) — a long tail of assorted
-# digest-scheduling/user-priority/billing-eligibility/attribution
-# helpers. `claude_calls`' two methods (record_claude_call/
+# Two smaller findings: (1) get_abandoned_billing_eligible_users has
+# the same class of divergence as get_pending_drips — a lexical
+# TEXT-vs-isoformat() cutoff comparison that's buggy under SQLite but
+# becomes a real chronological comparison under Postgres (more correct
+# there, not fixed on the SQLite side); (2)
+# disengaged_winback_segment's sort key needed the same str()-cast fix
+# as list_sender_kid_bindings_grouped's sort key (real datetime vs ''
+# fallback). delete_user's table-existence check also needed a genuine
+# dialect swap: sqlite_master -> information_schema.tables.
+#
+# Verified: tests/test_database_dual.py passes both backends (837 test
+# functions across both backends — note delete_user's test branches per
+# backend rather than running twice identically — plus
+# test_schema_drift.py's 4 and test_relative_date_translation.py's 7 =
+# 873) against local Postgres 18.4 and the real Render dev instance.
+#
+# NOT yet translated (~19 of database.py's other methods, excluding 5
+# deliberately-unported bootstrap methods) — a shorter tail of
+# user-priority/attribution/classification helpers.
+# `claude_calls`' two methods (record_claude_call/
 # get_claude_spend_rollup) are plain CRUD, not gated by the hub's
 # retention-policy conversation (that's about ADDING a new TTL mechanism,
 # not blocking translation of what exists) — safe to translate whenever

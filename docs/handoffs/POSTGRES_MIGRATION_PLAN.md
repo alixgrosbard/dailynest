@@ -821,6 +821,59 @@ intended. Fixing the real gap (adding `source_sender` to `action_items`, or drop
 query) is a `database.py` product decision outside this migration's scope — flagged here for
 whoever owns that surface, not silently patched.
 
+### ⚠️ MUST-FIX-BEFORE-CUTOVER: `delete_user` is 100% broken under Postgres for every normal user — `households` is missing from its cleanup list, and real FK enforcement (§2.2) turns that gap into a hard failure
+
+Found writing the dual-backend test for `delete_user` (2026-07-22) — this is the single most
+severe finding of the whole Phase 1 effort so far, more actionable than a routine gotcha, so it
+gets its own flagged entry rather than folding into the numbered catalog.
+
+**The mechanism:** `create_user` auto-creates a 1-person `households` row for every new
+signup (matching the multi-account household model — see this repo's root `CLAUDE.md`), whose
+`households.primary_user_id` column is `TEXT NOT NULL REFERENCES users(id)` with no `ON DELETE`
+clause. `delete_user`'s hard-coded `user_id_tables` list — the tables it walks and deletes
+`WHERE user_id = ?` from before finally deleting the `users` row itself — has never included
+`households`. Under SQLite (§2.2: FK enforcement is OFF by default, every `REFERENCES` clause in
+this schema is decorative), this silently "succeeds": the user row disappears, the household row
+is left behind, now pointing at a `user_id` that no longer exists. Under Postgres, `REFERENCES`
+is enforced for real, so the final `DELETE FROM users WHERE id = %s` raises
+`psycopg2.errors.ForeignKeyViolation` (SQLSTATE `23503`) — **every time**, for **any** user, not
+an edge case. Confirmed directly against both local Postgres 18.4 and the real Render dev
+instance.
+
+**Why this is severe, not just another translation nuance:** every signed-up user has a
+household (the backfill made this universal), so this isn't a rare interaction — it is *the*
+normal case. Two live call sites in `web_server.py` depend on `delete_user` working:
+1. The customer-facing **self-service "delete my account"** flow — currently degrades to a
+   caught exception + a "we hit an error, email us and we'll remove it manually" flash message
+   (not a hard crash, but self-service deletion is effectively non-functional under Postgres).
+2. `/admin/delete-user/<email>` — **uncaught**, would 500.
+
+**Deliberately NOT fixed here, per this project's mirror-don't-fix rule** — `database_pg.py`'s
+`delete_user` reproduces `database.py`'s exact table list (including the missing `households`
+entry) rather than silently patching in extra cleanup logic. The right fix is a genuine product
+decision this migration shouldn't make unilaterally: does deleting a solo household's owner
+delete the household row too? What happens to a *paired* household's primary user (does the
+partner become primary, or does deletion get refused)? That's `database.py`/product-owner
+territory, not a translation call.
+
+**How the divergence is captured in tests:** `test_delete_user_removes_row_and_child_data` in
+`tests/test_database_dual.py` branches per backend — SQLite asserts the current (silently
+orphan-producing) success path, Postgres asserts `pytest.raises` on the FK violation — rather
+than asserting a uniform outcome the method cannot actually deliver on both backends today. This
+mirrors the same honesty principle as the `get_hidden_judge_relevance_rows` finding above and
+the `get_pending_drips` divergence: the test documents reality, not intent.
+
+**Action required before cutover (not before the rest of Phase 1 continues):** whoever owns
+`database.py`'s household/delete semantics needs to decide the correct behavior and update BOTH
+`database.py` and `database_pg.py` together (this is one of the rare cases where a real product
+decision, not a mechanical translation, is the blocker) — most likely either (a) `delete_user`
+also deletes every `households` row where `primary_user_id = user_id` (straightforward for solo
+households; needs a decision for paired ones), or (b) reassigns `primary_user_id` to the other
+household member when paired, refusing/erroring only when no reassignment target exists. Until
+that ships, self-service account deletion is silently degraded (not broken loudly) under
+SQLite-backed production today too — it just happens to leak an orphan row instead of raising,
+which is arguably worse since nobody notices.
+
 ---
 
 ## 3. Row counts — done
@@ -2228,17 +2281,56 @@ test functions across both backends, plus schema_drift's 4 and relative_date_tra
 825 total, all green — against local Postgres 18.4 and the real Render dev instance; full local
 suite re-run clean.
 
-**Remaining scope (~30 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** a long tail of assorted digest-scheduling/
-user-priority/billing-eligibility/attribution helpers (`get_users_due_for_digest`,
-`claim_first_digest`, `release_first_digest`, `get_user_priorities`, `set_user_priorities`,
+**Update 2026-07-22 (later still): the digest-scheduling/billing-eligibility/user-management
+core translated — 350 of 371 methods (~94%).** `claim_first_digest`, `release_first_digest`,
+`mark_roster_confirmed`, `unmark_roster_confirmed`, `delete_user`, `get_users_due_for_digest`,
 `get_abandoned_billing_eligible_users`, `mark_abandoned_billing_email_sent`,
-`mark_reauth_required`, `disengaged_winback_segment`, `get_digest_content`,
+`mark_reauth_required`, `disengaged_winback_segment`, `get_digest_content`, `verify_ownership`,
+`ensure_owner_parent`, `add_label_parent`. Three things worth flagging:
+
+1. **A severe finding, flagged prominently above (not folded into the routine catalog)**:
+   `delete_user` is completely broken under Postgres for every normal user, because its
+   cleanup-table list has never included `households`, and every user has one. See the
+   ⚠️ MUST-FIX-BEFORE-CUTOVER writeup right after §2.24/the hidden-judge-relevance named
+   finding. Mirrored faithfully (same table list as `database.py`), not fixed — the dual-backend
+   test documents the actual per-backend divergence (SQLite orphans silently, Postgres raises
+   `ForeignKeyViolation`) rather than asserting a uniform success neither backend can honestly
+   deliver.
+2. **A second named-finding-style divergence, same class as `get_pending_drips`**:
+   `get_abandoned_billing_eligible_users` compares a TIMESTAMP column to a Python
+   `.isoformat()` cutoff string via lexical TEXT comparison under SQLite (no real date type),
+   which can misjudge same-day time-of-day; under Postgres the same comparison parses the ISO
+   string as a real timestamp and compares chronologically — more correct there, not a bug this
+   migration needs to work around. Not fixed on the SQLite side; flagged for the same Phase 3
+   dual-write validation as `get_pending_drips`.
+3. **Another `str()`-cast fix for the "Postgres returns a real datetime" gotcha class**:
+   `disengaged_winback_segment`'s sort key mixed `last_opened_at` (a real `datetime` under
+   Postgres) with a `''` string fallback — `str()`-cast first, same fix shape as
+   `list_sender_kid_bindings_grouped` and the grade-advance planner's `_recent()` check earlier
+   in this project.
+
+`delete_user`'s Postgres translation also needed a genuine SQL-dialect swap unrelated to the
+above: SQLite's `sqlite_master` table-existence check becomes `information_schema.tables`
+(Postgres's portable standard-SQL catalog view, already used elsewhere by
+`test_schema_drift.py`). 24 new test functions (48 across both backends, except `delete_user`'s
+one test which is intentionally backend-branching rather than parameterized identically):
+first-digest claim/release atomicity, roster confirm/unmark, the delete-user divergence, digest
+scheduling by time-of-day, the abandoned-billing eligibility filter (recent-signup and
+already-paying exclusions), the win-back segment's zero-open-first ranking and email-exclusion
+and inactive/non-paying exclusion, digest content fetch with user-scoping, table-ownership
+verification (including the disallowed-table `ValueError`), and the owner/label
+`digest_parents` row creation. No `_PG_TRUNCATE_TABLES` change needed. Verified: 837 test
+functions across both backends (note: this count includes the backend-branching delete_user
+test as one function, not two identical ones), plus schema_drift's 4 and
+relative_date_translation's 7 — 873 total, all green — against local Postgres 18.4 and the real
+Render dev instance; full local suite re-run clean.
+
+**Remaining scope (~19 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** `get_user_priorities`, `set_user_priorities`,
 `log_attribution_correction`,
 `log_classification_outcome`, `resolve_classification_outcomes`, `delete_reparse_targets`,
 `get_class_life_for_week`, `upsert_class_life_entry`, `get_sender_history_entities`,
-`upsert_discovered_kid`, `get_user_by_phone`, `add_label_parent`, `ensure_owner_parent`,
-`verify_ownership`, `mark_roster_confirmed`, `unmark_roster_confirmed`, `delete_user`,
+`upsert_discovered_kid`, `get_user_by_phone`,
 `cleanup_old_records`, `gate_day_stats`). `claude_calls`' two methods
 (`record_claude_call`/`get_claude_spend_rollup`) remain plain CRUD, NOT gated by the hub's
 retention-policy conversation (that's about whether to ADD a new TTL/purge mechanism, not a

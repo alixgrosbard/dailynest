@@ -4824,3 +4824,248 @@ def test_plan_grade_advance_for_child_idempotent_with_real_db_stamp(db):
     plan2 = db.plan_grade_advance_for_child(child_row)  # now() defaults to real now
     assert plan2['skipped'] is True
     assert plan2['skip_reason'] == 'already_advanced_this_season'
+
+
+# ============ digest scheduling / billing-eligibility / misc ============
+
+def test_claim_first_digest_wins_exactly_once(db):
+    user_id = _make_user(db)
+    assert db.claim_first_digest(user_id) is True
+    assert db.claim_first_digest(user_id) is False  # already claimed
+
+
+def test_claim_first_digest_no_user_id(db):
+    assert db.claim_first_digest(None) is False
+
+
+def test_release_first_digest_allows_reclaim(db):
+    user_id = _make_user(db)
+    db.claim_first_digest(user_id)
+    assert db.release_first_digest(user_id) is True
+    assert db.claim_first_digest(user_id) is True
+
+
+def test_mark_and_unmark_roster_confirmed(db):
+    user_id = _make_user(db)
+    assert db.mark_roster_confirmed(user_id) is True
+    row = _fetch_one_dict(db, 'users', 'id', user_id)
+    assert row['roster_confirmed_at'] is not None
+
+    assert db.unmark_roster_confirmed(user_id) is True
+    row = _fetch_one_dict(db, 'users', 'id', user_id)
+    assert row['roster_confirmed_at'] is None
+
+
+def test_delete_user_removes_row_and_child_data(db):
+    """Real, severe finding (2026-07-22), not a translation bug: delete_user's
+    table list never includes `households`, and create_user auto-creates a
+    1-person household for every new user (matching database.py's own
+    behavior) whose `primary_user_id` FK references this user with NOT NULL,
+    no ON DELETE clause. SQLite never enforces FKs (§2.2), so the SQLite
+    original "succeeds" while silently leaving an orphaned households row
+    pointing at a deleted user_id. Postgres enforces the FK for real and
+    raises ForeignKeyViolation on ANY delete_user call for ANY normal user —
+    this is 100% reproducible, not an edge case, since every signed-up user
+    gets a household. Live call sites: the customer-facing "delete my
+    account" self-service flow (web_server.py, caught and shown as a
+    friendly "email us" error — degrades silently rather than crashing) and
+    an admin endpoint (uncaught). NOT fixed here per this project's
+    mirror-don't-fix rule — the correct fix (delete vs. reassign the
+    household, product judgment) is outside this migration's scope and is
+    flagged prominently in the plan doc as a must-resolve-before-cutover
+    item. This test documents the actual current divergence rather than
+    asserting a success this method cannot deliver under Postgres today."""
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack")
+    event_id = _insert_event(db, user_id)
+
+    if isinstance(db, Database):
+        deleted = db.delete_user(user_id)
+        assert deleted is True
+        assert db.get_user(user_id) is None
+        assert _fetch_one_dict(db, 'children', 'id', child_id) is None
+        assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is None
+    else:
+        import psycopg2
+        with pytest.raises(psycopg2.errors.lookup('23503')):  # foreign_key_violation
+            db.delete_user(user_id)
+
+
+def test_delete_user_missing_user_returns_false(db):
+    assert db.delete_user("does-not-exist") is False
+
+
+def test_get_users_due_for_digest(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, onboarding_complete=1, digest_time="07:00")
+    other_user = _make_user(db)
+    db.update_user(other_user, onboarding_complete=1, digest_time="19:00")
+
+    due = db.get_users_due_for_digest(datetime(2026, 8, 1, 7, 0))
+    assert len(due) == 1
+    assert due[0]['id'] == user_id
+
+
+def test_get_users_due_for_digest_skips_incomplete_onboarding(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, digest_time="07:00")  # onboarding_complete left 0
+
+    due = db.get_users_due_for_digest(datetime(2026, 8, 1, 7, 0))
+    assert due == []
+
+
+def _set_user_column(db_, user_id, **cols):
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        for col, val in cols.items():
+            cursor.execute(
+                f"UPDATE users SET {col} = {placeholder} WHERE id = {placeholder}",
+                (val, user_id))
+
+
+def test_get_abandoned_billing_eligible_users(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, onboarding_complete=1)
+    old_created = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime('%Y-%m-%d %H:%M:%S')
+    _set_user_column(db, user_id, created_at=old_created)
+
+    eligible = db.get_abandoned_billing_eligible_users()
+    assert len(eligible) == 1
+    assert eligible[0]['id'] == user_id
+
+
+def test_get_abandoned_billing_eligible_users_excludes_recent_signup(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, onboarding_complete=1)
+    # created_at defaults to "now" — well within the 24h window.
+    assert db.get_abandoned_billing_eligible_users() == []
+
+
+def test_get_abandoned_billing_eligible_users_excludes_already_paying(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, onboarding_complete=1)
+    old_created = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime('%Y-%m-%d %H:%M:%S')
+    _set_user_column(db, user_id, created_at=old_created, stripe_customer_id="cus_123")
+
+    assert db.get_abandoned_billing_eligible_users() == []
+
+
+def test_mark_abandoned_billing_email_sent(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, onboarding_complete=1)
+    old_created = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime('%Y-%m-%d %H:%M:%S')
+    _set_user_column(db, user_id, created_at=old_created)
+
+    db.mark_abandoned_billing_email_sent(user_id)
+
+    assert db.get_abandoned_billing_eligible_users() == []
+
+
+def test_disengaged_winback_segment_ranks_zero_opens_first(db):
+    user_a = _make_user(db)
+    user_b = _make_user(db)
+    db.update_user(user_a, grandfathered=1)
+    db.update_user(user_b, grandfathered=1)
+
+    db.log_digest(5, 3, "<html>a</html>", user_id=user_a)
+    db.log_digest(5, 3, "<html>b</html>", user_id=user_b)
+    log_id = db.get_user_digest_history(user_b, limit=1)[0]['id']
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE digest_history SET opened_at = CURRENT_TIMESTAMP WHERE id = {placeholder}",
+            (log_id,))
+
+    result = db.disengaged_winback_segment(days_back=21)
+    assert result['open_data_available'] is True
+    by_email_opened = {s['email']: s['opened'] for s in result['segment']}
+    a_email = db.get_user(user_a)['email']
+    b_email = db.get_user(user_b)['email']
+    assert by_email_opened[a_email] == 0
+    assert by_email_opened[b_email] == 1
+    # Zero-open user ranks before the opened user.
+    emails_in_order = [s['email'] for s in result['segment']]
+    assert emails_in_order.index(a_email) < emails_in_order.index(b_email)
+
+
+def test_disengaged_winback_segment_excludes_emails(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, grandfathered=1)
+    email = db.get_user(user_id)['email']
+
+    result = db.disengaged_winback_segment(days_back=21, exclude_emails=[email])
+    assert result['segment'] == []
+
+
+def test_disengaged_winback_segment_excludes_inactive_and_non_paying(db):
+    user_id = _make_user(db)  # not grandfathered, no subscription, no trial
+    result = db.disengaged_winback_segment(days_back=21)
+    emails = {s['email'] for s in result['segment']}
+    assert db.get_user(user_id)['email'] not in emails
+
+
+def test_get_digest_content(db):
+    user_id = _make_user(db)
+    db.log_digest(5, 3, "<html>hi</html>", user_id=user_id)
+    log_id = db.get_user_digest_history(user_id, limit=1)[0]['id']
+    content = db.get_digest_content(log_id)
+    assert content == "<html>hi</html>"
+
+
+def test_get_digest_content_scoped_to_wrong_user_returns_none(db):
+    user_id = _make_user(db)
+    other_user = _make_user(db)
+    db.log_digest(5, 3, "<html>hi</html>", user_id=user_id)
+    log_id = db.get_user_digest_history(user_id, limit=1)[0]['id']
+    assert db.get_digest_content(log_id, user_id=other_user) is None
+    assert db.get_digest_content(log_id, user_id=user_id) == "<html>hi</html>"
+
+
+def test_get_digest_content_missing(db):
+    assert db.get_digest_content(999999) is None
+
+
+def test_verify_ownership_true_and_false(db):
+    user_id = _make_user(db)
+    other_user = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack")
+
+    assert db.verify_ownership('children', child_id, user_id) is True
+    assert db.verify_ownership('children', child_id, other_user) is False
+
+
+def test_verify_ownership_missing_record(db):
+    user_id = _make_user(db)
+    assert db.verify_ownership('children', 'does-not-exist', user_id) is False
+
+
+def test_verify_ownership_rejects_disallowed_table(db):
+    user_id = _make_user(db)
+    with pytest.raises(ValueError):
+        db.verify_ownership('users', user_id, user_id)
+
+
+def test_ensure_owner_parent_creates_and_is_idempotent(db):
+    user_id = _make_user(db)
+    parent_id = db.ensure_owner_parent(user_id)
+    assert parent_id
+
+    again = db.ensure_owner_parent(user_id)
+    assert again == parent_id
+
+
+def test_add_label_parent(db):
+    user_id = _make_user(db)
+    parent_id = db.add_label_parent(user_id, "  Grandma  ")
+    assert parent_id
+
+    row = _fetch_one_dict(db, 'digest_parents', 'parent_id', parent_id)
+    assert row['display_name'] == "Grandma"
+    assert row['kind'] == "label"
+
+
+def test_add_label_parent_empty_name_returns_none(db):
+    user_id = _make_user(db)
+    assert db.add_label_parent(user_id, "   ") is None
