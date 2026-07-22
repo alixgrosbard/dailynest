@@ -78,7 +78,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'learned_senders', 'learned_marketing_senders',
                         'sender_kid_bindings', 'sender_kid_signals',
                         'extracted_entities', 'event_entities', 'entity_links',
-                        'scan_jobs', 'pdf_retry_queue', 'camp_backfill_queue']
+                        'scan_jobs', 'pdf_retry_queue', 'camp_backfill_queue',
+                        'pending_form_submissions']
 
 
 def _truncate_pg(instance):
@@ -4307,3 +4308,85 @@ def test_backfill_child_programs_from_camp_skips_already_backfilled(db):
 
     n = db.backfill_child_programs_from_camp()  # second run: nothing left to do
     assert n == 0
+
+
+# ============ pending_form_submissions ============
+
+def test_stash_and_consume_pending_form(db):
+    token = uuid.uuid4().hex
+    ok = db.stash_pending_form(token, "/some/target", {"field": "value"})
+    assert ok is True
+
+    result = db.consume_pending_form(token)
+    assert result == {'target_url': "/some/target", 'form_data': {"field": "value"}}
+
+
+def test_consume_pending_form_is_single_use(db):
+    token = uuid.uuid4().hex
+    db.stash_pending_form(token, "/some/target", {"a": 1})
+
+    first = db.consume_pending_form(token)
+    assert first is not None
+
+    second = db.consume_pending_form(token)
+    assert second is None
+
+
+def test_consume_pending_form_missing_token(db):
+    assert db.consume_pending_form("does-not-exist") is None
+
+
+def test_consume_pending_form_expired_returns_none_but_still_deletes(db):
+    token = uuid.uuid4().hex
+    db.stash_pending_form(token, "/some/target", {"a": 1})
+
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    old_dt = (datetime.now(timezone.utc) - timedelta(minutes=30)).replace(tzinfo=None)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE pending_form_submissions SET created_at = {placeholder} "
+            f"WHERE token = {placeholder}",
+            (old_dt, token),
+        )
+
+    assert db.consume_pending_form(token, max_age_minutes=15) is None
+
+    # Deleted even though expired (single-use, no indefinite-retry leak).
+    row = _fetch_one_dict(db, 'pending_form_submissions', 'token', token)
+    assert row is None
+
+
+def test_stash_pending_form_defaults_empty_form_data(db):
+    token = uuid.uuid4().hex
+    db.stash_pending_form(token, "/some/target", None)
+    result = db.consume_pending_form(token)
+    assert result == {'target_url': "/some/target", 'form_data': {}}
+
+
+def test_cleanup_expired_pending_forms_deletes_old_rows(db):
+    old_token = uuid.uuid4().hex
+    fresh_token = uuid.uuid4().hex
+    db.stash_pending_form(old_token, "/old", {})
+    db.stash_pending_form(fresh_token, "/fresh", {})
+
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    old_dt = (datetime.now(timezone.utc) - timedelta(minutes=30)).replace(tzinfo=None)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE pending_form_submissions SET created_at = {placeholder} "
+            f"WHERE token = {placeholder}",
+            (old_dt, old_token),
+        )
+
+    deleted = db.cleanup_expired_pending_forms(max_age_minutes=15)
+    assert deleted == 1
+
+    assert _fetch_one_dict(db, 'pending_form_submissions', 'token', old_token) is None
+    assert _fetch_one_dict(db, 'pending_form_submissions', 'token', fresh_token) is not None
+
+
+def test_cleanup_expired_pending_forms_no_expired_rows(db):
+    db.stash_pending_form(uuid.uuid4().hex, "/fresh", {})
+    assert db.cleanup_expired_pending_forms(max_age_minutes=15) == 0

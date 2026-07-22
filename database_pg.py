@@ -8183,10 +8183,78 @@ class PostgresDatabase:
                 print(f"[DB Migration] Backfilled programs from camp for {n} child row(s)")
             return n
 
+    # ============ PENDING_FORM_SUBMISSIONS ============
+
+    def stash_pending_form(self, token: str, target_url: str,
+                            form_data: Dict) -> bool:
+        try:
+            payload = json.dumps(form_data) if form_data else '{}'
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO pending_form_submissions
+                       (token, target_url, form_data_json)
+                       VALUES (%s, %s, %s)""",
+                    (token, target_url, payload),
+                )
+            return True
+        except Exception as e:
+            print(f"[DB] stash_pending_form failed: {e}")
+            return False
+
+    def consume_pending_form(self, token: str,
+                              max_age_minutes: int = 15) -> Optional[Dict]:
+        try:
+            cutoff = datetime.utcnow() - timedelta(minutes=max_age_minutes)
+            cutoff_str = cutoff.strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT token, target_url, form_data_json, created_at "
+                    "FROM pending_form_submissions WHERE token = %s",
+                    (token,),
+                )
+                row = cursor.fetchone()
+                if not row:
+                    return None
+                cursor.execute(
+                    "DELETE FROM pending_form_submissions WHERE token = %s",
+                    (token,),
+                )
+                created_at = row['created_at']
+                # Postgres returns a real datetime for TIMESTAMP columns
+                # (SQLite returns the raw stored string) — cast to str for
+                # the same lexical cutoff comparison both backends use.
+                if created_at and str(created_at) < cutoff_str:
+                    return None  # expired
+                form_data = json.loads(row['form_data_json'] or '{}')
+                return {
+                    'target_url': row['target_url'],
+                    'form_data': form_data,
+                }
+        except Exception as e:
+            print(f"[DB] consume_pending_form failed: {e}")
+            return None
+
+    def cleanup_expired_pending_forms(self, max_age_minutes: int = 15) -> int:
+        try:
+            cutoff = datetime.utcnow() - timedelta(minutes=max_age_minutes)
+            cutoff_str = cutoff.strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM pending_form_submissions WHERE created_at < %s",
+                    (cutoff_str,),
+                )
+                return cursor.rowcount or 0
+        except Exception as e:
+            print(f"[DB] cleanup_expired_pending_forms failed: {e}")
+            return 0
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (313 of database.py's 371 methods, ~84%): the full
+# Translated so far (316 of database.py's 371 methods, ~85%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8221,32 +8289,28 @@ class PostgresDatabase:
 # and backfill_child_programs_from_camp (list_camp_email_ids,
 # list_camp_users, list_camp_emails_with_meta, enqueue_camp_backfill,
 # claim_camp_backfill_batch, mark_camp_backfill, camp_backfill_counts,
-# reset_camp_backfill, backfill_child_programs_from_camp).
+# reset_camp_backfill, backfill_child_programs_from_camp), and — as of
+# this update — the full PENDING_FORM_SUBMISSIONS table (stash_pending_form,
+# consume_pending_form, cleanup_expired_pending_forms).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. New catalog entry, **§2.24** — caught by
-# local-Postgres verification before it ever reached the real Render
-# instance: `_CAMP_EMAIL_WHERE`/`_CAMP_PROCESSED_WHERE` contain `LIKE
-# '%camp%'`; call sites that pass a bound-parameter tuple broke with
-# `tuple index out of range`, because psycopg2 splices %s placeholders
-# via Python's own %-string-substitution, and once params are passed ANY
-# other literal % in the query is also misread as a formatting token.
-# Fixed by doubling to `%%camp%%` — confirmed safe on both the
-# params-passed side (psycopg2 unescapes %% back to %) and the no-params
-# side (Postgres's LIKE treats %% as equivalent to % — two consecutive
-# wildcards match the same strings as one), verified directly rather than
-# assumed. First LIKE-with-literal-%-and-bound-params combination in this
-# project.
+# footer stays a compact pointer. No new gotcha-catalog entry this batch;
+# consume_pending_form's expiry check does a lexical created_at < cutoff_str
+# comparison (mirroring SQLite's own approach, not a SQL-side date
+# function), so the Postgres translation str()-casts row['created_at']
+# first, since psycopg2 returns a real datetime for TIMESTAMP columns
+# where SQLite returns the stored string — already-known rule, no new
+# finding.
 #
-# Verified: tests/test_database_dual.py passes both backends (362 test
-# functions x 2 backends = 724 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 733) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (736 test
+# functions across both backends, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 747) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~54 of database.py's other methods, excluding 5
+# NOT yet translated (~51 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of smaller, more
 # specialized subsystems:
-# pending_form_submissions, the grade-advance system, the survey system,
+# the grade-advance system, the survey system,
 # critic/judge review flags + date-demotion/restore, and assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution
 # helpers. `claude_calls`' two methods (record_claude_call/

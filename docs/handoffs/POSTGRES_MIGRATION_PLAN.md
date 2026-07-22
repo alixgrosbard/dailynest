@@ -2097,10 +2097,25 @@ test functions (724 across both backends) plus schema_drift's 4 and relative_dat
 7 — 733 total, all green — against local Postgres 18.4 and the real Render dev instance; full
 local suite re-run clean.
 
-**Remaining scope (~54 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** `pending_form_submissions`
-(`stash_pending_form`, `consume_pending_form`, `cleanup_expired_pending_forms`), the
-grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`,
+**Update 2026-07-22 (later still): the full `pending_form_submissions` table translated — 316
+of 371 methods (~85%).** `stash_pending_form`, `consume_pending_form`,
+`cleanup_expired_pending_forms`. No new gotcha — the one thing worth flagging is a straight
+application of the already-known "psycopg2 returns a real `datetime` for TIMESTAMP columns,
+SQLite returns the stored string" rule: `consume_pending_form`'s expiry check does a lexical
+`created_at < cutoff_str` comparison (matching SQLite's own string-comparison approach, not a
+SQL-side date function), so the Postgres translation explicitly `str()`-casts `row['created_at']`
+before the comparison. Confirmed the resulting lexical comparison stays correct even with
+Postgres's microsecond-precision suffix (a longer string with an identical prefix still sorts
+after the plain cutoff, which is the correct direction). 7 new test functions (14 across both
+backends): stash+consume round trip, single-use consumption, missing-token, the expiry path
+(still deletes even when expired, single-use holds either way), the `None`-form_data default,
+and the full `cleanup_expired_pending_forms` old-vs-fresh-row split. `pending_form_submissions`
+added to `_PG_TRUNCATE_TABLES`. Verified: 736 test functions across both backends, plus
+schema_drift's 4 and relative_date_translation's 7 — 747 total, all green — against local
+Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
+
+**Remaining scope (~51 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** the grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`, 
 `advance_child_grade`), the survey system (`get_survey_state`, `mark_survey_answered`,
 `mark_survey_dismissed`), critic/judge review flags + date-demotion/restore
 (`mark_event_critic_reviewed`, `mark_action_critic_reviewed`, `mark_event_judge_reviewed`,
