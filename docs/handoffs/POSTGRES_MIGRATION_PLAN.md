@@ -1838,14 +1838,41 @@ Verified: `tests/test_database_dual.py` now has 239 test functions (478 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 489 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** `sms_optouts`/`sms_log`/`sms_moments`, ahead of
-`claude_calls` (the two the hub already flagged needing a retention-policy conversation before
-their shape gets locked in — that conversation is about whether to ADD a retention/TTL
-mechanism, not a blocker on translating the EXISTING read/write methods faithfully; only a NEW
-purge mechanism would need to wait on that input, so pure translation of these two tables'
-current methods can proceed on schedule). After those two, what remains is mostly smaller
-admin/founder-tooling odds and ends per §1's inventory. Continuing the same batch-by-batch
-discipline. Each new batch should keep getting its own test coverage in
+**Update 2026-07-22 (later still): the full SMS surface translated — 246 of 364 methods,
+~68%.** `sms_optouts` (`is_phone_opted_out`/`add_sms_optout`/`remove_sms_optout`), `sms_log`
+(`log_sms`/`get_sms_log`), SMS opt-in on `users` (`set_user_sms_optin`/`clear_user_sms_optin`/
+`get_sms_optin_users`), `sms_moments` (`claim_sms_moment`/`stamp_sms_moment`/`get_sms_moment`/
+`count_sent_sms_moments`/`get_last_digest_sent_at`), `sms_pending_confirms`
+(`add_sms_pending_confirm`/`get_newest_pending_confirm`/`mark_pending_confirm_consumed`), and
+the two "moment candidate" reads against `pending_events`/`action_items`
+(`get_moment_candidate_events`/`get_moment_candidate_actions`).
+
+No new gotcha shapes — all four SMS tables already use a real autoincrement `id` in their own
+`ORDER BY` clauses (never SQLite's `rowid`), so §2.21 doesn't apply anywhere here. Confirmed a
+small, useful extension of §2.9 translating the moment-candidate reads: Postgres's
+function-style `date(text)` parses and truncates a full `'YYYY-MM-DD HH:MM:SS'` string to just
+the date identically to SQLite's `date()`, even without an explicit `substr()`
+pre-truncation — verified directly against real Postgres, not assumed from the existing
+`date(substr(...))` finding.
+
+Verified: `tests/test_database_dual.py` now has 259 test functions (518 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 529 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Remaining scope (~118 of 364 methods):** a long tail of smaller, more specialized
+subsystems — `demo_funnel_leads`, `discovered_kids`, `learned_senders`/
+`learned_marketing_senders`, `sender_kid_signals`/bindings, the `extracted_entities`/
+`entity_links` surface, `scan_jobs`, `pdf_retry_queue`, `camp_backfill_queue`,
+`pending_form_submissions`, the grade-advance system, the survey system, critic/judge review
+flags + date-demotion/restore, and assorted digest-scheduling/user-priority/billing-eligibility
+helpers. `claude_calls`' two methods (`record_claude_call`/`get_claude_spend_rollup`) are
+plain CRUD and NOT gated by the hub's retention-policy conversation — that conversation is
+about whether to ADD a new TTL/purge mechanism, not a blocker on translating the methods that
+already exist, so they can be picked up whenever convenient rather than being deliberately
+saved for last. `_get_connection`/`_init_db` and `backfill_household_schedules`/
+`backfill_households`/`normalize_school_names` remain deliberately unported — SQLite
+boot-only machinery with no Postgres equivalent (schema comes from Alembic). Continuing the
+same batch-by-batch discipline. Each new batch should keep getting its own test coverage in
 `tests/test_database_dual.py` and should specifically try to break any gotcha category it's
 the first to touch — that's the pattern that found §2.16 through §2.21 and the
 get_pending_drips divergence, none of which were visible from reading the schema first. Treat

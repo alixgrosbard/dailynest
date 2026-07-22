@@ -6222,9 +6222,345 @@ class PostgresDatabase:
         return out
 
 
+    # ============ SMS ============
+    # All four tables here (sms_optouts, sms_log, sms_moments,
+    # sms_pending_confirms) already use a real autoincrement `id` in their
+    # own ORDER BY clauses (never SQLite's `rowid`), so §2.21 doesn't apply
+    # anywhere in this section — nothing to translate there.
+
+    @staticmethod
+    def _phone_last4(phone: str) -> str:
+        """Copied verbatim (not imported) — this is a @staticmethod bound
+        to the Database CLASS in database.py, not a module-level function,
+        so it isn't in the pure-helpers import block at the top of this
+        file. Trivial and DB-free either way."""
+        digits = ''.join(c for c in (phone or '') if c.isdigit())
+        return digits[-4:] if digits else ''
+
+    def is_phone_opted_out(self, phone: str) -> bool:
+        """True if this phone has an active STOP opt-out. Fail-CLOSED: any
+        error returns True."""
+        if not phone:
+            return True
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM sms_optouts WHERE phone = %s LIMIT 1",
+                    (phone.strip(),))
+                row = cursor.fetchone()
+            return row is not None
+        except Exception as e:
+            print(f"[sms] opt-out check failed, treating as opted-out: {e}")
+            return True
+
+    def add_sms_optout(self, phone: str, user_id: str = None) -> bool:
+        """Persist a STOP opt-out. Idempotent — §2.3: INSERT OR IGNORE ->
+        ON CONFLICT (phone) DO NOTHING, targeting the UNIQUE(phone)
+        constraint."""
+        if not phone:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO sms_optouts (phone, user_id) "
+                    "VALUES (%s, %s) ON CONFLICT (phone) DO NOTHING",
+                    (phone.strip(), user_id))
+            return True
+        except Exception as e:
+            print(f"[sms] add opt-out failed (non-fatal): {e}")
+            return False
+
+    def remove_sms_optout(self, phone: str) -> bool:
+        """Clear an opt-out (START/UNSTOP). Idempotent."""
+        if not phone:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM sms_optouts WHERE phone = %s",
+                               (phone.strip(),))
+            return True
+        except Exception as e:
+            print(f"[sms] remove opt-out failed (non-fatal): {e}")
+            return False
+
+    def log_sms(self, direction: str, phone: str = '', body: str = '',
+                status: str = '') -> None:
+        """Append an SMS log row. Stores ONLY phone last-4 + a 40-char
+        body preview. Fail-open."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO sms_log (direction, phone_last4, body_preview, status) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (direction, self._phone_last4(phone),
+                     (body or '')[:40], status))
+        except Exception as e:
+            print(f"[sms] log write failed (non-fatal): {e}")
+
+    def get_sms_log(self, limit: int = 100) -> List[Dict]:
+        """Recent SMS log rows, newest first. Read-only."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT id, direction, phone_last4, body_preview, status, "
+                    "created_at FROM sms_log ORDER BY id DESC LIMIT %s",
+                    (int(limit),))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[sms] log read failed (non-fatal): {e}")
+            return []
+
+    def set_user_sms_optin(self, user_id: str, phone: str) -> bool:
+        """Record explicit SMS consent: store the E.164 phone + stamp
+        sms_opted_in_at. Also clears any prior STOP opt-out for this
+        phone."""
+        phone = (phone or '').strip()
+        if not user_id or not phone:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET phone = %s, "
+                    "sms_opted_in_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (phone, user_id))
+                cursor.execute("DELETE FROM sms_optouts WHERE phone = %s", (phone,))
+            return True
+        except Exception as e:
+            print(f"[sms] set opt-in failed (non-fatal): {e}")
+            return False
+
+    def clear_user_sms_optin(self, user_id: str) -> bool:
+        """Clear SMS consent."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET sms_opted_in_at = NULL WHERE id = %s",
+                    (user_id,))
+            return True
+        except Exception as e:
+            print(f"[sms] clear opt-in failed (non-fatal): {e}")
+            return False
+
+    def get_sms_optin_users(self) -> List[Dict]:
+        """Active users who have personally opted into SMS."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT * FROM users WHERE is_active = 1 "
+                    "AND phone IS NOT NULL AND phone != '' "
+                    "AND sms_opted_in_at IS NOT NULL")
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[sms] opt-in user query failed (non-fatal): {e}")
+            return []
+
+    def claim_sms_moment(self, user_id: str, local_date: str,
+                         purpose: str = 'right_moment',
+                         item_keys: str = '') -> bool:
+        """Atomically claim tonight's moment slot for a user. §2.3:
+        INSERT OR IGNORE -> ON CONFLICT (user_id, local_date, purpose)
+        DO NOTHING, checking rowcount == 1 (same idiom as
+        add_pending_event's dedup insert)."""
+        if not user_id or not local_date:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO sms_moments "
+                    "(user_id, local_date, purpose, item_keys) "
+                    "VALUES (%s, %s, %s, %s) "
+                    "ON CONFLICT (user_id, local_date, purpose) DO NOTHING",
+                    (user_id, local_date, purpose, item_keys or ''))
+                return cursor.rowcount == 1
+        except Exception as e:
+            print(f"[sms-moment] claim failed (treating as claimed): {e}")
+            return False
+
+    def stamp_sms_moment(self, user_id: str, local_date: str,
+                         status: str, purpose: str = 'right_moment') -> None:
+        """Record the outcome ('sent' | 'failed') on tonight's claim."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE sms_moments SET status = %s, "
+                    "sent_at = CASE WHEN %s = 'sent' THEN CURRENT_TIMESTAMP "
+                    "ELSE sent_at END "
+                    "WHERE user_id = %s AND local_date = %s AND purpose = %s",
+                    (status, status, user_id, local_date, purpose))
+        except Exception as e:
+            print(f"[sms-moment] stamp failed (non-fatal): {e}")
+
+    def get_sms_moment(self, user_id: str, local_date: str,
+                       purpose: str = 'right_moment') -> Optional[Dict]:
+        """Tonight's claim row for a user, or None."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT * FROM sms_moments WHERE user_id = %s "
+                    "AND local_date = %s AND purpose = %s",
+                    (user_id, local_date, purpose))
+                row = cursor.fetchone()
+            return dict(row) if row else None
+        except Exception as e:
+            print(f"[sms-moment] get failed (non-fatal): {e}")
+            return None
+
+    def count_sent_sms_moments(self, user_id: str) -> int:
+        """How many moment texts this user has ever been sent."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM sms_moments "
+                    "WHERE user_id = %s AND status = 'sent'",
+                    (user_id,))
+                row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:
+            print(f"[sms-moment] count failed (non-fatal): {e}")
+            return 0
+
+    def get_last_digest_sent_at(self, user_id: str) -> Optional[str]:
+        """MAX(sent_at) from digest_history for a user, or None."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT MAX(sent_at) FROM digest_history WHERE user_id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+            return row[0] if row and row[0] else None
+        except Exception as e:
+            print(f"[sms-moment] last-digest lookup failed (non-fatal): {e}")
+            return None
+
+    # ---- Inbound-SMS confirm-before-add hold ----
+
+    def add_sms_pending_confirm(self, message_sid: str, user_id: str,
+                                owner_uid: str, payload: str) -> bool:
+        """Park a parsed-but-unconfirmed SMS payload keyed by MessageSid.
+        §2.3: INSERT OR IGNORE -> ON CONFLICT (message_sid) DO NOTHING,
+        checking rowcount == 1."""
+        message_sid = (message_sid or '').strip()
+        if not message_sid or not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO sms_pending_confirms "
+                    "(message_sid, user_id, owner_uid, payload) "
+                    "VALUES (%s, %s, %s, %s) "
+                    "ON CONFLICT (message_sid) DO NOTHING",
+                    (message_sid, user_id, owner_uid, payload or ''))
+                return cursor.rowcount == 1
+        except Exception as e:
+            print(f"[sms-inbound] pending-confirm insert failed (non-fatal): {e}")
+            return False
+
+    def get_newest_pending_confirm(self, user_id: str,
+                                   max_age_hours: int = 48) -> Optional[Dict]:
+        """The newest still-pending (un-consumed, un-expired) confirm hold
+        for a user, or None.
+
+        §2.4 catalog: datetime('now', ?) -> (NOW() AT TIME ZONE 'UTC') +
+        %s::interval, bound parameter reused verbatim."""
+        if not user_id:
+            return None
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT * FROM sms_pending_confirms "
+                    "WHERE user_id = %s AND status = 'pending' "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval "
+                    "ORDER BY id DESC LIMIT 1",
+                    (user_id, f'-{int(max_age_hours)} hours'))
+                row = cursor.fetchone()
+            return dict(row) if row else None
+        except Exception as e:
+            print(f"[sms-inbound] pending-confirm read failed (non-fatal): {e}")
+            return None
+
+    def mark_pending_confirm_consumed(self, confirm_id: int) -> bool:
+        """Flip a confirm hold to 'consumed' after its payload is
+        committed."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE sms_pending_confirms SET status = 'consumed', "
+                    "consumed_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (int(confirm_id),))
+            return True
+        except Exception as e:
+            print(f"[sms-inbound] pending-confirm consume failed (non-fatal): {e}")
+            return False
+
+    def get_moment_candidate_events(self, user_id: str,
+                                    date_str: str) -> List[Dict]:
+        """Live (not dismissed/hidden) events dated date_str (YYYY-MM-DD).
+
+        `date(start_time) = %s`: start_time is TEXT and may hold either a
+        bare date or a full datetime string. Confirmed directly against
+        real Postgres that its function-style `date(text)` parses and
+        truncates a full 'YYYY-MM-DD HH:MM:SS' string to just the date
+        identically to SQLite's `date()` — an extension of §2.9's finding
+        (unchanged even without an explicit substr() pre-truncation)."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT event_id, title, child_name, start_time, "
+                    "created_at, source_email_id, thread_id "
+                    "FROM pending_events WHERE user_id = %s "
+                    "AND date(start_time) = %s "
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    (user_id, date_str))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[sms-moment] event query failed (non-fatal): {e}")
+            return []
+
+    def get_moment_candidate_actions(self, user_id: str,
+                                     date_str: str) -> List[Dict]:
+        """Live (not done/dismissed/hidden) action items due date_str."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT item_id, task, child_name, item_type, deadline, "
+                    "created_at, source_email_id, thread_id "
+                    "FROM action_items WHERE user_id = %s "
+                    "AND date(deadline) = %s AND done = 0 "
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    (user_id, date_str))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[sms-moment] action query failed (non-fatal): {e}")
+            return []
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (227 of database.py's 364 methods, ~62%): the full
+# Translated so far (246 of database.py's 364 methods, ~68%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -6238,37 +6574,44 @@ class PostgresDatabase:
 # RADAR_RUN_SNAPSHOTS/RADAR_COMPARE_RESULTS, the full DIGEST_QUALITY_EVENTS/
 # EDITOR_ACTIONS surface, the full QA_FINDINGS + finding-fingerprint
 # subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS,
-# get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, and — as
-# of this update — the full DETECTED_CAMPS subsystem (upsert_detected_camp,
-# get_detected_camps/get_detected_camp_domains, dismiss_detected_camp,
-# camp_unhide_sweep, camp_dated_items_health, detected_camps_cleanup,
-# detected_camps_person_name_cleanup).
+# get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, the full
+# DETECTED_CAMPS subsystem, and — as of this update — the full SMS surface
+# (sms_optouts, sms_log, sms_moments, sms_pending_confirms, plus the two
+# pending_events/action_items "moment candidate" reads).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha shapes — upsert_
-# detected_camp mirrors the SQLite original's manual SELECT-then-branch
-# exactly (not translated to ON CONFLICT, even though the table's
-# UNIQUE(user_id, domain) would support it, since the original doesn't use
-# one either — mirror, don't improve). camp_unhide_sweep's substr(...)
-# comparisons are TEXT-to-TEXT (a plain 'YYYY-MM-DD' string parameter, not
-# a computed date/timestamp expression), so no §2.17-style cast needed.
-# camp_dated_items_health passes `since` as a native Python datetime
-# (not a pre-formatted string), so no format-mismatch risk like
-# get_pending_drips's divergence.
+# footer stays a compact pointer. No new gotcha shapes — all four SMS
+# tables already use a real autoincrement `id` in their own ORDER BY
+# clauses (never SQLite's `rowid`), so §2.21 doesn't apply anywhere here.
+# `_phone_last4` is copied verbatim (not imported) since it's a
+# `@staticmethod` bound to the `Database` class in database.py, not a
+# module-level function, so it wasn't in the pure-helpers import block.
+# `get_moment_candidate_events/actions` confirmed a small extension of
+# §2.9: Postgres's function-style `date(text)` parses and truncates a
+# full `'YYYY-MM-DD HH:MM:SS'` string to just the date identically to
+# SQLite, even without an explicit `substr()` pre-truncation — verified
+# directly, not assumed.
 #
-# Verified: tests/test_database_dual.py passes both backends (239 test
-# functions x 2 backends = 478 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 489) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (259 test
+# functions x 2 backends = 518 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 529) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~137 of database.py's other methods) — next
-# targets: sms_optouts/sms_log/sms_moments, ahead of claude_calls (the two
-# the hub already flagged as needing a retention-policy conversation
-# before their shape gets locked in — that conversation is about whether
-# to ADD a retention/TTL mechanism, not a blocker on translating the
-# EXISTING read/write methods faithfully; only a NEW purge mechanism needs
-# to wait on that input). After those two, what remains is mostly smaller
-# admin/founder-tooling odds and ends per the plan doc's §1 inventory.
-# Continue the established batch-by-batch, test-every-batch discipline.
-# See the plan doc's "What's NOT done yet" section for the exact
-# resumption point.
+# NOT yet translated (~118 of database.py's other methods) — a long tail
+# of smaller, more specialized subsystems: demo_funnel_leads,
+# discovered_kids, learned_senders/learned_marketing_senders, sender_kid_
+# signals/bindings, the extracted_entities/entity_links surface, scan_jobs,
+# pdf_retry_queue, camp_backfill_queue, pending_form_submissions, the
+# grade-advance system, the survey system, critic/judge review flags +
+# date-demotion/restore, and assorted digest-scheduling/user-priority/
+# billing-eligibility helpers. `claude_calls`' two methods
+# (record_claude_call/get_claude_spend_rollup) are plain CRUD, not gated
+# by the hub's retention-policy conversation (that's about ADDING a new
+# TTL mechanism, not blocking translation of what exists) — safe to
+# translate whenever convenient. `_get_connection`/`_init_db` and
+# `backfill_household_schedules`/`backfill_households`/
+# `normalize_school_names` remain deliberately unported —
+# `_init_db()`-boot-only SQLite bootstrap machinery database_pg.py has no
+# equivalent of (Postgres schema comes from Alembic). Continue the
+# established batch-by-batch, test-every-batch discipline. See the plan
+# doc's "What's NOT done yet" section for the exact resumption point.

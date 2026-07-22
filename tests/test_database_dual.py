@@ -72,7 +72,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'radar_compare_results', 'digest_quality_events',
                         'qa_findings', 'editor_actions', 'radar_items',
                         'observations', 'obs_links', 'capture_log',
-                        'detected_camps']
+                        'detected_camps', 'sms_optouts', 'sms_log',
+                        'sms_moments', 'sms_pending_confirms']
 
 
 def _truncate_pg(instance):
@@ -3024,3 +3025,174 @@ def test_detected_camps_person_name_cleanup_dismiss(db):
     db.detected_camps_person_name_cleanup(classify, execute=True)
     assert db.get_detected_camps(user_id) == []
     assert len(db.get_detected_camps(user_id, include_dismissed=True)) == 1
+
+
+# ============ sms_optouts / sms_log ============
+
+def test_sms_optout_lifecycle(db):
+    assert db.is_phone_opted_out("+15551234567") is False
+    assert db.add_sms_optout("+15551234567") is True
+    assert db.is_phone_opted_out("+15551234567") is True
+    # Idempotent re-add.
+    assert db.add_sms_optout("+15551234567") is True
+    assert db.remove_sms_optout("+15551234567") is True
+    assert db.is_phone_opted_out("+15551234567") is False
+
+
+def test_is_phone_opted_out_no_phone_fails_closed(db):
+    assert db.is_phone_opted_out(None) is True
+    assert db.is_phone_opted_out("") is True
+
+
+def test_log_sms_and_get_sms_log(db):
+    db.log_sms(direction="outbound", phone="+15551234567",
+               body="Your kid's field day is tomorrow!", status="sent")
+    logs = db.get_sms_log()
+    assert len(logs) == 1
+    assert logs[0]['phone_last4'] == "4567"
+    assert logs[0]['direction'] == "outbound"
+    assert "field day" in logs[0]['body_preview']
+
+
+def test_phone_last4_short_number(db):
+    db.log_sms(direction="outbound", phone="123", body="x")
+    logs = db.get_sms_log()
+    assert logs[0]['phone_last4'] == "123"
+
+
+# ============ SMS opt-in ============
+
+def test_set_and_clear_user_sms_optin(db):
+    user_id = _make_user(db)
+    assert db.set_user_sms_optin(user_id, "+15551234567") is True
+    users = db.get_sms_optin_users()
+    assert user_id in {u['id'] for u in users}
+
+    db.clear_user_sms_optin(user_id)
+    users = db.get_sms_optin_users()
+    assert user_id not in {u['id'] for u in users}
+
+
+def test_set_user_sms_optin_clears_prior_optout(db):
+    user_id = _make_user(db)
+    db.add_sms_optout("+15551234567")
+    db.set_user_sms_optin(user_id, "+15551234567")
+    assert db.is_phone_opted_out("+15551234567") is False
+
+
+def test_set_user_sms_optin_missing_args(db):
+    assert db.set_user_sms_optin(None, "+15551234567") is False
+    assert db.set_user_sms_optin("u1", "") is False
+
+
+# ============ sms_moments ============
+
+def test_claim_sms_moment_is_exactly_once(db):
+    user_id = _make_user(db)
+    assert db.claim_sms_moment(user_id, "2026-07-21") is True
+    assert db.claim_sms_moment(user_id, "2026-07-21") is False  # already claimed
+
+
+def test_stamp_and_get_sms_moment(db):
+    user_id = _make_user(db)
+    db.claim_sms_moment(user_id, "2026-07-21", item_keys="e1,e2")
+    db.stamp_sms_moment(user_id, "2026-07-21", "sent")
+    moment = db.get_sms_moment(user_id, "2026-07-21")
+    assert moment['status'] == 'sent'
+    assert moment['sent_at'] is not None
+    assert moment['item_keys'] == "e1,e2"
+
+
+def test_stamp_sms_moment_failed_does_not_set_sent_at(db):
+    user_id = _make_user(db)
+    db.claim_sms_moment(user_id, "2026-07-21")
+    db.stamp_sms_moment(user_id, "2026-07-21", "failed")
+    moment = db.get_sms_moment(user_id, "2026-07-21")
+    assert moment['status'] == 'failed'
+    assert moment['sent_at'] is None
+
+
+def test_count_sent_sms_moments(db):
+    user_id = _make_user(db)
+    db.claim_sms_moment(user_id, "2026-07-20")
+    db.stamp_sms_moment(user_id, "2026-07-20", "sent")
+    db.claim_sms_moment(user_id, "2026-07-21")
+    db.stamp_sms_moment(user_id, "2026-07-21", "failed")
+    assert db.count_sent_sms_moments(user_id) == 1
+
+
+def test_get_last_digest_sent_at(db):
+    user_id = _make_user(db)
+    assert db.get_last_digest_sent_at(user_id) is None
+    db.log_digest(email_count=1, items_extracted=1, content="x", user_id=user_id)
+    assert db.get_last_digest_sent_at(user_id) is not None
+
+
+# ============ sms_pending_confirms ============
+
+def test_add_sms_pending_confirm_is_exactly_once(db):
+    user_id = _make_user(db)
+    assert db.add_sms_pending_confirm("sid-1", user_id, user_id, '{"event":"x"}') is True
+    assert db.add_sms_pending_confirm("sid-1", user_id, user_id, '{"event":"y"}') is False
+
+
+def test_get_newest_pending_confirm(db):
+    user_id = _make_user(db)
+    db.add_sms_pending_confirm("sid-1", user_id, user_id, '{"a":1}')
+    db.add_sms_pending_confirm("sid-2", user_id, user_id, '{"a":2}')
+    newest = db.get_newest_pending_confirm(user_id, max_age_hours=48)
+    assert newest['message_sid'] == "sid-2"
+
+
+def test_get_newest_pending_confirm_excludes_consumed(db):
+    user_id = _make_user(db)
+    db.add_sms_pending_confirm("sid-1", user_id, user_id, '{"a":1}')
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT id FROM sms_pending_confirms WHERE message_sid = {placeholder}",
+            ("sid-1",))
+        confirm_id = cursor.fetchone()[0]
+    db.mark_pending_confirm_consumed(confirm_id)
+    assert db.get_newest_pending_confirm(user_id) is None
+
+
+def test_get_newest_pending_confirm_none_for_user(db):
+    user_id = _make_user(db)
+    assert db.get_newest_pending_confirm(user_id) is None
+
+
+# ============ moment candidate events/actions ============
+
+def test_get_moment_candidate_events(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Field Day", start_time="2026-08-01 09:00:00")
+    _insert_event(db, user_id, title="Other Day", start_time="2026-08-02 09:00:00")
+    events = db.get_moment_candidate_events(user_id, "2026-08-01")
+    assert len(events) == 1
+    assert events[0]['title'] == "Field Day"
+
+
+def test_get_moment_candidate_events_excludes_hidden(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Hidden Event", start_time="2026-08-01 09:00:00",
+                  hidden_at=datetime.now(timezone.utc))
+    events = db.get_moment_candidate_events(user_id, "2026-08-01")
+    assert events == []
+
+
+def test_get_moment_candidate_actions(db):
+    user_id = _make_user(db)
+    _insert_action(db, user_id, task="Sign form", deadline="2026-08-01", done=0)
+    _insert_action(db, user_id, task="Other task", deadline="2026-08-02", done=0)
+    actions = db.get_moment_candidate_actions(user_id, "2026-08-01")
+    assert len(actions) == 1
+    assert actions[0]['task'] == "Sign form"
+
+
+def test_get_moment_candidate_actions_excludes_done(db):
+    user_id = _make_user(db)
+    _insert_action(db, user_id, task="Done task", deadline="2026-08-01", done=1)
+    actions = db.get_moment_candidate_actions(user_id, "2026-08-01")
+    assert actions == []
