@@ -1751,23 +1751,53 @@ Verified: `tests/test_database_dual.py` now has 193 test functions (386 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 397 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** the rest of `digest_quality_events` (`log_quality_event`,
-`quality_events_summary`, `render_contract_events_last_24h`,
-`date_conflict_events_last_24h`), `editor_actions` (`log_editor_action`), `qa_findings`
-(record/get/get_recent), finding-sighting history, then the radar-layer subsystem
-(`radar_items`, `observations`, `obs_links`, `capture_log` — the single highest-volume table,
-`detected_camps`), then `sms_optouts`/`sms_log`/`sms_moments`, ahead of `claude_calls` (the two
-the hub already flagged needing a retention-policy conversation before their shape gets locked
-in — that conversation is about whether to ADD a retention/TTL mechanism, not a blocker on
-translating the EXISTING read/write methods faithfully; only a NEW purge mechanism would need
-to wait on that input, so pure translation of these two tables' current methods can proceed on
-schedule). Continuing the same batch-by-batch discipline. Each new batch should keep getting
-its own test coverage in `tests/test_database_dual.py` and should specifically try to break
-any gotcha category it's the first to touch — that's the pattern that found §2.16 through
-§2.21 and the get_pending_drips divergence, none of which were visible from reading the schema
-first. Treat that as the standing method, not a one-off — but also don't force a new finding
-where none exists, as several recent batches have demonstrated (a good sign: the catalog is
-maturing, and most remaining tables are smaller and simpler than what's already done).
+**Update 2026-07-22 (later still): `digest_quality_events`/`editor_actions` and the full
+`qa_findings` + finding-fingerprint subsystem translated — 199 of 364 methods, ~55%.**
+`log_quality_event`, `log_editor_action`, `quality_events_summary`,
+`render_contract_events_last_24h`, `date_conflict_events_last_24h`; `record_qa_findings`/
+`get_qa_findings`/`get_recent_qa_findings`; `record_finding_sighting`/
+`get_finding_sighting_history`/`finding_fix_signals_since` (the repeat-offender loop-closure
+system — sightings live inside `digest_quality_events` with `kind='finding_seen'`, no new
+table needed, mirroring `database.py`'s own design).
+
+No new gotcha shapes — one worth noting anyway since it's a DBAPI difference rather than a SQL
+one: `conn.executemany()` (`record_qa_findings`) is a sqlite3-specific `Connection`
+convenience method; psycopg2 only exposes `executemany` on the cursor, so this became
+`cursor.executemany()`. Otherwise straight applications of §2.4 (inlined + parametrized
+interval, date-range comparisons) and the `= ANY(%s)` simplification for a fixed 3-tuple
+`IN (...)` in `finding_fix_signals_since`.
+
+Verified: `tests/test_database_dual.py` now has 206 test functions (412 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 423 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Note on this session's own operational hazard, 2026-07-22:** a staged `git add` briefly
+landed inside another concurrent session's commit (`a28917b`, an unrelated digest-rendering
+change) before that session amended it away to `0465949` — the same class of add/commit race
+this doc already documents from 2026-07-19/20, not a new failure mode. No data was lost either
+time (verified file content intact on disk before re-committing); this session's actual work
+landed cleanly as `112d975` under its own message. Worth restating the existing mitigation
+since it recurred: chain `git add && git commit` as one command, and if a commit reports
+"nothing to commit" unexpectedly, check whether your staged changes already rode along in
+someone else's commit before assuming something was lost.
+
+**Next targets, in priority order:** the radar-layer subsystem (`radar_items`, `observations`,
+`obs_links`, `capture_log` — the single highest-volume table, `detected_camps` — a whole
+subsystem with health-checks/cleanup/person-name-cleanup), then `sms_optouts`/`sms_log`/
+`sms_moments`, ahead of `claude_calls` (the two the hub already flagged needing a
+retention-policy conversation before their shape gets locked in — that conversation is about
+whether to ADD a retention/TTL mechanism, not a blocker on translating the EXISTING read/write
+methods faithfully; only a NEW purge mechanism would need to wait on that input, so pure
+translation of these two tables' current methods can proceed on schedule). §2.21's
+rowid-tiebreak check applies to essentially every remaining radar-layer method — verify each
+table's actual PK type before translating its `ORDER BY`. Continuing the same batch-by-batch
+discipline. Each new batch should keep getting its own test coverage in
+`tests/test_database_dual.py` and should specifically try to break any gotcha category it's
+the first to touch — that's the pattern that found §2.16 through §2.21 and the
+get_pending_drips divergence, none of which were visible from reading the schema first. Treat
+that as the standing method, not a one-off — but also don't force a new finding where none
+exists, as several recent batches have demonstrated (a good sign: the catalog is maturing, and
+most remaining tables are smaller and simpler than what's already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

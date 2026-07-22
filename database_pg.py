@@ -5112,60 +5112,372 @@ class PostgresDatabase:
         return out
 
 
+    # ============ DIGEST_QUALITY_EVENTS / EDITOR_ACTIONS ============
+
+    def log_quality_event(self, user_id: str = None, kind: str = '',
+                          detail: str = None, severity: str = None,
+                          user_email: str = None) -> None:
+        """Append one pre-send quality event. Fail-soft: a logging failure
+        must never affect a send."""
+        if not kind:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_id, user_email, kind, detail, severity) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (user_id, user_email, kind, detail, severity))
+        except Exception as e:
+            print(f"[quality-events] log skipped (non-fatal): {e}")
+
+    def log_editor_action(self, user_id: str = None, user_email: str = None,
+                          digest_history_id: int = None, item_kind: str = None,
+                          item_id: str = None, action: str = '',
+                          from_value: str = None, to_value: str = None,
+                          reason_class: str = None) -> None:
+        """Append one DURABLE digest-editor audit row. Audit only — never
+        read back into any routing/learning decision. Fail-soft."""
+        if not action:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO editor_actions "
+                    "(user_id, user_email, digest_history_id, item_kind, "
+                    " item_id, action, from_value, to_value, reason_class) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (user_id, user_email, digest_history_id, item_kind,
+                     item_id, action, from_value, to_value, reason_class))
+        except Exception as e:
+            print(f"[editor-actions] log skipped (non-fatal): {e}")
+
+    def quality_events_summary(self, start_iso: str, end_iso: str) -> Dict:
+        """Aggregate quality events in [start_iso, end_iso) (UTC days) for
+        the daily 'digest health' section.
+
+        §2.4 catalog: date(created_at) >= ? / < ? -> created_at::date
+        >= %s::date / < %s::date (start_iso/end_iso are plain
+        'YYYY-MM-DD' strings, not computed expressions)."""
+        out = {'auto_fixed': 0, 'hidden': 0, 'flagged': 0, 'held': 0,
+               'sent': 0, 'flagged_by_type': {}, 'auto_fixed_by_type': {}}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT kind, detail, COUNT(*) FROM digest_quality_events "
+                    "WHERE created_at::date >= %s::date AND created_at::date < %s::date "
+                    "GROUP BY kind, detail",
+                    (start_iso, end_iso))
+                rows = cursor.fetchall()
+            for kind, detail, n in rows:
+                n = int(n)
+                if kind in out and isinstance(out[kind], int):
+                    out[kind] += n
+                if kind == 'flagged' and detail:
+                    out['flagged_by_type'][detail] = \
+                        out['flagged_by_type'].get(detail, 0) + n
+                if kind == 'auto_fixed' and detail:
+                    out['auto_fixed_by_type'][detail] = \
+                        out['auto_fixed_by_type'].get(detail, 0) + n
+        except Exception as e:
+            print(f"[quality-events] summary skipped (non-fatal): {e}")
+        return out
+
+    def render_contract_events_last_24h(self) -> Dict:
+        """Count RENDER CONTRACT shadow findings logged in the last 24
+        hours. Fail-soft to a zeroed dict."""
+        out = {'count': 0, 'rules': {}}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT detail FROM digest_quality_events "
+                    "WHERE kind = 'render_contract' "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-24 hours'"
+                )
+                rows = cursor.fetchall()
+            out['count'] = len(rows)
+            for (detail,) in rows:
+                if not detail:
+                    continue
+                try:
+                    payload = json.loads(detail)
+                except (ValueError, TypeError):
+                    continue
+                for rule in (payload.get('rules') or []):
+                    out['rules'][rule] = out['rules'].get(rule, 0) + 1
+        except Exception as e:
+            print(f"[render-contract] 24h count skipped (non-fatal): {e}")
+        return out
+
+    def date_conflict_events_last_24h(self) -> Dict:
+        """Count DATE RECONCILE conflicts logged in the last 24 hours.
+        Fail-soft to a zeroed dict."""
+        out = {'count': 0, 'recency': 0, 'flag_only': 0}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT detail FROM digest_quality_events "
+                    "WHERE kind = 'date_conflict' "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-24 hours'"
+                )
+                rows = cursor.fetchall()
+            out['count'] = len(rows)
+            for (detail,) in rows:
+                decided = ''
+                if detail:
+                    try:
+                        decided = (json.loads(detail) or {}).get('decided_by', '')
+                    except (ValueError, TypeError):
+                        decided = ''
+                if decided == 'flag_only':
+                    out['flag_only'] += 1
+                else:
+                    out['recency'] += 1
+        except Exception as e:
+            print(f"[date-conflict] 24h count skipped (non-fatal): {e}")
+        return out
+
+    # ============ QA_FINDINGS ============
+
+    def record_qa_findings(self, run_date: str, findings: List[Dict]) -> int:
+        """Persist a batch of daily Digest Spot-Check QA findings.
+        Fail-soft: additive telemetry must never affect a QA run's send
+        outcome.
+
+        conn.executemany() (a sqlite3-specific Connection convenience
+        method) becomes cursor.executemany() — psycopg2 only exposes
+        executemany on the cursor, not the connection."""
+        rows = list(findings or [])
+        if not rows:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.executemany(
+                    "INSERT INTO qa_findings "
+                    "(run_date, user_email, bucket, severity, check_id, "
+                    " message, digest_date) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    [(run_date, f.get('user_email'), f.get('bucket'),
+                      f.get('severity'), f.get('check_id'), f.get('message'),
+                      f.get('digest_date')) for f in rows])
+            return len(rows)
+        except Exception as e:
+            print(f"[qa-findings] record skipped (non-fatal): {e}")
+            return 0
+
+    def get_qa_findings(self, run_date: str) -> List[Dict]:
+        """Return all persisted QA findings for a run_date, severity-first
+        then user. Read-only."""
+        order = ("CASE severity WHEN 'catastrophic' THEN 0 WHEN 'high' THEN 1 "
+                 "WHEN 'major' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 "
+                 "ELSE 2 END")
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"SELECT id, run_date, user_email, bucket, severity, "
+                    f"check_id, message, digest_date, created_at "
+                    f"FROM qa_findings WHERE run_date = %s "
+                    f"ORDER BY {order}, user_email",
+                    (run_date,))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[qa-findings] read skipped (non-fatal): {e}")
+            return []
+
+    def get_recent_qa_findings(self, hours: int = 30) -> List[Dict]:
+        """Return QA findings persisted within the last `hours`, newest
+        first then severity. Fail-soft to []."""
+        order = ("CASE severity WHEN 'catastrophic' THEN 0 WHEN 'high' THEN 1 "
+                 "WHEN 'major' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 "
+                 "ELSE 2 END")
+        try:
+            cutoff = f"-{int(hours)} hours"
+        except (TypeError, ValueError):
+            cutoff = "-30 hours"
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"SELECT id, run_date, user_email, bucket, severity, "
+                    f"check_id, message, digest_date, created_at "
+                    f"FROM qa_findings "
+                    f"WHERE created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval "
+                    f"ORDER BY created_at DESC, {order}, user_email",
+                    (cutoff,))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[qa-findings] recent read skipped (non-fatal): {e}")
+            return []
+
+    # -- Finding fingerprints (repeat-offender loop closure) --
+
+    def record_finding_sighting(self, fingerprint: str, user_email: str = None,
+                                text: str = None, digest_date: str = None,
+                                run_date: str = None) -> bool:
+        """Stamp that a fingerprinted finding was seen in TODAY's report. At
+        most one sighting per fingerprint per UTC day. Fail-soft."""
+        fp = (fingerprint or '').strip()
+        if not fp:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM digest_quality_events "
+                    "WHERE kind = 'finding_seen' "
+                    "AND created_at::date = (NOW() AT TIME ZONE 'UTC')::date "
+                    "AND detail LIKE %s LIMIT 1",
+                    (f'%"fp":{json.dumps(fp)},%',))
+                dup = cursor.fetchone()
+                if dup:
+                    return False
+                detail = json.dumps({
+                    'fp': fp,
+                    'text': (text or '')[:500],
+                    'digest_date': digest_date or '',
+                    'run_date': run_date or '',
+                }, default=str, separators=(',', ':'))[:2000]
+                cursor.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (%s, 'finding_seen', %s, 'info')",
+                    (user_email, detail))
+            return True
+        except Exception as e:
+            print(f"[finding-fingerprint] sighting record skipped: {e}")
+            return False
+
+    def get_finding_sighting_history(self, fingerprints=None,
+                                     lookback_days: int = 45) -> Dict:
+        """For each fingerprint, its sighting history within the lookback
+        window. Read-only; fail-soft to {}."""
+        try:
+            want = None
+            if fingerprints is not None:
+                want = {(f or '').strip() for f in fingerprints if (f or '').strip()}
+                if not want:
+                    return {}
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT detail, created_at::date AS d "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'finding_seen' "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval",
+                    (f'-{int(lookback_days)} days',))
+                rows = cursor.fetchall()
+            hist = {}
+            for detail, d in rows:
+                if not detail:
+                    continue
+                try:
+                    payload = json.loads(detail) or {}
+                except (ValueError, TypeError):
+                    continue
+                fp = (payload.get('fp') or '').strip()
+                if not fp or (want is not None and fp not in want):
+                    continue
+                rec = hist.setdefault(fp, {'days_set': set(), 'text': ''})
+                if d:
+                    rec['days_set'].add(str(d))
+                if not rec['text'] and payload.get('text'):
+                    rec['text'] = payload['text']
+            out = {}
+            for fp, rec in hist.items():
+                days = sorted(rec['days_set'])
+                if not days:
+                    continue
+                out[fp] = {
+                    'first_seen': days[0],
+                    'last_seen': days[-1],
+                    'days': len(days),
+                    'text': rec.get('text', ''),
+                }
+            return out
+        except Exception as e:
+            print(f"[finding-fingerprint] history read skipped: {e}")
+            return {}
+
+    def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:
+        """Return positive 'this got worked on' signals per user in the
+        window. Read-only; fail-soft to [].
+
+        The dynamic `IN (?, ?, ?)` placeholder building for the fixed
+        3-tuple of kinds becomes `= ANY(%s)` — same simplification used
+        throughout this project (forget_processed_email_ids,
+        expire_stale_digest_jobs, household_is_onboarded)."""
+        kinds = ('admin_edit', 'deep_rescan_outcome', 'auto_fixed')
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT user_email, kind, created_at "
+                    "FROM digest_quality_events "
+                    "WHERE kind = ANY(%s) "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval "
+                    "AND user_email IS NOT NULL AND user_email != '' "
+                    "ORDER BY created_at DESC",
+                    (list(kinds), f'-{int(lookback_days)} days'))
+                rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[finding-fingerprint] fix-signal read skipped: {e}")
+            return []
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (188 of database.py's 364 methods, just over half):
-# the full USERS group, token management, Stripe webhook idempotency, the
-# full CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
+# Translated so far (199 of database.py's 364 methods, ~55%): the full
+# USERS group, token management, Stripe webhook idempotency, the full
+# CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
 # DIGEST_HISTORY, CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS,
 # ITEM_ASSIGNMENTS, DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS,
 # BLOCKED_SENDERS/BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS,
 # CONTENT_CATEGORIES, REFERRALS, the full LUP backing store, the rest of
-# HOUSEHOLDS, USER_DRIPS, get_all_user_events, EMAIL_EVENTS, and — as of
-# this update — reauth/vacation-pause/report-a-mistake (users columns +
-# digest_quality_events reads), unsubscribe/summer-camp-blast/incomplete-
-# onboarding reengagement flows, get_user_digest_count, the full WAITLIST
-# table, draft_events + briefing_snapshots (Chief of Staff), ADMIN_ACTIONS
-# (log_admin_action), CODE_TEST_SENDS, and RADAR_RUN_SNAPSHOTS/
-# RADAR_COMPARE_RESULTS. Deliberately NOT translated: social_posts (zero
-# database.py methods touch it — web_server.py hits it directly via raw
-# SQL per §2.13's already-documented bypass pattern, so there's nothing
-# here to translate); backfill_household_schedules/normalize_school_names
-# remain skipped for the same _init_db()-boot-only reason as
-# backfill_households/normalize_school_names before them.
+# HOUSEHOLDS, USER_DRIPS, get_all_user_events, EMAIL_EVENTS, reauth/
+# vacation-pause/report-a-mistake, reengagement flows, WAITLIST,
+# draft_events/briefing_snapshots, ADMIN_ACTIONS, CODE_TEST_SENDS,
+# RADAR_RUN_SNAPSHOTS/RADAR_COMPARE_RESULTS, and — as of this update —
+# the full DIGEST_QUALITY_EVENTS/EDITOR_ACTIONS surface (log_quality_event,
+# log_editor_action, quality_events_summary, render_contract_events_last_24h,
+# date_conflict_events_last_24h) and the full QA_FINDINGS +
+# finding-fingerprint subsystem (record_qa_findings/get_qa_findings/
+# get_recent_qa_findings, record_finding_sighting/
+# get_finding_sighting_history/finding_fix_signals_since).
 #
-# New catalog entry, **§2.21**: `ORDER BY created_at DESC, rowid DESC` has
-# no direct Postgres equivalent — `rowid` is SQLite-only, and not every
-# table has a real autoincrement column to substitute. Found translating
-# `add_radar_run_snapshot`/`get_latest_radar_run_snapshot`
-# (radar_run_snapshots' PK is a TEXT `snapshot_id`, no substitute exists —
-# tiebreak dropped, low-risk given Postgres's microsecond-precision
-# timestamps make true ties rare and this table isn't customer-facing) vs.
-# `get_radar_compare_results` (radar_compare_results DOES have a real
-# `id BIGINT GENERATED ALWAYS AS IDENTITY` — substitutes directly and
-# exactly as `id DESC`, no divergence). This pattern recurs ~9 more times
-# in the still-untranslated radar-layer tables (observations/obs_links/
-# radar_items) — check each table's actual PK type before assuming either
-# resolution applies.
+# Full narrative for every batch lives in the plan doc's §5/§6 — this
+# footer stays a compact pointer. No new gotcha shapes this batch —
+# `conn.executemany()` (a sqlite3-specific Connection convenience method)
+# became `cursor.executemany()` (psycopg2 only exposes it on the cursor),
+# otherwise straight applications of §2.4 (inlined + parametrized
+# interval, date-range comparisons) and the `= ANY(%s)` simplification
+# for a fixed-tuple `IN (...)` (finding_fix_signals_since).
 #
-# Verified: tests/test_database_dual.py passes both backends (193 test
-# functions x 2 backends = 386 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 397) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (206 test
+# functions x 2 backends = 412 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 423) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~176 of database.py's other methods) — next
-# targets: digest_quality_events' remaining methods (log_quality_event,
-# quality_events_summary, render_contract_events_last_24h,
-# date_conflict_events_last_24h), editor_actions (log_editor_action),
-# qa_findings (record/get/get_recent), finding sighting history, then the
-# radar-layer subsystem (radar_items, observations, obs_links, capture_log
-# — the single highest-volume table, detected_camps), and finally
+# NOT yet translated (~165 of database.py's other methods) — next
+# targets: the radar-layer subsystem (radar_items, observations,
+# obs_links, capture_log — the single highest-volume table,
+# detected_camps — a whole subsystem with health-checks/cleanup),
 # sms_optouts/sms_log/sms_moments, ahead of claude_calls (the two the hub
 # already flagged as needing a retention-policy conversation before their
-# shape gets locked in — note that conversation is about whether to ADD a
+# shape gets locked in — that conversation is about whether to ADD a
 # retention/TTL mechanism, not a blocker on translating the EXISTING
-# read/write methods faithfully, so pure translation can still proceed;
-# only a NEW purge mechanism would need to wait on that input). Continue
-# the established batch-by-batch, test-every-batch discipline. See the
-# plan doc's "What's NOT done yet" section for the exact resumption point.
+# read/write methods faithfully; only a NEW purge mechanism needs to wait
+# on that input). §2.21's rowid-tiebreak check applies to essentially
+# every remaining radar-layer method — verify each table's actual PK type
+# before translating its ORDER BY. Continue the established
+# batch-by-batch, test-every-batch discipline. See the plan doc's "What's
+# NOT done yet" section for the exact resumption point.

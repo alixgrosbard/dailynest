@@ -69,7 +69,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'household_invites', 'user_drips', 'email_events',
                         'waitlist', 'draft_events', 'briefing_snapshots',
                         'admin_actions', 'code_test_sends', 'radar_run_snapshots',
-                        'radar_compare_results', 'digest_quality_events']
+                        'radar_compare_results', 'digest_quality_events',
+                        'qa_findings', 'editor_actions']
 
 
 def _truncate_pg(instance):
@@ -2522,3 +2523,125 @@ def test_get_radar_compare_results_filters_by_email(db):
     db.add_radar_compare_result("2026-07-21", "b@x.com", {'x': 2})
     results = db.get_radar_compare_results(user_email="a@x.com", days=30)
     assert len(results) == 1
+
+
+# ============ digest_quality_events / editor_actions ============
+
+def test_log_quality_event_and_summary(db):
+    user_id = _make_user(db)
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime('%Y-%m-%d')
+    db.log_quality_event(user_id=user_id, kind='auto_fixed', detail='date_fix',
+                          user_email="p@x.com")
+    db.log_quality_event(user_id=user_id, kind='flagged', detail='bad_kid',
+                          user_email="p@x.com")
+
+    summary = db.quality_events_summary(today, tomorrow)
+    assert summary['auto_fixed'] == 1
+    assert summary['flagged'] == 1
+    assert summary['auto_fixed_by_type'] == {'date_fix': 1}
+    assert summary['flagged_by_type'] == {'bad_kid': 1}
+
+
+def test_log_quality_event_noop_without_kind(db):
+    db.log_quality_event(kind='')  # must not raise
+    summary = db.quality_events_summary("2020-01-01", "2020-01-02")
+    assert summary['auto_fixed'] == 0
+
+
+def test_log_editor_action_is_recorded(db):
+    user_id = _make_user(db)
+    db.log_editor_action(user_id=user_id, user_email="p@x.com", item_kind="event",
+                          item_id="e1", action="reattribute", from_value="Jack",
+                          to_value="Lucie")
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT COUNT(*) FROM editor_actions WHERE user_id = {placeholder}",
+            (user_id,))
+        count = cursor.fetchone()[0]
+    assert count == 1
+
+
+def test_render_contract_events_last_24h(db):
+    db.log_quality_event(kind='render_contract',
+                          detail='{"rules": ["rule_a", "rule_a", "rule_b"]}')
+    result = db.render_contract_events_last_24h()
+    assert result['count'] == 1
+    assert result['rules'] == {'rule_a': 2, 'rule_b': 1}
+
+
+def test_date_conflict_events_last_24h(db):
+    db.log_quality_event(kind='date_conflict', detail='{"decided_by": "flag_only"}')
+    db.log_quality_event(kind='date_conflict', detail='{"decided_by": "recency"}')
+    result = db.date_conflict_events_last_24h()
+    assert result['count'] == 2
+    assert result['flag_only'] == 1
+    assert result['recency'] == 1
+
+
+# ============ qa_findings ============
+
+def test_record_and_get_qa_findings(db):
+    inserted = db.record_qa_findings("2026-07-21", [
+        {'user_email': 'a@x.com', 'bucket': 'novel', 'severity': 'catastrophic',
+         'check_id': 'c1', 'message': 'bad', 'digest_date': 'Jul 21'},
+        {'user_email': 'b@x.com', 'bucket': 'known', 'severity': 'low',
+         'check_id': 'c2', 'message': 'minor'},
+    ])
+    assert inserted == 2
+
+    findings = db.get_qa_findings("2026-07-21")
+    assert len(findings) == 2
+    assert findings[0]['severity'] == 'catastrophic'  # ordered worst-first
+
+
+def test_record_qa_findings_empty_list_is_noop(db):
+    assert db.record_qa_findings("2026-07-21", []) == 0
+
+
+def test_get_recent_qa_findings(db):
+    db.record_qa_findings("2026-07-21", [
+        {'user_email': 'a@x.com', 'bucket': 'novel', 'severity': 'high',
+         'check_id': 'c1', 'message': 'bad'},
+    ])
+    recent = db.get_recent_qa_findings(hours=30)
+    assert len(recent) == 1
+
+
+# ============ finding fingerprints ============
+
+def test_record_finding_sighting_once_per_day(db):
+    assert db.record_finding_sighting("fp-1", user_email="p@x.com",
+                                       text="Wrong kid on Field Day") is True
+    # Same fingerprint, same UTC day -> no new sighting.
+    assert db.record_finding_sighting("fp-1", user_email="p@x.com",
+                                       text="Wrong kid on Field Day") is False
+
+
+def test_record_finding_sighting_empty_fingerprint(db):
+    assert db.record_finding_sighting("") is False
+
+
+def test_get_finding_sighting_history(db):
+    db.record_finding_sighting("fp-1", user_email="p@x.com", text="Wrong kid")
+    history = db.get_finding_sighting_history(fingerprints=["fp-1"], lookback_days=45)
+    assert "fp-1" in history
+    assert history["fp-1"]['days'] == 1
+    assert history["fp-1"]['text'] == "Wrong kid"
+
+
+def test_get_finding_sighting_history_scoped_to_fingerprints(db):
+    db.record_finding_sighting("fp-1", user_email="p@x.com", text="A")
+    db.record_finding_sighting("fp-2", user_email="p@x.com", text="B")
+    history = db.get_finding_sighting_history(fingerprints=["fp-1"])
+    assert set(history.keys()) == {"fp-1"}
+
+
+def test_finding_fix_signals_since(db):
+    db.log_quality_event(kind='auto_fixed', user_email="p@x.com")
+    db.log_quality_event(kind='flagged', user_email="p@x.com")  # not a fix signal
+    signals = db.finding_fix_signals_since(lookback_days=45)
+    assert len(signals) == 1
+    assert signals[0]['kind'] == 'auto_fixed'
