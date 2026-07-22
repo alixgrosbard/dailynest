@@ -1239,7 +1239,14 @@ def landing_remember():
     if ref:
         session['referrer_id'] = ref
     _capture_attribution(landing_path='/remember')
-    return render_template('landing.html', landing_v3=True, headline_variant='remember')
+    # preview_r2=True promotes the shared middle sections (capture cards,
+    # security, texting demo, section order) to the current homepage design
+    # system, same as /back-to-school. The 'remember' headline and this
+    # page's own title/og identity are preserved: headline_variant is
+    # checked before (or guards out) the preview_r2 branch in every
+    # title/meta/hero block. Independent of the HOMEPAGE_R2 kill switch.
+    return render_template('landing.html', landing_v3=True,
+                           headline_variant='remember', preview_r2=True)
 
 
 @app.route('/preview')

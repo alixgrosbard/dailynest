@@ -224,3 +224,38 @@ class TestSharePreviewMetadata:
             body = client.get(path).get_data(as_text=True)
             assert 'og-image-v2.png' in body
             assert 'og-image-r2.png' not in body
+
+
+class TestRememberR2Layout:
+    """/remember keeps its own headline + share-card identity but inherits the
+    R2 shared sections (same promotion pattern as /back-to-school). Independent
+    of the HOMEPAGE_R2 kill switch."""
+
+    def test_headline_kept(self, client, app):
+        body = client.get('/remember').get_data(as_text=True)
+        assert "the family's memory" in body
+        assert 'kid inbox' not in body
+        assert "<title>You don't have to be the family's memory. DailyNest.</title>" in body
+
+    def test_shared_sections_use_r2_layout(self, client, app):
+        body = client.get('/remember').get_data(as_text=True)
+        assert 'Reminder: early pick up tomorrow for Ethan' in body
+        assert 'Claude, built by Anthropic' in body
+        assert '<h3>Text it to us' not in body
+        order = ['One step for you', 'However it arrives', 'CASA VERIFIED',
+                 'It texts you first.', 'Two parents,', 'One membership.']
+        positions = [body.find(s) for s in order]
+        assert -1 not in positions and positions == sorted(positions)
+
+    def test_share_card_identity_kept(self, client, app):
+        # og/twitter blocks guard preview_r2 with `not headline_variant`, so
+        # /remember keeps the generic og title/description + v2 image.
+        body = client.get('/remember').get_data(as_text=True)
+        assert 'og-image-v2.png' in body
+        assert 'og-image-r2.png' not in body
+        assert 'The kid inbox, handled. You do nothing.' not in body
+
+    def test_ignores_homepage_kill_switch(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
+        body = client.get('/remember').get_data(as_text=True)
+        assert 'Reminder: early pick up tomorrow for Ethan' in body
