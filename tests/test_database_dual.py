@@ -71,7 +71,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'admin_actions', 'code_test_sends', 'radar_run_snapshots',
                         'radar_compare_results', 'digest_quality_events',
                         'qa_findings', 'editor_actions', 'radar_items',
-                        'observations', 'obs_links']
+                        'observations', 'obs_links', 'capture_log']
 
 
 def _truncate_pg(instance):
@@ -2766,3 +2766,109 @@ def test_get_source_ids_for_radar_items(db):
 def test_get_source_ids_for_radar_items_empty_input(db):
     assert db.get_source_ids_for_radar_items([]) == {}
     assert db.get_source_ids_for_radar_items(None) == {}
+
+
+# ============ get_legacy_rows_for_source_email ============
+
+def test_get_legacy_rows_for_source_email(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Field Day", source_email_id="gmail-1")
+    _insert_action(db, user_id, task="Sign form", source_email_id="gmail-1")
+
+    rows = db.get_legacy_rows_for_source_email(user_id, "gmail-1")
+    by_table = {r['table']: r for r in rows}
+    assert by_table['pending_events']['title'] == "Field Day"
+    assert by_table['pending_events']['retired'] is False
+    assert by_table['action_items']['title'] == "Sign form"
+    assert by_table['action_items']['retired'] is False
+
+
+def test_get_legacy_rows_for_source_email_retired_flags(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Dismissed Event", source_email_id="gmail-1",
+                   dismissed_at=datetime.now(timezone.utc))
+    _insert_action(db, user_id, task="Done Task", source_email_id="gmail-1", done=1)
+
+    rows = db.get_legacy_rows_for_source_email(user_id, "gmail-1")
+    by_table = {r['table']: r for r in rows}
+    assert by_table['pending_events']['retired'] is True
+    assert by_table['action_items']['retired'] is True
+
+
+# ============ capture_log ============
+
+def test_log_capture_and_get_for_user(db):
+    user_id = _make_user(db)
+    db.log_capture("log-1", user_id, "gmail-1", "school@example.com",
+                    "Field Day", "captured", tier="tier_2")
+    db.log_capture("log-2", user_id, "gmail-2", "spam@example.com",
+                    "Sale!", "dropped", reason="marketing_sender")
+
+    all_rows = db.get_capture_log_for_user(user_id)
+    assert len(all_rows) == 2
+    dropped = db.get_capture_log_for_user(user_id, verdict="dropped")
+    assert len(dropped) == 1
+    assert dropped[0]['reason'] == "marketing_sender"
+
+
+def test_log_captures_batch(db):
+    user_id = _make_user(db)
+    rows = [
+        ("log-1", user_id, "gmail-1", "a@x.com", "Subj 1", "captured", None, None),
+        ("log-2", user_id, "gmail-2", "b@x.com", "Subj 2", "dropped", None, "promo"),
+    ]
+    inserted = db.log_captures_batch(rows)
+    assert inserted == 2
+    assert len(db.get_capture_log_for_user(user_id)) == 2
+
+
+def test_log_captures_batch_empty_is_noop(db):
+    assert db.log_captures_batch([]) == 0
+    assert db.log_captures_batch(None) == 0
+
+
+def test_capture_log_prunes_to_keep_per_user(db):
+    user_id = _make_user(db)
+    old_keep = db.CAPTURE_LOG_KEEP_PER_USER
+    db.CAPTURE_LOG_KEEP_PER_USER = 2
+    try:
+        db.log_capture("log-1", user_id, "gmail-1", "a@x.com", "S1", "captured")
+        db.log_capture("log-2", user_id, "gmail-2", "a@x.com", "S2", "captured")
+        db.log_capture("log-3", user_id, "gmail-3", "a@x.com", "S3", "captured")
+        assert len(db.get_capture_log_for_user(user_id)) == 2
+    finally:
+        db.CAPTURE_LOG_KEEP_PER_USER = old_keep
+
+
+def test_get_dropped_capture_log_since(db):
+    user_id = _make_user(db)
+    db.log_capture("log-1", user_id, "gmail-1", "a@x.com", "S1", "dropped")
+    db.log_capture("log-2", user_id, "gmail-2", "a@x.com", "S2", "captured")
+    dropped = db.get_dropped_capture_log_since(hours=24)
+    assert len(dropped) == 1
+    assert dropped[0]['verdict'] == 'dropped'
+
+
+def test_get_capture_log_sender_domains(db):
+    user_id = _make_user(db)
+    db.log_capture("log-1", user_id, "gmail-1", "teacher@ecfs.org", "S1", "captured")
+    db.log_capture("log-2", user_id, "gmail-2", "coach@ecfs.org", "S2", "captured")
+    db.log_capture("log-3", user_id, "gmail-3", "spam@other.com", "S3", "dropped")
+
+    domains = db.get_capture_log_sender_domains(user_id)
+    assert domains == {"ecfs.org", "other.com"}
+
+
+def test_get_scanner_seen_mail_unions_processed_and_capture(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Subject 1", "a@x.com", user_id=user_id)
+    db.log_capture("log-1", user_id, "gmail-2", "b@x.com", "Subject 2", "dropped")
+
+    seen = db.get_scanner_seen_mail(user_id)
+    gids = {s['gmail_id'] for s in seen}
+    assert gids == {"gmail-1", "gmail-2"}
+
+
+def test_get_scanner_seen_mail_no_user_id(db):
+    assert db.get_scanner_seen_mail(None) == []
+    assert db.get_scanner_seen_mail("") == []

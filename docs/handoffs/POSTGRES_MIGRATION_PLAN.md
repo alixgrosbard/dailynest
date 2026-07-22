@@ -1798,22 +1798,39 @@ Verified: `tests/test_database_dual.py` now has 217 test functions (434 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 445 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** `capture_log` (the single highest-volume table left, ~107K
-rows — expect the §2.21 rowid pattern again, plus possibly new gotchas given its scale and
-batch-insert methods), `detected_camps` (a whole subsystem with health-checks/cleanup/
-person-name-cleanup), then `sms_optouts`/`sms_log`/`sms_moments`, ahead of `claude_calls` (the
-two the hub already flagged needing a retention-policy conversation before their shape gets
-locked in — that conversation is about whether to ADD a retention/TTL mechanism, not a blocker
-on translating the EXISTING read/write methods faithfully; only a NEW purge mechanism would
-need to wait on that input, so pure translation of these two tables' current methods can
-proceed on schedule). Continuing the same batch-by-batch discipline. Each new batch should
-keep getting its own test coverage in `tests/test_database_dual.py` and should specifically
-try to break any gotcha category it's the first to touch — that's the pattern that found
-§2.16 through §2.21 and the get_pending_drips divergence, none of which were visible from
-reading the schema first. Treat that as the standing method, not a one-off — but also don't
-force a new finding where none exists, as several recent batches have demonstrated (a good
-sign: the catalog is maturing, and most remaining tables are smaller and simpler than what's
-already done).
+**Update 2026-07-22 (later still): `capture_log` fully translated — 219 of 364 methods, ~60%.**
+`get_legacy_rows_for_source_email` (a `pending_events`/`action_items` read for
+`radar_resolver`'s side-by-side period) plus the full `capture_log` surface: `log_capture`/
+`log_captures_batch` (with the shared `_prune_capture_log` helper, which takes an already-open
+connection so the insert and prune share one transaction), `get_dropped_capture_log_since`,
+`get_capture_log_sender_domains`, `get_capture_log_for_user`, `get_scanner_seen_mail` (unions
+`processed_emails` with `capture_log`). This was the single highest-volume table remaining
+(~107K rows) — worth noting explicitly: the scale and batch-insert complexity did NOT produce
+any new gotchas. Row count doesn't correlate with translation risk; it's a Phase 2 backfill
+cost concern, not a Phase 1 correctness one.
+
+§2.21 (rowid-tiebreak) confirmed a 4th time: `capture_log`'s PK (`log_id`) is `TEXT`, so every
+`ORDER BY created_at DESC, rowid DESC` — including inside `_prune_capture_log`'s own "keep
+newest N" subquery — became `ORDER BY created_at DESC` alone.
+
+Verified: `tests/test_database_dual.py` now has 227 test functions (454 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 465 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** `detected_camps` (a whole subsystem with health-checks/
+cleanup/person-name-cleanup), then `sms_optouts`/`sms_log`/`sms_moments`, ahead of
+`claude_calls` (the two the hub already flagged needing a retention-policy conversation before
+their shape gets locked in — that conversation is about whether to ADD a retention/TTL
+mechanism, not a blocker on translating the EXISTING read/write methods faithfully; only a NEW
+purge mechanism would need to wait on that input, so pure translation of these two tables'
+current methods can proceed on schedule). Continuing the same batch-by-batch discipline. Each
+new batch should keep getting its own test coverage in `tests/test_database_dual.py` and
+should specifically try to break any gotcha category it's the first to touch — that's the
+pattern that found §2.16 through §2.21 and the get_pending_drips divergence, none of which
+were visible from reading the schema first. Treat that as the standing method, not a one-off
+— but also don't force a new finding where none exists, as several recent batches have
+demonstrated (a good sign: the catalog is maturing, and most remaining tables are smaller and
+simpler than what's already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The
