@@ -24422,22 +24422,14 @@ def admin_render_digest(email):
     if not user:
         return {'error': f'User {email} not found'}, 404
     uid = user['id']
-    # Resolve the render variant the SAME way the real send does (main.py): start
-    # from the requested value defaulting to 'prod', and when the caller did NOT
-    # pass &variant= (i.e. it's the default 'prod'), flip 'prod' -> 'new' for users
-    # the new layout is enabled for, so the preview byte-matches the real send. An
-    # explicit &variant=old|new|prod override always wins (same precedence).
-    _requested_variant = request.args.get('variant')
-    variant = (_requested_variant or 'prod').strip().lower()
-    if variant not in ('prod', 'new', 'old'):
-        variant = 'prod'
-    if _requested_variant is None and variant == 'prod':
-        try:
-            from digest_sender import new_layout_enabled as _nl_enabled
-            if _nl_enabled(email):
-                variant = 'new'
-        except Exception as _nl_e:
-            print(f"[render-digest] new-layout resolve skipped (non-fatal): {_nl_e}")
+    # Resolve the render variant through the SINGLE source of truth the real send
+    # uses (digest_sender.resolve_render_variant), so the preview byte-matches
+    # what the fleet actually gets. Passing request.args.get('variant') straight
+    # through means: no &variant= (None) -> default resolution ('prod' flips to
+    # 'new' for new-layout users); an explicit &variant=old|new|prod override
+    # always wins. Same precedence as main.py.
+    from digest_sender import resolve_render_variant as _resolve_variant
+    variant = _resolve_variant(email, request.args.get('variant'))
     # Per-render candidate-flag overrides (vetting before/after without changing
     # what customers get). Each maps a query param to a default-OFF flag the live
     # pipeline reads at call time; set for THIS render only, restored after.

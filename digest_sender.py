@@ -1650,6 +1650,30 @@ def new_layout_enabled(user_email=None) -> bool:
         return False
 
 
+def resolve_render_variant(user_email=None, requested=None) -> str:
+    """Single source of truth for which render variant a user actually gets.
+
+    Mirrors the rule the real send has always used (main.py): start from the
+    caller's requested variant defaulting to 'prod'; when that resolves to the
+    default 'prod' (i.e. the caller did NOT explicitly ask for a variant), flip
+    to 'new' iff new_layout_enabled(user_email). An explicit 'old'/'new'/'prod'
+    override always wins. Fail-open to 'prod' (the deployed baseline).
+
+    `requested` of None or the string 'prod' both count as "no explicit
+    override" so the fleet's live layout is resolved; pass 'old'/'new' to force.
+    """
+    req = (requested or 'prod').strip().lower()
+    if req not in ('prod', 'new', 'old'):
+        req = 'prod'
+    if req == 'prod':
+        try:
+            if new_layout_enabled(user_email):
+                return 'new'
+        except Exception:
+            return 'prod'
+    return req
+
+
 def _quiet_summary_coherence_enabled() -> bool:
     """QUIET_SUMMARY_COHERENCE (default OFF). The AI summary is written BEFORE
     the digest-time hide guards run, so on a day where every item ends up

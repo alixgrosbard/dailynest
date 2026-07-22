@@ -3689,15 +3689,20 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # kill switch). Auto-resolve ONLY when the caller asked for the
         # default — an explicit admin &variant=... always wins. Auto-resolved
         # sends get NO subject prefix (that's a preview artifact).
-        _auto_new_layout = False
-        if render_variant == 'prod':
-            try:
-                from digest_sender import new_layout_enabled as _nl_enabled
-                if _nl_enabled(user_email):
-                    render_variant = 'new'
-                    _auto_new_layout = True
-            except Exception as _nl_e:
-                print(f"[new-layout] resolve skipped (non-fatal): {_nl_e}")
+        # Resolve via the single source of truth (digest_sender). An auto-resolve
+        # (default 'prod' -> 'new' for a new-layout user) gets NO subject prefix;
+        # an explicit &variant= that lands on 'new' still does. Compare against the
+        # pre-resolve request to tell those two apart.
+        _pre_resolve_variant = render_variant
+        try:
+            from digest_sender import resolve_render_variant as _resolve_variant
+            render_variant = _resolve_variant(
+                user_email,
+                None if _pre_resolve_variant == 'prod' else _pre_resolve_variant)
+        except Exception as _nl_e:
+            print(f"[new-layout] resolve skipped (non-fatal): {_nl_e}")
+        _auto_new_layout = (_pre_resolve_variant == 'prod'
+                            and render_variant == 'new')
         sender._render_variant = render_variant
         sender._subject_prefix = '' if _auto_new_layout else {
             'new': 'NEW version · ',
