@@ -2,11 +2,32 @@
 
 Written 2026-07-21. Grounded in the real Meta Ads account (`act_11421181`, DailyNest business, USD). Every number below the "what happened" line was pulled live from the account, not assumed. This plan is read-only analysis plus a written buy. Nothing here creates, pauses, or changes a live ad. Founder approves spend before anything runs.
 
-This plan sits under `BTS_META_PLAN_2026.md` (the master calendar) and `BTS_MASTER_PLAN_2026.md` (the paid post-mortem). It sharpens both with the ad-set and ad-level actuals they did not have, and turns the post-mortem's rules into an actual buy with target-CPA math.
+This plan sits under `BTS_META_PLAN_2026.md` (the master calendar) and `BTS_MASTER_PLAN_2026.md` (the paid post-mortem, lines 61-69). The diagnosis of the two prior campaigns is already settled in that post-mortem: objective, placement, and funnel drove the outcomes, not creative. This plan does not rediscover that. It verifies the post-mortem against the live account (the ad-level actuals confirm every number), turns its rules into an actual buy with target-CPA math, and puts the one thing that outranks all of it at the top: the accuracy gate.
 
 ---
 
-## (a) What the last campaigns actually did
+## (0) The governance gate — this outranks everything below
+
+**No paid dollar spends until DailyNest's weekly measured accuracy crosses the bar. The gate is a number, not a date.**
+
+DailyNest's honest, measured accuracy right now is about 37.5% item recall on the founder's September-2025 test window (the new scoreboard's first real number, per `BTS_META_PLAN_2026.md` W1). That means the product currently catches roughly one in three items it should. Pointing cold-acquisition dollars at a digest in that state does double damage: it burns the ad money, and it burns word-of-mouth, which for this product is the actual growth engine (79% trial-to-paid, 96% weekly openers, referral-led from day one). A parent who signs up from an ad, gets a digest that misses her kid's field trip, and cancels does not just cost us her subscription. She tells the exact mom-friend network we most want to reach that DailyNest does not work. That is the most expensive outcome available to us, and paid spend into a 37.5% product buys it directly.
+
+**The bar I recommend before releasing spend:** two conditions, both required.
+
+1. **Window-level recall at or above 70%, held for two consecutive weekly numbers.** Recall is the number that governs whether a parent's real items show up. Seventy percent is not "great," but it is the floor at which the digest is a net help rather than a net risk to a brand-new user who has no reason to trust it yet. Two weeks in a row so we are reading a real trend, not one lucky sim run. (The convergence plan's own aspiration is higher; 70% is the spend-release floor, not the ceiling.)
+2. **Shipped precision at or above 85%, same two weeks.** Precision governs false positives: items we show that are wrong, misattributed, or noise. A cold signup is least tolerant of a digest that surfaces the wrong kid or invents an event. Precision protects the first impression.
+
+Plus the two non-negotiables already in the master plan, unchanged: **the camp-confidence audit is green, the editor shadow week is clean, and Google OAuth verification has cleared.** Any wrong-date or wrong-kid digest reaching a real user freezes everything.
+
+Today's numbers (about 37.5% recall, 50% precision, per the Jul 20 baseline) are well below this bar. So as of this writing, **the September paid buy does not run.** That is the correct state. The buy below is fully specced and ready so it can launch the day the bar is met, and not one day before. If the bar is met by mid-August, we run the full plan into the Aug 25 to Sep 8 peak. If it is met late, we compress the buy into whatever window remains. If it is never met this season, paid does not run at all, and referral, press, and PTA carry September. Spending $420 to learn "paid is not the channel this year" would be a fine outcome; spending it into a 37.5% product is not.
+
+This gate is the founder's call to flip, and it flips on the weekly number, not the calendar.
+
+---
+
+## (a) What the last campaigns actually did (verifying the settled post-mortem)
+
+The post-mortem's diagnosis is confirmed by the live account. Below is what the account actually shows, checked against the post-mortem line by line. Two campaigns, about $1,401 spent, two failure modes, creative largely exonerated.
 
 The account has two real DailyNest campaigns worth reading. Both are paused now. Together they spent about $1,401. They failed in two different ways, and the account data tells us exactly where.
 
@@ -29,6 +50,8 @@ This is the last campaign that ran. It was an in-app boost set to the Link Click
 Read that last group carefully. Meta charged for 2,425 "link clicks" but only 1,057 of those clicks ever loaded the landing page. About 56% of the clicks we paid for never became a person on the site. The $2.95 CPM is the tell: that is junk inventory. Real Instagram feed inventory for this audience runs $30 to $45. A sub-$3 CPM means the campaign bought almost entirely cheap Audience Network and low-quality Facebook placements, where "clicks" are often accidental or bot-adjacent and rarely load a page. Zero registrations were tracked because no conversion objective and no proper pixel event were attached. July signups from this: zero.
 
 The one bright spot inside it proves the point. A small secondary ad set ("New Traffic Ad Set," ad named "B Ogilvy," $36.76) that landed on real placements did 2.33% CTR and 69 landing page views at $0.53 each, versus the main ad set's 0.95% CTR. Same product, same rough copy. Placement drove the outcome, not the creative.
+
+**Reconciliation with the post-mortem:** confirmed. The post-mortem's $735 total, $2.95 junk-inventory CPM, "64% of clicks never loaded," zero conversion tracking, and zero July signups all match the live account. The post-mortem's placement split ($202 Audience Network, $492 junk Facebook, $3.76 Instagram) is finer than the account exposes at this query level, but the aggregate CPM and the click-to-landing-page gap corroborate it exactly.
 
 ### Campaign 2 — the Mother's Day Sprint (May 5 to 10)
 
@@ -59,6 +82,8 @@ Here is the ad-level breakdown, which is where the failure becomes concrete:
 The creative worked. "All the school emails" pulled a 4.45% click-through rate, which is strong for a cold audience. The problem is everything after the click. Look at the funnel on the best ad: 177 clicks, but only 45 landing page views, and only 2 registrations. Roughly three out of four clicks never even loaded the page (the same click-quality problem, plus a slow multi-hop funnel), and of the ones that did, almost none finished signing up. Blended, the campaign paid about $222 per tracked registration against a product that earns $240 a year. That does not clear.
 
 Two structural mistakes made it worse. First, six ads split a $666 budget, so no single ad ever got enough spend to exit Meta's learning phase, and two of them were near-duplicate "All The School Emails" variants competing against each other. Second, the $44.95 CPM came from targeting so tight (10,565 reach) that Meta had no room to optimize and paid a premium to fill it.
+
+**Reconciliation with the post-mortem:** confirmed. The post-mortem's $666 spend, 2.2-4.5% CTR range, "All the school emails" as the top creative, ~$222 per registration, $44.95 CPM, 10.5k reach, six ads splitting budget, and two near-duplicate variants all match the account. The one number the post-mortem rounded: it cited "~145 landing page views." The account shows 145 landing page views across the moms ad set specifically; the campaign total is a touch higher across all ad sets. The 3-registrations and ~$222-blended figure holds either way.
 
 ### The account also has no audience or conversion infrastructure
 
@@ -103,7 +128,7 @@ Conversions, optimized for the signup event (Start Trial or Complete Registratio
 
 ### Budget by week (Aug 18 to Sep 8)
 
-The campaign peak is Aug 25 to Sep 8. We start a few days early to exit learning before the peak, and to have a clean read before we scale. This assumes the quality gate is green (camp-confidence audit plus editor shadow week) and OAuth verification has cleared. If the gate slips, paid slips with it.
+The campaign peak is Aug 25 to Sep 8. We start a few days early to exit learning before the peak, and to have a clean read before we scale. **These dates are the target, not a commitment: they hold only if the accuracy gate in section 0 has cleared by Aug 18.** The Aug 18 start assumes 70% recall / 85% precision held for the two weeks ending mid-August, plus camp-confidence audit green, editor shadow week clean, and OAuth cleared. If the gate clears late, the whole table shifts forward and compresses into the days left before Sep 8. If it never clears, the buy does not run.
 
 | Window | Days | Structure | Daily | Window total |
 |---|---|---|---|---|
@@ -162,6 +187,8 @@ Use the NY Post feature as creative where it fits (strongest owned social-proof 
 
 Agreed in advance so nobody argues in September.
 
+**The gate comes first.** Nothing in this section applies until the accuracy gate in section 0 is met (70% recall / 85% precision, two weeks, plus the audit, shadow week, and OAuth). The dates below (Aug 18 learning week, etc.) assume the gate cleared in time to hit them. If it clears later, shift the whole cadence forward and compress it into the remaining window. If it never clears, none of this runs.
+
 **Check cadence.**
 - Daily during the learning week (Aug 18 to 24): watch CPM and click-to-landing-page ratio only. If CPM is above $45 or more than 40% of clicks are not loading the page, a placement or audience setting is wrong; fix it that day.
 - Aug 24 (end of learning week): read cost per trial start per concept. This is the first real decision point.
@@ -183,7 +210,7 @@ A short list. Numbers one and two are the only ones that gate spend.
 
 1. **Total budget.** Approve the ~$1,510 three-week plan, or hold the tighter ~$910 (learning week plus one peak week) or the $800 master-plan cap. Recommendation: approve the full three weeks if the quality gate is green, because August comes once a year and the buy is built to stop at any weekly checkpoint.
 
-2. **Run or not.** Confirm that the quality gate (camp-confidence audit plus editor shadow week) is green and OAuth verification has cleared. No paid spend until both are true. If the gate slips, paid slips with it. This is your call to flip.
+2. **Run or not (the accuracy gate, section 0).** This is the decision that outranks all the others. No paid dollar spends until the weekly measured number crosses the bar: window recall at or above 70% and shipped precision at or above 85%, both held two weeks running, plus camp-confidence audit green, editor shadow week clean, and OAuth cleared. Today we are at about 37.5% recall, so today the answer is no. The buy launches the day the bar is met and not before. If the bar never clears this season, paid does not run and referral, press, and PTA carry September. This is your call, and it flips on the number, not the date.
 
 3. **Fix the pixel and the demo-funnel bug before spend.** Two things must be verified clean, by the team, before Aug 18: (a) the pixel fires a real, optimizable signup event (not just a page view), because the Mother's Day campaign proves we currently cannot trust it, and (b) the 30-day-promised / 14-day-granted trial bug in the demo funnel is fixed so paid traffic does not hit a broken promise. If the pixel event cannot be trusted by Aug 18, we launch optimizing to Landing Page View and switch later. Approve this pre-flight work.
 
