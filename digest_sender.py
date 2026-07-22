@@ -16763,6 +16763,12 @@ class DigestSender:
 
             primary_links = []
             secondary_links = []
+            # Captured for the new-variant affordance rebuild below (mirrors the
+            # event/action rows): the calendar target + the See-email source. The
+            # prod path fills these in the blocks that follow; default empty so an
+            # early failure in either block still leaves them defined.
+            _sc_cal_url = ''
+            _sc_source_url = ''
 
             # + Calendar — needs date, no event_id required. Stitches
             # new_time into start so the calendar event reflects the
@@ -16791,6 +16797,7 @@ class DigestSender:
                     child_name=kid if kid not in ('Family', '', 'Unknown') else None,
                 )
                 if cal_url:
+                    _sc_cal_url = cal_url
                     tracked_cal = signed_track_url(
                         self.base_url, self.user_id, 'event', event_id,
                         'add_to_calendar', cal_url, source='digest',
@@ -16833,6 +16840,7 @@ class DigestSender:
             # See email — needs gmail_id.
             gmail_id = sc.get('gmail_id') or sc.get('source_email_id') or ''
             source_url = self._v2_source_url(gmail_id)
+            _sc_source_url = source_url or ''
             if source_url:
                 tracked_src = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,
@@ -16882,6 +16890,63 @@ class DigestSender:
                     + tier_gap.join(affordance_parts)
                     + '</div>'
                 )
+
+            # NEW VARIANT (founder design): the schedule-change row joins the
+            # action + event rows in the decluttered treatment — the "Who's got
+            # it?" assignment block and Edit are CUT, leaving only the functional
+            # affordances (+ Calendar left; Hide + See email right, one mute
+            # tier). Prod/old never enter here and stay byte-identical above. This
+            # rebuilds affordance_html from the values the prod path already
+            # resolved, exactly mirroring the event row (11595) — Dismiss is
+            # relabeled "Hide" via _v2_new_quiet_link, same as the other rows.
+            if self._is_new_variant():
+                _sc_cal_html = ''
+                if _sc_cal_url and not getattr(self, '_v2_hard_fit_mode', False):
+                    _sc_tracked_cal2 = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'add_to_calendar', _sc_cal_url, source='digest',
+                    ) if event_id else _sc_cal_url
+                    _sc_cal_html = (
+                        f'<a href="{_sc_tracked_cal2}" style="font-family:Nunito,sans-serif;'
+                        f'font-size:14px;font-weight:700;color:#4A7AE5;'
+                        f'text-decoration:none;letter-spacing:0.2px;">+ Calendar</a>')
+                _sc_mute_links = []
+                if (event_id and self._dismiss_enabled()
+                        and self._dismiss_eligible(sc)
+                        and not getattr(self, '_v2_hard_fit_mode', False)):
+                    try:
+                        _sc_hide_url = signed_dismiss_url(
+                            self.base_url, self.user_id, event_id)
+                        if _sc_hide_url:
+                            _sc_tracked_hide = signed_track_url(
+                                self.base_url, self.user_id, 'event', event_id,
+                                'dismiss', _sc_hide_url, source='digest',
+                            )
+                            _sc_mute_links.append(
+                                self._v2_new_quiet_link(_sc_tracked_hide, 'Hide'))
+                    except Exception as e:
+                        print(f"[new variant] schedule-change Hide link failed for {event_id}: {e}")
+                if _sc_source_url:
+                    _sc_tracked_src = signed_track_url(
+                        self.base_url, self.user_id, 'event', event_id,
+                        'see_email', _sc_source_url, source='digest',
+                    ) if event_id else _sc_source_url
+                    _sc_mute_links.append(
+                        self._v2_new_quiet_link(_sc_tracked_src, 'See email'))
+                _sc_new_sep = (
+                    '<span style="color:#8a8a94;font-family:Nunito,sans-serif;'
+                    'font-size:11px;margin:0 6px;">&middot;</span>')
+                _sc_mute_html = _sc_new_sep.join(_sc_mute_links)
+                if _sc_cal_html or _sc_mute_html:
+                    affordance_html = (
+                        '<div style="margin-top:8px;">'
+                        '<table role="presentation" cellpadding="0" cellspacing="0" '
+                        'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+                        f'<td style="vertical-align:middle;text-align:left;">{_sc_cal_html}</td>'
+                        f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_sc_mute_html}</td>'
+                        '</tr></table></div>')
+                else:
+                    affordance_html = ''
 
             _sc_row_html = (
                 f'<div style="margin-bottom:14px;">'
