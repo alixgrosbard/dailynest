@@ -4685,6 +4685,131 @@ def test_restore_action_date_noop_when_not_demoted(db):
     assert db.restore_action_date(user_id, item_id) is False
 
 
+# ============ hidden items (digest footer + judge-relevance surface) ============
+
+def _hidden_ts():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def test_get_hidden_judge_relevance_rows(db):
+    """Pre-existing cross-backend bug, mirrored faithfully (not fixed):
+    the method's action_items query selects a source_sender column that
+    table has never had (only pending_events does) — confirmed via
+    PRAGMA table_info/schema on both backends. That query always raises,
+    is caught by the method's own fail-safe try/except, and silently
+    means action-item judge-relevance hides never surface here. Only the
+    events half is exercised below; see the plan doc for the full
+    writeup of this finding."""
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Hidden Event",
+                   hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
+    _insert_event(db, user_id, title="Other Hidden Event",
+                   hidden_at=_hidden_ts(), hidden_reason='family_noise')
+    _insert_action(db, user_id, task="Hidden Action",
+                   hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
+
+    rows = db.get_hidden_judge_relevance_rows(days=30)
+    assert [r['kind'] for r in rows] == ['event']
+    assert rows[0]['title'] == "Hidden Event"
+
+
+def test_get_hidden_judge_relevance_rows_scoped_to_user(db):
+    user_a = _make_user(db)
+    user_b = _make_user(db)
+    _insert_event(db, user_a, title="A's Event",
+                   hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
+    _insert_event(db, user_b, title="B's Event",
+                   hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
+
+    rows = db.get_hidden_judge_relevance_rows(days=30, user_id=user_a)
+    assert len(rows) == 1
+    assert rows[0]['title'] == "A's Event"
+
+
+def test_get_hidden_topics_includes_topic_rematch_children(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Direct Judge Hide",
+                   hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
+    _insert_event(db, user_id, title="Rematch Child",
+                   hidden_at=_hidden_ts(), hidden_reason='judge_relevance:topic_rematch')
+    _insert_event(db, user_id, title="Family Noise",
+                   hidden_at=_hidden_ts(), hidden_reason='family_noise')
+
+    topics = db.get_hidden_topics(user_id, days=30)
+    titles = {t['title'] for t in topics}
+    assert titles == {"Direct Judge Hide", "Rematch Child"}
+
+
+def test_get_user_unhidden_topics(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Recovered Event",
+                   user_unhidden_at=_hidden_ts())
+    _insert_action(db, user_id, task="Recovered Action",
+                   user_unhidden_at=_hidden_ts())
+    _insert_event(db, user_id, title="Never Recovered")
+
+    topics = db.get_user_unhidden_topics(user_id)
+    titles = {t['title'] for t in topics}
+    assert titles == {"Recovered Event", "Recovered Action"}
+
+
+def test_mass_unhide_topic_rematch_dry_run_vs_execute(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, title="Rematch Event",
+                             hidden_at=_hidden_ts(),
+                             hidden_reason='judge_relevance:topic_rematch')
+    _insert_event(db, user_id, title="Plain Judge Hide",
+                  hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
+
+    dry = db.mass_unhide_topic_rematch(execute=False)
+    assert dry['count'] == 1
+    assert dry['executed'] is False
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['hidden_at'] is not None  # dry run touched nothing
+
+    result = db.mass_unhide_topic_rematch(execute=True)
+    assert result['count'] == 1
+    assert result['executed'] is True
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['hidden_at'] is None
+    assert row['hidden_reason'] is None
+
+    # The plain judge_relevance hide (not topic_rematch) must survive untouched.
+    plain = db.get_hidden_judge_relevance_rows(days=30, user_id=user_id)
+    assert len(plain) == 1
+    assert plain[0]['title'] == "Plain Judge Hide"
+
+
+def test_get_hidden_items_for_user_since_excludes_marketing_and_dismissed(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Hidden Visible", start_time="2026-08-01 10:00:00",
+                  hidden_at=_hidden_ts(), hidden_reason='family_noise')
+    _insert_event(db, user_id, title="Hidden Marketing",
+                  hidden_at=_hidden_ts(), hidden_reason='marketing_sender')
+    _insert_event(db, user_id, title="Hidden Dismissed",
+                  hidden_at=_hidden_ts(), hidden_reason='family_noise',
+                  dismissed_at=_hidden_ts())
+    _insert_action(db, user_id, task="Hidden Action Visible",
+                   hidden_at=_hidden_ts(), hidden_reason='family_noise')
+
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+    out = db.get_hidden_items_for_user_since(user_id, since)
+
+    event_titles = {e['title'] for e in out['events']}
+    assert event_titles == {"Hidden Visible"}
+    action_tasks = {a['task'] for a in out['actions']}
+    assert action_tasks == {"Hidden Action Visible"}
+
+
+def test_get_hidden_items_for_user_since_no_hidden_items(db):
+    user_id = _make_user(db)
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+    out = db.get_hidden_items_for_user_since(user_id, since)
+    assert out == {'events': [], 'actions': []}
+
+
 def test_plan_grade_advance_for_child_idempotent_with_real_db_stamp(db):
     """Regression: grade_advanced_at as read back from the DB is a real
     datetime object under Postgres (not the string SQLite returns) — the

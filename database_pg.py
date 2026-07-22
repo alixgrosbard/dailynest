@@ -8614,10 +8614,216 @@ class PostgresDatabase:
             print(f"[DB] restore_action_date failed: {e}")
             return False
 
+    # ============ HIDDEN ITEMS (digest footer + judge-relevance surface) ============
+
+    def get_hidden_judge_relevance_rows(self, days: int = 30, limit: int = 500,
+                                        user_id: str = None) -> list:
+        out = []
+        try:
+            since = (datetime.now() - timedelta(days=max(1, int(days)))
+                     ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                _uf = " AND user_id = %s" if user_id else ""
+                _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
+                cursor.execute(
+                    f"""SELECT event_id AS id, title, child_name, source_sender,
+                              source_subject, description, user_id
+                       FROM pending_events
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL AND hidden_at >= %s
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT %s""",
+                    _args_e)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'event', 'id': r['id'], 'title': r['title'],
+                                'child': r['child_name'], 'sender': r['source_sender'],
+                                'subject': r['source_subject'],
+                                'description': r['description'], 'user_id': r['user_id']})
+                cursor.execute(
+                    f"""SELECT item_id AS id, task AS title, child_name, source_sender,
+                              source_subject, user_id
+                       FROM action_items
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL AND hidden_at >= %s
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT %s""",
+                    _args_e)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'action', 'id': r['id'], 'title': r['title'],
+                                'child': r['child_name'], 'sender': r['source_sender'],
+                                'subject': r['source_subject'],
+                                'description': '', 'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_rows failed: {e}")
+        return out
+
+    def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
+        """§2.24 catalog: the LIKE 'judge_relevance:%' pattern is doubled to
+        '%%' since this query runs with bound parameters."""
+        out = []
+        try:
+            since = (datetime.now() - timedelta(days=max(1, int(days)))
+                     ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT title, child_name FROM pending_events
+                       WHERE user_id = %s AND hidden_at IS NOT NULL
+                         AND hidden_at >= %s AND dismissed_at IS NULL
+                         AND (hidden_reason = 'judge_relevance'
+                              OR hidden_reason LIKE 'judge_relevance:%%')""",
+                    (user_id, since))
+                for r in cursor.fetchall():
+                    out.append({'title': r['title'], 'kid': r['child_name'],
+                                'kind': 'event'})
+                cursor.execute(
+                    """SELECT task, child_name FROM action_items
+                       WHERE user_id = %s AND hidden_at IS NOT NULL
+                         AND hidden_at >= %s AND dismissed_at IS NULL
+                         AND (hidden_reason = 'judge_relevance'
+                              OR hidden_reason LIKE 'judge_relevance:%%')""",
+                    (user_id, since))
+                for r in cursor.fetchall():
+                    out.append({'title': r['task'], 'kid': r['child_name'],
+                                'kind': 'action'})
+        except Exception as e:
+            print(f"[DB] get_hidden_topics failed: {e}")
+        return out
+
+    def get_user_unhidden_topics(self, user_id: str) -> list:
+        out = []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT title, child_name FROM pending_events
+                       WHERE user_id = %s AND user_unhidden_at IS NOT NULL""",
+                    (user_id,))
+                for r in cursor.fetchall():
+                    out.append({'title': r['title'], 'kid': r['child_name'],
+                                'kind': 'event'})
+                cursor.execute(
+                    """SELECT task, child_name FROM action_items
+                       WHERE user_id = %s AND user_unhidden_at IS NOT NULL""",
+                    (user_id,))
+                for r in cursor.fetchall():
+                    out.append({'title': r['task'], 'kid': r['child_name'],
+                                'kind': 'action'})
+        except Exception as e:
+            print(f"[DB] get_user_unhidden_topics failed: {e}")
+        return out
+
+    def mass_unhide_topic_rematch(self, execute: bool = False,
+                                  user_id: str = None) -> dict:
+        res = {'count': 0, 'events': 0, 'actions': 0, 'sample': [],
+               'executed': bool(execute)}
+        try:
+            _uf = " AND user_id = %s" if user_id else ""
+            _args = [user_id] if user_id else []
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT title FROM pending_events
+                        WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                    _args)
+                _ev = [r[0] for r in cursor.fetchall()]
+                cursor.execute(
+                    f"""SELECT task FROM action_items
+                        WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                    _args)
+                _ac = [r[0] for r in cursor.fetchall()]
+                res['events'] = len(_ev)
+                res['actions'] = len(_ac)
+                res['count'] = len(_ev) + len(_ac)
+                res['sample'] = (_ev + _ac)[:25]
+                if execute and res['count']:
+                    cursor.execute(
+                        f"""UPDATE pending_events
+                            SET hidden_at = NULL, hidden_reason = NULL
+                            WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                        _args)
+                    cursor.execute(
+                        f"""UPDATE action_items
+                            SET hidden_at = NULL, hidden_reason = NULL
+                            WHERE hidden_reason = 'judge_relevance:topic_rematch'{_uf}""",
+                        _args)
+        except Exception as e:
+            print(f"[DB] mass_unhide_topic_rematch failed: {e}")
+        return res
+
+    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+        out = {'events': [], 'actions': []}
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT event_id, title, start_time, end_time, child_name,
+                              hidden_at, hidden_reason, source_subject,
+                              source_email_id, description
+                       FROM pending_events
+                       WHERE user_id = %s
+                         AND hidden_at IS NOT NULL
+                         AND hidden_at >= %s
+                         AND dismissed_at IS NULL
+                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                       ORDER BY hidden_at DESC""",
+                    (user_id, since_iso),
+                )
+                for row in cursor.fetchall():
+                    out['events'].append({
+                        '_event_id': row['event_id'],
+                        'event_id': row['event_id'],
+                        'title': row['title'],
+                        'date': row['start_time'],
+                        'end_date': row['end_time'],
+                        'child': row['child_name'],
+                        'hidden_at': row['hidden_at'],
+                        'hidden_reason': row['hidden_reason'],
+                        'source_subject': row['source_subject'],
+                        'gmail_id': row['source_email_id'],
+                        'description': row['description'],
+                    })
+                cursor.execute(
+                    """SELECT item_id, task, deadline, child_name, item_type,
+                              hidden_at, hidden_reason, source_subject,
+                              source_email_id
+                       FROM action_items
+                       WHERE user_id = %s
+                         AND hidden_at IS NOT NULL
+                         AND hidden_at >= %s
+                         AND dismissed_at IS NULL
+                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                       ORDER BY hidden_at DESC""",
+                    (user_id, since_iso),
+                )
+                for row in cursor.fetchall():
+                    out['actions'].append({
+                        '_action_id': row['item_id'],
+                        'item_id': row['item_id'],
+                        'task': row['task'],
+                        'deadline': row['deadline'],
+                        'child': row['child_name'],
+                        'item_type': row['item_type'],
+                        'hidden_at': row['hidden_at'],
+                        'hidden_reason': row['hidden_reason'],
+                        'source_subject': row['source_subject'],
+                        'gmail_id': row['source_email_id'],
+                    })
+        except Exception as e:
+            print(f"[DB] get_hidden_items_for_user_since failed: {e}")
+        try:
+            from family_filters import is_package_pickup_noise as _pkg_noise
+            out['actions'] = [a for a in out['actions']
+                              if not _pkg_noise(a.get('task') or '')]
+        except Exception as _pe:
+            print(f"[DB] hidden-box package-pickup filter skipped: {_pe}")
+        return out
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (332 of database.py's 371 methods, ~90%): the full
+# Translated so far (337 of database.py's 371 methods, ~91%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8663,22 +8869,27 @@ class PostgresDatabase:
 # mark_event_critic_reviewed, mark_action_critic_reviewed,
 # mark_event_judge_reviewed, mark_action_judge_reviewed,
 # demote_event_dateless, restore_event_date, demote_action_dateless,
-# restore_action_date).
+# restore_action_date), and — as of this update — the full HIDDEN-ITEMS
+# surface (get_hidden_judge_relevance_rows, get_hidden_topics,
+# get_user_unhidden_topics, mass_unhide_topic_rematch,
+# get_hidden_items_for_user_since).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha-catalog entry this batch;
-# demote_event_dateless's CASE-guarded stash relies on every SET
-# right-hand side in one UPDATE being evaluated against the pre-update
-# row (standard SQL-spec behavior both engines share, not a SQLite
-# quirk) — confirmed via the demote-then-restore round-trip test rather
-# than assumed.
+# footer stays a compact pointer. Another §2.24 hit: get_hidden_topics's
+# LIKE 'judge_relevance:%' runs with bound params, doubled to '%%'.
+# Also a NAMED FINDING (not a translation bug, see the plan doc's
+# writeup right after §2.24): get_hidden_judge_relevance_rows's
+# action_items query selects a source_sender column that table has
+# never had on EITHER backend — the query always raises, caught by the
+# method's own fail-safe, so its actions half is always empty. Mirrored
+# faithfully, not fixed, per this project's standing rule.
 #
-# Verified: tests/test_database_dual.py passes both backends (800 test
+# Verified: tests/test_database_dual.py passes both backends (814 test
 # functions across both backends, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 811) against local Postgres
+# test_relative_date_translation.py's 7 = 825) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~35 of database.py's other methods, excluding 5
+# NOT yet translated (~30 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution
 # helpers. `claude_calls`' two methods (record_claude_call/

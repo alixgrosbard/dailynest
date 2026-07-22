@@ -798,6 +798,29 @@ operator), so this is Postgres/psycopg2-specific and invisible when only testing
 SQLite — exactly the kind of thing this catalog exists to catch before it reaches a live query
 in anger.
 
+### Named finding (not a translation issue): `get_hidden_judge_relevance_rows`'s action-items query is broken on BOTH backends — a pre-existing application bug, mirrored faithfully rather than fixed
+
+Found writing the dual-backend test for this method (2026-07-22): its `action_items` query
+selects a `source_sender` column. Checked both schemas directly (`PRAGMA table_info` on SQLite,
+the Postgres migration SQL) — `action_items` has never had a `source_sender` column on EITHER
+backend; only `pending_events` does (added by a 2026-ish `ALTER TABLE` migration that was never
+mirrored onto `action_items`, apparently because action items don't carry a "sender" concept the
+way calendar events do). The query raises on every call, is silently caught by the method's own
+`try/except` fail-safe, and the function always returns an empty `actions` contribution — the
+`events` half works fine and returns real rows. This reproduces byte-for-byte identically on
+SQLite and Postgres, so it is NOT something this migration introduced or needs to translate
+differently; it predates the migration entirely.
+
+**Per this project's standing "mirror, don't fix" rule** (see the `get_pending_drips`
+divergence, an earlier instance of the same principle): `database_pg.py`'s translation
+reproduces the exact same query shape, including the same latent bug, rather than silently
+fixing it as a side effect of migration work. The dual-backend test for this method
+(`test_get_hidden_judge_relevance_rows`) asserts the ACTUAL current behavior (events-only, one
+row) with a docstring explaining why, rather than the behavior a reader might assume was
+intended. Fixing the real gap (adding `source_sender` to `action_items`, or dropping it from the
+query) is a `database.py` product decision outside this migration's scope — flagged here for
+whoever owns that surface, not silently patched.
+
 ---
 
 ## 3. Row counts — done
@@ -2176,14 +2199,42 @@ the noop-when-never-demoted case). No `_PG_TRUNCATE_TABLES` change needed (`pend
 schema_drift's 4 and relative_date_translation's 7 — 811 total, all green — against local
 Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
 
-**Remaining scope (~35 of 371 methods, excluding the 5 deliberately-unported bootstrap
+**Update 2026-07-22 (later still): the full hidden-items surface translated — 337 of 371
+methods (~91%).** `get_hidden_judge_relevance_rows`, `get_hidden_topics`,
+`get_user_unhidden_topics`, `mass_unhide_topic_rematch`, `get_hidden_items_for_user_since`. Two
+things worth flagging:
+
+1. **Another §2.24 hit** — `get_hidden_topics`'s `hidden_reason LIKE 'judge_relevance:%'` runs
+   with bound parameters, so the literal `%` needed doubling to `%%` (same fix, same mechanism,
+   caught proactively this time by applying the standing rule rather than by a failing test).
+2. **A named finding, not a translation bug**: `get_hidden_judge_relevance_rows`'s
+   `action_items` query selects a `source_sender` column that table has never had on EITHER
+   backend (only `pending_events` does) — confirmed via `PRAGMA table_info` and the Postgres
+   migration SQL directly. The query always raises, is caught by the method's own fail-safe
+   `try/except`, and the `actions` half of its return value is always empty — a pre-existing
+   `database.py` bug, not something this migration introduced. Mirrored faithfully per this
+   project's "mirror, don't fix" rule (see the `get_pending_drips` divergence, an earlier
+   instance of the same principle) — see the new named-finding writeup right after §2.24 in
+   this doc. The dual-backend test documents and asserts the actual (buggy) behavior with a
+   docstring explaining why, rather than the behavior a reader might assume was intended.
+
+7 new test functions (14 across both backends): judge-relevance rows (asserting the
+events-only actual behavior above) and user-scoping, hidden-topics including
+`:topic_rematch` children while excluding `family_noise`, user-recovered topics, the
+mass-unhide dry-run-vs-execute round trip (confirming a plain `judge_relevance` hide survives
+untouched while only `:topic_rematch` children get cleared), and the digest footer's
+marketing/dismissed exclusion filter. No `_PG_TRUNCATE_TABLES` change needed. Verified: 814
+test functions across both backends, plus schema_drift's 4 and relative_date_translation's 7 —
+825 total, all green — against local Postgres 18.4 and the real Render dev instance; full local
+suite re-run clean.
+
+**Remaining scope (~30 of 371 methods, excluding the 5 deliberately-unported bootstrap
 methods):** a long tail of assorted digest-scheduling/
 user-priority/billing-eligibility/attribution helpers (`get_users_due_for_digest`,
 `claim_first_digest`, `release_first_digest`, `get_user_priorities`, `set_user_priorities`,
 `get_abandoned_billing_eligible_users`, `mark_abandoned_billing_email_sent`,
 `mark_reauth_required`, `disengaged_winback_segment`, `get_digest_content`,
-`get_hidden_items_for_user_since`, `get_hidden_topics`, `get_hidden_judge_relevance_rows`,
-`get_user_unhidden_topics`, `mass_unhide_topic_rematch`, `log_attribution_correction`,
+`log_attribution_correction`,
 `log_classification_outcome`, `resolve_classification_outcomes`, `delete_reparse_targets`,
 `get_class_life_for_week`, `upsert_class_life_entry`, `get_sender_history_entities`,
 `upsert_discovered_kid`, `get_user_by_phone`, `add_label_parent`, `ensure_owner_parent`,
