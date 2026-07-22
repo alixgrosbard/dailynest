@@ -73,7 +73,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'qa_findings', 'editor_actions', 'radar_items',
                         'observations', 'obs_links', 'capture_log',
                         'detected_camps', 'sms_optouts', 'sms_log',
-                        'sms_moments', 'sms_pending_confirms', 'demo_funnel_leads']
+                        'sms_moments', 'sms_pending_confirms', 'demo_funnel_leads',
+                        'discovered_kids', 'discovery_telemetry']
 
 
 def _truncate_pg(instance):
@@ -245,6 +246,27 @@ def _insert_digest_parent(db_, user_id, parent_id=None, display_name="Co-parent"
             list(cols.values()),
         )
     return parent_id
+
+
+def _insert_discovered_kid(db_, user_id, name, row_id=None, status='pending',
+                            mention_count=1, **overrides):
+    """Raw-SQL row insert for discovered_kids — upsert_discovered_kid
+    (the real write path) isn't translated yet, so tests that need a
+    real row insert one directly."""
+    row_id = row_id or uuid.uuid4().hex
+    cols = {'id': row_id, 'user_id': user_id, 'name': name, 'status': status,
+            'mention_count': mention_count}
+    cols.update(overrides)
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO discovered_kids ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
+    return row_id
 
 
 def _insert_quality_event(db_, kind, user_id=None, user_email=None, detail=None,
@@ -3330,3 +3352,155 @@ def test_get_active_senders_for_user_excludes_blocked(db):
     emails = {s['sender_email'] for s in senders}
     assert emails == {"teacher@school.org"}
     assert senders[0]['display_name'] == "Teacher"
+
+
+# ============ discovered_kids / discovery_telemetry ============
+
+def test_dismiss_grade_prompt(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack")
+    assert db.dismiss_grade_prompt(child_id) is True
+    profile = _fetch_one_dict(db, 'children', 'id', child_id)
+    assert profile['grade_confirmed_at'] is not None
+
+
+def test_update_discovered_kid_mention_count_never_decreases(db):
+    user_id = _make_user(db)
+    _insert_discovered_kid(db, user_id, "Oliver", mention_count=3)
+    db.update_discovered_kid_mention_count(user_id, "Oliver", 10)
+    kid = db.get_discovered_kid(
+        _fetch_one_dict(db, 'discovered_kids', 'user_id', user_id)['id'])
+    assert kid['mention_count'] == 10
+
+    db.update_discovered_kid_mention_count(user_id, "Oliver", 2)  # lower, ignored
+    kid = db.get_discovered_kid(kid['id'])
+    assert kid['mention_count'] == 10
+
+
+def test_update_discovered_kid_mention_count_noop_bad_args(db):
+    user_id = _make_user(db)
+    db.update_discovered_kid_mention_count(user_id, "", 5)  # no name
+    db.update_discovered_kid_mention_count(user_id, "Oliver", 0)  # zero count
+    assert db.get_pending_or_dismissed_discovered_kid_names(user_id) == []
+
+
+def test_get_discovery_signal_counts(db):
+    """Distinct titles/event_ids on purpose: pending_events has a unique
+    dedup index on (user_id, date, normalized title), so two rows with
+    the same default title and the same computed start_time would
+    collide."""
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Practice", child_name="Oliver",
+                   source_email_id="gmail-1", source_sender="coach@team.com")
+    _insert_event(db, user_id, title="Field Trip", child_name="Oliver",
+                   source_email_id="gmail-2", source_sender="teacher@school.org")
+    counts = db.get_discovery_signal_counts(user_id, "Oliver")
+    assert counts['distinct_email_count'] == 2
+    assert counts['distinct_sender_count'] == 2
+
+
+def test_get_discovery_signal_counts_pdf_upload(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, event_id="ev-1", child_name="Oliver",
+                   source_email_id="", source_sender="upload@dailynest.io")
+    counts = db.get_discovery_signal_counts(user_id, "Oliver")
+    assert counts['distinct_email_count'] == 1
+
+
+def test_get_discovery_signal_counts_empty_name(db):
+    user_id = _make_user(db)
+    assert db.get_discovery_signal_counts(user_id, "") == {
+        'distinct_email_count': 0, 'distinct_sender_count': 0}
+
+
+def test_list_pending_discovered_kids_excludes_registered_name_overlap(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Oliver Davis")
+    _insert_discovered_kid(db, user_id, "Oliver", mention_count=5)
+    _insert_discovered_kid(db, user_id, "Ava", mention_count=3)
+
+    pending = db.list_pending_discovered_kids(user_id)
+    names = {p['name'] for p in pending}
+    assert names == {"Ava"}
+
+
+def test_list_pending_discovered_kids_sorted_by_mention_count(db):
+    user_id = _make_user(db)
+    _insert_discovered_kid(db, user_id, "Ava", mention_count=2)
+    _insert_discovered_kid(db, user_id, "Ben", mention_count=8)
+    pending = db.list_pending_discovered_kids(user_id)
+    assert [p['name'] for p in pending] == ["Ben", "Ava"]
+
+
+def test_mark_discovered_kid(db):
+    user_id = _make_user(db)
+    kid_id = _insert_discovered_kid(db, user_id, "Ava")
+    db.mark_discovered_kid(kid_id, "added")
+    kid = db.get_discovered_kid(kid_id)
+    assert kid['status'] == 'added'
+
+
+def test_mark_discovered_kid_rejects_bad_status(db):
+    user_id = _make_user(db)
+    kid_id = _insert_discovered_kid(db, user_id, "Ava")
+    db.mark_discovered_kid(kid_id, "bogus")
+    kid = db.get_discovered_kid(kid_id)
+    assert kid['status'] == 'pending'  # unchanged
+
+
+def test_dismiss_all_discovered_kids(db):
+    user_id = _make_user(db)
+    _insert_discovered_kid(db, user_id, "Ava")
+    _insert_discovered_kid(db, user_id, "Ben")
+    count = db.dismiss_all_discovered_kids(user_id)
+    assert count == 2
+    assert db.list_pending_discovered_kids(user_id) == []
+
+
+def test_get_discovered_kid_not_found(db):
+    assert db.get_discovered_kid("nonexistent") is None
+
+
+def test_expire_old_discovered_kids(db):
+    user_id = _make_user(db)
+    old_id = _insert_discovered_kid(
+        db, user_id, "Ava",
+        last_seen=datetime.now(timezone.utc) - timedelta(days=20))
+    recent_id = _insert_discovered_kid(
+        db, user_id, "Ben",
+        last_seen=datetime.now(timezone.utc) - timedelta(days=1))
+
+    expired = db.expire_old_discovered_kids(user_id, days=14)
+    assert expired == 1
+    assert db.get_discovered_kid(old_id)['status'] == 'dismissed'
+    assert db.get_discovered_kid(recent_id)['status'] == 'pending'
+
+
+def test_purge_old_discovery_telemetry(db):
+    user_id = _make_user(db)
+    old_created = datetime.now(timezone.utc) - timedelta(days=100)
+    recent_created = datetime.now(timezone.utc) - timedelta(days=1)
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO discovery_telemetry (id, user_id, path, created_at) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder})",
+            (uuid.uuid4().hex, user_id, "path_3", old_created))
+        cursor.execute(
+            f"INSERT INTO discovery_telemetry (id, user_id, path, created_at) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder})",
+            (uuid.uuid4().hex, user_id, "path_3", recent_created))
+
+    deleted = db.purge_old_discovery_telemetry(days=90)
+    assert deleted == 1
+
+
+def test_get_distinct_pending_child_names(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Event A", child_name="Oliver")
+    _insert_event(db, user_id, title="Event B", child_name="Ava")
+    _insert_event(db, user_id, title="Event C", child_name="Family")
+
+    names = db.get_distinct_pending_child_names(user_id)
+    assert set(names) == {"Oliver", "Ava"}

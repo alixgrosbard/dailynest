@@ -723,6 +723,20 @@ that specific table's actual PK column type first — don't assume either resolu
 without checking. This will come up ~9 more times once the radar-layer tables
 (`observations`/`obs_links`/`radar_items`) are in scope.
 
+### 2.22 SQLite's scalar `MAX(a, b)` doesn't exist in Postgres — `MAX()` there is aggregate-only
+
+Found translating `update_discovered_kid_mention_count` (2026-07-22): `SET mention_count =
+MAX(mention_count, ?)` relies on SQLite's `MAX()` accepting two or more scalar arguments and
+returning the larger one (distinct from `MAX()` used as an aggregate over a `GROUP BY`).
+Postgres's `MAX()` is aggregate-only — calling it with two plain scalar arguments fails
+outright: `function max(integer, integer) does not exist`. Confirmed directly against real
+Postgres, not assumed from the error message alone. Fix: Postgres's scalar two-or-more-argument
+max is a different function entirely, `GREATEST(a, b)` (with `LEAST(a, b)` as the MIN
+counterpart, not hit yet but worth knowing about). Grepped `database.py` for the same shape
+(`MAX(col, ?)` / `MIN(col, ?)`) — this is the only site; not a widespread pattern, but worth
+flagging since it's a genuinely different function family, not a syntax tweak, and a future
+batch could easily hit a `MIN(a, b)` site and need the same fix.
+
 ---
 
 ## 3. Row counts — done
@@ -1872,12 +1886,31 @@ Verified: `tests/test_database_dual.py` now has 275 test functions (550 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 561 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Remaining scope (~107 of 364 methods):** a long tail of smaller, more specialized
-subsystems — `discovered_kids`, `learned_senders`/`learned_marketing_senders`,
-`sender_kid_signals`/bindings, the `extracted_entities`/`entity_links` surface, `scan_jobs`,
-`pdf_retry_queue`, `camp_backfill_queue`, `pending_form_submissions`, the grade-advance system,
-the survey system, critic/judge review flags + date-demotion/restore, and assorted
-digest-scheduling/user-priority/billing-eligibility helpers. `claude_calls`' two methods
+**Update 2026-07-22 (later still): `discovered_kids`/`discovery_telemetry` fully translated —
+267 of 364 methods, ~73%.** `dismiss_grade_prompt`, `update_discovered_kid_mention_count`,
+`get_discovery_signal_counts`, `list_pending_discovered_kids`, `mark_discovered_kid`,
+`dismiss_all_discovered_kids`, `get_discovered_kid`, `purge_old_discovery_telemetry`,
+`expire_old_discovered_kids`, `get_distinct_pending_child_names`.
+
+New catalog entry, **§2.22**: SQLite's scalar `MAX(a, b)` (two-plus-argument form, distinct
+from `MAX()` as an aggregate) doesn't exist in Postgres — `MAX()` there is aggregate-only, and
+calling it with two plain scalars fails outright. Found translating
+`update_discovered_kid_mention_count`'s `SET mention_count = MAX(mention_count, ?)`; fixed with
+`GREATEST(a, b)` (untested `LEAST(a, b)` counterpart for MIN). Confirmed directly against real
+Postgres, not assumed. Grepped for the same shape elsewhere — this is the only site in
+`database.py`, but worth flagging since it's a distinct function family, not a syntax nit, in
+case a `MIN(col, ?)` site turns up in the remaining ~97 methods.
+
+Verified: `tests/test_database_dual.py` now has 290 test functions (580 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 591 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Remaining scope (~97 of 364 methods):** a long tail of smaller, more specialized subsystems
+— `learned_senders`/`learned_marketing_senders`, `sender_kid_signals`/bindings, the
+`extracted_entities`/`entity_links` surface, `scan_jobs`, `pdf_retry_queue`,
+`camp_backfill_queue`, `pending_form_submissions`, the grade-advance system, the survey system,
+critic/judge review flags + date-demotion/restore, and assorted digest-scheduling/
+user-priority/billing-eligibility helpers. `claude_calls`' two methods
 (`record_claude_call`/`get_claude_spend_rollup`) are plain CRUD and NOT gated by the hub's
 retention-policy conversation — that conversation is about whether to ADD a new TTL/purge
 mechanism, not a blocker on translating the methods that already exist, so they can be picked
@@ -1887,7 +1920,7 @@ remain deliberately unported — SQLite boot-only machinery with no Postgres equ
 comes from Alembic). Continuing the same batch-by-batch discipline. Each new batch should keep
 getting its own test coverage in `tests/test_database_dual.py` and should specifically try to
 break any gotcha category it's the first to touch — that's the pattern that found §2.16
-through §2.21 and the get_pending_drips divergence, none of which were visible from reading
+through §2.22 and the get_pending_drips divergence, none of which were visible from reading
 the schema first. Treat that as the standing method, not a one-off — but also don't force a
 new finding where none exists, as several recent batches have demonstrated (a good sign: the
 catalog is maturing, and most remaining tables are smaller and simpler than what's already

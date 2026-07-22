@@ -6821,9 +6821,226 @@ class PostgresDatabase:
         return filtered
 
 
+    # ============ DISCOVERED_KIDS / DISCOVERY_TELEMETRY ============
+    # get_pending_or_dismissed_discovered_kid_names and
+    # count_pending_events_per_child (called by list_pending_discovered_kids
+    # below) are already translated earlier in this file (part of the
+    # resolver-chain dependency batch).
+
+    def dismiss_grade_prompt(self, child_id: str) -> bool:
+        """Stamp children.grade_confirmed_at without changing the grade —
+        used when a parent answers "No, edit" on the fall grade-advance
+        prompt."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE children SET grade_confirmed_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s",
+                (child_id,),
+            )
+            return cursor.rowcount > 0
+
+    def update_discovered_kid_mention_count(self, user_id: str, name: str, count: int) -> None:
+        """Set mention_count to MAX(existing, count) for the pending row
+        matching (user_id, name). Never decreases the count."""
+        if not name or not count or count <= 0:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE discovered_kids
+                       SET mention_count = GREATEST(mention_count, %s)
+                       WHERE user_id = %s AND LOWER(name) = LOWER(%s) AND status = 'pending'""",
+                    (int(count), user_id, name.strip()),
+                )
+        except Exception as e:
+            print(f"[DB] update_discovered_kid_mention_count failed for {name!r}: {e}")
+
+    def get_discovery_signal_counts(self, user_id: str, name: str) -> Dict[str, int]:
+        """Compute distinct-email + distinct-sender counts for a discovered
+        kid name from pending_events rows attributed to them. See
+        database.py's docstring for the full edge-case rationale (PDF
+        uploads, pre-source_sender-migration rows)."""
+        name_clean = (name or '').strip()
+        if not name_clean:
+            return {'distinct_email_count': 0, 'distinct_sender_count': 0}
+        name_lower = name_clean.lower()
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            extract_domain = None
+        email_ids = set()
+        sender_domains = set()
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT event_id, source_email_id, source_sender
+                       FROM pending_events
+                       WHERE user_id = %s AND LOWER(child_name) = %s""",
+                    (user_id, name_lower),
+                )
+                for row in cursor.fetchall():
+                    event_id, eid, sender = row[0], row[1], row[2]
+                    sender_lower = (sender or '').strip().lower()
+                    if sender_lower == 'upload@dailynest.io':
+                        if event_id:
+                            email_ids.add(event_id)
+                    elif eid:
+                        email_ids.add(eid)
+                    if sender and extract_domain:
+                        d = (extract_domain(sender) or '').strip().lower()
+                        if d:
+                            sender_domains.add(d)
+        except Exception as e:
+            print(f"[DB] get_discovery_signal_counts failed for {name!r}: {e}")
+        return {
+            'distinct_email_count': len(email_ids),
+            'distinct_sender_count': len(sender_domains),
+        }
+
+    def list_pending_discovered_kids(self, user_id: str,
+                                       apply_threshold: bool = False) -> List[Dict]:
+        """Return pending suggestions sorted by mention_count descending,
+        filtering out anything sharing a word with a registered kid's
+        name. See database.py's docstring for the full threshold
+        rationale."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+
+            cursor.execute(
+                "SELECT name FROM children WHERE user_id = %s", (user_id,)
+            )
+            registered_word_sets = []
+            for row in cursor.fetchall():
+                name = (row['name'] or '').strip().lower()
+                if name:
+                    registered_word_sets.append(set(name.split()))
+
+            cursor.execute(
+                """SELECT * FROM discovered_kids
+                   WHERE user_id = %s AND status = 'pending'
+                   ORDER BY mention_count DESC, last_seen DESC""",
+                (user_id,),
+            )
+            results = []
+            for row in cursor.fetchall():
+                d = dict(row)
+                disc_name = (d.get('name') or '').strip().lower()
+                if not disc_name:
+                    continue
+                disc_words = set(disc_name.split())
+                if any(reg_words & disc_words for reg_words in registered_word_sets):
+                    continue
+                if d.get('sample_subjects'):
+                    try:
+                        d['sample_subjects'] = json.loads(d['sample_subjects'])
+                    except (TypeError, ValueError):
+                        d['sample_subjects'] = []
+                results.append(d)
+
+            if apply_threshold and results:
+                per_kid = self.count_pending_events_per_child(user_id) or {}
+                total_mentions = sum(per_kid.values())
+                filtered = []
+                for d in results:
+                    mc = int(d.get('mention_count') or 0)
+                    if mc >= 5:
+                        filtered.append(d)
+                        continue
+                    if total_mentions > 0 and (mc / total_mentions) >= 0.20:
+                        filtered.append(d)
+                        continue
+                results = filtered
+
+            return results
+
+    def mark_discovered_kid(self, suggestion_id: str, status: str):
+        """Mark a discovered kid suggestion as 'added' or 'dismissed'."""
+        if status not in ('added', 'dismissed', 'pending'):
+            return
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE discovered_kids SET status = %s WHERE id = %s",
+                (status, suggestion_id),
+            )
+
+    def dismiss_all_discovered_kids(self, user_id: str) -> int:
+        """Bulk-mark every pending discovered-kid suggestion for this user
+        as dismissed."""
+        if not user_id:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE discovered_kids SET status = 'dismissed' "
+                "WHERE user_id = %s AND status = 'pending'",
+                (user_id,),
+            )
+            return cursor.rowcount
+
+    def get_discovered_kid(self, suggestion_id: str) -> Optional[Dict]:
+        """Get a single discovered_kid row by id (any status)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM discovered_kids WHERE id = %s", (suggestion_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def purge_old_discovery_telemetry(self, days: int = 90) -> int:
+        """Hard-delete discovery_telemetry rows older than `days` days.
+        System-wide, from the nightly scheduler.
+
+        §2.4 catalog: datetime('now', ?) -> (NOW() AT TIME ZONE 'UTC') +
+        %s::interval."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM discovery_telemetry "
+                "WHERE created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval",
+                (f'-{int(days)} days',),
+            )
+            return cursor.rowcount
+
+    def expire_old_discovered_kids(self, user_id: str, days: int = 14) -> int:
+        """Auto-dismiss pending discovered_kid suggestions whose
+        last_seen is older than N days."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE discovered_kids
+                   SET status = 'dismissed'
+                   WHERE user_id = %s
+                     AND status = 'pending'
+                     AND last_seen <= (NOW() AT TIME ZONE 'UTC') + %s::interval""",
+                (user_id, f'-{int(days)} days'),
+            )
+            return cursor.rowcount
+
+    def get_distinct_pending_child_names(self, user_id: str) -> List[str]:
+        """Every distinct non-empty child_name across this user's
+        pending_events (for auto-discovery of kids with only historical
+        mentions)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT DISTINCT child_name FROM pending_events
+                   WHERE user_id = %s AND child_name IS NOT NULL AND child_name != ''""",
+                (user_id,),
+            )
+            results = []
+            for row in cursor.fetchall():
+                name = (row[0] or '').strip()
+                if name and name.lower() not in ('family', 'both', 'unknown'):
+                    results.append(name)
+            return results
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (257 of database.py's 364 methods, ~71%): the full
+# Translated so far (267 of database.py's 364 methods, ~73%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -6838,24 +7055,35 @@ class PostgresDatabase:
 # EDITOR_ACTIONS surface, the full QA_FINDINGS + finding-fingerprint
 # subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS,
 # get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, the full
-# DETECTED_CAMPS subsystem, the full SMS surface, and — as of this update —
-# the full DEMO_FUNNEL_LEADS table (upsert/get/get-by-email, the three
-# mark_* lifecycle stamps, get_demo_funnel_leads_due,
-# list_demo_funnel_leads) plus two sender-lookup reads (is_sender_blocked,
-# get_active_senders_for_user).
+# DETECTED_CAMPS subsystem, the full SMS surface, the full DEMO_FUNNEL_LEADS
+# table, two sender-lookup reads, and — as of this update — the full
+# DISCOVERED_KIDS/DISCOVERY_TELEMETRY surface (dismiss_grade_prompt,
+# update_discovered_kid_mention_count, get_discovery_signal_counts,
+# list_pending_discovered_kids, mark_discovered_kid,
+# dismiss_all_discovered_kids, get_discovered_kid,
+# purge_old_discovery_telemetry, expire_old_discovered_kids,
+# get_distinct_pending_child_names).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha shapes — straight
-# applications of §2.4 (inlined interval) and §2.11 (lastrowid ->
-# RETURNING id for upsert_demo_funnel_lead's insert branch).
+# footer stays a compact pointer. New catalog entry, **§2.22**: SQLite's
+# scalar 2-argument `MAX(a, b)` (distinct from `MAX()` as an aggregate)
+# doesn't exist in Postgres — `MAX()` there is aggregate-only, and calling
+# it with two plain scalars fails outright
+# (`function max(integer, integer) does not exist`). Found translating
+# `update_discovered_kid_mention_count`'s `SET mention_count =
+# MAX(mention_count, ?)`; the fix is `GREATEST(a, b)` (with `LEAST(a, b)`
+# as the untested MIN counterpart). Confirmed directly against real
+# Postgres. Grepped for the same shape elsewhere in database.py — this is
+# the only site, not a widespread pattern, but a genuinely different
+# function family worth flagging if a `MIN(col, ?)` site turns up later.
 #
-# Verified: tests/test_database_dual.py passes both backends (275 test
-# functions x 2 backends = 550 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 561) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (290 test
+# functions x 2 backends = 580 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 591) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~107 of database.py's other methods) — a long tail
-# of smaller, more specialized subsystems: discovered_kids, learned_senders/
+# NOT yet translated (~97 of database.py's other methods) — a long tail
+# of smaller, more specialized subsystems: learned_senders/
 # learned_marketing_senders, sender_kid_signals/bindings, the
 # extracted_entities/entity_links surface, scan_jobs, pdf_retry_queue,
 # camp_backfill_queue, pending_form_submissions, the grade-advance system,
