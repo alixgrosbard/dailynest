@@ -698,6 +698,31 @@ method-translation cadence. The `held_digests`/`digest_parents` shape (a child r
 one write path with literally no delete/cleanup path anywhere) remains the pattern most worth
 hunting for specifically, since that's what both real findings had in common.
 
+### 2.21 `ORDER BY created_at DESC, rowid DESC` has no direct Postgres equivalent — check the table's actual PK type per instance
+
+Found translating `add_radar_run_snapshot`/`get_latest_radar_run_snapshot` (2026-07-22):
+SQLite's implicit `rowid` column is used as a tiebreak after `created_at DESC` in 11 places in
+`database.py` (mostly the still-untranslated radar-layer tables — `observations`, `obs_links`,
+`radar_items`, plus `radar_run_snapshots`/`radar_compare_results`, which this batch touched).
+`rowid` doesn't exist in Postgres, and unlike `cursor.lastrowid` (§2.11, which has a clean
+`RETURNING id` substitute), there's no universal fix — it depends entirely on whether the
+table's actual primary key is a real sequential value:
+
+- **`radar_compare_results`** has `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY` — a
+  true autoincrement column. `rowid DESC` translates directly and exactly to `id DESC`. No
+  divergence.
+- **`radar_run_snapshots`** has `snapshot_id TEXT PRIMARY KEY` — a UUID-like value with no
+  ordering relationship to insertion order. No substitute exists. The tiebreak was dropped
+  (`ORDER BY created_at DESC` alone). This is lower-risk than it sounds: Postgres's
+  `TIMESTAMP` has microsecond precision (vs. SQLite's `CURRENT_TIMESTAMP`, second-granularity
+  only), so genuine same-instant ties are far rarer in Postgres to begin with, and this table
+  is an internal dev/QA comparison store, not customer-facing.
+
+**Action for future batches**: before translating any `ORDER BY ... rowid DESC` site, check
+that specific table's actual PK column type first — don't assume either resolution applies
+without checking. This will come up ~9 more times once the radar-layer tables
+(`observations`/`obs_links`/`radar_items`) are in scope.
+
 ---
 
 ## 3. Row counts — done
@@ -1699,20 +1724,50 @@ Verified: `tests/test_database_dual.py` now has 170 test functions (340 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 351 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Next targets, in priority order:** the admin/QA/founder-tooling tables (`admin_actions`,
-`qa_findings`/`digest_quality_events`, `radar_compare_results`/`radar_run_snapshots`,
-`briefing_snapshots`, `draft_events`, `social_posts`, the rest of `processed_stripe_events`,
-`code_test_sends`), ahead of the high-volume radar/logging tables (`observations`/
-`capture_log`/`claude_calls`/etc. — the two the hub already flagged as needing a
-retention-policy conversation before their shape gets locked in by a migration), continuing
-the same batch-by-batch discipline. Each new batch should keep getting its own test coverage
-in `tests/test_database_dual.py` and should specifically try to break any gotcha category
-it's the first to touch — that's the pattern that found §2.16 through §2.20 (now with two
-distinct instances) and the get_pending_drips divergence, none of which were visible from
-reading the schema first. Treat that as the standing method, not a one-off — but also don't
-force a new finding where none exists, as several recent batches have demonstrated (a good
-sign: the catalog is maturing, and most remaining tables are smaller and simpler than what's
-already done).
+**Update 2026-07-22: reauth/vacation-pause/report-a-mistake, reengagement flows, waitlist,
+draft_events/briefing_snapshots, admin_actions, code_test_sends, radar_run_snapshots/
+radar_compare_results all translated — 188 of 364 methods, just over half.** This batch was
+larger than the "admin/QA/founder-tooling" label suggested when first scoped — it turned out
+to span far more of `database.py`'s middle section than expected (reauth, vacation pause,
+report-a-mistake rate limiting, dead-token detection, unsubscribe, summer-camp blast,
+incomplete-onboarding follow-up, waitlist CRUD, the Chief of Staff content pipeline + briefing
+snapshots, admin action logging, code-test-send idempotency, and the radar comparator/snapshot
+stores). Deliberately skipped `social_posts` — zero `database.py` methods touch it at all;
+`web_server.py` reads/writes it via raw SQL directly (per §2.13's already-documented bypass
+pattern), so there's nothing here to translate until that broader bypass gets addressed.
+
+New catalog entry, **§2.21**: `ORDER BY created_at DESC, rowid DESC` has no direct Postgres
+equivalent — `rowid` is SQLite-only and appears in 11 places in `database.py` (mostly the
+still-untranslated radar-layer tables). The fix depends on the table's actual PK:
+`radar_compare_results` has a real autoincrement `id`, so `rowid DESC` -> `id DESC` exactly;
+`radar_run_snapshots`' PK is a TEXT `snapshot_id` with no ordering relationship to insertion
+order, so the tiebreak was simply dropped (low-risk: Postgres's microsecond-precision
+`TIMESTAMP` makes true ties far rarer than SQLite's second-granularity `CURRENT_TIMESTAMP` to
+begin with, and this table isn't customer-facing). Full writeup in §2.21 above — this will
+recur ~9 more times once `observations`/`obs_links`/`radar_items` are in scope, and each
+instance needs its own PK check, not a blanket rule.
+
+Verified: `tests/test_database_dual.py` now has 193 test functions (386 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 397 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Next targets, in priority order:** the rest of `digest_quality_events` (`log_quality_event`,
+`quality_events_summary`, `render_contract_events_last_24h`,
+`date_conflict_events_last_24h`), `editor_actions` (`log_editor_action`), `qa_findings`
+(record/get/get_recent), finding-sighting history, then the radar-layer subsystem
+(`radar_items`, `observations`, `obs_links`, `capture_log` — the single highest-volume table,
+`detected_camps`), then `sms_optouts`/`sms_log`/`sms_moments`, ahead of `claude_calls` (the two
+the hub already flagged needing a retention-policy conversation before their shape gets locked
+in — that conversation is about whether to ADD a retention/TTL mechanism, not a blocker on
+translating the EXISTING read/write methods faithfully; only a NEW purge mechanism would need
+to wait on that input, so pure translation of these two tables' current methods can proceed on
+schedule). Continuing the same batch-by-batch discipline. Each new batch should keep getting
+its own test coverage in `tests/test_database_dual.py` and should specifically try to break
+any gotcha category it's the first to touch — that's the pattern that found §2.16 through
+§2.21 and the get_pending_drips divergence, none of which were visible from reading the schema
+first. Treat that as the standing method, not a one-off — but also don't force a new finding
+where none exists, as several recent batches have demonstrated (a good sign: the catalog is
+maturing, and most remaining tables are smaller and simpler than what's already done).
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

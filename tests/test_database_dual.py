@@ -66,7 +66,10 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'watched_senders', 'blocked_senders', 'blocked_domains',
                         'digest_recipients', 'content_categories', 'referrals',
                         'learned_patterns', 'lup_aggregator_runs', 'filtered_items',
-                        'household_invites', 'user_drips', 'email_events']
+                        'household_invites', 'user_drips', 'email_events',
+                        'waitlist', 'draft_events', 'briefing_snapshots',
+                        'admin_actions', 'code_test_sends', 'radar_run_snapshots',
+                        'radar_compare_results', 'digest_quality_events']
 
 
 def _truncate_pg(instance):
@@ -238,6 +241,26 @@ def _insert_digest_parent(db_, user_id, parent_id=None, display_name="Co-parent"
             list(cols.values()),
         )
     return parent_id
+
+
+def _insert_quality_event(db_, kind, user_id=None, user_email=None, detail=None,
+                           created_at=None):
+    """Raw-SQL row insert for digest_quality_events — log_quality_event
+    itself isn't translated yet (a separate, lower-priority batch), but
+    count_user_reports_today/get_user_reported_events_for_day need real
+    rows to read."""
+    cols = {'kind': kind, 'user_id': user_id, 'user_email': user_email, 'detail': detail}
+    if created_at is not None:
+        cols['created_at'] = created_at
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    col_names = ', '.join(cols.keys())
+    placeholders = ', '.join([placeholder] * len(cols))
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"INSERT INTO digest_quality_events ({col_names}) VALUES ({placeholders})",
+            list(cols.values()),
+        )
 
 
 # ============ users ============
@@ -2279,3 +2302,223 @@ def test_get_open_rate_metrics(db):
     assert by_state['today_populated']['opened'] == 1
     by_bucket = {row['bucket']: row for row in metrics['by_time_bucket']}
     assert by_bucket['morning']['sent'] == 1
+
+
+# ============ reauth / vacation pause / report-a-mistake ============
+
+def test_reauth_lifecycle(db):
+    """reauth_required_at isn't in update_user's allowed_fields, so tests
+    set it directly via raw SQL — mirroring how the real re-auth flow
+    stamps it (a dedicated code path outside update_user)."""
+    user_id = _make_user(db)
+    assert db.is_reauth_required(user_id) is False
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"UPDATE users SET reauth_required_at = {placeholder} WHERE id = {placeholder}",
+            (datetime.now(timezone.utc), user_id))
+    assert db.is_reauth_required(user_id) is True
+
+    db.mark_reauth_email_sent(user_id)
+    eligible = db.get_reauth_email_eligible_users()
+    assert user_id not in {u['id'] for u in eligible}  # already sent
+
+    db.clear_reauth(user_id)
+    assert db.is_reauth_required(user_id) is False
+
+
+def test_get_users_with_dead_tokens_no_tokens_row(db):
+    user_id = _make_user(db)
+    dead = db.get_users_with_dead_tokens()
+    assert user_id in {u['id'] for u in dead}
+
+
+def test_get_users_with_dead_tokens_excludes_users_with_tokens(db):
+    user_id = _make_user(db)
+    db.upsert_user_tokens(user_id, access_token="a", refresh_token="r",
+                           token_expiry=datetime.now(timezone.utc) + timedelta(hours=1))
+    dead = db.get_users_with_dead_tokens()
+    assert user_id not in {u['id'] for u in dead}
+
+
+def test_pause_lifecycle(db):
+    user_id = _make_user(db)
+    assert db.get_pause_until(user_id) is None
+    assert db.is_paused(user_id) is False
+
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime('%Y-%m-%d')
+    assert db.set_pause_until(user_id, future) is True
+    assert db.get_pause_until(user_id) == future
+    assert db.is_paused(user_id) is True
+
+    assert db.set_pause_until(user_id, None) is True
+    assert db.get_pause_until(user_id) is None
+    assert db.is_paused(user_id) is False
+
+
+def test_count_user_reports_today_and_get_for_day(db):
+    user_id = _make_user(db)
+    _insert_quality_event(db, "user_reported", user_id=user_id, user_email="p@x.com",
+                           detail="wrong kid")
+    _insert_quality_event(db, "auto_fixed", user_id=user_id)  # different kind, not counted
+
+    assert db.count_user_reports_today(user_id) == 1
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    events = db.get_user_reported_events_for_day(today)
+    assert len(events) == 1
+    assert events[0]['detail'] == "wrong kid"
+
+
+def test_mark_and_check_unsubscribed(db):
+    user_id = _make_user(db)
+    assert db.is_user_unsubscribed(user_id) is False
+    db.mark_user_unsubscribed(user_id)
+    assert db.is_user_unsubscribed(user_id) is True
+
+
+def test_summer_camp_blast_candidates(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, onboarding_complete=1)
+    candidates = db.get_summer_camp_blast_candidates()
+    assert user_id in {u['id'] for u in candidates}
+
+    db.mark_summer_camp_email_sent(user_id)
+    candidates = db.get_summer_camp_blast_candidates()
+    assert user_id not in {u['id'] for u in candidates}
+
+
+def test_incomplete_onboarding_eligible_users(db):
+    user_id = _make_user(db)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"UPDATE users SET created_at = {placeholder} WHERE id = {placeholder}",
+            (datetime.now(timezone.utc) - timedelta(hours=48), user_id))
+
+    eligible = db.get_incomplete_onboarding_eligible_users()
+    assert user_id in {u['id'] for u in eligible}
+
+    db.mark_incomplete_onboarding_email_sent(user_id)
+    eligible = db.get_incomplete_onboarding_eligible_users()
+    assert user_id not in {u['id'] for u in eligible}
+
+
+def test_get_user_digest_count(db):
+    user_id = _make_user(db)
+    job1 = db.create_digest_job(user_id)
+    db.complete_digest_job(job1, status='success')
+    job2 = db.create_digest_job(user_id)
+    db.complete_digest_job(job2, status='failed')
+    assert db.get_user_digest_count(user_id) == 1
+
+
+# ============ waitlist ============
+
+def test_add_to_waitlist_and_dedup(db):
+    assert db.add_to_waitlist("Waitlist@Example.com", source="landing") is True
+    assert db.add_to_waitlist("waitlist@example.com", source="landing") is False
+    assert db.get_waitlist_count() == 1
+
+
+def test_get_all_waitlist_shows_converted(db):
+    db.add_to_waitlist("convert@example.com")
+    _make_user(db, email="convert@example.com")
+    entries = db.get_all_waitlist()
+    assert entries[0]['converted'] == 1
+
+
+def test_delete_waitlist_entry(db):
+    db.add_to_waitlist("bye@example.com")
+    assert db.delete_waitlist_entry("BYE@example.com") == 1
+    assert db.get_waitlist_count() == 0
+
+
+def test_bulk_delete_waitlist(db):
+    db.add_to_waitlist("a@example.com")
+    db.add_to_waitlist("b@example.com")
+    assert db.bulk_delete_waitlist(["a@example.com", "b@example.com", "c@example.com"]) == 2
+
+
+# ============ draft_events / briefing_snapshots ============
+
+def test_insert_draft_event_and_has_event_today(db):
+    db.insert_draft_event("page-1", "My Blog Post", "drafted")
+    assert db.has_event_today("page-1", "drafted") is True
+    assert db.has_event_today("page-1", "publish_reminder_sent") is False
+
+
+def test_insert_and_get_latest_briefing(db):
+    db.insert_briefing_snapshot({'signups_today': 3, 'mrr_cents': 100000,
+                                  'summary_text': "All quiet"})
+    latest = db.get_latest_briefing()
+    assert latest['signups_today'] == 3
+    assert latest['summary_text'] == "All quiet"
+
+
+def test_get_latest_briefing_none_when_empty(db):
+    assert db.get_latest_briefing() is None
+
+
+# ============ admin_actions ============
+
+def test_log_admin_action_returns_id(db):
+    row_id = db.log_admin_action("forget_emails", target_user_email="p@x.com",
+                                  parameters={'days': 30}, rows_affected=5)
+    assert row_id is not None
+
+
+# ============ code_test_sends ============
+
+def test_claim_code_test_send_is_exactly_once(db):
+    assert db.claim_code_test_send("key-1", "p@x.com") is True
+    assert db.claim_code_test_send("key-1", "p@x.com") is False
+
+
+# ============ radar_run_snapshots / radar_compare_results ============
+
+def test_add_and_get_latest_radar_run_snapshot(db):
+    user_id = _make_user(db)
+    db.add_radar_run_snapshot("snap-1", user_id, "p@x.com", {'events': [1, 2]})
+    latest = db.get_latest_radar_run_snapshot("p@x.com")
+    assert latest['snapshot_id'] == "snap-1"
+    assert latest['digest_json'] == {'events': [1, 2]}
+
+
+def test_add_radar_run_snapshot_prunes_old_rows(db):
+    user_id = _make_user(db)
+    old_keep = db.RADAR_SNAPSHOTS_KEEP_PER_USER
+    db.RADAR_SNAPSHOTS_KEEP_PER_USER = 2
+    try:
+        db.add_radar_run_snapshot("snap-1", user_id, "p@x.com", {})
+        db.add_radar_run_snapshot("snap-2", user_id, "p@x.com", {})
+        db.add_radar_run_snapshot("snap-3", user_id, "p@x.com", {})
+        with db._connection() as conn:
+            cursor = conn.cursor()
+            placeholder = '?' if isinstance(db, Database) else '%s'
+            cursor.execute(
+                f"SELECT COUNT(*) FROM radar_run_snapshots WHERE user_id = {placeholder}",
+                (user_id,))
+            count = cursor.fetchone()[0]
+        assert count == 2
+    finally:
+        db.RADAR_SNAPSHOTS_KEEP_PER_USER = old_keep
+
+
+def test_get_latest_radar_run_snapshot_none_when_missing(db):
+    assert db.get_latest_radar_run_snapshot("nobody@example.com") is None
+
+
+def test_add_and_get_radar_compare_results(db):
+    db.add_radar_compare_result("2026-07-21", "P@x.com", {'match': True})
+    results = db.get_radar_compare_results(user_email="p@x.com", days=30)
+    assert len(results) == 1
+    assert results[0]['result_json'] == {'match': True}
+
+
+def test_get_radar_compare_results_filters_by_email(db):
+    db.add_radar_compare_result("2026-07-21", "a@x.com", {'x': 1})
+    db.add_radar_compare_result("2026-07-21", "b@x.com", {'x': 2})
+    results = db.get_radar_compare_results(user_email="a@x.com", days=30)
+    assert len(results) == 1

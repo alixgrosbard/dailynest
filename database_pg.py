@@ -4556,53 +4556,616 @@ class PostgresDatabase:
                 return False
 
 
+    # ============ REAUTH / VACATION PAUSE / REPORT-A-MISTAKE (users columns) ============
+
+    def clear_reauth(self, user_id: str):
+        """Clear BOTH reauth columns on a successful re-auth. Idempotent;
+        never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = NULL, "
+                    "reauth_email_sent_at = NULL WHERE id = %s",
+                    (user_id,))
+        except Exception as e:
+            print(f"[DB] clear_reauth failed: {e}")
+
+    def mark_reauth_email_sent(self, user_id: str):
+        """Record that the one-per-episode reconnect email was sent."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_email_sent_at = %s WHERE id = %s",
+                    (datetime.now().isoformat(), user_id))
+        except Exception as e:
+            print(f"[DB] mark_reauth_email_sent failed: {e}")
+
+    def is_reauth_required(self, user_id: str) -> bool:
+        """True iff the user is currently paused for re-auth. Fail-safe ->
+        False."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT reauth_required_at FROM users WHERE id = %s", (user_id,))
+                row = cursor.fetchone()
+                return bool(row and row[0])
+        except Exception as e:
+            print(f"[DB] is_reauth_required failed: {e}")
+            return False
+
+    def set_pause_until(self, user_id: str, iso_date_or_none) -> bool:
+        """Set (or clear) the vacation-pause resume date on a user row."""
+        val = (iso_date_or_none or None)
+        if val is not None:
+            val = str(val).strip()[:10] or None
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET pause_until = %s WHERE id = %s",
+                    (val, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_pause_until failed: {e}")
+            return False
+
+    def get_pause_until(self, user_id: str):
+        """Return the user's pause_until ISO date string, or None. Fail-safe
+        -> None."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT pause_until FROM users WHERE id = %s", (user_id,))
+                row = cursor.fetchone()
+                return (row[0] or None) if row else None
+        except Exception as e:
+            print(f"[DB] get_pause_until failed: {e}")
+            return None
+
+    def is_paused(self, user_id: str, today_iso: str = None) -> bool:
+        """True iff the user has a pause_until date strictly in the future.
+        Fail-safe -> False."""
+        try:
+            pu = self.get_pause_until(user_id)
+            if not pu:
+                return False
+            if today_iso is None:
+                today_iso = datetime.now().strftime('%Y-%m-%d')
+            return str(pu)[:10] > str(today_iso)[:10]
+        except Exception as e:
+            print(f"[DB] is_paused failed: {e}")
+            return False
+
+    def count_user_reports_today(self, user_id: str) -> int:
+        """Number of kind='user_reported' quality events this user logged
+        today (UTC day) — the rate-limit counter. Fail-safe -> 0 (the
+        friendlier failure here, since this only gates an insert of
+        harmless free text).
+
+        §2.4 catalog: date(created_at) = date('now') ->
+        created_at::date = (NOW() AT TIME ZONE 'UTC')::date."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM digest_quality_events "
+                    "WHERE user_id = %s AND kind = 'user_reported' "
+                    "AND created_at::date = (NOW() AT TIME ZONE 'UTC')::date",
+                    (user_id,))
+                row = cursor.fetchone()
+                return int(row[0]) if row else 0
+        except Exception as e:
+            print(f"[DB] count_user_reports_today failed: {e}")
+            return 0
+
+    def get_user_reported_events_for_day(self, day_iso: str) -> List[Dict]:
+        """Return kind='user_reported' quality events created on the given
+        UTC day (YYYY-MM-DD), newest first. Fail-safe -> [].
+
+        §2.4 catalog: date(created_at) = date(?) -> created_at::date =
+        %s::date (both sides now genuinely `date`-typed, no cast-to-text
+        needed — day_iso is a plain 'YYYY-MM-DD' string, not a computed
+        expression, so this isn't §2.17's case)."""
+        out = []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT user_email, detail, created_at "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'user_reported' "
+                    "AND created_at::date = %s::date "
+                    "ORDER BY created_at DESC",
+                    (day_iso,))
+                out = [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_user_reported_events_for_day failed: {e}")
+        return out
+
+    def get_reauth_email_eligible_users(self) -> List[Dict]:
+        """Paused users who have NOT yet received the reconnect email.
+        Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute("""
+                    SELECT id, email, display_name FROM users
+                    WHERE is_active = 1
+                      AND reauth_required_at IS NOT NULL
+                      AND reauth_email_sent_at IS NULL
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_reauth_email_eligible_users failed: {e}")
+            return []
+
+    def get_users_with_dead_tokens(self) -> List[Dict]:
+        """Active, not-yet-paused users in the dead-token state. Dead = no
+        user_tokens row, OR their LATEST digest_jobs row failed with the
+        re-auth error class. Fail-safe -> []."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute("""
+                    SELECT u.id, u.email, u.display_name FROM users u
+                    WHERE u.is_active = 1
+                      AND u.reauth_required_at IS NULL
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
+                        OR EXISTS (
+                          SELECT 1 FROM digest_jobs j
+                          WHERE j.user_id = u.id
+                            AND j.status = 'failed'
+                            AND (j.error LIKE '%re-authenticate%'
+                                 OR j.error LIKE '%No OAuth tokens%'
+                                 OR j.error LIKE '%invalid_grant%'
+                                 OR j.error LIKE '%expired or revoked%')
+                            AND j.created_at = (
+                              SELECT MAX(j2.created_at) FROM digest_jobs j2
+                              WHERE j2.user_id = u.id)
+                        )
+                      )
+                """)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_users_with_dead_tokens failed: {e}")
+            return []
+
+    def mark_user_unsubscribed(self, user_id: str):
+        """Opt a user out of marketing/announcement emails. Idempotent:
+        preserves the original opt-out timestamp."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET email_unsubscribed_at = %s "
+                "WHERE id = %s AND email_unsubscribed_at IS NULL",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def is_user_unsubscribed(self, user_id: str) -> bool:
+        """True if the user has opted out of marketing/announcement emails."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT email_unsubscribed_at FROM users WHERE id = %s", (user_id,)
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0])
+
+    def get_summer_camp_blast_candidates(self) -> List[Dict]:
+        """Audience for the one-time summer "tell us your camps" blast."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT id, email, display_name, timezone
+                  FROM users
+                 WHERE is_active = 1
+                   AND onboarding_complete = 1
+                   AND email_unsubscribed_at IS NULL
+                   AND summer_camp_email_sent_at IS NULL
+                   AND email IS NOT NULL AND email != ''
+            """)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_summer_camp_email_sent(self, user_id: str):
+        """Record that the summer camp blast was sent. Idempotent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET summer_camp_email_sent_at = %s "
+                "WHERE id = %s AND summer_camp_email_sent_at IS NULL",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def get_incomplete_onboarding_eligible_users(self) -> List[Dict]:
+        """Users who Google-signed-in 24+ hours ago but never finished
+        onboarding."""
+        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT id, email, display_name
+                FROM users
+                WHERE is_active = 1
+                  AND (onboarding_complete IS NULL OR onboarding_complete = 0)
+                  AND created_at <= %s
+                  AND (grandfathered IS NULL OR grandfathered = 0)
+                  AND incomplete_onboarding_email_sent_at IS NULL
+            """, (cutoff,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_incomplete_onboarding_email_sent(self, user_id: str):
+        """Record that the incomplete-onboarding follow-up email was sent."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET incomplete_onboarding_email_sent_at = %s WHERE id = %s",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    def get_user_digest_count(self, user_id: str) -> int:
+        """Total successful digests delivered to this user."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM digest_jobs WHERE user_id = %s AND status = 'success'",
+                    (user_id,),
+                )
+                return cursor.fetchone()[0]
+            except Exception:
+                return 0
+
+    # ============ WAITLIST ============
+
+    def add_to_waitlist(self, email: str, source: str = None) -> bool:
+        """Add an email to the waitlist. Returns True if new, False if
+        already exists (§2.3-adjacent: catches the UNIQUE(email) violation
+        directly, same structural approach as the SQLite original's
+        sqlite3.IntegrityError catch, swapped for psycopg2's)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "INSERT INTO waitlist (id, email, source) VALUES (%s, %s, %s)",
+                    (str(uuid.uuid4()), email.lower().strip(), source)
+                )
+                return True
+            except psycopg2.IntegrityError:
+                conn.rollback()
+                return False
+
+    def get_waitlist_count(self) -> int:
+        """Get the total number of people on the waitlist."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM waitlist")
+            return cursor.fetchone()[0]
+
+    def get_all_waitlist(self):
+        """All waitlist entries, newest first, with a 'converted' flag."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT w.email, w.source, w.created_at,
+                       CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS converted
+                FROM waitlist w
+                LEFT JOIN users u ON LOWER(u.email) = LOWER(w.email)
+                ORDER BY w.created_at DESC
+            """)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def delete_waitlist_entry(self, email: str) -> int:
+        """Delete a single waitlist entry. Returns rows deleted (0 or 1)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM waitlist WHERE LOWER(email) = LOWER(%s)", (email.strip(),))
+            return cursor.rowcount
+
+    def bulk_delete_waitlist(self, emails):
+        """Delete multiple waitlist entries by email. Returns total deleted."""
+        if not emails:
+            return 0
+        deleted = 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            for e in emails:
+                cursor.execute("DELETE FROM waitlist WHERE LOWER(email) = LOWER(%s)", (e.strip(),))
+                deleted += cursor.rowcount
+        return deleted
+
+    # ============ CHIEF OF STAFF CONTENT PIPELINE + BRIEFINGS ============
+
+    def insert_draft_event(self, blog_page_id: str, blog_title: str,
+                           event_type: str, notes: str = None) -> int:
+        """Log a content pipeline event. §2.11: lastrowid -> RETURNING id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO draft_events (blog_page_id, blog_title, event_type, notes)
+                   VALUES (%s, %s, %s, %s)
+                   RETURNING id""",
+                (blog_page_id, blog_title, event_type, notes),
+            )
+            return cursor.fetchone()[0]
+
+    def has_event_today(self, blog_page_id: str, event_type: str) -> bool:
+        """Has an event of `event_type` been logged for this page on
+        today's UTC date? §2.4: DATE(x) = DATE('now') ->
+        x::date = (NOW() AT TIME ZONE 'UTC')::date."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT COUNT(*) FROM draft_events
+                   WHERE blog_page_id = %s
+                     AND event_type = %s
+                     AND event_date::date = (NOW() AT TIME ZONE 'UTC')::date""",
+                (blog_page_id, event_type),
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0] > 0)
+
+    def insert_briefing_snapshot(self, metrics: Dict) -> int:
+        """Insert a new briefing snapshot row. Returns the new row id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO briefing_snapshots (
+                    signups_today, signups_this_week, signups_last_week,
+                    mrr_cents, active_subscribers,
+                    digests_sent_24h, digests_failed_24h,
+                    customers_needing_attention, summary_text
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id""",
+                (
+                    metrics.get('signups_today', 0),
+                    metrics.get('signups_this_week', 0),
+                    metrics.get('signups_last_week', 0),
+                    metrics.get('mrr_cents', 0),
+                    metrics.get('active_subscribers', 0),
+                    metrics.get('digests_sent_24h', 0),
+                    metrics.get('digests_failed_24h', 0),
+                    metrics.get('customers_needing_attention', 0),
+                    metrics.get('summary_text'),
+                ),
+            )
+            return cursor.fetchone()[0]
+
+    def get_latest_briefing(self) -> Optional[Dict]:
+        """Return the most recent briefing snapshot as a dict, or None."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM briefing_snapshots ORDER BY created_at DESC LIMIT 1"
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    # ============ ADMIN_ACTIONS ============
+
+    def log_admin_action(self, action_type: str,
+                          target_user_id: Optional[str] = None,
+                          target_user_email: Optional[str] = None,
+                          parameters: Optional[Dict] = None,
+                          result_summary: Optional[str] = None,
+                          rows_affected: Optional[int] = None,
+                          ip_address: Optional[str] = None,
+                          actor_note: Optional[str] = None) -> Optional[int]:
+        """Append a row to admin_actions for forensic auditing. Best-effort
+        — failure is non-fatal."""
+        try:
+            params_json = json.dumps(parameters) if parameters else None
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO admin_actions
+                       (action_type, target_user_id, target_user_email,
+                        parameters, result_summary, rows_affected,
+                        ip_address, actor_note)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                       RETURNING id""",
+                    (action_type, target_user_id, target_user_email,
+                     params_json, result_summary, rows_affected,
+                     ip_address, actor_note),
+                )
+                return cursor.fetchone()[0]
+        except Exception as e:
+            print(f"[DB] log_admin_action failed (non-fatal): {e}")
+            return None
+
+    # ============ CODE_TEST_SENDS ============
+
+    def claim_code_test_send(self, send_key: str, email: str) -> bool:
+        """Durable exactly-once claim for a code-queued test send. §2.3:
+        INSERT OR IGNORE -> ON CONFLICT (send_key) DO NOTHING, targeting
+        the primary key."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO code_test_sends (send_key, email) VALUES (%s, %s) "
+                "ON CONFLICT (send_key) DO NOTHING",
+                (send_key, email))
+            return cursor.rowcount == 1
+
+    # ============ RADAR_RUN_SNAPSHOTS / RADAR_COMPARE_RESULTS ============
+
+    def _deserialize_radar_run_snapshot(self, row: dict) -> dict:
+        """Deserialize the digest_json column on a radar_run_snapshots row."""
+        snapshot_id = row.get('snapshot_id', '<unknown>')
+        val = row.get('digest_json')
+        if isinstance(val, str):
+            try:
+                row['digest_json'] = json.loads(val)
+            except (ValueError, TypeError):
+                print(f"[radar] bad JSON in digest_json for {snapshot_id}")
+                row['digest_json'] = None
+        return row
+
+    def add_radar_run_snapshot(self, snapshot_id: str, user_id: str,
+                               user_email: str, digest_json) -> str:
+        """Insert a per-run structured digest snapshot, then prune so only
+        the newest RADAR_SNAPSHOTS_KEEP_PER_USER rows remain for this user.
+
+        §2.21 (new): `ORDER BY created_at DESC, rowid DESC` has no direct
+        Postgres equivalent — `rowid` is a SQLite-only implicit column,
+        and this table's PK (`snapshot_id`) is a TEXT value, not a
+        sequential integer, so there's no substitute column to tiebreak
+        on. Dropped the tiebreak entirely rather than force one in;
+        Postgres's TIMESTAMP has microsecond precision (vs SQLite's
+        CURRENT_TIMESTAMP, second-granularity), which makes true ties far
+        rarer here than in SQLite to begin with. This is a
+        radar/dev-comparison table (not customer-facing), so the
+        practical risk of this divergence is negligible — but the SAME
+        pattern recurs ~9 more times in the still-untranslated
+        radar-layer tables (observations/obs_links/radar_items), where it
+        needs re-evaluating per table: some of those DO have a real
+        autoincrement `id` column that can substitute for `rowid`
+        directly (see get_radar_compare_results below for that case)."""
+        if not isinstance(digest_json, str):
+            digest_json = json.dumps(digest_json)
+        email_norm = (user_email or '').strip().lower()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO radar_run_snapshots
+                    (snapshot_id, user_id, user_email, digest_json)
+                VALUES (%s, %s, %s, %s)
+            """, (snapshot_id, user_id, email_norm, digest_json))
+            cursor.execute("""
+                DELETE FROM radar_run_snapshots
+                 WHERE user_id = %s
+                   AND snapshot_id NOT IN (
+                       SELECT snapshot_id FROM radar_run_snapshots
+                        WHERE user_id = %s
+                        ORDER BY created_at DESC
+                        LIMIT %s)
+            """, (user_id, user_id, self.RADAR_SNAPSHOTS_KEEP_PER_USER))
+        return snapshot_id
+
+    RADAR_SNAPSHOTS_KEEP_PER_USER = 30
+
+    def get_latest_radar_run_snapshot(self, user_email: str) -> Optional[Dict]:
+        """Return the newest radar run snapshot for a user email (digest_json
+        deserialised), or None. See add_radar_run_snapshot's §2.21 note —
+        no rowid-equivalent tiebreak available for this table."""
+        email_norm = (user_email or '').strip().lower()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM radar_run_snapshots WHERE user_email = %s "
+                "ORDER BY created_at DESC LIMIT 1",
+                (email_norm,)
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return self._deserialize_radar_run_snapshot(dict(row))
+
+    def add_radar_compare_result(self, run_date: str, user_email: str,
+                                 result) -> None:
+        """Append one account's daily old-vs-new comparator result."""
+        if not isinstance(result, str):
+            result = json.dumps(result)
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO radar_compare_results "
+                "(run_date, user_email, result_json) VALUES (%s, %s, %s)",
+                (run_date, (user_email or '').strip().lower(), result)
+            )
+
+    def get_radar_compare_results(self, user_email: str = None,
+                                  days: int = 30) -> List[Dict]:
+        """Comparator trend rows (newest first), optionally for one email,
+        within the last `days` days.
+
+        radar_compare_results HAS a real autoincrement `id` (BIGINT
+        GENERATED ALWAYS AS IDENTITY), unlike radar_run_snapshots above —
+        so `rowid DESC` substitutes directly and exactly as `id DESC`,
+        no divergence here (contrast with §2.21's note)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            params = [f'-{int(days)} days']
+            where = "WHERE created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval"
+            if user_email:
+                where += " AND user_email = %s"
+                params.append((user_email or '').strip().lower())
+            cursor.execute(
+                f"SELECT * FROM radar_compare_results {where} "
+                "ORDER BY created_at DESC, id DESC",
+                params
+            )
+            rows = cursor.fetchall()
+        out = []
+        for r in rows:
+            row = dict(r)
+            try:
+                row['result_json'] = json.loads(row.get('result_json') or 'null')
+            except (ValueError, TypeError):
+                print(f"[radar-compare] bad JSON in result_json row {row.get('id')}")
+                row['result_json'] = None
+            out.append(row)
+        return out
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (155 of database.py's 364 methods): the full USERS
-# group, token management, Stripe webhook idempotency, the full CHILDREN
-# CRUD and KID_PROFILES, the full read/lifecycle surface of pending_events
-# + action_items, PROCESSED_EMAILS, DIGEST_JOBS, DIGEST_HISTORY,
-# CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS, ITEM_ASSIGNMENTS,
-# DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS, BLOCKED_SENDERS/
-# BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS, CONTENT_CATEGORIES,
-# REFERRALS, the full LUP backing store, the rest of HOUSEHOLDS,
-# USER_DRIPS, get_all_user_events, and — as of this update — the full
-# EMAIL_EVENTS table (record_email_event, the Resend webhook handler with
-# its digest_history opened_at/opens_count denormalization side effect)
-# plus get_open_rate_metrics (digest-open analytics, its natural
-# companion). This closes out every table in §1's core-account +
-# digest-pipeline groups except the admin/QA/founder-tooling tables, and
-# every hot-write table except the radar-layer logging tables.
+# Translated so far (188 of database.py's 364 methods, just over half):
+# the full USERS group, token management, Stripe webhook idempotency, the
+# full CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
+# pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
+# DIGEST_HISTORY, CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS,
+# ITEM_ASSIGNMENTS, DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS,
+# BLOCKED_SENDERS/BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS,
+# CONTENT_CATEGORIES, REFERRALS, the full LUP backing store, the rest of
+# HOUSEHOLDS, USER_DRIPS, get_all_user_events, EMAIL_EVENTS, and — as of
+# this update — reauth/vacation-pause/report-a-mistake (users columns +
+# digest_quality_events reads), unsubscribe/summer-camp-blast/incomplete-
+# onboarding reengagement flows, get_user_digest_count, the full WAITLIST
+# table, draft_events + briefing_snapshots (Chief of Staff), ADMIN_ACTIONS
+# (log_admin_action), CODE_TEST_SENDS, and RADAR_RUN_SNAPSHOTS/
+# RADAR_COMPARE_RESULTS. Deliberately NOT translated: social_posts (zero
+# database.py methods touch it — web_server.py hits it directly via raw
+# SQL per §2.13's already-documented bypass pattern, so there's nothing
+# here to translate); backfill_household_schedules/normalize_school_names
+# remain skipped for the same _init_db()-boot-only reason as
+# backfill_households/normalize_school_names before them.
 #
-# Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha shapes this batch —
-# straight applications of §2.3 (INSERT OR IGNORE -> ON CONFLICT
-# (resend_event_id) DO NOTHING) and §2.4/§2.9 (inlined interval,
-# substr() on a TEXT column). household_is_onboarded's dynamic
-# `IN (?, ?, ...)` placeholder building becomes `= ANY(%s)` (the by-now-
-# standard simplification). One genuine, non-obvious finding from the
-# PRIOR batch worth repeating here since it's easy to miss: get_pending_
-# drips's `scheduled_at <= ?` comparison in SQLite is actually a
-# lexicographic TEXT comparison between two DIFFERENTLY-FORMATTED
-# datetime strings, making every same-calendar-day row match regardless
-# of its actual time-of-day — a latent database.py bug that does NOT
-# reproduce in Postgres (genuinely chronological there, MORE correct, not
-# a translation bug) — worth flagging for Phase 3's dual-write
-# validation.
+# New catalog entry, **§2.21**: `ORDER BY created_at DESC, rowid DESC` has
+# no direct Postgres equivalent — `rowid` is SQLite-only, and not every
+# table has a real autoincrement column to substitute. Found translating
+# `add_radar_run_snapshot`/`get_latest_radar_run_snapshot`
+# (radar_run_snapshots' PK is a TEXT `snapshot_id`, no substitute exists —
+# tiebreak dropped, low-risk given Postgres's microsecond-precision
+# timestamps make true ties rare and this table isn't customer-facing) vs.
+# `get_radar_compare_results` (radar_compare_results DOES have a real
+# `id BIGINT GENERATED ALWAYS AS IDENTITY` — substitutes directly and
+# exactly as `id DESC`, no divergence). This pattern recurs ~9 more times
+# in the still-untranslated radar-layer tables (observations/obs_links/
+# radar_items) — check each table's actual PK type before assuming either
+# resolution applies.
 #
-# Verified: tests/test_database_dual.py passes both backends (170 test
-# functions x 2 backends = 340 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 351) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (193 test
+# functions x 2 backends = 386 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 397) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~209 of database.py's other methods) — next
-# targets: the admin/QA/founder-tooling tables (admin_actions,
-# qa_findings/digest_quality_events, radar_compare_results/
-# radar_run_snapshots, briefing_snapshots, draft_events, social_posts,
-# processed_stripe_events' remaining methods, code_test_sends), ahead of
-# the high-volume radar/logging tables (observations/capture_log/
-# claude_calls/etc., the two the hub already flagged as needing a
-# retention-policy conversation before their shape gets locked in).
-# Continue the established batch-by-batch, test-every-batch discipline.
-# See the plan doc's "What's NOT done yet" section for the exact
-# resumption point.
+# NOT yet translated (~176 of database.py's other methods) — next
+# targets: digest_quality_events' remaining methods (log_quality_event,
+# quality_events_summary, render_contract_events_last_24h,
+# date_conflict_events_last_24h), editor_actions (log_editor_action),
+# qa_findings (record/get/get_recent), finding sighting history, then the
+# radar-layer subsystem (radar_items, observations, obs_links, capture_log
+# — the single highest-volume table, detected_camps), and finally
+# sms_optouts/sms_log/sms_moments, ahead of claude_calls (the two the hub
+# already flagged as needing a retention-policy conversation before their
+# shape gets locked in — note that conversation is about whether to ADD a
+# retention/TTL mechanism, not a blocker on translating the EXISTING
+# read/write methods faithfully, so pure translation can still proceed;
+# only a NEW purge mechanism would need to wait on that input). Continue
+# the established batch-by-batch, test-every-batch discipline. See the
+# plan doc's "What's NOT done yet" section for the exact resumption point.
