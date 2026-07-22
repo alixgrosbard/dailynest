@@ -76,7 +76,8 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'sms_moments', 'sms_pending_confirms', 'demo_funnel_leads',
                         'discovered_kids', 'discovery_telemetry',
                         'learned_senders', 'learned_marketing_senders',
-                        'sender_kid_bindings']
+                        'sender_kid_bindings', 'sender_kid_signals',
+                        'extracted_entities']
 
 
 def _truncate_pg(instance):
@@ -3658,3 +3659,149 @@ def test_activate_marketing_sender_promotes_shadow(db):
     result = db.activate_marketing_sender("suspect.com")
     assert result == 1
     assert db.get_active_marketing_domains() == {"suspect.com"}
+
+
+# ============ sender_kid_signals ============
+
+def test_log_sender_kid_signals_is_idempotent(db):
+    user_id = _make_user(db)
+    signals = [{'kind': 'name_mention', 'value': 'Jack', 'kid_match': 'Jack'}]
+    inserted1 = db.log_sender_kid_signals(user_id, "school.org", "gmail-1", signals)
+    inserted2 = db.log_sender_kid_signals(user_id, "school.org", "gmail-1", signals)
+    assert inserted1 == 1
+    assert inserted2 == 0  # duplicate, already logged
+
+
+def test_log_sender_kid_signals_skips_incomplete_signals(db):
+    user_id = _make_user(db)
+    signals = [{'kind': '', 'value': 'Jack'}, {'kind': 'name_mention', 'value': ''}]
+    assert db.log_sender_kid_signals(user_id, "school.org", "gmail-1", signals) == 0
+
+
+def test_log_sender_kid_signals_empty_args(db):
+    user_id = _make_user(db)
+    assert db.log_sender_kid_signals(user_id, "school.org", "gmail-1", []) == 0
+    assert db.log_sender_kid_signals(None, "school.org", "gmail-1", [{'kind': 'x', 'value': 'y'}]) == 0
+
+
+def test_aggregate_sender_kid_signals_dominant_kid(db):
+    """distinct_emails is a per-(signal_kind, signal_value, kid_match)
+    group MAX, not a sender-wide SUM (matches database.py's own
+    `bucket['distinct_emails'] = max(...)`, not an accumulator) — so two
+    Jack-mention emails plus one Lucie-mention email yields max(2, 1) = 2,
+    not 3."""
+    user_id = _make_user(db)
+    db.log_sender_kid_signals(user_id, "school.org", "gmail-1", [
+        {'kind': 'name_mention', 'value': 'Jack', 'kid_match': 'Jack'}])
+    db.log_sender_kid_signals(user_id, "school.org", "gmail-2", [
+        {'kind': 'name_mention', 'value': 'Jack', 'kid_match': 'Jack'}])
+    db.log_sender_kid_signals(user_id, "school.org", "gmail-3", [
+        {'kind': 'name_mention', 'value': 'Lucie', 'kid_match': 'Lucie'}])
+
+    results = db.aggregate_sender_kid_signals(user_id)
+    assert len(results) == 1
+    bucket = results[0]
+    assert bucket['sender_domain'] == "school.org"
+    assert bucket['dominant_kid'] == "Jack"
+    assert bucket['distinct_emails'] == 2
+
+
+def test_aggregate_sender_kid_signals_scoped_to_domain(db):
+    user_id = _make_user(db)
+    db.log_sender_kid_signals(user_id, "a.com", "gmail-1", [
+        {'kind': 'name_mention', 'value': 'Jack', 'kid_match': 'Jack'}])
+    db.log_sender_kid_signals(user_id, "b.com", "gmail-2", [
+        {'kind': 'name_mention', 'value': 'Lucie', 'kid_match': 'Lucie'}])
+
+    results = db.aggregate_sender_kid_signals(user_id, sender_domain="a.com")
+    assert len(results) == 1
+    assert results[0]['sender_domain'] == "a.com"
+
+
+def test_aggregate_sender_kid_signals_no_user(db):
+    assert db.aggregate_sender_kid_signals(None) == []
+
+
+def test_auto_bind_sender_from_signals_creates_and_updates(db):
+    user_id = _make_user(db)
+    assert db.auto_bind_sender_from_signals(user_id, "School.org", "Jack", 5) is True
+    bindings = db.list_sender_kid_bindings_grouped(user_id)
+    assert bindings[0]['default_kid'] == "Jack"
+
+    assert db.auto_bind_sender_from_signals(user_id, "school.org", "Jack", 10) is True
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT correction_count FROM sender_kid_bindings WHERE user_id = {placeholder}",
+            (user_id,))
+        assert cursor.fetchone()[0] == 10
+
+
+def test_auto_bind_sender_from_signals_never_overwrites_correction(db):
+    user_id = _make_user(db)
+    _insert_sender_kid_binding(db, user_id, "school.org", "Jack", source='correction')
+    result = db.auto_bind_sender_from_signals(user_id, "school.org", "Jack", 5)
+    assert result is False
+
+
+# ============ propagate_kid_correction ============
+
+def test_propagate_kid_correction_full_flow(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    db.add_child(user_id, name="Lucie")
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"INSERT INTO extracted_entities (id, user_id, child_name, entity_type, "
+            f"name, name_normalized, source_email_id, mention_count) VALUES "
+            f"({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, "
+            f"{placeholder}, {placeholder}, {placeholder})",
+            (uuid.uuid4().hex, user_id, "Jack", "person", "Coach Bob", "coach bob",
+             "gmail-1", 2))
+
+    item = {'source_email_id': 'gmail-1', 'source_sender': 'coach@team.com'}
+    summary = db.propagate_kid_correction(user_id, item, "Jack", "Lucie")
+
+    assert summary['entities_decremented'] == 1
+    assert summary['entities_boosted'] == 1
+    assert summary['sender_bound'] == 1
+    assert summary['binding_written'] == 1
+
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        cursor.execute(
+            f"SELECT mention_count FROM extracted_entities WHERE user_id = {placeholder} "
+            f"AND child_name = {placeholder}",
+            (user_id, "Jack"))
+        assert cursor.fetchone()[0] == 1  # decremented, floored at 1
+
+        cursor.execute(
+            f"SELECT mention_count FROM extracted_entities WHERE user_id = {placeholder} "
+            f"AND child_name = {placeholder}",
+            (user_id, "Lucie"))
+        assert cursor.fetchone()[0] == 3  # boosted by 3 from a fresh insert
+
+    binding = db.get_learned_sender(user_id, "team.com")
+    assert binding['classification'] == "kid_relevant"
+
+    grouped = db.list_sender_kid_bindings_grouped(user_id)
+    assert grouped[0]['default_kid'] == "Lucie"
+
+
+def test_propagate_kid_correction_noop_same_kid(db):
+    user_id = _make_user(db)
+    item = {'source_email_id': 'gmail-1', 'source_sender': 'coach@team.com'}
+    summary = db.propagate_kid_correction(user_id, item, "Jack", "Jack")
+    assert summary == {
+        'entities_decremented': 0, 'entities_boosted': 0, 'sender_bound': 0,
+        'activities_updated': 0, 'binding_written': 0,
+    }
+
+
+def test_propagate_kid_correction_missing_args(db):
+    summary = db.propagate_kid_correction(None, {}, "Jack", "Lucie")
+    assert summary['entities_decremented'] == 0

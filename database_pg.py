@@ -7302,9 +7302,351 @@ class PostgresDatabase:
             return [dict(r) for r in cursor.fetchall()]
 
 
+    # ============ SENDER_KID_SIGNALS (writers) ============
+
+    def log_sender_kid_signals(
+        self,
+        user_id: str,
+        sender_domain: str,
+        email_id: str,
+        signals: List[Dict],
+    ) -> int:
+        """Persist signals extracted from one email. Returns rows
+        inserted. §2.3: INSERT OR IGNORE -> ON CONFLICT DO NOTHING,
+        targeting the table's UNIQUE(user_id, email_id, sender_domain,
+        signal_kind, signal_value)."""
+        if not user_id or not sender_domain or not email_id or not signals:
+            return 0
+        inserted = 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for sig in signals:
+                    kind = (sig.get('kind') or '').strip()
+                    value = (sig.get('value') or '').strip()
+                    if not kind or not value:
+                        continue
+                    kid_match = sig.get('kid_match')
+                    try:
+                        cursor.execute(
+                            """INSERT INTO sender_kid_signals
+                               (user_id, sender_domain, email_id, signal_kind,
+                                signal_value, kid_match)
+                               VALUES (%s, %s, %s, %s, %s, %s)
+                               ON CONFLICT (user_id, email_id, sender_domain, signal_kind, signal_value)
+                               DO NOTHING""",
+                            (user_id, sender_domain.lower(), email_id, kind,
+                             value, kid_match),
+                        )
+                        if cursor.rowcount > 0:
+                            inserted += 1
+                    except Exception as e:
+                        print(f"[log_sender_kid_signals] one-row fail: {e}")
+        except Exception as e:
+            print(f"[log_sender_kid_signals] batch failed: {e}")
+        return inserted
+
+    def aggregate_sender_kid_signals(
+        self,
+        user_id: str,
+        sender_domain: Optional[str] = None,
+        lookback_days: int = 365,
+    ) -> List[Dict]:
+        """Roll signals up into per-(sender_domain) summaries, recency-
+        weighted. See database.py's docstring for the full weighting
+        rationale and return-shape contract.
+
+        §2.4 catalog: date(created_at) >= date('now', ?) -> created_at::date
+        >= ((NOW() AT TIME ZONE 'UTC') + %s::interval)::date (both sides
+        genuinely `date`-typed). julianday('now') - julianday(created_at)
+        (day-diff-from-now, used inline in the CASE weighting) ->
+        EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) /
+        86400."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                params = [user_id, f'-{int(lookback_days)} days']
+                where = (
+                    "WHERE user_id = %s AND created_at::date >= "
+                    "((NOW() AT TIME ZONE 'UTC') + %s::interval)::date"
+                )
+                if sender_domain:
+                    where += " AND sender_domain = %s"
+                    params.append(sender_domain.lower())
+                cursor.execute(
+                    f"""SELECT sender_domain, signal_kind, signal_value,
+                              kid_match,
+                              COUNT(*) AS n_raw,
+                              SUM(
+                                CASE
+                                  WHEN EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 86400 <= 30  THEN 1.0
+                                  WHEN EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 86400 <= 90  THEN 0.5
+                                  WHEN EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at)) / 86400 <= 180 THEN 0.2
+                                  ELSE 0.1
+                                END
+                              ) AS n_weighted,
+                              COUNT(DISTINCT email_id) AS distinct_emails
+                       FROM sender_kid_signals
+                       {where}
+                       GROUP BY sender_domain, signal_kind, signal_value, kid_match""",
+                    tuple(params),
+                )
+                rows = cursor.fetchall()
+        except Exception as e:
+            print(f"[aggregate_sender_kid_signals] failed: {e}")
+            return []
+
+        per_sender: Dict[str, Dict] = {}
+        for r in rows:
+            sd = r['sender_domain']
+            if sd not in per_sender:
+                per_sender[sd] = {
+                    'sender_domain': sd,
+                    'total_signals': 0,
+                    'distinct_emails': 0,
+                    'kid_counts': {},
+                    'dominant_kid': None,
+                    'dominant_share': 0.0,
+                    'ambiguous_signals': 0.0,
+                }
+            bucket = per_sender[sd]
+            bucket['total_signals'] += r['n_raw']
+            bucket['distinct_emails'] = max(
+                bucket['distinct_emails'], r['distinct_emails']
+            )
+            n_weighted = float(r['n_weighted'] or 0)
+            if r['kid_match']:
+                bucket['kid_counts'][r['kid_match']] = (
+                    bucket['kid_counts'].get(r['kid_match'], 0.0) + n_weighted
+                )
+            else:
+                bucket['ambiguous_signals'] += n_weighted
+
+        for sd, bucket in per_sender.items():
+            kc = bucket['kid_counts']
+            resolved_total = sum(kc.values())
+            if resolved_total == 0:
+                continue
+            top_kid = max(kc, key=kc.get)
+            bucket['dominant_kid'] = top_kid
+            bucket['dominant_share'] = kc[top_kid] / resolved_total
+
+        return list(per_sender.values())
+
+    def auto_bind_sender_from_signals(
+        self,
+        user_id: str,
+        sender_domain: str,
+        kid_name: str,
+        evidence_signal_count: int,
+    ) -> bool:
+        """Write or update an auto-binding from the aggregator. Respects
+        the firewall: NEVER overwrites a row whose source is
+        'correction'."""
+        if not user_id or not sender_domain or not kid_name:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT source FROM sender_kid_bindings
+                       WHERE user_id = %s AND domain = %s AND kid_name = %s""",
+                    (user_id, sender_domain.lower(), kid_name),
+                )
+                existing = cursor.fetchone()
+                if existing and (existing['source'] or 'correction') == 'correction':
+                    return False
+                cursor.execute(
+                    """INSERT INTO sender_kid_bindings
+                       (user_id, domain, kid_name, correction_count,
+                        last_corrected_at, source)
+                       VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP, 'auto')
+                       ON CONFLICT(user_id, domain, kid_name) DO UPDATE SET
+                         correction_count = excluded.correction_count,
+                         last_corrected_at = CURRENT_TIMESTAMP,
+                         source = 'auto'""",
+                    (user_id, sender_domain.lower(), kid_name,
+                     evidence_signal_count),
+                )
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[auto_bind_sender_from_signals] failed: {e}")
+            return False
+
+    def propagate_kid_correction(self, user_id: str, item: Dict,
+                                 from_kid: str, to_kid: str) -> Dict[str, int]:
+        """A3 entity write-back. Propagates a Fix-It reassignment to
+        extracted_entities (decrement from_kid, +3 boost to_kid),
+        learned_senders (bind domain -> kid_relevant), and
+        sender_kid_bindings (routing prior). See database.py's docstring
+        for the full write-by-write rationale. All writes best-effort.
+
+        §2.23 (new): the extracted_entities upsert's `mention_count =
+        mention_count + 3` needed the target table name prefixed
+        (`extracted_entities.mention_count + 3`) — a bare unqualified
+        column reference in an ON CONFLICT DO UPDATE SET clause is
+        genuinely AMBIGUOUS in Postgres (not just a style choice) when
+        that column also exists on the implicit `excluded` pseudo-row,
+        which it always does for any INSERT-shaped column. Confirmed
+        directly: the bare form raises `AmbiguousColumn`. This is
+        different from (and easy to conflate with) §2.3's `excluded.col`
+        note — that's about the RIGHT side of `col = excluded.col`
+        (already unambiguous); this is about self-referential arithmetic
+        (`col = col + n`) reading the TARGET table's CURRENT value, which
+        needs explicit qualification."""
+        summary = {
+            'entities_decremented': 0,
+            'entities_boosted': 0,
+            'sender_bound': 0,
+            'activities_updated': 0,
+            'binding_written': 0,
+        }
+        if not user_id or not from_kid or not to_kid:
+            return summary
+        from_kid = self._canonicalize_for_write(
+            user_id, from_kid, log_prefix='propagate_kid_correction.from'
+        )
+        to_kid = self._canonicalize_for_write(
+            user_id, to_kid, log_prefix='propagate_kid_correction.to'
+        )
+        if from_kid.strip().lower() == to_kid.strip().lower():
+            return summary
+
+        source_email_id = (item.get('source_email_id') or '').strip()
+        sender = (item.get('source_sender') or item.get('sender') or '').strip().lower()
+
+        domain = ''
+        if '@' in sender:
+            tail = sender.rsplit('@', 1)[-1]
+            domain = tail.rstrip('>').strip()
+        elif '<' in sender and '>' in sender:
+            inner = sender.split('<', 1)[-1].rstrip('>').strip()
+            if '@' in inner:
+                domain = inner.rsplit('@', 1)[-1]
+
+        if source_email_id:
+            try:
+                with self._connection() as conn:
+                    cursor = self._dict_cursor(conn)
+                    cursor.execute(
+                        """SELECT id, entity_type, name, name_normalized,
+                                  role_hint, mention_count
+                           FROM extracted_entities
+                           WHERE user_id = %s AND child_name = %s
+                             AND source_email_id = %s""",
+                        (user_id, from_kid, source_email_id),
+                    )
+                    rows = [dict(r) for r in cursor.fetchall()]
+
+                for row in rows:
+                    new_count = max(1, (row['mention_count'] or 1) - 1)
+                    with self._connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "UPDATE extracted_entities SET mention_count = %s, "
+                            "last_seen = CURRENT_TIMESTAMP WHERE id = %s",
+                            (new_count, row['id']),
+                        )
+                    summary['entities_decremented'] += 1
+
+                    new_id = str(uuid.uuid4())
+                    with self._connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            """INSERT INTO extracted_entities
+                               (id, user_id, child_name, entity_type, name,
+                                name_normalized, role_hint, source_email_id,
+                                mention_count)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                               ON CONFLICT(user_id, child_name, entity_type, name_normalized)
+                               DO UPDATE SET
+                                 mention_count = extracted_entities.mention_count + 3,
+                                 last_seen = CURRENT_TIMESTAMP,
+                                 source_email_id = COALESCE(excluded.source_email_id, extracted_entities.source_email_id)""",
+                            (new_id, user_id, to_kid, row['entity_type'],
+                             row['name'], row['name_normalized'],
+                             row['role_hint'], source_email_id, 3),
+                        )
+                    summary['entities_boosted'] += 1
+            except Exception as e:
+                print(f"[A3] extracted_entities propagation failed: {e}")
+
+        if domain:
+            try:
+                with self._connection() as conn:
+                    cursor = self._dict_cursor(conn)
+                    cursor.execute(
+                        "SELECT id, classification, confidence FROM learned_senders "
+                        "WHERE user_id = %s AND domain = %s",
+                        (user_id, domain),
+                    )
+                    existing = cursor.fetchone()
+                    if existing:
+                        if existing['classification'] == 'skip':
+                            cursor.execute(
+                                "UPDATE learned_senders "
+                                "SET classification = 'kid_relevant', "
+                                "    confidence = 1, last_seen = CURRENT_TIMESTAMP "
+                                "WHERE id = %s",
+                                (existing['id'],),
+                            )
+                        else:
+                            cursor.execute(
+                                "UPDATE learned_senders "
+                                "SET confidence = confidence + 1, "
+                                "    last_seen = CURRENT_TIMESTAMP "
+                                "WHERE id = %s",
+                                (existing['id'],),
+                            )
+                    else:
+                        cursor.execute(
+                            "INSERT INTO learned_senders "
+                            "(user_id, domain, classification, confidence) "
+                            "VALUES (%s, %s, 'kid_relevant', 1)",
+                            (user_id, domain),
+                        )
+                summary['sender_bound'] = 1
+            except Exception as e:
+                print(f"[A3] learned_senders bind failed: {e}")
+
+        if domain and to_kid:
+            try:
+                with self._connection() as conn:
+                    cursor = self._dict_cursor(conn)
+                    cursor.execute(
+                        "SELECT id FROM sender_kid_bindings "
+                        "WHERE user_id = %s AND domain = %s "
+                        "  AND LOWER(kid_name) = LOWER(%s)",
+                        (user_id, domain, to_kid),
+                    )
+                    existing = cursor.fetchone()
+                    if existing:
+                        cursor.execute(
+                            "UPDATE sender_kid_bindings SET "
+                            "    correction_count = correction_count + 1, "
+                            "    last_corrected_at = CURRENT_TIMESTAMP "
+                            "WHERE id = %s",
+                            (existing['id'],),
+                        )
+                    else:
+                        cursor.execute(
+                            "INSERT INTO sender_kid_bindings "
+                            "    (user_id, domain, kid_name) "
+                            "VALUES (%s, %s, %s)",
+                            (user_id, domain, to_kid),
+                        )
+                summary['binding_written'] = 1
+            except Exception as e:
+                print(f"[A3] sender_kid_bindings write failed: {e}")
+
+        return summary
+
+
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (279 of database.py's 364 methods, ~77%): the full
+# Translated so far (283 of database.py's 364 methods, ~78%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -7321,47 +7663,54 @@ class PostgresDatabase:
 # get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, the full
 # DETECTED_CAMPS subsystem, the full SMS surface, the full DEMO_FUNNEL_LEADS
 # table, two sender-lookup reads, the full DISCOVERED_KIDS/
-# DISCOVERY_TELEMETRY surface, and — as of this update — the full
-# LEARNED_SENDERS table (upsert/get/list/delete),
-# LIST_SENDER_KID_BINDINGS_GROUPED + get_user_corrected_bindings (reads
-# against sender_kid_bindings), and the full LEARNED_MARKETING_SENDERS
-# table (get-active/get-cleared domains, upsert, clear, activate, list).
+# DISCOVERY_TELEMETRY surface, the full LEARNED_SENDERS table, the
+# sender_kid_bindings reads, the full LEARNED_MARKETING_SENDERS table, and
+# — as of this update — SENDER_KID_SIGNALS' write paths
+# (log_sender_kid_signals, aggregate_sender_kid_signals,
+# auto_bind_sender_from_signals) and propagate_kid_correction (the A3
+# entity write-back: extracted_entities decrement/boost, learned_senders
+# bind, sender_kid_bindings routing prior).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new catalog entry, but one worth
-# noting: `list_sender_kid_bindings_grouped`'s `max(... or '')` /
-# sort-by-string-key logic explicitly wraps `last_corrected_at`/
-# `created_at` in `str(...)` before comparing — psycopg2's RealDictCursor
-# returns native `datetime.datetime` objects for TIMESTAMP columns
-# (SQLite's plain-string reads don't), so mixing a `''` fallback with a
-# real `datetime` would raise `TypeError` on comparison. Casting
-# explicitly to `str()` sidesteps it and produces the same
-# lexicographically-sortable format either way — the same class of
-# native-type awareness as `dedupe_child_history`'s sort earlier in this
-# project, applied here proactively rather than found by a failing test.
+# footer stays a compact pointer. New catalog entry, **§2.23** — a real
+# bug caught by this batch's own test suite before it ever reached
+# Postgres in anger: `propagate_kid_correction`'s extracted_entities
+# upsert used a bare `mention_count = mention_count + 3` in its
+# `ON CONFLICT DO UPDATE SET`, which Postgres rejects outright as
+# `AmbiguousColumn` — a bare column reference there is genuinely
+# ambiguous between the target table's current row and the implicit
+# `excluded` pseudo-row, NOT just a style nit. Fixed by qualifying the
+# target side explicitly: `extracted_entities.mention_count + 3`. Easy to
+# conflate with §2.3's `excluded.col` note (that's about the RIGHT side
+# of `col = excluded.col`, already unambiguous); §2.23 is specifically
+# about self-referential arithmetic (`col = col + n`) reading the
+# target's CURRENT value. Confirmed the exact mechanism via a minimal
+# scratch-table reproduction, not just the error message. This is the
+# first `ON CONFLICT DO UPDATE` in this project to need that shape — every
+# earlier one only used the already-safe `col = excluded.col` form.
 #
-# Verified: tests/test_database_dual.py passes both backends (307 test
-# functions x 2 backends = 614 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 625) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (318 test
+# functions x 2 backends = 636 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 647) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~85 of database.py's other methods) — a long tail
-# of smaller, more specialized subsystems: sender_kid_signals/bindings'
-# WRITE paths (log_sender_kid_signals, aggregate_sender_kid_signals,
-# auto_bind_sender_from_signals, propagate_kid_correction — this batch
-# only did the reads), the extracted_entities/entity_links surface,
-# scan_jobs, pdf_retry_queue, camp_backfill_queue,
-# pending_form_submissions, the grade-advance system, the survey system,
-# critic/judge review flags + date-demotion/restore, and assorted
-# digest-scheduling/user-priority/billing-eligibility helpers.
-# `claude_calls`' two methods (record_claude_call/get_claude_spend_rollup)
-# are plain CRUD, not gated by the hub's retention-policy conversation
-# (that's about ADDING a new TTL mechanism, not blocking translation of
-# what exists) — safe to translate whenever convenient.
-# `_get_connection`/`_init_db` and `backfill_household_schedules`/
-# `backfill_households`/`normalize_school_names` remain deliberately
-# unported — `_init_db()`-boot-only SQLite bootstrap machinery
-# database_pg.py has no equivalent of (Postgres schema comes from
-# Alembic). Continue the established batch-by-batch, test-every-batch
-# discipline. See the plan doc's "What's NOT done yet" section for the
-# exact resumption point.
+# NOT yet translated (~81 of database.py's other methods) — a long tail
+# of smaller, more specialized subsystems: the rest of the
+# extracted_entities/entity_links surface (upsert_extracted_entity,
+# list_entities_for_child, count_entities_for_child, create_entity,
+# get_entities_for_user, link_item_to_entity, get_links_for_entity,
+# update_entity_date, set_entity_block_key, accumulate_entity), scan_jobs,
+# pdf_retry_queue, camp_backfill_queue, pending_form_submissions, the
+# grade-advance system, the survey system, critic/judge review flags +
+# date-demotion/restore, and assorted digest-scheduling/user-priority/
+# billing-eligibility helpers. `claude_calls`' two methods
+# (record_claude_call/get_claude_spend_rollup) are plain CRUD, not gated
+# by the hub's retention-policy conversation (that's about ADDING a new
+# TTL mechanism, not blocking translation of what exists) — safe to
+# translate whenever convenient. `_get_connection`/`_init_db` and
+# `backfill_household_schedules`/`backfill_households`/
+# `normalize_school_names` remain deliberately unported —
+# `_init_db()`-boot-only SQLite bootstrap machinery database_pg.py has no
+# equivalent of (Postgres schema comes from Alembic). Continue the
+# established batch-by-batch, test-every-batch discipline. See the plan
+# doc's "What's NOT done yet" section for the exact resumption point.

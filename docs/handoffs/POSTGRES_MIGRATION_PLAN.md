@@ -737,6 +737,32 @@ counterpart, not hit yet but worth knowing about). Grepped `database.py` for the
 flagging since it's a genuinely different function family, not a syntax tweak, and a future
 batch could easily hit a `MIN(a, b)` site and need the same fix.
 
+### 2.23 A bare column reference inside `ON CONFLICT ... DO UPDATE SET` is genuinely ambiguous in Postgres when used in self-referential arithmetic — not just a style choice
+
+Found translating `propagate_kid_correction` (2026-07-22): the `extracted_entities` upsert's
+`SET mention_count = mention_count + 3` raised `psycopg2.errors.AmbiguousColumn: column
+reference "mention_count" is ambiguous`. Confirmed directly, and confirmed the mechanism by a
+minimal reproduction against a scratch table: inside an `ON CONFLICT DO UPDATE SET` clause,
+Postgres implicitly exposes BOTH the target table's current row and the `excluded` pseudo-row
+(the proposed insert values) in scope — and any bare, unqualified column name that exists on
+both sides (which is every column that appears in the INSERT's column list) is ambiguous
+between them, exactly like referencing a column shared by two joined tables without a table
+prefix. The fix is to explicitly qualify the target-table side:
+`mention_count = extracted_entities.mention_count + 3`.
+
+**Easy to conflate with §2.3's `excluded.col` note — they are different gotchas.** §2.3 covers
+the case `col = excluded.col` (or `col = EXCLUDED.col`) — the right-hand side is already fully
+qualified there, so there's no ambiguity; that note is only about case-sensitivity
+(`excluded` vs `EXCLUDED`, both work since Postgres lower-cases unquoted identifiers). §2.23 is
+about a DIFFERENT shape: self-referential arithmetic reading the target table's CURRENT value
+(`col = col + n`), where the bare `col` on the right needs the table-name qualifier because it
+could otherwise resolve to `excluded.col` instead. Every `ON CONFLICT DO UPDATE SET` translated
+so far in this project happened to only use the `col = excluded.col` shape (already safe) —
+`propagate_kid_correction` is the first to need `col = col + n`, which is why this wasn't
+caught earlier. **Action for future batches**: any `ON CONFLICT DO UPDATE SET` with
+self-referential arithmetic (increment/decrement patterns, not just overwrite-with-excluded)
+needs the target table name prefixed on the bare side.
+
 ---
 
 ## 3. Row counts — done
@@ -1927,13 +1953,36 @@ Verified: `tests/test_database_dual.py` now has 307 test functions (614 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 625 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Remaining scope (~85 of 364 methods):** a long tail of smaller, more specialized subsystems
-— `sender_kid_signals`/bindings' WRITE paths (`log_sender_kid_signals`,
-`aggregate_sender_kid_signals`, `auto_bind_sender_from_signals`, `propagate_kid_correction` —
-this batch only did the reads), the `extracted_entities`/`entity_links` surface, `scan_jobs`,
-`pdf_retry_queue`, `camp_backfill_queue`, `pending_form_submissions`, the grade-advance system,
-the survey system, critic/judge review flags + date-demotion/restore, and assorted
-digest-scheduling/user-priority/billing-eligibility helpers. `claude_calls`' two methods
+**Update 2026-07-22 (later still): `sender_kid_signals`' write paths and
+`propagate_kid_correction` translated — 283 of 364 methods, ~78%.** `log_sender_kid_signals`,
+`aggregate_sender_kid_signals` (recency-weighted per-domain rollup), `auto_bind_sender_from_
+signals`, and `propagate_kid_correction` (the A3 Fix-It write-back: `extracted_entities`
+decrement/boost, `learned_senders` bind, `sender_kid_bindings` routing prior).
+
+New catalog entry, **§2.23** — caught by this batch's own test suite before it reached
+Postgres in anger: `propagate_kid_correction`'s `extracted_entities` upsert used a bare
+`mention_count = mention_count + 3` inside `ON CONFLICT DO UPDATE SET`, which Postgres rejects
+outright as `AmbiguousColumn`. A bare column reference there is genuinely ambiguous between the
+target table's current row and the implicit `excluded` pseudo-row — not a style nit. Fixed by
+qualifying the target side explicitly: `extracted_entities.mention_count + 3`. Distinct from
+§2.3's `excluded.col` note (that covers the RIGHT side of `col = excluded.col`, already
+unambiguous) — §2.23 is specifically about self-referential arithmetic (`col = col + n`)
+reading the target's CURRENT value. Confirmed the exact mechanism via a minimal scratch-table
+reproduction, not just the error message. First `ON CONFLICT DO UPDATE` in this project to need
+that shape; every earlier one only used the already-safe `col = excluded.col` form.
+
+Verified: `tests/test_database_dual.py` now has 318 test functions (636 across both backends),
+plus schema_drift's 4 and relative_date_translation's 7 — 647 total, all green — against local
+Postgres 18.4 and the real Render dev instance.
+
+**Remaining scope (~81 of 364 methods):** a long tail of smaller, more specialized subsystems
+— the rest of the `extracted_entities`/`entity_links` surface (`upsert_extracted_entity`,
+`list_entities_for_child`, `count_entities_for_child`, `create_entity`,
+`get_entities_for_user`, `link_item_to_entity`, `get_links_for_entity`, `update_entity_date`,
+`set_entity_block_key`, `accumulate_entity`), `scan_jobs`, `pdf_retry_queue`,
+`camp_backfill_queue`, `pending_form_submissions`, the grade-advance system, the survey system,
+critic/judge review flags + date-demotion/restore, and assorted digest-scheduling/
+user-priority/billing-eligibility helpers. `claude_calls`' two methods
 (`record_claude_call`/`get_claude_spend_rollup`) are plain CRUD and NOT gated by the hub's
 retention-policy conversation — that conversation is about whether to ADD a new TTL/purge
 mechanism, not a blocker on translating the methods that already exist, so they can be picked
@@ -1943,7 +1992,7 @@ remain deliberately unported — SQLite boot-only machinery with no Postgres equ
 comes from Alembic). Continuing the same batch-by-batch discipline. Each new batch should keep
 getting its own test coverage in `tests/test_database_dual.py` and should specifically try to
 break any gotcha category it's the first to touch — that's the pattern that found §2.16
-through §2.22 and the get_pending_drips divergence, none of which were visible from reading
+through §2.23 and the get_pending_drips divergence, none of which were visible from reading
 the schema first. Treat that as the standing method, not a one-off — but also don't force a
 new finding where none exists, as several recent batches have demonstrated (a good sign: the
 catalog is maturing, and most remaining tables are smaller and simpler than what's already
