@@ -78,7 +78,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'learned_senders', 'learned_marketing_senders',
                         'sender_kid_bindings', 'sender_kid_signals',
                         'extracted_entities', 'event_entities', 'entity_links',
-                        'scan_jobs', 'pdf_retry_queue']
+                        'scan_jobs', 'pdf_retry_queue', 'camp_backfill_queue']
 
 
 def _truncate_pg(instance):
@@ -4171,3 +4171,139 @@ def test_dequeue_pdf_retry_removes_row(db):
     db.dequeue_pdf_retry(user_id, "gmail-1")
 
     assert db.list_pdf_retry(user_id) == []
+
+
+# ============ camp_backfill_queue + camp email selection ============
+
+def test_list_camp_email_ids_unions_events_and_processed(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Camp event",
+                   source_email_id="gmail-camp-1", activity_type="camp")
+    db.mark_email_processed("gmail-camp-2", "Sign up for Camp Sunshine",
+                            "info@campsunshine.com", user_id=user_id)
+    db.mark_email_processed("gmail-not-camp", "Weekly newsletter",
+                            "school@school.org", user_id=user_id)
+
+    ids = set(db.list_camp_email_ids(user_id))
+    assert ids == {"gmail-camp-1", "gmail-camp-2"}
+
+
+def test_list_camp_email_ids_no_user(db):
+    assert db.list_camp_email_ids(None) == []
+
+
+def test_list_camp_users_counts_and_orders_busiest_first(db):
+    user_a = _make_user(db)
+    user_b = _make_user(db)
+    _insert_event(db, user_a, title="Camp A1", source_email_id="a1", activity_type="camp")
+    _insert_event(db, user_a, title="Camp A2", source_email_id="a2", activity_type="camp")
+    _insert_event(db, user_b, title="Camp B1", source_email_id="b1", activity_type="camp")
+
+    rows = db.list_camp_users()
+    by_id = {r[0]: r[2] for r in rows}
+    assert by_id[user_a] == 2
+    assert by_id[user_b] == 1
+    assert rows[0][0] == user_a  # busiest first
+
+
+def test_list_camp_emails_with_meta_dedupes_by_gmail_id(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Camp event", source_email_id="gmail-camp-1",
+                  activity_type="camp", source_sender="camp@campsunshine.com",
+                  source_subject="Welcome to Camp Sunshine")
+    db.mark_email_processed("gmail-camp-1", "Welcome to Camp Sunshine",
+                            "camp@campsunshine.com", user_id=user_id)
+
+    rows = db.list_camp_emails_with_meta(user_id)
+    assert len(rows) == 1
+    assert rows[0][0] == "gmail-camp-1"
+
+
+def test_list_camp_emails_with_meta_no_user(db):
+    assert db.list_camp_emails_with_meta(None) == []
+
+
+def test_enqueue_claim_mark_camp_backfill_full_flow(db):
+    user_id = _make_user(db)
+    db.enqueue_camp_backfill(user_id, "gmail-1")
+    db.enqueue_camp_backfill(user_id, "gmail-2")
+
+    batch = db.claim_camp_backfill_batch(limit=10)
+    claimed_ids = {gid for _, gid in batch}
+    assert claimed_ids == {"gmail-1", "gmail-2"}
+
+    row = _fetch_one_dict(db, 'camp_backfill_queue', 'gmail_id', 'gmail-1')
+    assert row['attempts'] == 1
+    assert row['status'] == 'pending'
+
+    db.mark_camp_backfill(user_id, "gmail-1", "done")
+    row = _fetch_one_dict(db, 'camp_backfill_queue', 'gmail_id', 'gmail-1')
+    assert row['status'] == 'done'
+
+    counts = db.camp_backfill_counts()
+    assert counts['done'] == 1
+    assert counts['pending'] == 1
+    assert counts['total'] == 2
+
+
+def test_enqueue_camp_backfill_idempotent(db):
+    user_id = _make_user(db)
+    db.enqueue_camp_backfill(user_id, "gmail-1")
+    db.enqueue_camp_backfill(user_id, "gmail-1")  # must not raise / duplicate
+
+    row = _fetch_one_dict(db, 'camp_backfill_queue', 'gmail_id', 'gmail-1')
+    assert row is not None
+
+
+def test_claim_camp_backfill_batch_respects_attempt_cap(db):
+    user_id = _make_user(db)
+    db.enqueue_camp_backfill(user_id, "stalled")
+    for _ in range(3):
+        db.claim_camp_backfill_batch(limit=10)  # bumps attempts each time
+
+    batch = db.claim_camp_backfill_batch(limit=10)
+    assert batch == []
+
+    counts = db.camp_backfill_counts()
+    assert counts['stalled'] == 1
+    assert counts['pending'] == 0
+
+
+def test_camp_backfill_counts_empty(db):
+    counts = db.camp_backfill_counts()
+    assert counts == {'pending': 0, 'done': 0, 'error': 0, 'stalled': 0, 'total': 0}
+
+
+def test_reset_camp_backfill_clears_queue(db):
+    user_id = _make_user(db)
+    db.enqueue_camp_backfill(user_id, "gmail-1")
+    db.enqueue_camp_backfill(user_id, "gmail-2")
+
+    db.reset_camp_backfill()
+
+    counts = db.camp_backfill_counts()
+    assert counts['total'] == 0
+
+
+def test_backfill_child_programs_from_camp_converts_csv_to_programs(db):
+    user_id = _make_user(db)
+    child_id = db.add_child(user_id, name="Jack", camp="Camp Sunshine, Camp Rivers")
+
+    n = db.backfill_child_programs_from_camp()
+    assert n == 1
+
+    child = _fetch_one_dict(db, 'children', 'id', child_id)
+    programs = json.loads(child['programs'])
+    assert programs == [
+        {'name': 'Camp Sunshine', 'type': 'day_camp'},
+        {'name': 'Camp Rivers', 'type': 'day_camp'},
+    ]
+
+
+def test_backfill_child_programs_from_camp_skips_already_backfilled(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack", camp="Camp Sunshine")
+    db.backfill_child_programs_from_camp()
+
+    n = db.backfill_child_programs_from_camp()  # second run: nothing left to do
+    assert n == 0

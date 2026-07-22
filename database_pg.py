@@ -8003,10 +8003,190 @@ class PostgresDatabase:
         except Exception as e:
             print(f"[DB] dequeue_pdf_retry failed: {e}")
 
+    # ============ CAMP_BACKFILL_QUEUE ============
+
+    # §2.24 catalog: literal '%' in a LIKE pattern must be escaped as '%%'
+    # whenever the query is executed WITH bound parameters — psycopg2 uses
+    # Python %-style string substitution to splice in %s placeholders, so an
+    # un-escaped '%camp%' is misread as a formatting directive ("tuple index
+    # out of range") the instant a params tuple is passed. SQLite's ? paramstyle
+    # has no such collision, so this only surfaces on the Postgres side.
+    _CAMP_EMAIL_WHERE = (
+        "source_email_id IS NOT NULL AND source_email_id != '' "
+        "AND (lower(activity_type) = 'camp' "
+        "     OR lower(source_sender) LIKE '%%camp%%' "
+        "     OR lower(source_subject) LIKE '%%camp%%')")
+
+    _CAMP_PROCESSED_WHERE = (
+        "email_id IS NOT NULL AND email_id != '' "
+        "AND (lower(sender) LIKE '%%camp%%' OR lower(subject) LIKE '%%camp%%')")
+
+    _CAMP_BACKFILL_MAX_ATTEMPTS = 3
+
+    def list_camp_email_ids(self, user_id: str):
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"SELECT DISTINCT source_email_id FROM pending_events "
+                    f"WHERE user_id = %s AND {self._CAMP_EMAIL_WHERE} "
+                    f"UNION "
+                    f"SELECT DISTINCT email_id FROM processed_emails "
+                    f"WHERE user_id = %s AND {self._CAMP_PROCESSED_WHERE}",
+                    (user_id, user_id))
+                return [r[0] for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_camp_email_ids failed: {e}")
+            return []
+
+    def list_camp_users(self):
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT u.id, u.email, COUNT(DISTINCT c.gid) AS n "
+                    "FROM users u JOIN ("
+                    "  SELECT user_id, source_email_id AS gid FROM pending_events "
+                    f"   WHERE {self._CAMP_EMAIL_WHERE} "
+                    "  UNION "
+                    "  SELECT user_id, email_id AS gid FROM processed_emails "
+                    f"   WHERE {self._CAMP_PROCESSED_WHERE} "
+                    ") c ON c.user_id = u.id "
+                    "GROUP BY u.id, u.email ORDER BY n DESC")
+                return [(r[0], r[1], r[2]) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_camp_users failed: {e}")
+            return []
+
+    def list_camp_emails_with_meta(self, user_id: str):
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT source_email_id AS gid, COALESCE(source_sender,'') AS snd, "
+                    "       COALESCE(source_subject,'') AS subj "
+                    f"FROM pending_events WHERE user_id = %s AND {self._CAMP_EMAIL_WHERE} "
+                    "UNION "
+                    "SELECT email_id AS gid, COALESCE(sender,'') AS snd, "
+                    "       COALESCE(subject,'') AS subj "
+                    f"FROM processed_emails WHERE user_id = %s AND {self._CAMP_PROCESSED_WHERE}",
+                    (user_id, user_id))
+                rows = cursor.fetchall()
+            seen, out = set(), []
+            for gid, snd, subj in rows:
+                if gid in seen:
+                    continue
+                seen.add(gid)
+                out.append((gid, snd, subj))
+            return out
+        except Exception as e:
+            print(f"[DB] list_camp_emails_with_meta failed: {e}")
+            return []
+
+    def enqueue_camp_backfill(self, user_id: str, gmail_id: str):
+        if not user_id or not gmail_id:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO camp_backfill_queue (user_id, gmail_id) "
+                    "VALUES (%s, %s) ON CONFLICT (user_id, gmail_id) DO NOTHING",
+                    (user_id, gmail_id))
+        except Exception as e:
+            print(f"[DB] enqueue_camp_backfill failed: {e}")
+
+    def claim_camp_backfill_batch(self, limit: int = 12):
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT user_id, gmail_id FROM camp_backfill_queue "
+                    "WHERE status = 'pending' AND attempts < %s "
+                    "ORDER BY updated_at LIMIT %s",
+                    (self._CAMP_BACKFILL_MAX_ATTEMPTS, int(limit)))
+                rows = cursor.fetchall()
+                for uid, gid in rows:
+                    cursor.execute(
+                        "UPDATE camp_backfill_queue SET attempts = attempts + 1, "
+                        "updated_at = CURRENT_TIMESTAMP "
+                        "WHERE user_id = %s AND gmail_id = %s", (uid, gid))
+                return [(r[0], r[1]) for r in rows]
+        except Exception as e:
+            print(f"[DB] claim_camp_backfill_batch failed: {e}")
+            return []
+
+    def mark_camp_backfill(self, user_id: str, gmail_id: str, status: str):
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE camp_backfill_queue SET status = %s, "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE user_id = %s AND gmail_id = %s", (status, user_id, gmail_id))
+        except Exception as e:
+            print(f"[DB] mark_camp_backfill failed: {e}")
+
+    def camp_backfill_counts(self):
+        out = {'pending': 0, 'done': 0, 'error': 0, 'stalled': 0, 'total': 0}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT status, COUNT(*) FROM camp_backfill_queue GROUP BY status")
+                for status, n in cursor.fetchall():
+                    out['total'] += n
+                    if status in out:
+                        out[status] += n
+                cursor.execute(
+                    "SELECT COUNT(*) FROM camp_backfill_queue "
+                    "WHERE status = 'pending' AND attempts >= %s",
+                    (self._CAMP_BACKFILL_MAX_ATTEMPTS,))
+                out['stalled'] = cursor.fetchone()[0]
+                out['pending'] = max(0, out['pending'] - out['stalled'])
+        except Exception as e:
+            print(f"[DB] camp_backfill_counts failed: {e}")
+        return out
+
+    def reset_camp_backfill(self):
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM camp_backfill_queue")
+        except Exception as e:
+            print(f"[DB] reset_camp_backfill failed: {e}")
+
+    def backfill_child_programs_from_camp(self) -> int:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, camp FROM children "
+                "WHERE programs IS NULL AND camp IS NOT NULL AND camp != ''"
+            )
+            rows = cursor.fetchall()
+            n = 0
+            for r in rows:
+                names = [c.strip() for c in (r['camp'] or '').split(',') if c.strip()]
+                if not names:
+                    continue
+                progs = [{'name': nm, 'type': 'day_camp'} for nm in names]
+                cursor.execute(
+                    "UPDATE children SET programs = %s WHERE id = %s",
+                    (json.dumps(progs), r['id'])
+                )
+                n += 1
+            if n:
+                print(f"[DB Migration] Backfilled programs from camp for {n} child row(s)")
+            return n
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (305 of database.py's 371 methods, ~82%): the full
+# Translated so far (313 of database.py's 371 methods, ~84%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -8035,24 +8215,37 @@ class PostgresDatabase:
 # (upsert_extracted_entity, list_entities_for_child,
 # count_entities_for_child), the full SCAN_JOBS table (create_scan_job,
 # update_scan_job, get_scan_job, get_latest_scan_results,
-# cleanup_scan_jobs), and — as of this update — the full PDF_RETRY_QUEUE
-# table (enqueue_pdf_retry, list_pdf_retry, bump_pdf_retry,
-# dequeue_pdf_retry).
+# cleanup_scan_jobs), the full PDF_RETRY_QUEUE table (enqueue_pdf_retry,
+# list_pdf_retry, bump_pdf_retry, dequeue_pdf_retry), and — as of this
+# update — the full CAMP_BACKFILL_QUEUE table plus the list_camp_* reads
+# and backfill_child_programs_from_camp (list_camp_email_ids,
+# list_camp_users, list_camp_emails_with_meta, enqueue_camp_backfill,
+# claim_camp_backfill_batch, mark_camp_backfill, camp_backfill_counts,
+# reset_camp_backfill, backfill_child_programs_from_camp).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. No new gotcha-catalog entry this batch;
-# INSERT OR IGNORE -> ON CONFLICT (user_id, gmail_id) DO NOTHING against
-# the table's existing UNIQUE constraint, same pattern as every earlier
-# idempotent-enqueue translation.
+# footer stays a compact pointer. New catalog entry, **§2.24** — caught by
+# local-Postgres verification before it ever reached the real Render
+# instance: `_CAMP_EMAIL_WHERE`/`_CAMP_PROCESSED_WHERE` contain `LIKE
+# '%camp%'`; call sites that pass a bound-parameter tuple broke with
+# `tuple index out of range`, because psycopg2 splices %s placeholders
+# via Python's own %-string-substitution, and once params are passed ANY
+# other literal % in the query is also misread as a formatting token.
+# Fixed by doubling to `%%camp%%` — confirmed safe on both the
+# params-passed side (psycopg2 unescapes %% back to %) and the no-params
+# side (Postgres's LIKE treats %% as equivalent to % — two consecutive
+# wildcards match the same strings as one), verified directly rather than
+# assumed. First LIKE-with-literal-%-and-bound-params combination in this
+# project.
 #
-# Verified: tests/test_database_dual.py passes both backends (349 test
-# functions x 2 backends = 698 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 709) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (362 test
+# functions x 2 backends = 724 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 733) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~62 of database.py's other methods, excluding 5
+# NOT yet translated (~54 of database.py's other methods, excluding 5
 # deliberately-unported bootstrap methods) — a long tail of smaller, more
-# specialized subsystems: camp_backfill_queue,
+# specialized subsystems:
 # pending_form_submissions, the grade-advance system, the survey system,
 # critic/judge review flags + date-demotion/restore, and assorted
 # digest-scheduling/user-priority/billing-eligibility/attribution

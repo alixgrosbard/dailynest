@@ -763,6 +763,41 @@ caught earlier. **Action for future batches**: any `ON CONFLICT DO UPDATE SET` w
 self-referential arithmetic (increment/decrement patterns, not just overwrite-with-excluded)
 needs the target table name prefixed on the bare side.
 
+### §2.24 A literal `%` inside a LIKE pattern must be doubled to `%%` whenever the query is executed WITH bound parameters — psycopg2 misreads it as a formatting directive
+
+Found translating `list_camp_email_ids`/`list_camp_users`/`list_camp_emails_with_meta`
+(2026-07-22): the shared `_CAMP_EMAIL_WHERE`/`_CAMP_PROCESSED_WHERE` SQL fragments contain
+`LIKE '%camp%'`. Two of the three call sites pass a bound-parameter tuple (`cursor.execute(sql,
+(user_id, user_id))`); those two failed at runtime with `tuple index out of range` — a Python
+string-formatting error, not a Postgres one. Mechanism: psycopg2 splices `%s` placeholders into
+the query text using Python's own `%`-style string substitution internally, but ONLY when a
+params argument is actually passed to `execute()`. The instant params are passed, every other
+literal `%` in the query text is also interpreted as a formatting token — an un-escaped `%camp%`
+reads as `%c` (a directive) followed by stray text, and the substitution engine runs out of
+tuple elements trying to satisfy phantom placeholders. The third call site
+(`list_camp_users`, no params argument) was unaffected — with no params passed, psycopg2 never
+attempts the substitution pass, so the raw `%camp%` reaches Postgres untouched and works fine as
+a LIKE pattern. This is why the bug didn't surface in this project until now: every earlier
+`LIKE '%...%'` query (e.g. `get_users_with_dead_tokens`'s `error LIKE '%re-authenticate%'`) is a
+literal, no-params-passed query, so the collision never fired.
+
+**The fix (`%%camp%%`) is safe on BOTH sides of the params/no-params split** — confirmed
+directly, not just inferred: for a params-passed query, psycopg2's substitution unescapes
+`%%` back down to a literal `%camp%` before it reaches Postgres, restoring the intended pattern.
+For a no-params query, `%%camp%%` reaches Postgres literally un-substituted — but Postgres's
+`LIKE` treats two consecutive `%` wildcards as functionally identical to one (both mean "match
+any sequence, including empty"), so the doubled pattern still matches exactly the same rows.
+Verified this equivalence directly against local Postgres 18.4 (`'campfire' LIKE '%%camp%%'`
+returns true) before relying on it.
+
+**Action for future batches:** any LIKE/ILIKE pattern with a literal `%` wildcard, in a query
+that will EVER be called with a bound-parameters tuple, needs the wildcard doubled to `%%` —
+even if today's call site happens to pass no params, since a future caller might. SQLite's `?`
+paramstyle has no equivalent collision (its parameter binding doesn't reuse Python's `%`
+operator), so this is Postgres/psycopg2-specific and invisible when only testing against
+SQLite — exactly the kind of thing this catalog exists to catch before it reaches a live query
+in anger.
+
 ---
 
 ## 3. Row counts — done
@@ -2033,11 +2068,37 @@ test functions (698 across both backends) plus schema_drift's 4 and relative_dat
 7 — 709 total, all green — against local Postgres 18.4 and the real Render dev instance; full
 local suite re-run clean.
 
-**Remaining scope (~62 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** `camp_backfill_queue`
-(`enqueue_camp_backfill`, `claim_camp_backfill_batch`, `mark_camp_backfill`,
-`reset_camp_backfill`, `camp_backfill_counts`, plus the `list_camp_*`/
-`backfill_child_programs_from_camp` reads), `pending_form_submissions`
+**Update 2026-07-22 (later still): the full `camp_backfill_queue` table plus the `list_camp_*`
+reads and `backfill_child_programs_from_camp` translated — 313 of 371 methods (~84%).**
+`list_camp_email_ids`, `list_camp_users`, `list_camp_emails_with_meta`, `enqueue_camp_backfill`,
+`claim_camp_backfill_batch`, `mark_camp_backfill`, `camp_backfill_counts`,
+`reset_camp_backfill`, `backfill_child_programs_from_camp`. New catalog entry, **§2.24** — a
+real bug the local-Postgres verification step caught before this ever reached the real Render
+instance: the shared `_CAMP_EMAIL_WHERE`/`_CAMP_PROCESSED_WHERE` SQL fragments contain `LIKE
+'%camp%'`, and two of the three call sites pass a bound-parameter tuple. psycopg2 splices `%s`
+placeholders into query text using Python's own `%`-formatting internally, but only when params
+are actually passed — so an un-escaped literal `%` anywhere else in that same query text is also
+misread as a formatting directive the instant params show up, failing with `tuple index out of
+range`. Fixed by doubling to `%%camp%%`. Confirmed the fix is safe on both sides of the
+params/no-params split: psycopg2 unescapes `%%` back to `%` when it does substitute, and when it
+doesn't substitute (no params passed), Postgres's own `LIKE` treats two consecutive `%`
+wildcards as equivalent to one, so the doubled pattern matches identically either way — verified
+this equivalence directly against local Postgres rather than assuming it. This is the first
+LIKE-with-literal-`%`-and-bound-params combination in the project; every earlier `LIKE
+'%...%'` query happened to pass no params, so the collision never fired. See §2.24 for the full
+writeup and the standing rule for future batches (double any `%` wildcard in a query that could
+ever be called with bound params). 13 new test functions (26 across both backends): the
+events+processed-emails UNION dedup for `list_camp_email_ids`, busiest-first ordering for
+`list_camp_users`, gmail_id dedup for `list_camp_emails_with_meta`, the full
+enqueue/claim/mark/counts/reset backfill-queue lifecycle (including the attempt-cap "stalled"
+classification), and `backfill_child_programs_from_camp`'s CSV-to-programs conversion plus its
+idempotent second-run no-op. `camp_backfill_queue` added to `_PG_TRUNCATE_TABLES`. Verified: 362
+test functions (724 across both backends) plus schema_drift's 4 and relative_date_translation's
+7 — 733 total, all green — against local Postgres 18.4 and the real Render dev instance; full
+local suite re-run clean.
+
+**Remaining scope (~54 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** `pending_form_submissions`
 (`stash_pending_form`, `consume_pending_form`, `cleanup_expired_pending_forms`), the
 grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`,
 `advance_child_grade`), the survey system (`get_survey_state`, `mark_survey_answered`,
