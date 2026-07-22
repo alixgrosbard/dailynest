@@ -77,7 +77,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'discovered_kids', 'discovery_telemetry',
                         'learned_senders', 'learned_marketing_senders',
                         'sender_kid_bindings', 'sender_kid_signals',
-                        'extracted_entities']
+                        'extracted_entities', 'event_entities', 'entity_links']
 
 
 def _truncate_pg(instance):
@@ -3805,3 +3805,206 @@ def test_propagate_kid_correction_noop_same_kid(db):
 def test_propagate_kid_correction_missing_args(db):
     summary = db.propagate_kid_correction(None, {}, "Jack", "Lucie")
     assert summary['entities_decremented'] == 0
+
+
+# ============ event_entities / entity_links ============
+
+def test_create_entity_and_get_entities_for_user(db):
+    user_id = _make_user(db)
+    entity_id = db.create_entity(user_id, "Soccer practice", "event",
+                                  event_date="2026-08-01", org_domain="team.com",
+                                  kids=["Jack", "Lucie"], activity_type="sports",
+                                  block_key="event|2026-08-01|team.com")
+    assert entity_id
+
+    rows = db.get_entities_for_user(user_id)
+    assert len(rows) == 1
+    assert rows[0]['title'] == "Soccer practice"
+    assert rows[0]['entity_kind'] == "event"
+    assert json.loads(rows[0]['kids']) == ["Jack", "Lucie"]
+
+    filtered = db.get_entities_for_user(user_id, entity_kind="task")
+    assert filtered == []
+
+    by_block = db.get_entities_for_user(user_id, block_key="event|2026-08-01|team.com")
+    assert len(by_block) == 1
+
+
+def test_accumulate_entity_unions_kids_and_fills_nulls(db):
+    user_id = _make_user(db)
+    entity_id = db.create_entity(user_id, "Soccer", "event", kids=["Jack"])
+
+    db.accumulate_entity(entity_id, title="Soccer practice (longer)",
+                          event_date="2026-08-02", org_domain="team.com",
+                          kids=["Lucie", "family"],
+                          source_email_ids=["gmail-1"])
+
+    row = db.get_entities_for_user(user_id)[0]
+    assert row['title'] == "Soccer practice (longer)"
+    assert row['event_date'] == "2026-08-02"
+    assert row['org_domain'] == "team.com"
+    assert sorted(json.loads(row['kids'])) == ["Jack", "Lucie"]
+    assert json.loads(row['source_email_ids']) == ["gmail-1"]
+    assert row['mention_count'] == 2
+
+    # A second date never overwrites the first (COALESCE-fill only).
+    db.accumulate_entity(entity_id, event_date="2026-09-09")
+    row = db.get_entities_for_user(user_id)[0]
+    assert row['event_date'] == "2026-08-02"
+
+
+def test_accumulate_entity_missing_entity_is_noop(db):
+    db.accumulate_entity("does-not-exist", title="X")  # must not raise
+
+
+def test_update_entity_date_overwrites_and_reblocks(db):
+    user_id = _make_user(db)
+    entity_id = db.create_entity(user_id, "Soccer", "event",
+                                  event_date="2026-08-01",
+                                  block_key="event|2026-08-01|team.com",
+                                  source_email_ids=["gmail-1"])
+
+    db.update_entity_date(entity_id, "2026-08-15T10:00:00", source_email_id="gmail-2")
+
+    row = db.get_entities_for_user(user_id)[0]
+    assert row['event_date'] == "2026-08-15"
+    assert row['block_key'] == "event|2026-08-15|team.com"
+    assert sorted(json.loads(row['source_email_ids'])) == ["gmail-1", "gmail-2"]
+
+
+def test_update_entity_date_empty_date_is_noop(db):
+    user_id = _make_user(db)
+    entity_id = db.create_entity(user_id, "Soccer", "event", event_date="2026-08-01")
+    db.update_entity_date(entity_id, "")
+    row = db.get_entities_for_user(user_id)[0]
+    assert row['event_date'] == "2026-08-01"
+
+
+def test_set_entity_block_key(db):
+    user_id = _make_user(db)
+    entity_id = db.create_entity(user_id, "Soccer", "event")
+    db.set_entity_block_key(entity_id, "event|2026-08-01|team.com")
+    row = db.get_entities_for_user(user_id)[0]
+    assert row['block_key'] == "event|2026-08-01|team.com"
+
+
+def test_link_item_to_entity_creates_link_and_sets_canonical_id(db):
+    user_id = _make_user(db)
+    entity_id = db.create_entity(user_id, "Soccer", "event")
+    event_id = _insert_event(db, user_id)
+
+    created = db.link_item_to_entity(entity_id, user_id, "event", event_id)
+    assert created is True
+
+    links = db.get_links_for_entity(entity_id)
+    assert len(links) == 1
+    assert links[0]['item_id'] == event_id
+    assert links[0]['item_kind'] == "event"
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['canonical_id'] == entity_id
+
+    # Idempotent: linking the same row again returns False (already linked).
+    created_again = db.link_item_to_entity(entity_id, user_id, "event", event_id)
+    assert created_again is False
+
+
+def test_link_item_to_entity_repoints_to_new_entity(db):
+    user_id = _make_user(db)
+    entity_a = db.create_entity(user_id, "Soccer A", "event")
+    entity_b = db.create_entity(user_id, "Soccer B", "event")
+    event_id = _insert_event(db, user_id)
+
+    db.link_item_to_entity(entity_a, user_id, "event", event_id)
+    db.link_item_to_entity(entity_b, user_id, "event", event_id)
+
+    links = db.get_links_for_entity(entity_b)
+    assert len(links) == 1
+    assert db.get_links_for_entity(entity_a) == []
+
+    row = _fetch_one_dict(db, 'pending_events', 'event_id', event_id)
+    assert row['canonical_id'] == entity_b
+
+
+def test_get_links_for_entity_empty(db):
+    assert db.get_links_for_entity("does-not-exist") == []
+
+
+# ============ extracted_entities (upsert / list / count) ============
+
+def test_upsert_extracted_entity_creates_then_increments(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+
+    entity_id = db.upsert_extracted_entity(user_id, "Jack", "person", "Coach Bob",
+                                            role_hint="coach", source_email_id="gmail-1")
+    assert entity_id
+
+    entities = db.list_entities_for_child(user_id, "Jack")
+    assert len(entities) == 1
+    assert entities[0]['mention_count'] == 1
+    assert entities[0]['name'] == "Coach Bob"
+
+    entity_id_2 = db.upsert_extracted_entity(user_id, "Jack", "person", "coach bob",
+                                              source_email_id="gmail-2")
+    assert entity_id_2 == entity_id
+
+    entities = db.list_entities_for_child(user_id, "Jack")
+    assert len(entities) == 1
+    assert entities[0]['mention_count'] == 2
+    assert entities[0]['source_email_id'] == "gmail-2"
+
+
+def test_upsert_extracted_entity_invalid_inputs_return_empty(db):
+    user_id = _make_user(db)
+    assert db.upsert_extracted_entity(user_id, "Jack", "person", "") == ''
+    assert db.upsert_extracted_entity(user_id, "Jack", "not_a_real_kind", "X") == ''
+    assert db.upsert_extracted_entity(user_id, "Jack", "person", "   ") == ''
+
+
+def test_upsert_extracted_entity_multi_kid_fanout(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    db.add_child(user_id, name="Lucie")
+
+    entity_id = db.upsert_extracted_entity(user_id, "Jack,Lucie", "activity", "Soccer")
+    assert entity_id
+
+    jack_entities = db.list_entities_for_child(user_id, "Jack")
+    lucie_entities = db.list_entities_for_child(user_id, "Lucie")
+    assert len(jack_entities) == 1
+    assert len(lucie_entities) == 1
+    assert jack_entities[0]['name'] == "Soccer"
+    assert lucie_entities[0]['name'] == "Soccer"
+
+
+def test_list_entities_for_child_filters_by_type_and_orders(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    id_a = db.upsert_extracted_entity(user_id, "Jack", "person", "Coach Bob")
+    db.upsert_extracted_entity(user_id, "Jack", "place", "The Gym")
+    db.upsert_extracted_entity(user_id, "Jack", "person", "Coach Bob")  # bump mention_count
+
+    people = db.list_entities_for_child(user_id, "Jack", entity_type="person")
+    assert len(people) == 1
+    assert people[0]['id'] == id_a
+    assert people[0]['mention_count'] == 2
+
+    everything = db.list_entities_for_child(user_id, "Jack")
+    assert len(everything) == 2
+
+
+def test_count_entities_for_child(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    db.upsert_extracted_entity(user_id, "Jack", "person", "Coach Bob")
+    db.upsert_extracted_entity(user_id, "Jack", "person", "Ms. Smith")
+    db.upsert_extracted_entity(user_id, "Jack", "place", "The Gym")
+
+    counts = db.count_entities_for_child(user_id, "Jack")
+    assert counts == {'person': 2, 'place': 1}
+
+
+def test_count_entities_for_child_no_entities(db):
+    user_id = _make_user(db)
+    assert db.count_entities_for_child(user_id, "Jack") == {}

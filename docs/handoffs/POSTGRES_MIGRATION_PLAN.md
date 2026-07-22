@@ -1975,18 +1975,64 @@ Verified: `tests/test_database_dual.py` now has 318 test functions (636 across b
 plus schema_drift's 4 and relative_date_translation's 7 — 647 total, all green — against local
 Postgres 18.4 and the real Render dev instance.
 
-**Remaining scope (~81 of 364 methods):** a long tail of smaller, more specialized subsystems
-— the rest of the `extracted_entities`/`entity_links` surface (`upsert_extracted_entity`,
-`list_entities_for_child`, `count_entities_for_child`, `create_entity`,
-`get_entities_for_user`, `link_item_to_entity`, `get_links_for_entity`, `update_entity_date`,
-`set_entity_block_key`, `accumulate_entity`), `scan_jobs`, `pdf_retry_queue`,
-`camp_backfill_queue`, `pending_form_submissions`, the grade-advance system, the survey system,
-critic/judge review flags + date-demotion/restore, and assorted digest-scheduling/
-user-priority/billing-eligibility helpers. `claude_calls`' two methods
-(`record_claude_call`/`get_claude_spend_rollup`) are plain CRUD and NOT gated by the hub's
-retention-policy conversation — that conversation is about whether to ADD a new TTL/purge
-mechanism, not a blocker on translating the methods that already exist, so they can be picked
-up whenever convenient rather than being deliberately saved for last. `_get_connection`/
+**Update 2026-07-22: the rest of the `event_entities`/`entity_links`/`extracted_entities`
+surface translated — 296 of database.py's 371 methods (~80%).** (`database.py`'s own method
+count moved from 364 to 371 in the meantime — other sessions' unrelated feature work landing on
+`main`, not scope creep in this migration.) This batch: `get_entities_for_user`, `create_entity`,
+`accumulate_entity`, `update_entity_date`, `link_item_to_entity`, `set_entity_block_key`,
+`get_links_for_entity` (the `event_entities`/`entity_links` Phase-0-rebuild table pair), plus
+`upsert_extracted_entity`, `list_entities_for_child`, `count_entities_for_child` (the
+`extracted_entities` sender-history-routing-prior table, already partly touched by
+`propagate_kid_correction` in the previous batch). No new gotcha-catalog entry this batch — the
+main thing worth flagging is a small, deliberate simplification: SQLite's
+`link_item_to_entity` wraps its `canonical_id` back-pointer UPDATE in
+`try/except sqlite3.OperationalError` to tolerate a "very old schema" where that column might
+be absent; Postgres's `pending_events`/`action_items` always carry `canonical_id` per migration
+`0001`, so the Postgres translation drops the try/except and updates unconditionally — mirrors
+actual schema reality rather than a defensive branch that can never fire. 15 new test functions
+(30 across both backends) added to `tests/test_database_dual.py`, covering: entity
+creation/read/filtering, `accumulate_entity`'s union-kids-and-COALESCE-fill-nulls semantics
+(including the "second date never overwrites the first" case), `update_entity_date`'s
+overwrite + block_key re-derivation + empty-date no-op, `link_item_to_entity`'s
+idempotent-create / already-linked / re-point-to-a-different-entity paths (verified against a
+real `pending_events` row via the existing `_insert_event` helper), and
+`upsert_extracted_entity`'s create-then-increment, invalid-input rejection, and multi-kid
+comma-fanout paths. `event_entities` and `entity_links` added to `_PG_TRUNCATE_TABLES`.
+Verified: 333 test functions (666 across both backends) plus schema_drift's 4 and
+relative_date_translation's 7 — 677 total, all green — against local Postgres 18.4 and the real
+Render dev instance; full local suite re-run clean (same 5 pre-existing unrelated
+`test_design_refresh_variant.py` failures, confirmed via `git diff --stat` scoping to only this
+batch's three files).
+
+**Remaining scope (~71 of 371 methods, excluding the 5 deliberately-unported bootstrap
+methods):** `scan_jobs` (`create_scan_job`, `get_scan_job`, `update_scan_job`,
+`cleanup_scan_jobs`, `get_latest_scan_results`), `pdf_retry_queue` (`enqueue_pdf_retry`,
+`dequeue_pdf_retry`, `bump_pdf_retry`, `list_pdf_retry`), `camp_backfill_queue`
+(`enqueue_camp_backfill`, `claim_camp_backfill_batch`, `mark_camp_backfill`,
+`reset_camp_backfill`, `camp_backfill_counts`, plus the `list_camp_*`/
+`backfill_child_programs_from_camp` reads), `pending_form_submissions`
+(`stash_pending_form`, `consume_pending_form`, `cleanup_expired_pending_forms`), the
+grade-advance system (`plan_grade_advance_for_child`, `execute_grade_advance_for_child`,
+`advance_child_grade`), the survey system (`get_survey_state`, `mark_survey_answered`,
+`mark_survey_dismissed`), critic/judge review flags + date-demotion/restore
+(`mark_event_critic_reviewed`, `mark_action_critic_reviewed`, `mark_event_judge_reviewed`,
+`mark_action_judge_reviewed`, `demote_event_dateless`, `demote_action_dateless`,
+`restore_event_date`, `restore_action_date`, `get_renderable_items_for_critic_sweep`,
+`count_unreviewed_renderable_items`), and a long tail of assorted digest-scheduling/
+user-priority/billing-eligibility/attribution helpers (`get_users_due_for_digest`,
+`claim_first_digest`, `release_first_digest`, `get_user_priorities`, `set_user_priorities`,
+`get_abandoned_billing_eligible_users`, `mark_abandoned_billing_email_sent`,
+`mark_reauth_required`, `disengaged_winback_segment`, `get_digest_content`,
+`get_hidden_items_for_user_since`, `get_hidden_topics`, `get_hidden_judge_relevance_rows`,
+`get_user_unhidden_topics`, `mass_unhide_topic_rematch`, `log_attribution_correction`,
+`log_classification_outcome`, `resolve_classification_outcomes`, `delete_reparse_targets`,
+`get_class_life_for_week`, `upsert_class_life_entry`, `get_sender_history_entities`,
+`upsert_discovered_kid`, `get_user_by_phone`, `add_label_parent`, `ensure_owner_parent`,
+`verify_ownership`, `mark_roster_confirmed`, `unmark_roster_confirmed`, `delete_user`,
+`cleanup_old_records`, `gate_day_stats`). `claude_calls`' two methods
+(`record_claude_call`/`get_claude_spend_rollup`) remain plain CRUD, NOT gated by the hub's
+retention-policy conversation (that's about whether to ADD a new TTL/purge mechanism, not a
+blocker on translating what already exists) — pick up whenever convenient. `_get_connection`/
 `_init_db` and `backfill_household_schedules`/`backfill_households`/`normalize_school_names`
 remain deliberately unported — SQLite boot-only machinery with no Postgres equivalent (schema
 comes from Alembic). Continuing the same batch-by-batch discipline. Each new batch should keep

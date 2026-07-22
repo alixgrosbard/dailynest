@@ -7643,10 +7643,250 @@ class PostgresDatabase:
 
         return summary
 
+    # ============ EVENT_ENTITIES / ENTITY_LINKS (Phase 0 rebuild) ============
+
+    def get_entities_for_user(self, user_id: str, entity_kind: str = None,
+                              block_key: str = None) -> List[Dict]:
+        sql = "SELECT * FROM event_entities WHERE user_id = %s"
+        params: list = [user_id]
+        if entity_kind:
+            sql += " AND entity_kind = %s"
+            params.append(entity_kind)
+        if block_key is not None:
+            sql += " AND block_key = %s"
+            params.append(block_key)
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(sql, params)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def create_entity(self, user_id: str, title: str, entity_kind: str,
+                      event_date: str = None, org_domain: str = None,
+                      kids: List[str] = None, activity_type: str = None,
+                      block_key: str = None, source_email_ids: List[str] = None,
+                      household_id: str = None) -> str:
+        entity_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO event_entities
+                   (entity_id, user_id, household_id, title, entity_kind,
+                    event_date, org_domain, kids, activity_type, block_key,
+                    source_email_ids, mention_count, first_seen, last_seen)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1,
+                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                (entity_id, user_id, household_id, title, entity_kind,
+                 (event_date or None), (org_domain or None),
+                 json.dumps(sorted(set(kids or []))),
+                 (activity_type or None), (block_key or None),
+                 json.dumps(sorted(set(source_email_ids or [])))),
+            )
+        return entity_id
+
+    def accumulate_entity(self, entity_id: str, *, title: str = None,
+                          event_date: str = None, org_domain: str = None,
+                          kids: List[str] = None, activity_type: str = None,
+                          source_email_ids: List[str] = None) -> None:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM event_entities WHERE entity_id = %s",
+                            (entity_id,))
+            row = cursor.fetchone()
+            if not row:
+                return
+            row = dict(row)
+            new_title = row.get('title') or ''
+            if title and len(title) > len(new_title):
+                new_title = title
+            cur_kids = set(json.loads(row.get('kids') or '[]'))
+            for k in (kids or []):
+                if k and k.strip().lower() not in ('family', 'unknown', ''):
+                    cur_kids.add(k.strip())
+            cur_srcs = set(json.loads(row.get('source_email_ids') or '[]'))
+            for s in (source_email_ids or []):
+                if s:
+                    cur_srcs.add(s)
+            cursor.execute(
+                """UPDATE event_entities SET
+                       title = %s,
+                       event_date = COALESCE(event_date, %s),
+                       org_domain = COALESCE(org_domain, %s),
+                       activity_type = COALESCE(activity_type, %s),
+                       kids = %s,
+                       source_email_ids = %s,
+                       mention_count = mention_count + 1,
+                       last_seen = CURRENT_TIMESTAMP
+                   WHERE entity_id = %s""",
+                (new_title, (event_date or None), (org_domain or None),
+                 (activity_type or None),
+                 json.dumps(sorted(cur_kids)),
+                 json.dumps(sorted(cur_srcs)), entity_id),
+            )
+
+    def update_entity_date(self, entity_id: str, new_date: str,
+                           source_email_id: str = None) -> None:
+        new_day = (new_date or '')[:10]
+        if not new_day:
+            return
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM event_entities WHERE entity_id = %s",
+                            (entity_id,))
+            row = cursor.fetchone()
+            if not row:
+                return
+            row = dict(row)
+            bk = row.get('block_key') or ''
+            new_bk = bk
+            parts = bk.split('|')
+            if len(parts) >= 3:
+                parts[1] = new_day
+                new_bk = '|'.join(parts)
+            srcs = set(json.loads(row.get('source_email_ids') or '[]'))
+            if source_email_id:
+                srcs.add(source_email_id)
+            cursor.execute(
+                """UPDATE event_entities SET
+                       event_date = %s,
+                       block_key = %s,
+                       source_email_ids = %s,
+                       last_seen = CURRENT_TIMESTAMP
+                   WHERE entity_id = %s""",
+                (new_day, new_bk, json.dumps(sorted(srcs)), entity_id))
+
+    def link_item_to_entity(self, entity_id: str, user_id: str,
+                            item_kind: str, item_id: str) -> bool:
+        src_table = 'pending_events' if item_kind == 'event' else 'action_items'
+        src_pk = 'event_id' if item_kind == 'event' else 'item_id'
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM entity_links WHERE item_kind = %s AND item_id = %s",
+                (item_kind, item_id))
+            already = cursor.fetchone() is not None
+            cursor.execute(
+                """INSERT INTO entity_links
+                   (entity_id, user_id, item_kind, item_id)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (item_kind, item_id) DO NOTHING""",
+                (entity_id, user_id, item_kind, item_id))
+            cursor.execute(
+                "UPDATE entity_links SET entity_id = %s, linked_at = CURRENT_TIMESTAMP "
+                "WHERE item_kind = %s AND item_id = %s",
+                (entity_id, item_kind, item_id))
+            cursor.execute(
+                f"UPDATE {src_table} SET canonical_id = %s WHERE {src_pk} = %s",
+                (entity_id, item_id))
+        return not already
+
+    def set_entity_block_key(self, entity_id: str, block_key: str) -> None:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE event_entities SET block_key = %s WHERE entity_id = %s",
+                (block_key, entity_id))
+
+    def get_links_for_entity(self, entity_id: str) -> List[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM entity_links WHERE entity_id = %s",
+                            (entity_id,))
+            return [dict(r) for r in cursor.fetchall()]
+
+    # ============ EXTRACTED_ENTITIES (sender->kid routing priors) ============
+
+    def upsert_extracted_entity(self, user_id: str, child_name: str,
+                                entity_type: str, name: str,
+                                role_hint: str = None,
+                                source_email_id: str = None) -> str:
+        if not name or not entity_type:
+            return ''
+        if entity_type not in ('person', 'place', 'activity', 'season_period'):
+            return ''
+        name_clean = name.strip()
+        if not name_clean:
+            return ''
+        normalized = name_clean.lower()
+        kid = (child_name or 'Family').strip() or 'Family'
+        kid = self._canonicalize_for_write(
+            user_id, kid, log_prefix='upsert_extracted_entity'
+        )
+        if ',' in kid:
+            _last_id = ''
+            _seen = set()
+            for _part in kid.split(','):
+                _toks = _part.strip().split()
+                if not _toks:
+                    continue
+                _first = _toks[0]
+                if _first.lower() in _seen:
+                    continue
+                _seen.add(_first.lower())
+                _last_id = self.upsert_extracted_entity(
+                    user_id, _first, entity_type, name,
+                    role_hint=role_hint, source_email_id=source_email_id)
+            return _last_id
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT id FROM extracted_entities
+                   WHERE user_id = %s AND child_name = %s
+                     AND entity_type = %s AND name_normalized = %s""",
+                (user_id, kid, entity_type, normalized),
+            )
+            row = cursor.fetchone()
+            if row:
+                cursor.execute(
+                    """UPDATE extracted_entities
+                       SET mention_count = mention_count + 1,
+                           last_seen = CURRENT_TIMESTAMP,
+                           role_hint = COALESCE(%s, role_hint),
+                           source_email_id = COALESCE(%s, source_email_id)
+                       WHERE id = %s""",
+                    (role_hint, source_email_id, row[0]),
+                )
+                return row[0]
+            new_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO extracted_entities
+                   (id, user_id, child_name, entity_type, name, name_normalized,
+                    role_hint, source_email_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (new_id, user_id, kid, entity_type, name_clean, normalized,
+                 role_hint, source_email_id),
+            )
+            return new_id
+
+    def list_entities_for_child(self, user_id: str, child_name: str,
+                                entity_type: str = None,
+                                limit: int = 50) -> List[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            query = "SELECT * FROM extracted_entities WHERE user_id = %s AND child_name = %s"
+            params: list = [user_id, child_name]
+            if entity_type:
+                query += " AND entity_type = %s"
+                params.append(entity_type)
+            query += " ORDER BY mention_count DESC, last_seen DESC LIMIT %s"
+            params.append(limit)
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def count_entities_for_child(self, user_id: str, child_name: str) -> Dict:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT entity_type, COUNT(*) FROM extracted_entities
+                   WHERE user_id = %s AND child_name = %s
+                   GROUP BY entity_type""",
+                (user_id, child_name),
+            )
+            return {row[0]: row[1] for row in cursor.fetchall()}
+
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (283 of database.py's 364 methods, ~78%): the full
+# Translated so far (296 of database.py's 371 methods, ~80%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -7664,50 +7904,44 @@ class PostgresDatabase:
 # DETECTED_CAMPS subsystem, the full SMS surface, the full DEMO_FUNNEL_LEADS
 # table, two sender-lookup reads, the full DISCOVERED_KIDS/
 # DISCOVERY_TELEMETRY surface, the full LEARNED_SENDERS table, the
-# sender_kid_bindings reads, the full LEARNED_MARKETING_SENDERS table, and
-# — as of this update — SENDER_KID_SIGNALS' write paths
-# (log_sender_kid_signals, aggregate_sender_kid_signals,
-# auto_bind_sender_from_signals) and propagate_kid_correction (the A3
-# entity write-back: extracted_entities decrement/boost, learned_senders
-# bind, sender_kid_bindings routing prior).
+# sender_kid_bindings reads, the full LEARNED_MARKETING_SENDERS table, the
+# full SENDER_KID_SIGNALS write paths (log_sender_kid_signals,
+# aggregate_sender_kid_signals, auto_bind_sender_from_signals) and
+# propagate_kid_correction (the A3 entity write-back), and — as of this
+# update — the rest of the EVENT_ENTITIES/ENTITY_LINKS Phase-0-rebuild
+# surface (get_entities_for_user, create_entity, accumulate_entity,
+# update_entity_date, link_item_to_entity, set_entity_block_key,
+# get_links_for_entity) plus the remaining EXTRACTED_ENTITIES methods
+# (upsert_extracted_entity, list_entities_for_child,
+# count_entities_for_child).
 #
 # Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer. New catalog entry, **§2.23** — a real
-# bug caught by this batch's own test suite before it ever reached
-# Postgres in anger: `propagate_kid_correction`'s extracted_entities
-# upsert used a bare `mention_count = mention_count + 3` in its
-# `ON CONFLICT DO UPDATE SET`, which Postgres rejects outright as
-# `AmbiguousColumn` — a bare column reference there is genuinely
-# ambiguous between the target table's current row and the implicit
-# `excluded` pseudo-row, NOT just a style nit. Fixed by qualifying the
-# target side explicitly: `extracted_entities.mention_count + 3`. Easy to
-# conflate with §2.3's `excluded.col` note (that's about the RIGHT side
-# of `col = excluded.col`, already unambiguous); §2.23 is specifically
-# about self-referential arithmetic (`col = col + n`) reading the
-# target's CURRENT value. Confirmed the exact mechanism via a minimal
-# scratch-table reproduction, not just the error message. This is the
-# first `ON CONFLICT DO UPDATE` in this project to need that shape — every
-# earlier one only used the already-safe `col = excluded.col` form.
+# footer stays a compact pointer. No new gotcha-catalog entry this batch;
+# one small deliberate simplification worth noting: SQLite's
+# link_item_to_entity wraps its canonical_id back-pointer UPDATE in
+# try/except sqlite3.OperationalError to tolerate a "very old schema"
+# where that column might not exist. Postgres's pending_events/
+# action_items always carry canonical_id per migration 0001, so the
+# Postgres translation updates unconditionally with no try/except —
+# mirrors actual schema reality rather than a defensive branch that can
+# never fire there.
 #
-# Verified: tests/test_database_dual.py passes both backends (318 test
-# functions x 2 backends = 636 total, plus test_schema_drift.py's 4 and
-# test_relative_date_translation.py's 7 = 647) against local Postgres
+# Verified: tests/test_database_dual.py passes both backends (333 test
+# functions x 2 backends = 666 total, plus test_schema_drift.py's 4 and
+# test_relative_date_translation.py's 7 = 677) against local Postgres
 # 18.4 and the real Render dev instance.
 #
-# NOT yet translated (~81 of database.py's other methods) — a long tail
-# of smaller, more specialized subsystems: the rest of the
-# extracted_entities/entity_links surface (upsert_extracted_entity,
-# list_entities_for_child, count_entities_for_child, create_entity,
-# get_entities_for_user, link_item_to_entity, get_links_for_entity,
-# update_entity_date, set_entity_block_key, accumulate_entity), scan_jobs,
-# pdf_retry_queue, camp_backfill_queue, pending_form_submissions, the
-# grade-advance system, the survey system, critic/judge review flags +
-# date-demotion/restore, and assorted digest-scheduling/user-priority/
-# billing-eligibility helpers. `claude_calls`' two methods
-# (record_claude_call/get_claude_spend_rollup) are plain CRUD, not gated
-# by the hub's retention-policy conversation (that's about ADDING a new
-# TTL mechanism, not blocking translation of what exists) — safe to
-# translate whenever convenient. `_get_connection`/`_init_db` and
+# NOT yet translated (~71 of database.py's other methods, excluding 5
+# deliberately-unported bootstrap methods) — a long tail of smaller, more
+# specialized subsystems: scan_jobs, pdf_retry_queue, camp_backfill_queue,
+# pending_form_submissions, the grade-advance system, the survey system,
+# critic/judge review flags + date-demotion/restore, and assorted
+# digest-scheduling/user-priority/billing-eligibility/attribution
+# helpers. `claude_calls`' two methods (record_claude_call/
+# get_claude_spend_rollup) are plain CRUD, not gated by the hub's
+# retention-policy conversation (that's about ADDING a new TTL mechanism,
+# not blocking translation of what exists) — safe to translate whenever
+# convenient. `_get_connection`/`_init_db` and
 # `backfill_household_schedules`/`backfill_households`/
 # `normalize_school_names` remain deliberately unported —
 # `_init_db()`-boot-only SQLite bootstrap machinery database_pg.py has no
