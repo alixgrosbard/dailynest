@@ -14,7 +14,7 @@ from typing import List, Dict, Any
 import anthropic
 
 import date_reader
-from todo_promotion import PARENT_ACTIONABLE_RUBRIC
+from todo_promotion import PARENT_ACTIONABLE_RUBRIC, parent_actionable_rubric
 
 
 # --- Party-invite event recovery (deterministic backstop) -------------------
@@ -6199,7 +6199,7 @@ CONDITIONAL / FINE-PRINT rule (NEVER mint an item from an escape clause):
   Only the former is an item.
 
 PARENT-ACTIONABLE FLAG rules (parent_actionable):
-{PARENT_ACTIONABLE_RUBRIC}
+{parent_actionable_rubric()}
 
 EVENT TITLE QUALITY rules:
 - The event title is what the parent scans in the digest. It MUST be a

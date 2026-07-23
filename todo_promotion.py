@@ -48,6 +48,69 @@ PARENT_ACTIONABLE_RUBRIC = (
 )
 
 
+# Tightening addendum (2026-07-23). Grounded in the 07-21 scoreboard's real
+# extra_item over-extractions. Appended to the base rubric ONLY when
+# PARENT_ACTIONABLE_TIGHTEN_ENABLED is set (default OFF -> base rubric verbatim,
+# byte-identical). Three explicit DROP rules + one KEEP/DROP discriminator so
+# the model doesn't overcorrect and start dropping legitimate dated asks. The
+# discriminator is NOT "volunteer asks are bad" — it is scope + actor + whether
+# a concrete deadline or tied dated event exists.
+_PARENT_ACTIONABLE_TIGHTEN_ADDENDUM = (
+    "\n\nADDITIONAL DROP RULES (set parent_actionable=0 — these are the "
+    "over-extractions we most want to stop):\n"
+    "(a) OUT OF SCOPE. This is a school/kids'-activity inbox assistant. Drop "
+    "tasks that belong to a MEDICAL provider, a commercial/retail sender, or "
+    "any non-school, non-kids'-activity context. Example DROP: 'Check the "
+    "Elliston Pediatrics portal for visit notes' (a pediatric-office "
+    "notification, not school).\n"
+    "(b) INTERNAL STAFF/TEACHER COORDINATION. Drop tasks where the actor is a "
+    "teacher, room parent, or organizer coordinating amongst staff/class "
+    "parents rather than a task THIS parent must personally do. Example DROP: "
+    "'Confirm Friday Central Park chaperones are secured' (internal "
+    "teacher-to-class-parent coordination, not the recipient parent's task).\n"
+    "(c) OPEN-ENDED / DATELESS GENERIC VOLUNTEER OR OPTIONAL ASK. Drop "
+    "volunteer or optional asks that have NO deadline AND are NOT tied to a "
+    "concrete dated event. Example DROP: 'Sign up to provide nut-free treats "
+    "for teachers' (generic, dateless, no tied event).\n"
+    "KEEP/DROP DISCRIMINATOR (do NOT overcorrect — a volunteer ask is NOT "
+    "automatically noise):\n"
+    "- KEEP 'Sign up to chaperone the 1S science trip' — a volunteer ask TIED "
+    "TO A REAL DATED EVENT (the science trip).\n"
+    "- DROP 'Sign up to provide nut-free treats for teachers' — same shape but "
+    "DATELESS and tied to no concrete event.\n"
+    "The line: KEEP anything with a concrete DEADLINE (a permission slip due by "
+    "a date, 'Register for childcare by Oct 7', 'Fill out the P+T survey by "
+    "Oct 3') OR tied to a real DATED EVENT, even if optional. DROP only when it "
+    "is (a) out of scope, (b) pure internal staff coordination, or (c) an "
+    "open-ended volunteer/optional ask with NO deadline AND no tied dated event."
+)
+
+
+def parent_actionable_tighten_enabled():
+    """Is the parent_actionable rubric tightening ON? Default OFF (returns the
+    base rubric verbatim -> byte-identical prompt). Env var
+    PARENT_ACTIONABLE_TIGHTEN_ENABLED read at CALL TIME so a Render flip takes
+    effect on the next parse with no redeploy. Fail-open -> False (base rubric,
+    the looser/keep-more behavior — an over-extraction is recoverable, a missed
+    task is not)."""
+    try:
+        v = (os.environ.get('PARENT_ACTIONABLE_TIGHTEN_ENABLED') or '').strip().lower()
+        return v in ('1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def parent_actionable_rubric():
+    """The parent_actionable decision rule text to embed in the classifier
+    prompt. Base rubric when the tighten flag is OFF (byte-identical to the
+    pre-flag string); base + tightening addendum when ON. Both callers
+    (claude_parser main prompt, web_server backfill classifier) go through this
+    so the two can't drift and one flag flips both."""
+    if parent_actionable_tighten_enabled():
+        return PARENT_ACTIONABLE_RUBRIC + _PARENT_ACTIONABLE_TIGHTEN_ADDENDUM
+    return PARENT_ACTIONABLE_RUBRIC
+
+
 # Founder-first allowlist. The founder tests TODO_SURFACE on her own account
 # before any fleet ramp. Adding to the env var (TODO_SURFACE=1) ramps everyone;
 # an off-value (TODO_SURFACE=0) is the one-switch rollback that disables it even

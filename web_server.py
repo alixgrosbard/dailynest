@@ -28965,7 +28965,8 @@ def _todo_actionable_classify_batch(rows):
     import anthropic as _anthropic
     import json as _json
     import os as _os
-    from todo_promotion import PARENT_ACTIONABLE_RUBRIC as _rubric
+    from todo_promotion import parent_actionable_rubric as _rubric_fn
+    _rubric = _rubric_fn()
 
     api_key = _os.environ.get('ANTHROPIC_API_KEY')
     if not api_key:
