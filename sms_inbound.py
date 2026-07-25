@@ -31,6 +31,7 @@ Safety posture (mirrors forward_in):
 
 import os
 import json
+import re
 
 import date_provenance
 import sms_moments
@@ -59,6 +60,12 @@ MAX_MEDIA_BYTES = 5 * 1024 * 1024
 REPLY_ADDED = "Got it. Added: {title}."                  # single item
 REPLY_ADDED_PLUS = "Got it. Added: {title}. Plus {n} more."  # multiple
 REPLY_CONFIRM = "Got it. Want this in your Digest? Reply YES."
+# Date-clarification asks (founder call 2026-07-25: we have her attention in
+# a live thread, so ask for the date instead of silently parking it undated).
+REPLY_DATE_ASK = "Got it: {title}. What date should I use?"
+REPLY_DATE_GUESS = ("Got it: {title}. Is that {guess}? Reply YES, or text "
+                    "me the right date.")
+REPLY_DATE_APPLIED = "Added: {title}, {when}."
 # NOTHING_FOUND: founder pilot bug 2026-07-19 — we used to ask "want me to
 # add this?" even when extraction found nothing, so YES dead-ended at
 # "nothing waiting." Never ask a question whose answer is a dead end.
@@ -116,6 +123,126 @@ def _is_yes(text: str) -> bool:
     commits a held payload — 'yes please add the thing' is NOT a bare YES, so
     it flows through as a fresh message instead of silently committing."""
     return (text or '').strip().lower() in ('yes', 'y', 'yes.', 'yes!')
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ['jan', 'feb', 'mar', 'apr', 'may', 'jun',
+     'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], start=1)}
+_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+             'saturday', 'sunday']
+
+
+def _parse_date_reply(text: str, tz_name: str = None, now=None):
+    """Resolve a SHORT date-shaped reply to an ISO date, else None.
+
+    Only consulted when something is parked awaiting a date, so this reads
+    "Aug 28" / "8/28" / "Tuesday" / "tomorrow" / "the 28th" as the ANSWER to
+    our question (founder call 2026-07-25: ask for the date instead of
+    degrading to an undated to-do). Deterministic, resolves FORWARD only,
+    and refuses anything long enough to be a fresh message.
+    """
+    from datetime import date as _date, timedelta as _td
+    raw = (text or '').strip().lower().strip('.!')
+    if not raw or len(raw.split()) > 4:
+        return None
+    raw = re.sub(r"^(it'?s|its|on|the)\s+", '', raw).strip()
+    try:
+        from time_utils import local_now
+        today = (now or local_now(tz_name or 'America/New_York')).date()
+    except Exception:
+        from datetime import datetime as _dt
+        today = (now or _dt.now()).date()
+
+    if raw in ('today', 'tonight'):
+        return today.isoformat()
+    if raw == 'tomorrow':
+        return (today + _td(days=1)).isoformat()
+
+    wd = re.sub(r'^(this|next|on)\s+', '', raw)
+    if wd in _WEEKDAYS:
+        delta = (_WEEKDAYS.index(wd) - today.weekday()) % 7
+        if raw.startswith('next ') and delta == 0:
+            delta = 7
+        return (today + _td(days=delta)).isoformat()
+
+    m = (re.match(r'^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?$', raw)
+         or re.match(r'^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\.?$', raw))
+    if m:
+        a, b = m.group(1), m.group(2)
+        mon_txt, day_txt = (a, b) if a.isalpha() else (b, a)
+        mon = _MONTHS.get(mon_txt[:3])
+        if mon:
+            return _forward_date(today, mon, int(day_txt))
+
+    m = re.match(r'^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?$', raw)
+    if m:
+        mon, day = int(m.group(1)), int(m.group(2))
+        if m.group(3):
+            yr = int(m.group(3))
+            yr += 2000 if yr < 100 else 0
+            try:
+                return _date(yr, mon, day).isoformat()
+            except ValueError:
+                return None
+        return _forward_date(today, mon, day)
+
+    m = re.match(r'^(\d{1,2})(?:st|nd|rd|th)$', raw)
+    if m:
+        return _forward_date(today, today.month, int(m.group(1)))
+    return None
+
+
+def _forward_date(today, month, day):
+    """Next future date matching month/day. Never past — a bare 'Aug 28'
+    asked in September means next year."""
+    from datetime import date as _date
+    for yr in (today.year, today.year + 1):
+        try:
+            cand = _date(yr, month, day)
+        except ValueError:
+            continue
+        if cand >= today:
+            return cand.isoformat()
+    return None
+
+
+def _pending_titles(parsed: dict) -> list:
+    """Human titles of the items sitting in a parked payload."""
+    out = []
+    for key, field in (('events', 'title'), ('action_items', 'task'),
+                       ('schedule_changes', 'title'),
+                       ('items_to_bring', 'item')):
+        for it in (parsed.get(key) or []):
+            if isinstance(it, dict) and (it.get(field) or '').strip():
+                out.append(it[field].strip())
+    return out
+
+
+def _suggested_date(parsed: dict):
+    """A date the parser DID produce on a held item, if any — the basis for
+    'Is that Tue Jul 28?'. Ungrounded is not the same as absent: the parser
+    may have read 'Tuesday' off the conversation without a hard anchor, and
+    proposing it back is exactly the confirmation we want."""
+    for key, field in (('events', 'date'), ('schedule_changes', 'date'),
+                       ('action_items', 'deadline'),
+                       ('items_to_bring', 'deadline')):
+        for it in (parsed.get(key) or []):
+            if isinstance(it, dict) and (it.get(field) or '').strip():
+                return it[field].strip()
+    return None
+
+
+def _apply_date_to_parsed(parsed: dict, iso_date: str) -> dict:
+    """Stamp a confirmed date onto every parked item that LACKS one. Items
+    that already carry a date are untouched — she answered about the
+    undated ones."""
+    for key, field in (('events', 'date'), ('schedule_changes', 'date'),
+                       ('action_items', 'deadline'),
+                       ('items_to_bring', 'deadline')):
+        for it in (parsed.get(key) or []):
+            if isinstance(it, dict) and not (it.get(field) or '').strip():
+                it[field] = iso_date
+    return parsed
 
 
 def _looks_like_question(text: str) -> bool:
@@ -345,6 +472,22 @@ def process_inbound_sms(params: dict, db, *,
         return _handle_yes(db, user, owner_uid, message_sid, sms_id,
                            send_sms, log, result)
 
+    # ---- A DATE-SHAPED REPLY answers our date question -----------------------
+    # Only when something is actually parked AND the message carries no media
+    # (a photo is always fresh content, never an answer). Anything that isn't
+    # date-shaped falls through and is treated as a new message.
+    if not (params.get('NumMedia') or '0').strip('0 '):
+        _pending = None
+        try:
+            _pending = db.get_newest_pending_confirm(user['id'])
+        except Exception:
+            _pending = None
+        if _pending:
+            _iso = _parse_date_reply(body_text, user.get('timezone'))
+            if _iso:
+                return _handle_date_reply(db, user, owner_uid, _pending, _iso,
+                                          sms_id, send_sms, log, result)
+
     # ---- RATE LIMIT (principal gate 2026-07-19: BEFORE media/OCR — the
     # runaway guard must guard the most expensive step) -----------------------
     used = _texts_today(db, owner_uid)
@@ -480,7 +623,22 @@ def process_inbound_sms(params: dict, db, *,
 
     if not has_grounded:
         if has_held:
-            _reply(send_sms, user, REPLY_CONFIRM, log, result)
+            # Ask about the DATE by name rather than a bare "reply YES" —
+            # she's in a live thread and can just answer (founder call
+            # 2026-07-25). A parser suggestion becomes "Is that Tue Jul 28?";
+            # with none, an open "what date?". Either way a date-shaped
+            # reply commits it, and YES still adds it undated.
+            _titles = _pending_titles(held)
+            _title = _titles[0] if _titles else 'that'
+            _suggested = _suggested_date(held)
+            if _suggested:
+                _reply(send_sms, user, REPLY_DATE_GUESS.format(
+                    title=_title,
+                    guess=_friendly_date(_suggested, user.get('timezone'))),
+                    log, result)
+            else:
+                _reply(send_sms, user,
+                       REPLY_DATE_ASK.format(title=_title), log, result)
             result['status'] = 'confirm_asked'
         else:
             # Parse produced NOTHING (no items at all): never ask a YES
@@ -526,6 +684,56 @@ def process_inbound_sms(params: dict, db, *,
 # ---------------------------------------------------------------------------
 # YES handler
 # ---------------------------------------------------------------------------
+
+def _handle_date_reply(db, user, owner_uid, pending, iso_date, sms_id,
+                       send_sms, log, result):
+    """She answered our date question. Stamp the date onto the parked items
+    that lacked one and commit through the SAME ingest path as YES."""
+    try:
+        held = json.loads(pending.get('payload') or '{}')
+    except Exception:
+        held = {}
+    email_dict = held.get('email') or {}
+    parsed = _apply_date_to_parsed(held.get('parsed') or {}, iso_date)
+    held_source = email_dict.get('id') or sms_id
+
+    try:
+        events, actions = ingest_synthetic_email(
+            db, user, owner_uid, email_dict, held_source,
+            parser_factory=(lambda u, d: _CannedParser(parsed)),
+            log=log)
+    except Exception as e:
+        log(f"date-reply ingest error (fail-open): {type(e).__name__}: {e}")
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        result['status'] = 'date_reply_ingest_error'
+        return result
+
+    db.mark_pending_confirm_consumed(pending.get('id'))
+    result['events'], result['actions'] = events, actions
+    _mark_processed(db, owner_uid, sms_id, 'Date reply', user.get('phone'))
+
+    if events or actions:
+        titles = _pending_titles(parsed)
+        _reply(send_sms, user,
+               REPLY_DATE_APPLIED.format(
+                   title=(titles[0] if titles else 'that'),
+                   when=_friendly_date(iso_date, user.get('timezone'))),
+               log, result)
+        result['status'] = 'date_reply_added'
+    else:
+        _reply(send_sms, user, REPLY_ALREADY, log, result)
+        result['status'] = 'date_reply_already'
+    return result
+
+
+def _friendly_date(iso_date: str, tz_name: str = None) -> str:
+    """'2026-07-28' -> 'Tue Jul 28' (bare ISO reads like a receipt)."""
+    try:
+        from datetime import datetime as _dt
+        return _dt.strptime(iso_date, '%Y-%m-%d').strftime('%a %b %-d')
+    except Exception:
+        return iso_date
+
 
 def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result):
     """A bare YES: commit the newest un-consumed pending payload for this user

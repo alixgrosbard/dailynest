@@ -1,0 +1,193 @@
+"""
+Date-clarification loop for texted-in captures.
+
+Founder call 2026-07-25: when a capture has no clean date, we're in a live
+thread with her — ASK ("What date should I use?" / "Is that Tue Jul 28?")
+and accept a date-shaped reply, instead of parking it undated.
+
+Guarantees locked here:
+  - a short date-shaped reply resolves FORWARD and never to the past
+  - it only counts as an answer when something is actually parked
+  - a photo is always fresh content, never an answer
+  - a long message is a new capture, not a date
+  - YES still commits undated (the old path is intact)
+"""
+
+import os
+import sys
+from datetime import date, datetime
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.dirname(__file__))
+
+import sms_inbound
+from test_sms_inbound import (_FakeParser, _SmsSink, _opted_in_user, _params,
+                              PHONE)
+
+
+NOW = datetime(2026, 7, 25, 9, 0)      # a Saturday
+
+
+def _d(text, now=NOW):
+    return sms_inbound._parse_date_reply(text, 'America/New_York', now=now)
+
+
+# ---- date-reply parsing ---------------------------------------------------
+
+def test_month_day_forms():
+    assert _d('Aug 28') == '2026-08-28'
+    assert _d('August 28th') == '2026-08-28'
+    assert _d('28 Aug') == '2026-08-28'
+    assert _d('8/28') == '2026-08-28'
+    assert _d('8-28-2026') == '2026-08-28'
+
+
+def test_relative_forms():
+    assert _d('today') == '2026-07-25'
+    assert _d('tomorrow') == '2026-07-26'
+    assert _d('the 28th') == '2026-07-28'
+
+
+def test_weekday_resolves_forward():
+    # 2026-07-25 is a Saturday; Tuesday is the 28th.
+    assert _d('Tuesday') == '2026-07-28'
+    assert _d('tuesday') == '2026-07-28'
+    assert _d('next Tuesday') == '2026-07-28'
+
+
+def test_conversational_prefixes_tolerated():
+    assert _d('on Tuesday') == '2026-07-28'
+    assert _d("it's Aug 28") == '2026-08-28'
+    assert _d('the 28th.') == '2026-07-28'
+
+
+def test_past_month_day_rolls_to_next_year():
+    """'Jan 5' asked in July means next January, never eight months ago."""
+    assert _d('Jan 5') == '2027-01-05'
+
+
+def test_non_dates_are_rejected():
+    for junk in ('', 'yes', 'sounds good', 'the flyer is on the fridge',
+                 'add it', 'what time is soccer practice on Tuesday please'):
+        assert _d(junk) is None, junk
+
+
+def test_impossible_date_rejected():
+    assert _d('2/30') is None
+
+
+# ---- the ask names the item + asks for a date -----------------------------
+
+def test_ask_names_item_and_requests_date(temp_db):
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [{'title': 'Dinner with Sara',
+                                      'date': '', 'child': ''}],
+                          'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='dinner with sara'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'confirm_asked'
+    assert 'Dinner with Sara' in sink.bodies[0]
+    assert 'date' in sink.bodies[0].lower()
+
+
+def test_ask_proposes_a_parser_suggested_date(temp_db):
+    """When the parser produced a day the body text does NOT ground (read
+    off a photo, say), propose it back: 'Is that Tue Jul 28?' rather than
+    committing it silently."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [{'title': 'Dinner with Sara',
+                                      'date': '2026-07-28', 'child': ''}],
+                          'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='dinner with sara'), temp_db,   # body has no date words
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'confirm_asked'
+    body = sink.bodies[0]
+    assert 'Dinner with Sara' in body
+    assert 'Jul 28' in body
+
+
+# ---- answering the question commits --------------------------------------
+
+def _park_dateless(temp_db, title='Dinner with Sara'):
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [{'title': title, 'date': '',
+                                      'child': ''}], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body=title.lower(), message_sid='SMpark'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    return uid
+
+
+def test_date_reply_commits_the_parked_item(temp_db):
+    uid = _park_dateless(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Tuesday', message_sid='SManswer'), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'date_reply_added'
+    assert 'Dinner with Sara' in sink.bodies[0]
+    # The hold is consumed, so a later YES can't double-add it.
+    assert temp_db.get_newest_pending_confirm(uid) is None
+
+
+def test_date_reply_with_nothing_parked_is_treated_as_new_content(temp_db):
+    """A bare 'Tuesday' out of the blue must NOT hijack the date path."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Tuesday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] != 'date_reply_added'
+
+
+def test_long_message_is_new_content_not_a_date(temp_db):
+    _park_dateless(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='actually can you remind me about the dentist Tuesday',
+                message_sid='SMlong'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] != 'date_reply_added'
+
+
+def test_yes_on_an_undated_event_persists_nothing(temp_db):
+    """DOCUMENTED LIMITATION (found 2026-07-25): an EVENT with no date can't
+    be stored (pending_events needs a start_time), so YES on a dateless
+    event adds nothing. That's why the ask now requests a date instead of
+    offering 'YES to add it without one' — the escape hatch didn't work for
+    events. Undated TO-DOS are different; they persist to 'On your list'."""
+    uid = _park_dateless(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='YES', message_sid='SMyes'), temp_db, send_sms=sink)
+    assert result['status'] == 'yes_nothing_added'
+    assert temp_db.get_newest_pending_confirm(uid) is None
+
+
+def test_ask_does_not_promise_a_broken_yes_escape():
+    """Guard the copy: never offer 'YES to add it without a date' while an
+    undated event can't persist."""
+    assert 'without one' not in sms_inbound.REPLY_DATE_ASK
+    assert 'What date' in sms_inbound.REPLY_DATE_ASK
+
+
+# ---- helpers --------------------------------------------------------------
+
+def test_apply_date_only_fills_blanks():
+    parsed = {'events': [{'title': 'A', 'date': ''},
+                         {'title': 'B', 'date': '2026-09-01'}],
+              'action_items': [{'task': 'C', 'deadline': ''}]}
+    out = sms_inbound._apply_date_to_parsed(parsed, '2026-07-28')
+    assert out['events'][0]['date'] == '2026-07-28'
+    assert out['events'][1]['date'] == '2026-09-01'   # untouched
+    assert out['action_items'][0]['deadline'] == '2026-07-28'
+
+
+def test_friendly_date_is_human():
+    assert sms_inbound._friendly_date('2026-07-28') == 'Tue Jul 28'

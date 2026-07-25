@@ -206,7 +206,11 @@ def test_dateless_text_asks_before_adding(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
 
     assert result['status'] == 'confirm_asked'
-    assert sink.bodies == [sms_inbound.REPLY_CONFIRM]
+    # The ask now names the item and asks for the DATE (founder call
+    # 2026-07-25) instead of a bare "reply YES". Same guarantees below.
+    assert len(sink.bodies) == 1
+    assert 'Pajama Day' in sink.bodies[0]
+    assert 'date' in sink.bodies[0].lower()
     # NOTHING was persisted to the digest.
     with temp_db._connection() as conn:
         n = conn.execute(
