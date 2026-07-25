@@ -23855,6 +23855,39 @@ def admin_hide_item():
             'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found')}
 
 
+@app.route('/admin/detected-camps-restore')
+def admin_detected_camps_restore():
+    """REPAIR (2026-07-24): un-dismiss detected camps a past cleanup sweep
+    wrongly killed. The 2026-07-11 sweep dismissed 13 rows; 12 are keepable
+    under today's rules, including campmohawk.com, campwalden-ny.com and
+    sldc.com (Spring Lake — 20 emails; the founder reported its mail missing
+    for two weeks). A dismissed camp loses force-include protection, so its
+    mail is filtered as noise.
+
+    Only rows camp_detection.is_camp_row_keepable approves are restored; a
+    person-named row or a denylisted domain stays dismissed. DRY by default.
+
+      /admin/detected-camps-restore?key=...            -> dry run
+      /admin/detected-camps-restore?key=...&execute=1  -> apply
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    try:
+        from camp_detection import is_camp_row_keepable
+    except Exception as e:
+        return {'error': f'could not load restore helper: {e}'}, 500
+    res = Database().detected_camps_restore(is_camp_row_keepable, execute=execute)
+    return jsonify({
+        'dry_run': not execute,
+        'restored_count': res.get('count', 0),
+        'restored': res.get('matched', [])[:200],
+        'error': res.get('error'),
+    })
+
+
 @app.route('/admin/detected-camps-cleanup')
 def admin_detected_camps_cleanup():
     """FIX 4 (2026-07-08) + PERSON-NAME HYGIENE (2026-07-10). detected_camps was

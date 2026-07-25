@@ -380,6 +380,50 @@ def _display_has_camp(names) -> bool:
     return False
 
 
+def is_unmistakable_camp(domain: str, camp_name: str = '',
+                         signals: str = '') -> bool:
+    """True when a detected-camp row carries POSITIVE evidence of a real camp,
+    and therefore must never be soft-dismissed by a hygiene sweep.
+
+    Incident 2026-07-24: a hygiene sweep on 2026-07-11 soft-dismissed 13 rows
+    including campmohawk.com, campwalden-ny.com, camptaconic.com, camptlc.com
+    and sldc.com (Spring Lake, 20 emails). Those families then had their camp
+    mail filtered as noise for two weeks — the founder's report. The sweep was
+    not entirely wrong (validuscap.com, 109 mails, is no camp), so the guard
+    keys on EVIDENCE rather than on "not obviously junk":
+      - a camp token in the domain (campmohawk.com), or a known camp platform
+      - camp vocabulary in the stored name ('Timber Lake Camp')
+      - camp evidence in the stored detection signals — this is what saves a
+        camp whose domain hides it (sldc.com, signals "'camp' in sender display
+        name"), the Spring Lake shape.
+    Deterministic; fail-SAFE (error -> True = protect the row)."""
+    try:
+        dom = (domain or '').lower().strip().rstrip('.>')
+        if dom and (_domain_contains_camp(dom) or _is_camp_platform(dom)):
+            return True
+        if _DISPLAY_CAMP_RE.search(camp_name or ''):
+            return True
+        return bool(_DISPLAY_CAMP_RE.search(signals or ''))
+    except Exception:
+        return True
+
+
+def is_camp_row_keepable(domain: str, camp_name: str = '',
+                        signals: str = '') -> bool:
+    """Should a detected-camp row exist under CURRENT rules? Used by the sweeps
+    (never dismiss a keepable row) and by the restore repair (only bring back
+    keepable rows). Requires POSITIVE camp evidence and a domain that is not
+    denylisted, so genuine junk — a personal inbox, a commerce domain, a
+    person-named row with no camp signal — stays out. Fail-CLOSED for the
+    restore direction (error -> False = leave dismissed)."""
+    try:
+        if is_camp_detection_denylisted(domain):
+            return False
+        return is_unmistakable_camp(domain, camp_name, signals)
+    except Exception:
+        return False
+
+
 def _clean_camp_name(display: str, domain: str) -> str:
     """Best-effort human camp name. Prefer the sender display name; else derive
     from the domain (strip the platform/TLD, title-case)."""

@@ -436,6 +436,40 @@ def _names_exactly_one_registered_kid(text: str, children) -> bool:
     return len(_registered_names_in_text(text or '', first_names)) == 1
 
 
+def _row_signals(row) -> str:
+    """`signals` off a detected_camps row, tolerating a stub/dict row in tests
+    that predates the column. Never raises."""
+    try:
+        v = row['signals']
+    except Exception:
+        try:
+            v = row.get('signals')
+        except Exception:
+            v = ''
+    return v if isinstance(v, str) else ('' if v is None else str(v))
+
+
+def _camp_row_protected(domain, camp_name, signals='') -> bool:
+    """ONE test, both detected_camps hygiene sweeps: never dismiss a row that
+    CURRENT rules say is keepable (camp_detection.is_camp_row_keepable). A
+    denylisted domain and a person-named row are NOT keepable, so genuine
+    hygiene still runs — but an obvious camp, or one whose only flaw is an ugly
+    derived name ('Sldc'), can no longer be swept away.
+
+    Incident 2026-07-24: a sweep dismissed 13 rows including Spring Lake
+    (sldc.com, 20 emails) and four domains with 'camp' in the name; those
+    families had camp mail filtered as noise for two weeks. Module-level (not a
+    method) so the sweeps stay callable with a stub db in tests. Fail-SAFE: any
+    error returns True (protect the row) — the destructive direction must never
+    win on an error.
+    """
+    try:
+        from camp_detection import is_camp_row_keepable
+        return is_camp_row_keepable(domain, camp_name or '', signals or '')
+    except Exception:
+        return True
+
+
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
@@ -13511,12 +13545,18 @@ class Database:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
-                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "SELECT user_id, domain, camp_name, signals FROM detected_camps "
                     "WHERE dismissed_at IS NULL").fetchall()
                 for r in rows:
                     try:
                         hit = denylist_fn(r['domain'])
                     except Exception:
+                        hit = False
+                    # PROTECT (2026-07-24 incident): an unmistakable camp is
+                    # never dismissed by a hygiene sweep, whatever the
+                    # denylist says.
+                    if hit and _camp_row_protected(
+                            r['domain'], r['camp_name'], _row_signals(r)):
                         hit = False
                     if hit:
                         out['matched'].append(
@@ -13534,6 +13574,52 @@ class Database:
                     conn.commit()
         except Exception as e:
             print(f"[DB] detected_camps_cleanup failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
+    def detected_camps_restore(self, keepable_fn, execute: bool = False) -> Dict:
+        """REPAIR (2026-07-24): restore detected camps that a past cleanup sweep
+        wrongly dismissed. Incident: the 2026-07-11 sweep soft-dismissed 13 rows,
+        12 of which TODAY's rules say to keep — including real camps whose domain
+        literally contains 'camp' (campmohawk.com, campwalden-ny.com) and
+        Heather's Spring Lake (sldc.com, 20 emails). A dismissed camp loses
+        force-include protection, so its mail gets filtered as noise — which is
+        exactly what the founder kept reporting.
+
+        `keepable_fn(domain, camp_name) -> bool` decides, under CURRENT rules,
+        whether the row should exist. Only rows it approves are un-dismissed, so
+        genuine junk (a person-named row, a denylisted domain) stays dismissed.
+        Clears dismissed_at only; never invents a row. DRY by default."""
+        out = {'matched': [], 'count': 0, 'executed': bool(execute)}
+        if not callable(keepable_fn):
+            return out
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT user_id, domain, camp_name, email_count, signals "
+                    "FROM detected_camps WHERE dismissed_at IS NOT NULL").fetchall()
+                for r in rows:
+                    try:
+                        ok = keepable_fn(r['domain'], r['camp_name'],
+                                         _row_signals(r))
+                    except Exception:
+                        ok = False
+                    if ok:
+                        out['matched'].append({
+                            'user_id': r['user_id'], 'domain': r['domain'],
+                            'camp_name': r['camp_name'],
+                            'email_count': r['email_count']})
+                out['count'] = len(out['matched'])
+                if execute and out['matched']:
+                    for m in out['matched']:
+                        conn.execute(
+                            "UPDATE detected_camps SET dismissed_at = NULL "
+                            "WHERE user_id = ? AND domain = ?",
+                            (m['user_id'], m['domain']))
+                    conn.commit()
+        except Exception as e:
+            print(f"[DB] detected_camps_restore failed: {e}")
             out['error'] = str(e)[:300]
         return out
 
@@ -13560,7 +13646,7 @@ class Database:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
-                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "SELECT user_id, domain, camp_name, signals FROM detected_camps "
                     "WHERE dismissed_at IS NULL").fetchall()
                 plan = []
                 for r in rows:
@@ -13569,6 +13655,13 @@ class Database:
                     except Exception:
                         action, value = ('keep', r['camp_name'])
                     if action == 'keep':
+                        continue
+                    # PROTECT (2026-07-24 incident): never dismiss an
+                    # unmistakable camp; a 'normalize' with an empty value
+                    # also falls through to dismissal below, so guard here.
+                    if (action != 'normalize' or not value) and \
+                            _camp_row_protected(
+                                r['domain'], r['camp_name'], _row_signals(r)):
                         continue
                     plan.append({
                         'user_id': r['user_id'], 'domain': r['domain'],
