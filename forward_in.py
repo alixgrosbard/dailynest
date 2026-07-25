@@ -704,7 +704,14 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
 
 def _default_parser(db, user, user_tz):
     """Build a ClaudeParser for this user the same way reparse does. Only reached
-    on the real path — tests inject parser_factory."""
+    on the real path — tests inject parser_factory.
+
+    user_submitted=True: everything reaching this factory was DELIBERATELY
+    sent in by the parent (forwarded to save@, or texted to the SMS number),
+    never scraped from her inbox. That drops the skip-casual-conversation
+    and school-official vetoes, which are right for inbox scanning and wrong
+    here (founder pilot 2026-07-25: a texted screenshot of friends settling
+    on dinner Tuesday came back "I couldn't find a date or to-do")."""
     from main import load_config
     from claude_parser import ClaudeParser
 
@@ -719,7 +726,8 @@ def _default_parser(db, user, user_tz):
         user_name=user_name, priorities=prefs.get('priorities'),
         watch_keywords=prefs.get('watch_keywords'),
         skip_topics=prefs.get('skip_topics'),
-        known_children=known_children, user_id=user_id, db=db, timezone=user_tz)
+        known_children=known_children, user_id=user_id, db=db,
+        timezone=user_tz, user_submitted=True)
 
 
 def _summarize_extracted(events: int, actions: int) -> dict:

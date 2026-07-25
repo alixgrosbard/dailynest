@@ -3339,11 +3339,46 @@ class _BatchOverflow(Exception):
 
 
 class ClaudeParser:
+    def _rule_3_conversations(self) -> str:
+        """Prompt rule 3, which flips on provenance.
+
+        SCANNED inbox mail: casual chatter must be skipped, or every "want to
+        meet Friday?" thread becomes a fake event.
+
+        USER-SUBMITTED (texted in / forwarded to save@): the parent chose to
+        send it, so the conversation IS the source. Skipping it produces the
+        "I couldn't find a date or to-do in that one" dead end (founder pilot
+        2026-07-25, a texted screenshot of friends settling on dinner
+        Tuesday)."""
+        if not getattr(self, 'user_submitted', False):
+            return (
+                "3. DO NOT create items from casual conversations between parents.\n"
+                "   - \"Can you send me the class list for Mia's birthday?\" -> SKIP entirely\n"
+                "   - \"Want to meet at the Bronx Zoo on Friday?\" -> SKIP entirely\n"
+                "   - These are personal conversations, not official communications.")
+        return (
+            "3. THIS CONTENT WAS SENT IN BY THE PARENT HERSELF (she texted or\n"
+            "   forwarded it to us). Her sending it IS the signal that it matters,\n"
+            "   so the usual skip-casual-conversation rule does NOT apply here.\n"
+            "   - It does NOT have to be school-related or kid-related. A dinner\n"
+            "     with a friend, an adult appointment, a repair window all count.\n"
+            "   - SCREENSHOTS OF CONVERSATIONS (texts, WhatsApp, DMs) are a normal\n"
+            "     input. Read the whole exchange and extract what the people\n"
+            "     AGREED to, not every option they floated. If they weighed\n"
+            "     Tuesday vs Wednesday and the last messages settle on Tuesday,\n"
+            "     the event is Tuesday.\n"
+            "   - Name the event the way she would: who and what. \"Dinner with\n"
+            "     Sara\" beats \"Dinner\". Take names from the conversation itself.\n"
+            "   - Weekday-only references (\"Tuesday\") resolve to the NEXT such\n"
+            "     weekday from today, since she sent this now about a live plan.\n"
+            "   - Still never invent a date. If the exchange truly never lands on\n"
+            "     a day, emit it as an undated to-do rather than guessing.")
+
     def __init__(self, model: str = "claude-sonnet-4-6", user_name: str = None,
                  priorities: List[str] = None, watch_keywords: List[str] = None,
                  skip_topics: List[str] = None, known_children=None,
                  user_id: str = None, db=None, timezone: str = None,
-                 user_email: str = None):
+                 user_email: str = None, user_submitted: bool = False):
         """
         known_children accepts either:
           - list of names (legacy): ["Chloe", "Dan"]
@@ -3367,6 +3402,16 @@ class ClaudeParser:
         # MILESTONE prompt addition (see _camp_milestone_prompt_enabled). None
         # at call sites that don't pass it = rule 2k never applies there.
         self.user_email = user_email
+        # user_submitted: this content was DELIBERATELY sent in by the parent
+        # (texted a photo/note to the SMS number, or forwarded to
+        # save@dailynest.io) rather than found by scanning her inbox. The act
+        # of sending IS the relevance signal, so the inbox-scanning vetoes
+        # (rule 3's casual-conversation skip, the school-official framing)
+        # must NOT apply — she already decided it matters. Founder pilot
+        # 2026-07-25: a texted screenshot of "dinner Tuesday?" / "Yea! Let's
+        # do it" was correctly skipped by rule 3 and wrongly produced
+        # "I couldn't find a date or to-do in that one."
+        self.user_submitted = bool(user_submitted)
         self.db = db
         # V11 (2026-05-29 audit): IANA tz of the parent (e.g.
         # 'America/Los_Angeles'). Drives a tz-aware "today" for the past-date
@@ -5757,10 +5802,7 @@ STRICT RULES:
    Sophia, Harrison birthday parties all missing from the look-ahead).
    STEP 1 always runs first — don't blanket-skip on subject shape.
 
-3. DO NOT create items from casual conversations between parents.
-   - "Can you send me the class list for Mia's birthday?" -> SKIP entirely
-   - "Want to meet at the Bronx Zoo on Friday?" -> SKIP entirely
-   - These are personal conversations, not official communications.
+{self._rule_3_conversations()}
 
 4. For "weekly" or "recurring" mentions from official providers: only create ONE event for the next upcoming occurrence.
 
