@@ -899,6 +899,26 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # PREVIEW MODE (2026-07-25, founder-ordered). A family in preview
+            # mode has their digest built exactly as normal, but DELIVERED to
+            # the review address instead of to them — so we find errors in
+            # their real mail before their first impression. preview_until
+            # holds an ISO date (or 'always'); cleared when they go live.
+            # Founding-member waves land here by default: preview first, live
+            # on the date the founder opens their wave.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN preview_until TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN preview_started_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN wave_start_date TEXT")
+            except sqlite3.OperationalError:
+                pass
+
             # One-shot guard for the summer "tell us your camps" blast, so the
             # hourly per-timezone processor never sends the same user twice.
             try:
@@ -4296,6 +4316,34 @@ class Database:
             )
             conn.commit()
             return new_grade
+
+    def record_texting_beta_request(self, email: str, phone: str) -> bool:
+        """Store a texting-beta opt-in request from the public /texting page.
+
+        Deliberately does NOT flip the user into the SMS pilot: sends are
+        allowlist-gated, and opting someone in who then gets no texts is the
+        failure the pilot guard exists to prevent. This is a request queue
+        Alix approves from. Re-submitting the same phone refreshes the row
+        rather than duplicating (parents resubmit when unsure it worked).
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS texting_beta_requests (
+                    phone TEXT PRIMARY KEY,
+                    email TEXT,
+                    requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    approved_at TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "INSERT INTO texting_beta_requests (phone, email) VALUES (?, ?) "
+                "ON CONFLICT(phone) DO UPDATE SET "
+                "email = excluded.email, requested_at = CURRENT_TIMESTAMP",
+                (phone, (email or '').strip().lower()),
+            )
+            conn.commit()
+            return True
 
     def dismiss_grade_prompt(self, child_id: str) -> bool:
         """Stamp children.grade_confirmed_at without changing the grade —
@@ -11978,6 +12026,88 @@ class Database:
             return False
 
     # -------- VACATION PAUSE (/settings/pause) ---------------------------- #
+
+    # ---- PREVIEW MODE (founder-ordered 2026-07-25) ----
+    # A previewing family's digest is built normally and delivered to the
+    # review address. They receive nothing. This is how we find errors in a
+    # real inbox before that family's first impression — and the default
+    # state for founding-member waitlist signups until their wave opens.
+
+    PREVIEW_ALWAYS = 'always'
+
+    def set_preview_mode(self, user_id: str, until=None) -> bool:
+        """Put a user IN preview mode. `until` = ISO date, 'always', or None
+        (which means 'always'). Idempotent; stamps preview_started_at once."""
+        if not user_id:
+            return False
+        val = (until or self.PREVIEW_ALWAYS)
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE users SET preview_until = ?, "
+                    "preview_started_at = COALESCE(preview_started_at, ?) "
+                    "WHERE id = ?", (val, datetime.now(), user_id))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_preview_mode failed: {e}")
+            return False
+
+    def clear_preview_mode(self, user_id: str) -> bool:
+        """GO LIVE: the family starts receiving their own digest."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("UPDATE users SET preview_until = NULL "
+                            "WHERE id = ?", (user_id,))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[DB] clear_preview_mode failed: {e}")
+            return False
+
+    def is_previewing(self, user_id: str, today_iso: str = None) -> bool:
+        """True when this user's digest must NOT go to them yet. 'always'
+        never expires; a date expires at end of that day (same semantics as
+        pause_until). Fail-CLOSED to False so a read error can never silently
+        withhold a live customer's digest."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT preview_until FROM users WHERE id = ?",
+                    (user_id,)).fetchone()
+            val = (row[0] if row else None)
+            if not val:
+                return False
+            val = str(val).strip()
+            if val.lower() == self.PREVIEW_ALWAYS:
+                return True
+            today = today_iso or datetime.now().strftime('%Y-%m-%d')
+            return val[:10] >= today
+        except Exception as e:
+            print(f"[DB] is_previewing failed (fail-open to live): {e}")
+            return False
+
+    def list_previewing_users(self) -> list:
+        """Every user currently in preview mode, for the review surface."""
+        try:
+            import sqlite3 as _sq
+            with self._connection() as conn:
+                conn.row_factory = _sq.Row
+                rows = conn.execute(
+                    "SELECT id, email, display_name, preview_until, "
+                    "preview_started_at, wave_start_date FROM users "
+                    "WHERE preview_until IS NOT NULL "
+                    "ORDER BY preview_started_at").fetchall()
+                return [dict(r) for r in rows]
+        except Exception as e:
+            print(f"[DB] list_previewing_users failed: {e}")
+            return []
 
     def set_pause_until(self, user_id: str, iso_date_or_none) -> bool:
         """Set (or clear) the vacation-pause resume date on a user row.

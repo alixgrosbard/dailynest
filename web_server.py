@@ -2476,6 +2476,112 @@ def grade_advance_dismiss(child_id):
     return redirect(url_for('settings_children'))
 
 
+@app.route('/grade-check/<action>/<child_id>')
+def grade_check_email_link(action, child_id):
+    """One-tap fall-check confirmation from the EMAIL (no login required).
+
+    The fall-check email lists each kid with "That's right" / "Update".
+    Those are signed GET links (signed_grade_confirm_url) because a mail
+    client can't POST and the recipient usually isn't logged in on the
+    device they read email on. The HMAC binds (user_id, child_id, action),
+    so a leaked link only touches that one kid and a confirm token can't be
+    replayed as an update.
+
+    confirm -> stamp grade_confirmed_at (the once-per-season gate, so the
+               dashboard prompt and any later nudge stay quiet) and show a
+               plain thank-you page.
+    update  -> stamp nothing, bounce to the kid editor so the parent fixes
+               it themselves (login happens there if needed).
+
+    Idempotent: re-tapping confirm is a no-op stamp refresh, which matters
+    because parents forward these emails and mail scanners pre-fetch links."""
+    from digest_sender import verify_grade_confirm_token
+    user_id = (request.args.get('u') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if action not in ('confirm', 'update'):
+        return redirect(url_for('dashboard'))
+    if not verify_grade_confirm_token(user_id, child_id, action, token):
+        return render_template('grade_check_done.html',
+                               ok=False,
+                               message="That link isn't valid anymore."), 400
+
+    db = Database()
+    if not db.verify_ownership('children', child_id, user_id):
+        return render_template('grade_check_done.html',
+                               ok=False,
+                               message="We couldn't find that child."), 404
+
+    if action == 'update':
+        return redirect(url_for('settings_children'))
+
+    child_name = ''
+    try:
+        for c in (db.get_user_children(user_id) or []):
+            if str(c.get('id')) == str(child_id):
+                child_name = (c.get('name') or '').strip()
+                break
+        # Stamps grade_confirmed_at without touching the grade — the parent
+        # is confirming what the email already told them, not requesting a
+        # change. Same once-per-season gate the dashboard prompt uses.
+        db.dismiss_grade_prompt(child_id)
+    except Exception as e:
+        print(f"[grade-check] confirm failed child={child_id[:8]}: "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return render_template('grade_check_done.html',
+                               ok=False,
+                               message="Something went wrong on our end."), 500
+
+    return render_template('grade_check_done.html', ok=True,
+                           child_name=child_name)
+
+
+@app.route('/texting', methods=['GET', 'POST'])
+def texting_beta_signup():
+    """Standalone opt-in page for the texting beta (public, no login).
+
+    The carrier-compliant opt-in form on /settings/account only renders for
+    users already in the SMS pilot, so a customer told about texting in an
+    email had nowhere to sign up. This page is that missing surface: it
+    takes a phone number plus an explicit consent checkbox and records the
+    request. It deliberately does NOT flip the user into the pilot, because
+    sends are still allowlist-gated and promising texts we won't deliver is
+    the exact failure the pilot guard was written to prevent. Alix approves
+    requests, then the existing pilot path takes over."""
+    if request.method == 'GET':
+        return render_template('texting_signup.html')
+
+    phone_raw = (request.form.get('phone') or '').strip()
+    email = (request.form.get('email') or '').strip().lower()
+    consent = (request.form.get('consent') or '').strip().lower() in (
+        '1', 'on', 'true', 'yes')
+
+    digits = re.sub(r'\D', '', phone_raw)
+    if len(digits) == 11 and digits.startswith('1'):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return render_template('texting_signup.html',
+                               error="Please enter a 10-digit US mobile number.",
+                               phone=phone_raw, email=email), 400
+    if not consent:
+        return render_template('texting_signup.html',
+                               error="Please check the consent box so we can text you.",
+                               phone=phone_raw, email=email), 400
+
+    phone_e164 = f"+1{digits}"
+    try:
+        db = Database()
+        db.record_texting_beta_request(email=email, phone=phone_e164)
+    except Exception as e:
+        print(f"[texting-signup] store failed: "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return render_template('texting_signup.html',
+                               error="Something went wrong. Please try again.",
+                               phone=phone_raw, email=email), 500
+
+    print(f"[texting-signup] request stored phone=***{digits[-4:]} email={email}")
+    return render_template('texting_signup.html', submitted=True)
+
+
 @app.route('/roster/reconfirm', methods=['POST'])
 @onboarding_required
 def roster_reconfirm():
@@ -23853,6 +23959,57 @@ def admin_hide_item():
     return {'dry_run': False, 'user': user_email, 'kind': kind,
             'reason': reason, 'row': row_d, 'hidden': bool(ok),
             'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found')}
+
+
+@app.route('/admin/preview-mode')
+def admin_preview_mode():
+    """PREVIEW MODE control (founder-ordered 2026-07-25). A family in preview
+    mode has their digest built exactly as normal but DELIVERED to the review
+    address — so we find errors in their real inbox before their first
+    impression. This is the default state for founding-member waitlist
+    signups until their wave opens.
+
+    Usage:
+      /admin/preview-mode?key=...                      -> list who's previewing
+      /admin/preview-mode?key=...&user=<email>&on=1&execute=1
+      /admin/preview-mode?key=...&user=<email>&on=1&until=2026-09-08&execute=1
+      /admin/preview-mode?key=...&user=<email>&on=0&execute=1   -> GO LIVE
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user_email = (request.args.get('user') or '').strip().lower()
+    if not user_email:
+        rows = db.list_previewing_users()
+        return jsonify({'previewing_count': len(rows), 'previewing': rows,
+                        'review_email': (os.environ.get('PREVIEW_REVIEW_EMAIL')
+                                         or os.environ.get('NOTIFY_EMAIL')
+                                         or 'alixgrosbard@gmail.com')})
+    on_arg = (request.args.get('on') or '').strip().lower()
+    if on_arg not in ('0', '1', 'true', 'false', 'yes', 'no', 'on', 'off'):
+        return {'error': 'pass &on=1 (preview) or &on=0 (go live)'}, 400
+    turn_on = on_arg in ('1', 'true', 'yes', 'on')
+    until = (request.args.get('until') or '').strip() or None
+    if until and not re.match(r'^\d{4}-\d{2}-\d{2}$', until):
+        return {'error': 'until must be YYYY-MM-DD'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user for {user_email}'}, 404
+    if not execute:
+        return jsonify({'dry_run': True, 'user': user_email,
+                        'would_set': ('preview' if turn_on else 'LIVE'),
+                        'until': until or ('always' if turn_on else None),
+                        'note': 'add &execute=1 to apply'})
+    uid = user['id']
+    ok = (db.set_preview_mode(uid, until) if turn_on
+          else db.clear_preview_mode(uid))
+    return jsonify({'dry_run': False, 'user': user_email, 'applied': ok,
+                    'state': ('preview' if turn_on else 'LIVE'),
+                    'until': until or ('always' if turn_on else None)})
 
 
 @app.route('/admin/detected-camps-restore')

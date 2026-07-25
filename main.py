@@ -4175,6 +4175,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
 
     # Resolve recipient list from the household roster (members +
     # digest_recipients) unless the caller forced a list.
+    _scheduled_recipients = not recipient_emails
     if not recipient_emails:
         roster = db.fetch_household_recipients(household_id) or []
         recipient_emails = [r['email'] for r in roster if r.get('email')]
@@ -4193,6 +4194,23 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         raise ValueError(
             f"No recipients configured for household {household_id}"
         )
+
+    # PREVIEW MODE (founder-ordered 2026-07-25). A previewing family's digest
+    # is built EXACTLY as normal — same scan, same parse, same render — but
+    # delivered to the review address instead of to them, so we find errors in
+    # their real mail before their first impression. Founding-member waitlist
+    # signups sit here until their wave opens. Applies to a caller-forced
+    # recipient list too (an admin preview send is already explicit about its
+    # destination, so only the SCHEDULED path can be redirected here — a
+    # caller-forced list means someone chose the destination on purpose).
+    if _scheduled_recipients and db.is_previewing(primary_user_id):
+        _review_to = (os.environ.get('PREVIEW_REVIEW_EMAIL')
+                      or os.environ.get('NOTIFY_EMAIL')
+                      or 'alixgrosbard@gmail.com')
+        print(f"[preview-mode] household {household_id}: digest for "
+              f"{recipient_emails[0]} redirected to {_review_to} "
+              f"(customer receives nothing)")
+        recipient_emails = [_review_to]
 
     return run_digest_for_user(
         primary_user_id,
