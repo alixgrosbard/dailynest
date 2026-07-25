@@ -171,3 +171,40 @@ class TestSweepsCannotKillRealCamps:
                 "SELECT count(*) FROM detected_camps WHERE user_id=? "
                 "AND dismissed_at IS NULL", (uid,)).fetchone()[0]
         assert live == 0, 'genuine hygiene must still work'
+
+
+class TestSignalsPrecision:
+    """The dry-run catch (2026-07-24): a first cut matched any camp word in the
+    stored signals — but the detector labels EVERY row with "N camp-logistics
+    mails", so that protected a finance firm with 109 emails. Only the two
+    IDENTITY signals count. Strings below are verbatim from prod."""
+
+    IDENTITY = [
+        ('sldc.com', 'Sldc',
+         "'camp' in sender display name; 9 camp-logistics mails"),
+        ('campmohawk.com', 'Campmohawk',
+         "'camp' in sender domain; enrollment language: tuition; 3 camp-logistics mails"),
+    ]
+    CONTENT_ONLY = [
+        ('validuscap.com', 'Validuscap',
+         'enrollment language: tuition; 8 camp-logistics mails'),
+        ('horacemann.org', 'Katie Diaz',
+         'enrollment language: welcome to; 4 camp-logistics mails'),
+        ('mail2.veracross.com', 'Joe Santos',
+         'enrollment language: health forms; 2 camp-logistics mails'),
+        ('shared1.ccsend.com', 'Ramah Berkshires Alumni Association',
+         'enrollment language: first day of camp; 11 camp-logistics mails'),
+    ]
+
+    def test_identity_signals_protect(self):
+        for dom, name, sig in self.IDENTITY:
+            assert is_camp_row_keepable(dom, name, sig), dom
+
+    def test_content_signals_do_not_protect(self):
+        for dom, name, sig in self.CONTENT_ONLY:
+            assert not is_camp_row_keepable(dom, name, sig), \
+                f'{dom} has no camp IDENTITY signal and must stay dismissed'
+
+    def test_denylist_still_outranks_an_identity_signal(self):
+        assert not is_camp_row_keepable(
+            'gmail.com', 'X', "'camp' in sender display name")

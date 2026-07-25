@@ -187,10 +187,17 @@ def test_cleanup_execute_normalizes_and_dismisses():
     # 'person at org' normalized to the ORG, row kept.
     assert by['ecfs.org']['camp_name'] == 'ECFS'
     assert by['ecfs.org']['dismissed_at'] is None
-    # bare person, no salvageable org -> soft-dismissed (NOT rewritten to a
-    # mangled domain guess like 'Fscamps').
-    assert by['fscamps.com']['dismissed_at'] is not None
-    assert by['fscamps.com']['camp_name'] == 'Layla DeLuca'  # value preserved
+    # bare person on a REAL CAMP domain -> the row KEEPS its protection and
+    # loses the fabricated person name (rewritten to the domain-derived label).
+    # CONTRACT REVERSED 2026-07-24: this used to soft-dismiss, on the reasoning
+    # that a clean org-signed mail would re-register the camp. But
+    # re-registration needs a full detection cycle, and until then the camp has
+    # no force-include protection — which is exactly why Heather's Spring Lake
+    # (and this very domain, fscamps.com) had camp mail filtered as noise for
+    # two weeks. An ugly label beats absent protection; the fabricated human
+    # name is still removed.
+    assert by['fscamps.com']['dismissed_at'] is None
+    assert by['fscamps.com']['camp_name'] == 'Fscamps'
     # real camp untouched
     assert by['ramapocamp.com']['camp_name'] == 'Ramapo Country Day Camp'
     assert by['ramapocamp.com']['dismissed_at'] is None

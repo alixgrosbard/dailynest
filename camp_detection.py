@@ -369,6 +369,12 @@ def _domain_contains_camp(domain: str) -> bool:
 _DISPLAY_CAMP_RE = re.compile(r'\b(day\s*camp|sleep-?away|camp(?!aign|us)\w*)\b', re.I)
 
 
+# The detector's two IDENTITY signals — the sender IS a camp. Distinct from its
+# content signals, which carry the word 'camp' on every row.
+_CAMP_IDENTITY_SIGNAL_RE = re.compile(
+    r"'camp' in sender (?:domain|display name)", re.I)
+
+
 def _display_has_camp(names) -> bool:
     """True if any sender DISPLAY NAME for the domain carries a camp token
     ('Spring Lake Day Camp'). The Spring Lake fix (2026-06-26): a camp whose
@@ -403,7 +409,13 @@ def is_unmistakable_camp(domain: str, camp_name: str = '',
             return True
         if _DISPLAY_CAMP_RE.search(camp_name or ''):
             return True
-        return bool(_DISPLAY_CAMP_RE.search(signals or ''))
+        # SIGNALS: only the two IDENTITY signals count ("'camp' in sender
+        # domain" / "'camp' in sender display name"). The detector's other
+        # labels ("N camp-logistics mails", "enrollment language: tuition")
+        # contain the word 'camp' for EVERY row, camp or not — matching those
+        # would protect a finance firm (validuscap.com, 109 mails). Caught by
+        # dry-running the restore before executing it.
+        return bool(_CAMP_IDENTITY_SIGNAL_RE.search(signals or ''))
     except Exception:
         return True
 

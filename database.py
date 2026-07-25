@@ -13656,13 +13656,30 @@ class Database:
                         action, value = ('keep', r['camp_name'])
                     if action == 'keep':
                         continue
-                    # PROTECT (2026-07-24 incident): never dismiss an
-                    # unmistakable camp; a 'normalize' with an empty value
-                    # also falls through to dismissal below, so guard here.
+                    # PROTECT (2026-07-24 incident). A row headed for
+                    # DISMISSAL that is really a camp keeps its protection and
+                    # loses only the fabricated person name: rewrite it to a
+                    # domain-derived label ('Layla DeLuca' on fscamps.com ->
+                    # 'Fscamps'). The 2026-07-10 design dismissed these
+                    # instead, reasoning a clean org-signed mail would
+                    # re-register the camp — but re-registration needs a whole
+                    # detection cycle and force-include protection is gone
+                    # meanwhile. That is the trade that filtered Heather's
+                    # Spring Lake mail for two weeks. Ugly label beats absent
+                    # protection; a fabricated human name is still removed.
                     if (action != 'normalize' or not value) and \
                             _camp_row_protected(
                                 r['domain'], r['camp_name'], _row_signals(r)):
-                        continue
+                        derived = ''
+                        try:
+                            from camp_detection import _clean_camp_name
+                            derived = _clean_camp_name('', r['domain']) or ''
+                        except Exception:
+                            derived = ''
+                        if derived and derived != r['camp_name']:
+                            action, value = 'normalize', derived
+                        else:
+                            continue
                     plan.append({
                         'user_id': r['user_id'], 'domain': r['domain'],
                         'camp_name': r['camp_name'], 'action': action,
