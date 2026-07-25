@@ -427,6 +427,14 @@ def run_september_sim(user_id, start_date, end_date,
 
     config = load_config()
     model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    # AMENDMENT A1 (grader independence, wired 2026-07-25 — panel finding
+    # ENG#3): the grader must run on a DIFFERENT model family than the
+    # parser, or it blesses the parser's own blind spots ("green suites,
+    # founder finds errors"). config.claude.sim_grader_model overrides;
+    # default is an Opus-class grader. Scanner + parser keep `model` — the
+    # sim must measure the same pipeline customers get.
+    grader_model = (config.get('claude', {}).get('sim_grader_model')
+                    or 'claude-opus-4-8')
     # Grader temperature: config.claude.sim_temperature overrides the default
     # (0.0). A key present-but-null means "use the model default" (temp=1.0);
     # absent means the DEFAULT_GRADER_TEMPERATURE. Scanner + parser are NOT
@@ -594,7 +602,7 @@ def run_september_sim(user_id, start_date, end_date,
     for i in range(0, len(grade_entries), GRADE_BATCH_SIZE):
         chunk = grade_entries[i:i + GRADE_BATCH_SIZE]
         try:
-            result = grade_batch(chunk, model) or {}
+            result = grade_batch(chunk, grader_model) or {}
         except Exception as e:
             print(f"[sim] grade batch {i // GRADE_BATCH_SIZE} failed: {e}")
             result = {}
