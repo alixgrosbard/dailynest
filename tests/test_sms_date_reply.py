@@ -191,3 +191,94 @@ def test_apply_date_only_fills_blanks():
 
 def test_friendly_date_is_human():
     assert sms_inbound._friendly_date('2026-07-28') == 'Tue Jul 28'
+
+
+# ===========================================================================
+# Clear typed message -> just do it (founder call 2026-07-25:
+# "of course I want it in my digest")
+# ===========================================================================
+
+def test_typed_day_word_commits_without_asking(temp_db):
+    """'Remind me to do X on Wednesday' is not ambiguous. Receipt, not a
+    question."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [],
+        'action_items': [{'task': 'Send in the field trip form',
+                          'deadline': '', 'urgency': 'normal'}],
+    })
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Remind me to send in the field trip form on Wednesday'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'
+    assert 'Reply YES' not in sink.bodies[0]
+    assert 'Send in the field trip form' in sink.bodies[0]
+
+
+def test_typed_tomorrow_commits(temp_db):
+    _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [], 'action_items': [{'task': 'Pack cleats',
+                                        'deadline': '', 'urgency': 'normal'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='remind me to pack cleats tomorrow'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'
+
+
+def test_ungrounded_parser_date_still_holds(temp_db):
+    """SAFETY: an item carrying a date the body never supports keeps
+    holding — her day word is not evidence for the parser's guess."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [], 'action_items': [],
+        'schedule_changes': [{'change': 'Half day', 'date': '2026-09-30',
+                              'child': 'Jack'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='half day of camp Tuesday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'confirm_asked'
+
+
+def test_multi_item_message_still_asks(temp_db):
+    """SAFETY: one day named in the text does not belong to every item."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [{'title': 'Recital', 'date': '', 'child': ''}],
+        'action_items': [{'task': 'Buy tights', 'deadline': '',
+                          'urgency': 'normal'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='recital Thursday and buy tights'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'confirm_asked'
+
+
+def test_photo_content_still_asks(temp_db):
+    """SAFETY: OCR'd words are someone else's, not hers — a day word in a
+    flyer photo does not earn the no-question path."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [], 'action_items': [{'task': 'Wear green',
+                                        'deadline': '', 'urgency': 'normal'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, media_url='https://x/y.jpg',
+                media_ctype='image/jpeg'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink,
+        fetch_media=lambda u, c: (b'bytes', 'image/jpeg'),
+        ocr=lambda b, c: 'Spirit Week: wear green Friday')
+    assert result['status'] == 'confirm_asked'
+
+
+def test_resolve_date_phrase_finds_day_inside_sentence():
+    assert sms_inbound._resolve_date_phrase(
+        'remind me to send the form on Wednesday', 'America/New_York',
+        now=NOW) == '2026-07-29'
+    assert sms_inbound._resolve_date_phrase(
+        'dentist Aug 28 at 3', 'America/New_York', now=NOW) == '2026-08-28'
+    assert sms_inbound._resolve_date_phrase(
+        'remind me to call the school', 'America/New_York', now=NOW) is None

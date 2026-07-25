@@ -194,15 +194,17 @@ def test_confident_dated_multi_item_reply_shape(temp_db):
 # ===========================================================================
 
 def test_dateless_text_asks_before_adding(temp_db):
+    """No day word anywhere in HER text -> we still ask (2026-07-25: the
+    ask survives only when she gave us nothing to resolve). With a day word
+    it commits silently — see test_typed_day_word_commits_without_asking."""
     uid = _opted_in_user(temp_db)
-    # 'pajama day friday' — parser abstains on the date (dateless event).
     parser = _FakeParser({
         'events': [{'title': 'Pajama Day', 'date': '', 'child': 'Jack'}],
         'action_items': [],
     })
     sink = _SmsSink()
     result = sms_inbound.process_inbound_sms(
-        _params(body='pajama day friday'), temp_db,
+        _params(body='pajama day sometime soon'), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
 
     assert result['status'] == 'confirm_asked'

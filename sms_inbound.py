@@ -218,6 +218,61 @@ def _pending_titles(parsed: dict) -> list:
     return out
 
 
+_DATE_PHRASE_RE = re.compile(
+    r'\b(today|tonight|tomorrow'
+    r'|(?:this|next)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+    r'|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+    r'|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?'
+    r'|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?'
+    r')\b', re.IGNORECASE)
+
+
+def _resolve_date_phrase(text: str, tz_name: str = None, now=None):
+    """Find a day the PARENT wrote inside a longer message and resolve it.
+
+    "Remind me to send the form on Wednesday" -> next Wednesday. Powers the
+    no-question commit path: she typed the day herself, so honoring it is
+    not inventing a date. Returns None when her words name no day, which
+    falls back to asking. First match wins (people put the day once)."""
+    m = _DATE_PHRASE_RE.search(text or '')
+    if not m:
+        return None
+    return _parse_date_reply(m.group(1), tz_name, now=now)
+
+
+def _any_items(parsed: dict) -> bool:
+    return bool((parsed or {}).get('events')
+                or (parsed or {}).get('action_items')
+                or (parsed or {}).get('schedule_changes')
+                or (parsed or {}).get('items_to_bring'))
+
+
+def _single_dateless_item(parsed: dict) -> bool:
+    """True when the payload holds EXACTLY ONE item and that item has no
+    date of its own — the only shape where a day she typed can safely be
+    attached without guessing whose date it is."""
+    count = dateless = 0
+    for key, field in (('events', 'date'), ('schedule_changes', 'date'),
+                       ('action_items', 'deadline'),
+                       ('items_to_bring', 'deadline')):
+        for it in (parsed.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            count += 1
+            if not (it.get(field) or '').strip():
+                dateless += 1
+    return count == 1 and dateless == 1
+
+
+def _merge_parsed(a: dict, b: dict) -> dict:
+    """Fold b's buckets into a (used to promote held items to grounded)."""
+    out = dict(a or {})
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring'):
+        out[key] = list(out.get(key) or []) + list((b or {}).get(key) or [])
+    return out
+
+
 def _suggested_date(parsed: dict):
     """A date the parser DID produce on a held item, if any — the basis for
     'Is that Tue Jul 28?'. Ungrounded is not the same as absent: the parser
@@ -580,6 +635,30 @@ def process_inbound_sms(params: dict, db, *,
                            'schedule_changes': []}, parsed)
     else:
         grounded, held = _split_grounded(parsed, combined_text, received_iso)
+        # SHE TYPED IT AND SHE NAMED A DAY -> just do it, no confirm question
+        # (founder call 2026-07-25: "of course I want it in my digest").
+        # "Remind me to do X on Wednesday" is not ambiguous; asking
+        # "Want this in your Digest? Reply YES" is pure friction. The date
+        # comes from HER OWN WORDS, so this never invents one — it resolves
+        # what she wrote. Scoped to typed text (no photo: OCR'd content is
+        # someone else's words and still gets the confirm) and to
+        # non-questions (those route above).
+        # Strictly scoped: EXACTLY ONE held item and it carries NO date of
+        # its own. An item with a parser-supplied but ungrounded date keeps
+        # holding — that date may be invented, and her "Wednesday" is not
+        # evidence for it. Multi-item messages keep holding too: one day
+        # named in the text does not belong to every item in it.
+        # ...and nothing else in the message already claimed a date: in
+        # "Back to School Night is August 14. Also buy a red folder", the
+        # 14th belongs to the event, not the folder.
+        if (not ocr_text and not _any_items(grounded)
+                and _single_dateless_item(held)):
+            _typed_iso = _resolve_date_phrase(body_text, user.get('timezone'))
+            if _typed_iso:
+                grounded = _merge_parsed(
+                    grounded, _apply_date_to_parsed(held, _typed_iso))
+                held = {'events': [], 'action_items': [],
+                        'schedule_changes': [], 'items_to_bring': []}
 
     # SHADOW (DATE_RESOLVER_SHADOW + 5-friendly allowlist, default OFF): after the
     # incumbent per-item grounding gate decides commit-vs-hold, run the C5
