@@ -537,3 +537,20 @@ def test_verification_status_list_failure(monkeypatch):
     result = sms_service.get_toll_free_verification_status()
     assert result['ok'] is False
     assert result['error'] == 'list_failed_500'
+
+
+def test_account_status_reports_mms_capability(monkeypatch):
+    """Whether the number can RECEIVE a photo at all must be visible in
+    /admin/sms/status — without MMS, Twilio drops the media and every photo
+    capture fails in a way that mimics an OCR bug (2026-07-26)."""
+    def _get(url, auth=None, params=None, timeout=None):
+        if 'Balance' in url:
+            return _FakeResp(200, {'balance': '1.00', 'currency': 'USD'})
+        return _FakeResp(200, {'incoming_phone_numbers': [{
+            'phone_number': '+18336325313', 'friendly_name': 'DN',
+            'sid': 'PN1', 'capabilities': {'sms': True, 'mms': False}}]})
+
+    monkeypatch.setattr(sms_service.requests, 'get', _get)
+    st = sms_service.account_status()
+    assert st['numbers'][0]['sms_enabled'] is True
+    assert st['numbers'][0]['mms_enabled'] is False

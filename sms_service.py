@@ -276,6 +276,12 @@ def account_status() -> dict:
                     'phone_number': n.get('phone_number'),
                     'friendly_name': n.get('friendly_name'),
                     'sms_enabled': (n.get('capabilities') or {}).get('sms'),
+                    # MMS capability decides whether a texted PHOTO can even
+                    # reach us: without it Twilio delivers the message with
+                    # NumMedia=0 and the photo is simply gone, which looks
+                    # exactly like a fetch or OCR failure downstream
+                    # (2026-07-26 diagnosis of the repeated capture failures).
+                    'mms_enabled': (n.get('capabilities') or {}).get('mms'),
                     # PN sid is required by /admin/sms/release; a number's sid
                     # is not a secret (it's useless without the auth token).
                     'sid': n.get('sid'),
