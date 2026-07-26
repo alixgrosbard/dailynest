@@ -82,6 +82,37 @@ MAX_EMAILS_PER_RUN = 200
 # batch_size idiom (bounded synchronous Claude calls).
 GRADE_BATCH_SIZE = 10
 
+# --- CAPTURE AUDIT (2026-07-26) ---------------------------------------------
+# The headline hit rate is computed over emails the scanner CAPTURED: the
+# grader is only ever shown `kid_emails`, which is fetch_full(captured_ids).
+# Everything the scanner dropped is invisible to it. So the number answers
+# "of the mail we kept, how much did we extract correctly?" and cannot answer
+# "did we throw away a school email?" -- even though capture is the dominant
+# failure mode (bettyojones, 2026-07-26: 200 in window, 34 captured, 166
+# dropped, and the score saw none of the 166).
+#
+# This samples the DROPPED pile and runs it through the SAME grader. An email
+# the grader says contained a real event or task, but that we dropped before
+# extraction, is a capture miss. Reported ALONGSIDE the existing metric and
+# never folded into it, so hit_rate_v2 keeps its meaning and gains an honest
+# companion instead of silently changing definition.
+CAPTURE_AUDIT_SAMPLE = 40
+
+
+def _stride_sample(items, k):
+    """Deterministic evenly-spaced sample of at most k items.
+
+    Evenly spaced rather than random so re-running the same window grades the
+    same emails (the sim has to be reproducible), and so the sample spans the
+    whole month instead of clustering at one end of it."""
+    n = len(items)
+    if n <= 0 or k <= 0:
+        return []
+    if n <= k:
+        return list(items)
+    step = n / float(k)
+    return [items[int(i * step)] for i in range(k)]
+
 # Grader temperature. The grader is the MEASUREMENT INSTRUMENT, not the
 # product, so pinning it to 0 is a pure determinism win and does not flatter
 # what customers get (the scanner + parser deliberately stay at their
@@ -626,6 +657,74 @@ def run_september_sim(user_id, start_date, end_date,
             })
 
     summary = _aggregate(graded_emails, scanner_verdicts)
+
+    # --- CAPTURE AUDIT: grade a sample of what we THREW AWAY ---------------
+    # Without this, a scanner that drops every school email scores a perfect
+    # hit rate on the handful it keeps. See CAPTURE_AUDIT_SAMPLE above.
+    capture_audit = {'ran': False, 'reason': 'no dropped emails'}
+    try:
+        dropped_ids = [v['id'] for v in scanner_verdicts
+                       if v.get('verdict') == 'dropped' and v.get('id')]
+        sample_ids = _stride_sample(sorted(dropped_ids), CAPTURE_AUDIT_SAMPLE)
+        if sample_ids:
+            sample_full = fetch_full(scanner, sample_ids) or []
+            entries = [{
+                'id': em.get('id'),
+                'subject': em.get('subject'),
+                'sender': em.get('sender'),
+                'body': em.get('body'),
+                # Nothing was extracted -- that is the whole point. The grader
+                # scores what SHOULD have been found in an email we discarded.
+                'extracted': {'events': [], 'action_items': []},
+            } for em in sample_full]
+
+            missed = []
+            for i in range(0, len(entries), GRADE_BATCH_SIZE):
+                chunk = entries[i:i + GRADE_BATCH_SIZE]
+                try:
+                    res = grade_batch(chunk, grader_model) or {}
+                except Exception as e:
+                    print(f"[sim] capture-audit batch {i} failed: {e}")
+                    continue
+                rows = {}
+                for row in (res.get('emails') or []):
+                    try:
+                        rows[int(row.get('email_index'))] = row
+                    except (TypeError, ValueError):
+                        continue
+                for j, entry in enumerate(chunk, 1):
+                    row = rows.get(j) or {}
+                    n_items = (len(row.get('ideal_events') or [])
+                               + len(row.get('ideal_tasks') or []))
+                    if n_items > 0:
+                        missed.append({
+                            'id': entry['id'],
+                            'subject': entry['subject'],
+                            'sender': entry['sender'],
+                            'lost_items': n_items,
+                        })
+
+            n_sampled = len(entries)
+            n_missed = len(missed)
+            n_dropped = len(dropped_ids)
+            rate = (n_missed / n_sampled) if n_sampled else 0.0
+            capture_audit = {
+                'ran': True,
+                'dropped_total': n_dropped,
+                'sampled': n_sampled,
+                'sampled_with_real_items': n_missed,
+                'miss_rate_in_sample': round(rate, 4),
+                # Extrapolated to the whole dropped pile. An ESTIMATE, and
+                # labelled one -- it is the size of the hole the headline
+                # number cannot see.
+                'estimated_dropped_emails_with_items': int(
+                    round(rate * n_dropped)),
+                'examples': missed[:10],
+            }
+    except Exception as _ca_e:
+        print(f"[sim] capture audit skipped (non-fatal): {_ca_e}")
+        capture_audit = {'ran': False, 'reason': str(_ca_e)[:200]}
+    summary['capture_audit'] = capture_audit
 
     # --- prove customer STATE was never touched ---------------------------
     # Whole-file hash is only meaningful on a quiet DB (tests); in prod the
