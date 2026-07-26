@@ -417,6 +417,35 @@ def preheader_clean(text, limit: int = 120) -> str:
             return ''
 
 
+def truncate_clean(text, limit: int, ellipsis: str = '…') -> str:
+    """truncate_at_word, but never ending on a dangling connector.
+
+    Founder spot-check 2026-07-25 (joshgold): a digest description read
+    "...Tuesday 7/28 was unavailable due to campers being at a…". The cut
+    landed on a word boundary, so truncate_at_word was satisfied, but "at a…"
+    promises a noun the reader will never see. The preheader has retreated
+    over these tails since June (preheader_clean); descriptions never did.
+
+    Same retreat, with the ellipsis kept — a description IS truncated and the
+    reader should know there is more in the source email. Pure; never raises;
+    falls back to truncate_at_word on any surprise."""
+    try:
+        t = ('' if text is None else str(text)).strip()
+        if not t or limit <= 0:
+            return ''
+        if len(t) <= limit:
+            return t
+        body = preheader_clean(t, limit)
+        if not body:
+            return truncate_at_word(text, limit, ellipsis)
+        return body + ellipsis
+    except Exception:
+        try:
+            return truncate_at_word(text, limit, ellipsis)
+        except Exception:
+            return ''
+
+
 # ---- Calendar-invite boilerplate (defect 6, 2026-06-11 founder screenshot) --
 # Google-Calendar/.ics invite emails carry machine chrome that is NOT content:
 # "Add event on Fri. Jun. 12 at 2:00pm EDT to your calendar",

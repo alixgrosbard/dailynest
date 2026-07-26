@@ -255,7 +255,7 @@ def _cap_first_name(name) -> str:
 
 from database import Database
 from title_utils import (truncate_at_word, truncate_preserving_fact,
-                          preheader_clean)
+                          preheader_clean, truncate_clean)
 
 
 # === V2 layout ==============================================================
@@ -8516,13 +8516,18 @@ class DigestSender:
                 # FIX 3 (default OFF): on the actionable-lead path, keep the
                 # deadline/amount the sentence was selected FOR instead of
                 # amputating it at 180 chars. Fail-open to the plain cut.
+                # DANGLING-TAIL RETREAT (2026-07-25, joshgold): a word-boundary
+                # cut still shipped "...due to campers being at a…", which
+                # promises a noun the reader never gets. truncate_clean adds
+                # the preheader's dangling-connector retreat and keeps the
+                # ellipsis, since a truncated description SHOULD say so.
                 if _lead and _fact_preserving_truncation_enabled():
                     try:
                         why = truncate_preserving_fact(_lead_text, 180)
                     except Exception:
-                        why = truncate_at_word(_lead_text, 180)
+                        why = truncate_clean(_lead_text, 180)
                 else:
-                    why = truncate_at_word(_lead_text, 180)
+                    why = truncate_clean(_lead_text, 180)
         # Veto a foreign-party subtitle: if the text leads with "<Name>'s party"
         # and that name isn't in this row's title, it was cross-wired from a
         # different event's email (AI batch contamination). Drop it — render
@@ -10852,6 +10857,11 @@ class DigestSender:
     # title ("Tomorrow Land") are content, never a date reference we resolve.
     _QUOTED_SPAN_RE = re.compile(r'["“][^"“”]*["”]')
 
+    # The parser's own shorthand for the closing occurrence of a multi-day
+    # range. Whole token only, so "Weekend (end)" matches and "Book End" or
+    # "Weekend" do not.
+    _END_MARKER_RE = re.compile(r'\(\s*end\s*\)', re.IGNORECASE)
+
     # --- weekday-vs-date reconciliation ----------------------------------
     # Founder spot-check 2026-07-25 (joshgold): an item for July 29 called it
     # "Tuesday" in the subject line AND in the body. July 29 is a Wednesday.
@@ -11064,6 +11074,18 @@ class DigestSender:
         # pictographs ("... This Summer! 😎") are stripped from every rendered
         # title here at the single chokepoint (2026-06-11).
         t = _EMOJI_RE.sub('', t)
+        # "(end)" -> "(last day)". When the parser splits a multi-day range it
+        # marks the closing occurrence "(end)", which is its own shorthand and
+        # means nothing to a parent. Founder spot-check 2026-07-25
+        # (allisonrothbart): "Fall 2026 Athletics Preseason Schedule (end)"
+        # read as a stray fragment. Same information, said in words: the row
+        # is the last day of a run. Case-insensitive, both bare and
+        # parenthesised, and only as a whole token so a title containing the
+        # word "end" is untouched.
+        try:
+            t = DigestSender._END_MARKER_RE.sub('(last day)', t)
+        except Exception as _em_e:
+            print(f"[v2 end-marker] skipped (non-fatal): {_em_e}")
         # CLASS 6 (CONTENT_QUALITY_FIXES, default OFF): strip raw URLs the parser
         # baked into a title/task (the link is preserved in the source; "See
         # email" carries it). Runs at the universal chokepoint so it covers both
