@@ -15,12 +15,19 @@ Covered:
   - NEW variant: 'On your list' section name, Did-it pill present on undated to-do
     rows with the /done URL, Hide replaces Dismiss, footer copy per brief item 7.
 """
+import datetime as _dt
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from digest_sender import DigestSender
+
+# The week strip renders the Sun-Sat week CONTAINING today, so any fixture
+# pinned to a literal date goes silently empty once that week passes and the
+# assertions fail for a reason that has nothing to do with the code. Anchor
+# fixtures to the real today instead (2026-07-25: five of these had rotted).
+_TODAY = _dt.date.today().isoformat()
 
 
 class _StubDB:
@@ -292,11 +299,11 @@ def test_prod_todo_show_more_link_never_renders():
 
 def test_new_variant_week_strip_has_seven_cells():
     # The week strip is a 7-column table (7 day cells) built from the digest's
-    # own dated event set. today=2026-07-12 (harness clock) sits in the week.
+    # own dated event set. Fixtures sit on today, which is always in the week.
     s = _sender('new')
     data = {'events': [
-        {'title': 'Swim lesson', 'child': 'Lucie', 'date': '2026-07-12 15:00'},
-        {'title': 'Camp bus', 'child': 'Jack', 'date': '2026-07-13'},
+        {'title': 'Swim lesson', 'child': 'Lucie', 'date': _TODAY + ' 15:00'},
+        {'title': 'Camp bus', 'child': 'Jack', 'date': _TODAY},
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     # 7 day cells (one <td> per day). Each cell has the serif day number style.
@@ -308,7 +315,7 @@ def test_new_variant_week_strip_has_seven_cells():
 def test_new_variant_week_strip_family_item_uses_neutral_bar():
     s = _sender('new')
     data = {'events': [
-        {'title': 'School closed', 'child': 'Family', 'date': '2026-07-14'},
+        {'title': 'School closed', 'child': 'Family', 'date': _TODAY},
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     assert '#C9C2B5' in strip              # neutral gray bar for Family/Unknown
@@ -326,7 +333,11 @@ def test_new_variant_footer_signoff_present_in_full_render():
     data = {'events': [], 'action_items': [], 'items_to_bring': [],
             'schedule_changes': [], 'coming_up': []}
     html = s._generate_html_v2(dict(data), 11)
-    assert 'You’re on top of it. Enjoy your' in html
+    # QUIET_COPY_DEDUPE (2026-07-25): this fixture is an EMPTY digest, and on
+    # a quiet day "You're on top of it" was the fifth telling of "all quiet"
+    # -- the hero already said it. The sentence goes; the settings link, which
+    # is functional rather than reassuring, stays.
+    assert 'You’re on top of it. Enjoy your' not in html
     assert 'Digest settings' in html
     # Trust plumbing kept.
     assert "Hide anything that isn't yours." in html
@@ -348,14 +359,17 @@ def test_prod_full_render_has_no_founder_signoff():
 # ===========================================================================
 
 def test_new_variant_proof_line_quiet_state_counts_emails():
+    # The COUNT is the proof of work and stays. The "Nothing needs you."
+    # tail was a restatement of the hero and went with QUIET_COPY_DEDUPE.
     line = _sender('new')._v2_proof_line_html(11, has_items=False)
     assert 'We read 11 school emails since yesterday.' in line
-    assert 'Nothing needs you.' in line
+    assert 'Nothing needs you.' not in line
 
 
 def test_new_variant_proof_line_true_zero_state():
-    line = _sender('new')._v2_proof_line_html(0, has_items=False)
-    assert 'Nothing new since yesterday. Enjoy it.' in line
+    # Nothing read means this line has nothing to add, so it renders nothing
+    # rather than restating the hero a third time.
+    assert _sender('new')._v2_proof_line_html(0, has_items=False) == ''
 
 
 def test_new_variant_proof_line_singular_email():
@@ -517,7 +531,8 @@ def test_kid_palette_assignment_is_registration_order_and_stable():
 
 # --- Item 2a: week-strip cell caps at 3 bars, 4+ -> neutral count ---
 
-def _busy_day_data(kids, day='2026-07-13'):
+def _busy_day_data(kids, day=None):
+    day = day or _TODAY
     return {'events': [
         {'title': f'Ev {i}', 'child': k, 'date': day, 'id': f'ev-{i}'}
         for i, k in enumerate(kids)
@@ -676,7 +691,7 @@ def test_new_variant_serif_titles_have_zero_letter_spacing():
 def test_new_variant_week_strip_numerals_zero_letter_spacing():
     s = _sender('new')
     data = {'events': [
-        {'title': 'Swim', 'child': 'Lucie', 'date': '2026-07-13'},
+        {'title': 'Swim', 'child': 'Lucie', 'date': _TODAY},
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     assert "font-size:19px;line-height:1.25;letter-spacing:0;" in strip

@@ -9,7 +9,7 @@ import html
 import os
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from urllib.parse import quote as url_quote
@@ -1672,6 +1672,25 @@ def resolve_render_variant(user_email=None, requested=None) -> str:
         except Exception:
             return 'prod'
     return req
+
+
+def _quiet_copy_dedupe_enabled() -> bool:
+    """QUIET_COPY_DEDUPE (default ON — set to 0/false/no/off to kill).
+
+    One quiet claim per digest. Founder spot-check 2026-07-25 on rjbrummer:
+    a quiet day rendered the same fact five times ("All quiet, Richard." /
+    "We're watching the inbox..." / "Nothing new since yesterday. Enjoy it."
+    / "Nothing on the radar. Enjoy the quiet." / "You're on top of it. Enjoy
+    your morning.") under a subject that already read "Your day's clear".
+    Each line was written independently and reads fine alone; nobody owned
+    the sum. The hero owns the claim. Every surface after it may only add
+    information -- a count of emails read qualifies, a restatement does not.
+
+    ON by default because the repetition is live in every quiet digest today
+    and the change only ever REMOVES a redundant sentence. Read at call time
+    so a Render env flip takes effect on the next send, no redeploy."""
+    v = (os.environ.get('QUIET_COPY_DEDUPE') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
 
 
 def _quiet_summary_coherence_enabled() -> bool:
@@ -4451,6 +4470,17 @@ class DigestSender:
             print(f"[subject-voice] candidate build skipped "
                   f"(non-fatal): {_cand_err}")
             return []
+        # A weekday word that contradicts the date printed beside it is wrong
+        # in the subject line for the same reason it is wrong in the body
+        # (joshgold, 2026-07-25: "Tuesday" on a July 29 item, in BOTH). The
+        # body fixes it at the render chokepoint; candidates reach the subject
+        # composer straight off the item, so they need the same pass here.
+        for _c in out:
+            try:
+                _c['text'] = DigestSender._reconcile_weekday_with_date(
+                    _c.get('text') or '', _c.get('date') or '')
+            except Exception:
+                pass
         return out
 
     def _v2_registered_kid_first_names(self) -> list:
@@ -5511,15 +5541,32 @@ class DigestSender:
     def _v2_proof_line_html(self, email_count: int, has_items: bool) -> str:
         """The 'quantify the silence' proof-of-work line (brief item 6), new
         variant only. Renders under the hero on empty/quiet states — the days
-        a $240/yr product most looks like it did nothing. Copy is exact:
-          email_count > 0 : 'We read N school emails since yesterday. Nothing needs you.'
-          email_count <= 0: 'Nothing new since yesterday. Enjoy it.'
+        a $240/yr product most looks like it did nothing.
+
+          email_count > 0 : 'We read N school emails since yesterday.'
+          email_count <= 0: nothing at all
+
+        QUIET_COPY_DEDUPE (2026-07-25, founder spot-check on rjbrummer): this
+        line used to end 'Nothing needs you.' and, at a zero count, to be
+        nothing BUT a restatement. Richard's whole digest read: "All quiet,
+        Richard." / "We're watching the inbox..." / "Nothing new since
+        yesterday. Enjoy it." / "Nothing on the radar. Enjoy the quiet." /
+        "You're on top of it. Enjoy your morning." Five sentences for one
+        fact, under a subject that already said "Your day's clear". The hero
+        makes the quiet claim; every later surface may only ADD something.
+        A count of emails read is an addition. A restatement is not.
+
         Returns '' when the digest has real dated items (the line is for quiet
         states only) or when not the new variant. Nunito 13px text-dim."""
         if not self._is_new_variant() or has_items:
             return ''
         n = int(email_count or 0)
-        if n > 0:
+        if _quiet_copy_dedupe_enabled():
+            if n <= 0:
+                return ''
+            noun = 'email' if n == 1 else 'emails'
+            copy = f'We read {n} school {noun} since yesterday.'
+        elif n > 0:
             noun = 'email' if n == 1 else 'emails'
             copy = (f'We read {n} school {noun} since yesterday. '
                     f'Nothing needs you.')
@@ -10787,6 +10834,105 @@ class DigestSender:
     # title ("Tomorrow Land") are content, never a date reference we resolve.
     _QUOTED_SPAN_RE = re.compile(r'["“][^"“”]*["”]')
 
+    # --- weekday-vs-date reconciliation ----------------------------------
+    # Founder spot-check 2026-07-25 (joshgold): an item for July 29 called it
+    # "Tuesday" in the subject line AND in the body. July 29 is a Wednesday.
+    # The weekday word is copied verbatim out of email prose, so whenever the
+    # sender is wrong -- or wrote about a different year -- we repeat their
+    # error as if it were our own fact. A parent who reads "Tuesday" and puts
+    # it in their calendar misses the day entirely.
+    #
+    # A weekday sitting next to an explicit month/day is CHECKABLE: the date
+    # decides which weekday it is, so any disagreement is provably the word's
+    # fault. This pass rewrites only that word, never the date, and only when
+    # the two disagree. Weekdays with no date beside them are left alone --
+    # they may legitimately name a different day than the row ("permission
+    # slip due Friday" on a Wednesday event) or be part of an event's name
+    # ("Family Friday", "Taco Tuesday").
+    _WEEKDAY_INDEX = {'monday': 0, 'tuesday': 1, 'wednesday': 2,
+                      'thursday': 3, 'friday': 4, 'saturday': 5, 'sunday': 6}
+    _MONTH_INDEX = {'jan': 1, 'january': 1, 'feb': 2, 'february': 2,
+                    'mar': 3, 'march': 3, 'apr': 4, 'april': 4, 'may': 5,
+                    'jun': 6, 'june': 6, 'jul': 7, 'july': 7,
+                    'aug': 8, 'august': 8, 'sep': 9, 'sept': 9,
+                    'september': 9, 'oct': 10, 'october': 10,
+                    'nov': 11, 'november': 11, 'dec': 12, 'december': 12}
+    _WD_ALT = ('Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday')
+    _MON_ALT = ('January|Jan|February|Feb|March|Mar|April|Apr|May|June|Jun|'
+                'July|Jul|August|Aug|September|Sept|Sep|October|Oct|'
+                'November|Nov|December|Dec')
+    # "Tuesday, July 29" / "Tuesday July 29th" / "Tuesday, Jul. 29"
+    _WD_THEN_DATE_RE = re.compile(
+        r'\b(?P<wd>' + _WD_ALT + r')\b'
+        r'(?P<gap>,?\s+(?:the\s+)?)'
+        r'(?P<mon>' + _MON_ALT + r')\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?\b',
+        re.IGNORECASE)
+    # "July 29 (Tuesday)" / "July 29, Tuesday"
+    _DATE_THEN_WD_RE = re.compile(
+        r'\b(?P<mon>' + _MON_ALT + r')\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?'
+        r'(?P<gap>,?\s*\(?\s*)'
+        r'(?P<wd>' + _WD_ALT + r')\b\)?',
+        re.IGNORECASE)
+
+    @staticmethod
+    def _reconcile_weekday_with_date(text: str, row_date_iso: str) -> str:
+        """Correct a weekday word that contradicts the explicit date printed
+        beside it. Returns text unchanged on anything unexpected (fail-open).
+
+        row_date_iso supplies the YEAR only -- prose almost never carries one.
+        The nearest year to the row date wins, so a late-December item that
+        mentions "January 3" resolves against the following January rather
+        than the one ten months gone.
+        """
+        try:
+            if not text or not row_date_iso:
+                return text
+            row_date = datetime.strptime(
+                (row_date_iso or '').strip()[:10], '%Y-%m-%d').date()
+        except Exception:
+            return text
+
+        quoted = [(m.start(), m.end())
+                  for m in DigestSender._QUOTED_SPAN_RE.finditer(text or '')]
+
+        def _true_weekday(mon_word, day_word):
+            month = DigestSender._MONTH_INDEX.get((mon_word or '').lower())
+            if not month:
+                return None
+            try:
+                day = int(day_word)
+            except Exception:
+                return None
+            best = None
+            for year in (row_date.year - 1, row_date.year, row_date.year + 1):
+                try:
+                    cand = date(year, month, day)
+                except ValueError:
+                    continue  # e.g. Feb 30, or Feb 29 in a common year
+                gap = abs((cand - row_date).days)
+                if best is None or gap < best[0]:
+                    best = (gap, cand)
+            return best[1] if best else None
+
+        def _fix(m):
+            if any(s <= m.start() < e for s, e in quoted):
+                return m.group(0)
+            actual = _true_weekday(m.group('mon'), m.group('day'))
+            if actual is None:
+                return m.group(0)
+            said = DigestSender._WEEKDAY_INDEX.get(m.group('wd').lower())
+            if said is None or said == actual.weekday():
+                return m.group(0)
+            correct = actual.strftime('%A')
+            return m.group(0).replace(m.group('wd'), correct, 1)
+
+        try:
+            out = DigestSender._WD_THEN_DATE_RE.sub(_fix, text)
+            return DigestSender._DATE_THEN_WD_RE.sub(_fix, out)
+        except Exception as exc:
+            print(f"[v2 weekday-reconcile] skipped (non-fatal): {exc}")
+            return text
+
     def _v2_resolve_relative_daywords(self, text: str, row_date_iso: str) -> str:
         """Defect 1 (2026-06-12 spot-check, karina.rousou): a task written in
         a Jun-11 email said "tomorrow", was stored with deadline Jun 12, and
@@ -10825,6 +10971,11 @@ class DigestSender:
         try:
             if not text or not row_date_iso or not today_iso:
                 return text
+            # Weekday-vs-date reconciliation runs FIRST and unconditionally --
+            # "Tuesday, July 29" carries no relative day-word, so it would
+            # otherwise fall straight through the early return below.
+            text = DigestSender._reconcile_weekday_with_date(
+                text, row_date_iso)
             if not DigestSender._RELATIVE_DAYWORD_RE.search(text):
                 return text
             row_date = datetime.strptime(
@@ -19734,10 +19885,20 @@ class DigestSender:
         except Exception as e:
             print(f"[v2 hidden render] failed: {e}")
 
-        sections_html = ''.join(sections) or (
-            '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
-            'color:#4a4a52;margin:24px 0;">Nothing on the radar. Enjoy the quiet.</p>'
-        )
+        # QUIET_COPY_DEDUPE: a digest with no sections is a quiet digest, and
+        # the hero above has already said so. The old fallback paragraph
+        # ("Nothing on the radar. Enjoy the quiet.") was the third telling of
+        # it. Record the quiet state for the footer, and leave the body empty.
+        self._v2_digest_is_quiet = not sections
+        if sections:
+            sections_html = ''.join(sections)
+        elif _quiet_copy_dedupe_enabled():
+            sections_html = ''
+        else:
+            sections_html = (
+                '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+                'color:#4a4a52;margin:24px 0;">Nothing on the radar. Enjoy the quiet.</p>'
+            )
         # FINAL same-source-fold NET — the last common assembly point. Closes
         # any render path the per-section folds never saw: stamps the fold
         # marker for a same-source same-day pile that rendered visibly but
@@ -20217,13 +20378,22 @@ class DigestSender:
             except Exception:
                 _hr = 8
             _tod = 'morning' if _hr < 12 else ('afternoon' if _hr < 17 else 'evening')
+            # QUIET_COPY_DEDUPE: "You're on top of it" is a warm close after a
+            # digest that showed the parent something. After a digest that
+            # showed nothing it is the fifth restatement of "all quiet", so on
+            # a quiet day the sentence goes and only the settings link stays.
+            _quiet_now = (_quiet_copy_dedupe_enabled()
+                          and getattr(self, '_v2_digest_is_quiet', False))
+            _signoff_sentence = '' if _quiet_now else (
+                f'You’re on top of it. Enjoy your {_tod}. ')
             footer_signoff_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
                 'font-weight:400;color:#1a1a1f;line-height:1.45;letter-spacing:0;'
                 'padding-bottom:6px;">\n'
-                f'    You’re on top of it. Enjoy your {_tod}. '
-                '<span style="color:#8a8a94;font-weight:400;font-family:Nunito,sans-serif;font-size:13px;">&middot;</span> '
-                f'<a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;">Digest settings</a></td></tr>\n'
+                f'    {_signoff_sentence}'
+                + ('' if _quiet_now else
+                   '<span style="color:#8a8a94;font-weight:400;font-family:Nunito,sans-serif;font-size:13px;">&middot;</span> ')
+                + f'<a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;">Digest settings</a></td></tr>\n'
             )
 
         html_out = (
