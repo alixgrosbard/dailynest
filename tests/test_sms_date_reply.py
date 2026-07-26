@@ -330,3 +330,55 @@ def test_inbound_logging_never_breaks_the_webhook(temp_db, monkeypatch):
         _params(body='hello'), temp_db,
         parser_factory=lambda u, d: parser, send_sms=_SmsSink())
     assert result['status'] == 'nothing_found'
+
+
+# ===========================================================================
+# Media host allowlist (ROOT CAUSE of the repeated screenshot failures,
+# 2026-07-19 -> 2026-07-26): Twilio serves MMS media from mcs.*.twilio.com
+# as well as api.twilio.com. Only api was allowed, so every mcs-hosted photo
+# was rejected before download and a captionless photo fell to
+# "couldn't find a date or to-do".
+# ===========================================================================
+
+def _fetch(url, monkeypatch, status=200, ctype='image/jpeg', body=b'abc'):
+    """Drive the REAL _default_fetch_media with a stubbed requests.get."""
+    import requests
+
+    class _Resp:
+        status_code = status
+        headers = {'Content-Type': ctype, 'Content-Length': str(len(body))}
+
+        def iter_content(self, chunk_size=None):
+            yield body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'ACtest')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'tok')
+    monkeypatch.setattr(requests, 'get', lambda *a, **k: _Resp())
+    return sms_inbound._default_fetch_media(url, ctype)
+
+
+def test_media_fetch_accepts_mcs_host(monkeypatch):
+    """The regression that mattered: mcs.us1.twilio.com must be fetchable."""
+    got = _fetch('https://mcs.us1.twilio.com/Content/ME123', monkeypatch)
+    assert got is not None, 'mcs-hosted media was rejected'
+    assert got[0] == b'abc'
+
+
+def test_media_fetch_still_accepts_api_host(monkeypatch):
+    got = _fetch('https://api.twilio.com/2010-04-01/Accounts/AC/Messages/'
+                 'MM/Media/ME', monkeypatch)
+    assert got is not None
+
+
+def test_media_fetch_rejects_lookalike_and_foreign_hosts(monkeypatch):
+    for bad in ('https://evil-twilio.com/x',
+                'https://twilio.com.evil.net/x',
+                'https://example.com/x',
+                'http://api.twilio.com/x'):          # http is not allowed
+        assert _fetch(bad, monkeypatch) is None, bad

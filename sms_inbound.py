@@ -209,12 +209,20 @@ def _forward_date(today, month, day):
 def _pending_titles(parsed: dict) -> list:
     """Human titles of the items sitting in a parked payload."""
     out = []
-    for key, field in (('events', 'title'), ('action_items', 'task'),
-                       ('schedule_changes', 'title'),
-                       ('items_to_bring', 'item')):
+    # Each bucket names its item differently; schedule_changes uses 'change'
+    # (a 2026-07-26 fixture test caught the ask saying "Got it: that.").
+    # Tuple of candidates per bucket, first non-empty wins.
+    for key, fields in (('events', ('title', 'event', 'name')),
+                        ('action_items', ('task', 'title')),
+                        ('schedule_changes', ('change', 'title', 'summary')),
+                        ('items_to_bring', ('item', 'title', 'name'))):
         for it in (parsed.get(key) or []):
-            if isinstance(it, dict) and (it.get(field) or '').strip():
-                out.append(it[field].strip())
+            if not isinstance(it, dict):
+                continue
+            for f in fields:
+                if (it.get(f) or '').strip():
+                    out.append(it[f].strip())
+                    break
     return out
 
 
@@ -959,7 +967,19 @@ def _default_fetch_media(media_url, media_ctype):
     from urllib.parse import urlparse
     try:
         p = urlparse(media_url)
-        if p.scheme != 'https' or p.hostname != 'api.twilio.com':
+        host = (p.hostname or '').lower()
+        # Twilio serves MMS media from BOTH api.twilio.com and its Media
+        # Content Service hosts (mcs.us1.twilio.com and regional siblings).
+        # The original check allowed only api.twilio.com, so every mcs-hosted
+        # photo was rejected before download: fetch None -> no OCR text -> a
+        # captionless photo fell straight to "Hmm, I couldn't find a date or
+        # to-do in that one." That was the founder's repeated screenshot
+        # failure (2026-07-19 through 2026-07-26) while typed texts worked.
+        # Still tight: https only, and the host must BE twilio.com or sit
+        # under it (endswith('.twilio.com') rejects evil-twilio.com and
+        # twilio.com.evil.net), so the SSRF/credential-exfil guard holds.
+        if p.scheme != 'https' or not (
+                host == 'twilio.com' or host.endswith('.twilio.com')):
             return None
     except Exception:
         return None

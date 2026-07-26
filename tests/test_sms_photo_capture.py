@@ -1,0 +1,185 @@
+"""
+End-to-end photo capture with REAL fixture images.
+
+Founder ask 2026-07-26: "create some mock flyers, screenshots of text convos
+about parents discussing early dismissal and test on your end."
+
+Fixtures in tests/fixtures/sms_mocks/ are real PNGs (a dark-mode parent text
+thread and a school flyer, both about an early dismissal). They drive the
+whole inbound path: Twilio params -> media fetch -> OCR -> parse -> reply.
+
+The Anthropic vision call is stubbed with the text that image genuinely
+contains (CI has no API key), so what's exercised here is everything AROUND
+the model: host allowlist, download, content-type handling, the synthetic
+email handed to the parser, the grounding gate, and the reply. That is
+exactly where the 2026-07-19..26 failures lived — the model was never the
+problem, the fetch was.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.dirname(__file__))
+
+import sms_inbound
+from test_sms_inbound import _FakeParser, _SmsSink, _opted_in_user, _params
+
+FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures', 'sms_mocks')
+
+# What Claude's vision step actually reads off each fixture.
+CONVO_OCR = (
+    "Yesterday 6:04 PM\n"
+    "Did you see the email from school?\n"
+    "no what happened\n"
+    "Early dismissal Thursday, 12:15. Conferences.\n"
+    "ugh that's the middle of my workday\n"
+    "Same. I can grab both kids if you do Friday pickup?\n"
+    "deal, thank you!!")
+
+FLYER_OCR = (
+    "MAPLE GROVE ELEMENTARY\n"
+    "Parent-Teacher Conference Week\n"
+    "Early Dismissal: Thursday, August 13\n"
+    "Students will be dismissed at 12:15 PM each day, Tuesday through Friday.\n"
+    "Bus routes run 3 hours early. Aftercare is closed all week.\n"
+    "Action needed: Sign up for your conference slot by Monday, August 10. "
+    "Return the yellow form with your child.")
+
+
+def _image(name):
+    with open(os.path.join(FIXTURES, name), 'rb') as f:
+        return f.read()
+
+
+def _run(temp_db, fixture, ocr_text, parsed, body='',
+         media_url='https://mcs.us1.twilio.com/Content/ME123'):
+    """Drive the inbound path with a REAL image and a stubbed vision call."""
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    seen = {}
+
+    def _fetch(url, ctype):
+        seen['url'] = url
+        return (_image(fixture), 'image/png')
+
+    def _ocr(image_bytes, ctype):
+        seen['bytes'] = len(image_bytes)
+        seen['ctype'] = ctype
+        return ocr_text
+
+    result = sms_inbound.process_inbound_sms(
+        _params(body=body, num_media=1, media_url=media_url,
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: _FakeParser(parsed),
+        send_sms=sink, fetch_media=_fetch, ocr=_ocr)
+    return result, sink, seen
+
+
+# ---- the fixtures are real images -----------------------------------------
+
+def test_fixtures_exist_and_are_pngs():
+    for name in ('convo_early_dismissal.png', 'flyer_early_dismissal.png'):
+        data = _image(name)
+        assert data[:8] == b'\x89PNG\r\n\x1a\n', name
+        assert len(data) > 5000, name
+
+
+# ---- flyer photo ----------------------------------------------------------
+
+def test_flyer_photo_reaches_ocr_and_commits(temp_db):
+    """A dated flyer whose date IS in the transcribed text commits."""
+    result, sink, seen = _run(
+        temp_db, 'flyer_early_dismissal.png', FLYER_OCR,
+        {'events': [], 'action_items': [],
+         'schedule_changes': [{'change': 'Early dismissal 12:15',
+                               'date': '2026-08-13', 'child': ''}]})
+    assert seen['bytes'] > 5000          # the real image was handed to OCR
+    assert seen['ctype'] == 'image/png'
+    assert result['status'] == 'added'
+
+
+def test_flyer_ocr_text_reaches_the_parser_verbatim(temp_db):
+    """The transcription becomes the synthetic email body the parser sees."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1,
+                media_url='https://mcs.us1.twilio.com/Content/ME1',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink(),
+        fetch_media=lambda u, c: (_image('flyer_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: FLYER_OCR)
+    assert parser.seen, 'parser never ran'
+    body = parser.seen[0]['body']
+    assert 'Early Dismissal' in body
+    assert 'August 13' in body
+
+
+# ---- conversation screenshot (the founder's exact case) -------------------
+
+def test_convo_screenshot_is_not_dismissed_as_chatter(temp_db):
+    """The 2026-07-25 class: a texted screenshot of parents settling plans
+    must produce an item, not 'I couldn't find a date or to-do'."""
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', CONVO_OCR,
+        {'events': [], 'action_items': [],
+         'schedule_changes': [{'change': 'Early dismissal 12:15',
+                               'date': '', 'child': ''}]})
+    assert result['status'] != 'nothing_found'
+    assert sms_inbound.REPLY_NOTHING_FOUND not in sink.bodies
+
+
+def test_convo_dateless_item_asks_for_the_date(temp_db):
+    """No grounded date in the photo -> ask, naming the item."""
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', CONVO_OCR,
+        {'events': [], 'action_items': [],
+         'schedule_changes': [{'change': 'Early dismissal 12:15',
+                               'date': '', 'child': ''}]})
+    assert result['status'] == 'confirm_asked'
+    assert 'Early dismissal' in sink.bodies[0]
+    assert 'date' in sink.bodies[0].lower()
+
+
+def test_empty_ocr_is_the_only_nothing_found_path(temp_db):
+    """When the vision step genuinely returns nothing, the honest reply is
+    correct — and the audit row now says ocr=0c so it's diagnosable."""
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', '',
+        {'events': [], 'action_items': []})
+    assert result['status'] == 'nothing_found'
+    rows = [r for r in temp_db.get_sms_log(limit=10)
+            if r['direction'] == 'inbound']
+    assert 'ocr=0c' in rows[0]['status']
+    assert 'media=1' in rows[0]['status']
+
+
+# ---- the regression that caused all of it ---------------------------------
+
+def test_mcs_hosted_photo_is_fetched_not_dropped(temp_db, monkeypatch):
+    """Before the fix the host allowlist rejected mcs.*.twilio.com, so the
+    real path returned None and every photo became 'nothing found'."""
+    import requests
+
+    class _Resp:
+        status_code = 200
+        headers = {'Content-Type': 'image/png'}
+
+        def iter_content(self, chunk_size=None):
+            yield _image('flyer_early_dismissal.png')
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'ACtest')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'tok')
+    monkeypatch.setattr(requests, 'get', lambda *a, **k: _Resp())
+    got = sms_inbound._default_fetch_media(
+        'https://mcs.us1.twilio.com/Content/ME123', 'image/png')
+    assert got is not None
+    assert got[0][:8] == b'\x89PNG\r\n\x1a\n'
