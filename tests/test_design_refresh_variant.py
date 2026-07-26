@@ -25,9 +25,16 @@ from digest_sender import DigestSender
 
 # The week strip renders the Sun-Sat week CONTAINING today, so any fixture
 # pinned to a literal date goes silently empty once that week passes and the
-# assertions fail for a reason that has nothing to do with the code. Anchor
-# fixtures to the real today instead (2026-07-25: five of these had rotted).
-_TODAY = _dt.date.today().isoformat()
+# assertions fail for a reason that has nothing to do with the code (five of
+# these had rotted past 2026-07-13 by 2026-07-25).
+#
+# Anchor to the RENDERER's clock, not the system's. _v2_now_local() resolves
+# in the recipient's timezone (America/New_York by default) while CI runs in
+# UTC, and on a Saturday evening ET those two dates land in different Sun-Sat
+# weeks -- which is exactly how the first attempt at this fix passed locally
+# and failed in CI.
+def _today_for(sender):
+    return sender._v2_now_local().date().isoformat()
 
 
 class _StubDB:
@@ -301,9 +308,10 @@ def test_new_variant_week_strip_has_seven_cells():
     # The week strip is a 7-column table (7 day cells) built from the digest's
     # own dated event set. Fixtures sit on today, which is always in the week.
     s = _sender('new')
+    _t = _today_for(s)
     data = {'events': [
-        {'title': 'Swim lesson', 'child': 'Lucie', 'date': _TODAY + ' 15:00'},
-        {'title': 'Camp bus', 'child': 'Jack', 'date': _TODAY},
+        {'title': 'Swim lesson', 'child': 'Lucie', 'date': _t + ' 15:00'},
+        {'title': 'Camp bus', 'child': 'Jack', 'date': _t},
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     # 7 day cells (one <td> per day). Each cell has the serif day number style.
@@ -315,7 +323,7 @@ def test_new_variant_week_strip_has_seven_cells():
 def test_new_variant_week_strip_family_item_uses_neutral_bar():
     s = _sender('new')
     data = {'events': [
-        {'title': 'School closed', 'child': 'Family', 'date': _TODAY},
+        {'title': 'School closed', 'child': 'Family', 'date': _today_for(s)},
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     assert '#C9C2B5' in strip              # neutral gray bar for Family/Unknown
@@ -531,8 +539,8 @@ def test_kid_palette_assignment_is_registration_order_and_stable():
 
 # --- Item 2a: week-strip cell caps at 3 bars, 4+ -> neutral count ---
 
-def _busy_day_data(kids, day=None):
-    day = day or _TODAY
+def _busy_day_data(kids, day=None, sender=None):
+    day = day or _today_for(sender or _sender('new'))
     return {'events': [
         {'title': f'Ev {i}', 'child': k, 'date': day, 'id': f'ev-{i}'}
         for i, k in enumerate(kids)
@@ -691,7 +699,7 @@ def test_new_variant_serif_titles_have_zero_letter_spacing():
 def test_new_variant_week_strip_numerals_zero_letter_spacing():
     s = _sender('new')
     data = {'events': [
-        {'title': 'Swim', 'child': 'Lucie', 'date': _TODAY},
+        {'title': 'Swim', 'child': 'Lucie', 'date': _today_for(s)},
     ], 'action_items': []}
     strip = s._v2_week_strip_html(data)
     assert "font-size:19px;line-height:1.25;letter-spacing:0;" in strip
