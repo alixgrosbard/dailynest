@@ -8359,6 +8359,7 @@ class DigestSender:
         # deterministic test, applied to what is about to be rendered: a
         # Family label on plainly one-child content becomes Unknown and falls
         # into the pill-less branch directly below. Never invents a kid.
+        _catch_all_demoted = False
         try:
             if raw.lower() == 'family' and _family_catch_all_render_enabled():
                 from attribution_rules import family_label_is_really_unsure
@@ -8367,6 +8368,7 @@ class DigestSender:
                         title or item.get('title') or item.get('task') or '',
                         item.get('description') or '', len(_kids)):
                     raw = 'Unknown'
+                    _catch_all_demoted = True
         except Exception as _fc_e:
             print(f"[v2 family catch-all] skipped (non-fatal): {_fc_e}")
         low = raw.lower()
@@ -8417,6 +8419,10 @@ class DigestSender:
                 item, title, reason='pill-less:org-forced-into-title')
             if demoted is not None:
                 return demoted
+            if _catch_all_demoted:
+                self._v2_log_pill_decision(
+                    item, None, 'pill-less:catch-all-no-org')
+                return (None, title)
             self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
             return ('Family', title)
         if not org and _unknown_pillless_enforced(force=force):
@@ -8424,8 +8430,15 @@ class DigestSender:
             # forward). A row with neither a kid NOR an org is a true orphan —
             # keep the Family fallback for this narrow bucket, but tag it so we
             # can measure whether it needs its own answer later.
+            if _catch_all_demoted:
+                self._v2_log_pill_decision(
+                    item, None, 'pill-less:catch-all-residual')
+                return (None, title)
             self._v2_log_pill_decision(item, 'Family', 'family:no-org-residual')
             return ('Family', title)
+        if _catch_all_demoted:
+            self._v2_log_pill_decision(item, None, 'pill-less:catch-all-final')
+            return (None, title)
         self._v2_log_pill_decision(item, 'Family', 'family:no-program-fallback')
         return ('Family', title)
 

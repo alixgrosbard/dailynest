@@ -151,3 +151,50 @@ class TestRenderSideCoversExistingRows:
         i_guard = src.index("if not _blank_attribution_enabled():\n            return (raw or 'Family', title)")
         i_demote = src.index("if raw.lower() == 'family' and _family_catch_all_render_enabled()")
         assert i_guard < i_demote
+
+
+class TestDemotionSurvivesTheUnknownBranch:
+    """The bug behind the founder's "I STILL don't see it" (2026-07-26).
+
+    Demoting Family -> Unknown was correct and did fire. But the Unknown
+    branch then has three fallbacks that return a 'Family' pill rather than
+    leave a row "orphaned" with no label, so the demotion was silently undone
+    and the render was byte-identical. A fix in the right place, one layer
+    above where the label is actually chosen.
+
+    For a catch-all demotion that reasoning is inverted: the entire premise is
+    that we do NOT know whose it is. Blank is the decision."""
+
+    def _src(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        return open(os.path.join(here, '..', 'digest_sender.py')).read()
+
+    def test_demotion_sets_a_marker(self):
+        assert '_catch_all_demoted = True' in self._src()
+
+    def test_org_missing_after_forced_prefix_goes_blank_not_family(self):
+        assert "'pill-less:catch-all-no-org'" in self._src()
+
+    def test_no_org_residual_goes_blank_not_family(self):
+        assert "'pill-less:catch-all-residual'" in self._src()
+
+    def test_final_fallback_goes_blank_not_family(self):
+        assert "'pill-less:catch-all-final'" in self._src()
+
+    def test_every_family_return_in_the_unknown_branch_is_guarded(self):
+        # Each 'Family' fallback below the Unknown branch must be preceded by
+        # a catch-all check, or the demotion can be undone again.
+        src = self._src()
+        start = src.index('# Unknown / blank attribution.')
+        end = src.index('def _v2_demote_inferred_pillless', start)
+        branch = src[start:end]
+        n_family_returns = branch.count("return ('Family', title)")
+        n_guards = branch.count('if _catch_all_demoted:')
+        assert n_guards >= n_family_returns, (
+            f'{n_family_returns} Family fallbacks but only {n_guards} guards')
+
+    def test_genuine_family_still_returns_a_family_pill(self):
+        # The branch ABOVE Unknown handles parser-asserted family/both and is
+        # untouched, so real whole-household content keeps its pill.
+        assert "self._v2_log_pill_decision(item, 'Family', 'family:genuine')" \
+            in self._src()
