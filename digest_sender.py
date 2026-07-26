@@ -2035,6 +2035,16 @@ def _program_prefix_domain_guess_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _family_catch_all_render_enabled() -> bool:
+    """FAMILY_CATCH_ALL_DEMOTION, render side. Default ON; 0/false/no/off kills.
+
+    Shares one env var with the parser-side demotion so a single flip disables
+    both halves. Chained behind BLANK_ATTRIBUTION_ENABLED at the call site,
+    since demoting to Unknown only helps if the Unknown branch is live."""
+    v = (os.environ.get('FAMILY_CATCH_ALL_DEMOTION') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
 def _blank_attribution_enabled() -> bool:
     """CHANGE 2 — blank attribution when the kid is unclear. DEFAULT OFF, and
     GATED BEHIND CHANGE 1: the pill-less path needs the program name to be in
@@ -8341,6 +8351,24 @@ class DigestSender:
             pass
         if not _blank_attribution_enabled():
             return (raw or 'Family', title)
+        # FAMILY-AS-CATCH-ALL, render side (founder 2026-07-26: "we made a
+        # decision to leave the label blank if we weren't sure - I STILL don't
+        # see that happening"). The parser now demotes these at extraction,
+        # but every item ALREADY in the database still carries its 'Family'
+        # label, so without this she would keep seeing them for weeks. Same
+        # deterministic test, applied to what is about to be rendered: a
+        # Family label on plainly one-child content becomes Unknown and falls
+        # into the pill-less branch directly below. Never invents a kid.
+        try:
+            if raw.lower() == 'family' and _family_catch_all_render_enabled():
+                from attribution_rules import family_label_is_really_unsure
+                _kids = self._v2_registered_kid_first_names() or []
+                if family_label_is_really_unsure(
+                        title or item.get('title') or item.get('task') or '',
+                        item.get('description') or '', len(_kids)):
+                    raw = 'Unknown'
+        except Exception as _fc_e:
+            print(f"[v2 family catch-all] skipped (non-fatal): {_fc_e}")
         low = raw.lower()
         if low and low not in ('family', 'unknown', 'both'):
             # A named kid pill. PILL_EVIDENCE_BAR: a pill is a claim requiring

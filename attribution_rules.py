@@ -2851,3 +2851,78 @@ def apply_school_routing(items, children):
                 it['_routing_source'] = 'school_kid_shared'
                 routed += 1
     return routed
+
+
+# ---------------------------------------------------------------------------
+# FAMILY-AS-CATCH-ALL (founder, 2026-07-26: "we made a decision to leave the
+# label blank if we weren't sure - I STILL don't see that happening")
+#
+# The blank-attribution rule shipped and is live: an item whose child is
+# "Unknown" renders with no pill. But it only ever fires on "Unknown", and the
+# items she keeps seeing are stored child_name='Family'. The parser prompt is
+# explicit that "Family" is a positive signal and never a catch-all for
+# ambiguity, and the model mostly obeys it (34 Unknown vs 29 Family in the
+# week to 2026-07-26) -- but when it slips, it slips INTO Family, which the
+# render layer treats as a real claim and prints as a pill.
+#
+# So the rule was written against the wrong symptom. A pill is a claim, and
+# "Family" claims "this is for all of your children". On "Elite Chess & Sabre
+# Fencing Summer Camp - Last Day" that claim is simply false; one child goes
+# to fencing camp.
+#
+# This is the missing half: a Family label on content that is plainly ONE
+# child's activity is not a family signal, it is ambiguity wearing a family
+# label. Demote it to Unknown and let the existing, already-live rule render
+# it blank. Deterministic, and it only ever moves a claim toward silence.
+# ---------------------------------------------------------------------------
+
+# Singular, enrollment-shaped activities. One child attends a fencing camp, a
+# swim lesson, a therapy session. Deliberately NOT "party" (siblings are often
+# invited together) and NOT "concert"/"performance" (families attend those).
+_SINGLE_KID_ACTIVITY_RE = re.compile(
+    r'\b('
+    r'camp|camper|bunk|cabin|counselor|'
+    r'lesson|lessons|class|classes|clinic|practice|practices|'
+    r'rehearsal|tryout|tryouts|session|sessions|'
+    r'tutoring|tutor|therapy|evaluation|'
+    r'swim|gymnastics|karate|fencing|chess|dance|soccer|baseball|'
+    r'basketball|hockey|lacrosse|tennis|piano|violin|guitar|art class'
+    r')\b', re.IGNORECASE)
+
+# A genuine whole-household signal beats the activity words above. "Family
+# swim night" and "all-camp visiting day" really are for everyone.
+_WHOLE_HOUSEHOLD_RE = re.compile(
+    r'\b('
+    r'famil(?:y|ies)|parent|parents|guardian|household|'
+    r'all[- ]school|schoolwide|school[- ]wide|all[- ]camp|community|'
+    r'visiting day|open house|conference|conferences|town hall|'
+    r'newsletter|calendar|closure|closed|holiday|vacation|break|'
+    r'picnic|potluck|fundrais|gala|auction|pta|pto'
+    r')\b', re.IGNORECASE)
+
+
+def family_label_is_really_unsure(title, description='', n_children=None):
+    """True when a 'Family' label is standing in for "we could not tell which
+    child", so the caller should store 'Unknown' and let the render layer show
+    no pill at all.
+
+    Conservative by construction:
+      - a genuine whole-household signal anywhere in the text wins outright;
+      - an all-school title (the existing rule) wins outright;
+      - a single-child household can never have an ambiguous 'Family', because
+        there is only one child it could mean.
+    Pure; never raises; False on anything unexpected, so an error can only
+    leave today's behaviour in place."""
+    try:
+        if n_children is not None and int(n_children) < 2:
+            return False
+        text = f"{title or ''} {description or ''}".strip()
+        if not text:
+            return False
+        if is_all_school_title(title):
+            return False
+        if _WHOLE_HOUSEHOLD_RE.search(text):
+            return False
+        return bool(_SINGLE_KID_ACTIVITY_RE.search(text))
+    except Exception:
+        return False

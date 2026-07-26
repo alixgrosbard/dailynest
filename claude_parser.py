@@ -272,6 +272,28 @@ def _party_invite_reframe_enabled() -> bool:
     return env_flag('PARTY_INVITE_REFRAME', default_on=False)
 
 
+def _family_catch_all_demotion_enabled() -> bool:
+    """FAMILY_CATCH_ALL_DEMOTION. Default ON; set to 0/false/no/off to kill.
+
+    Founder, 2026-07-26: "we made a decision to leave the label blank if we
+    weren't sure - I STILL don't see that happening despite many reminders."
+
+    The blank-attribution rule DID ship and IS live in prod (all six flags on
+    and effective). It just fires on child == 'Unknown' only, and the items
+    she keeps seeing are stored 'Family'. So the rule was built against the
+    wrong symptom: when the model is unsure it sometimes says Family, and the
+    render layer reads Family as a positive claim and prints a pill.
+
+    This demotes a Family label that is really ambiguity to 'Unknown', where
+    the existing rule renders it blank. ON by default because the agreed
+    behaviour is blank-when-unsure, the failure has now been reported several
+    times, and the change can only ever move a claim toward silence: it never
+    invents a kid and never turns blank into a name. Read at call time."""
+    import os as _os
+    v = (_os.environ.get('FAMILY_CATCH_ALL_DEMOTION') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
 def _explicit_name_attribution_enabled() -> bool:
     """Default-OFF flag. On = a post-extraction pass lets an explicit REGISTERED
     kid name written in an item's OWN text win over guesses derived from the
@@ -4040,6 +4062,39 @@ class ClaudeParser:
                 all_results[k] = self._enforce_promo_backstop(all_results[k])
             except Exception as e:
                 print(f"[parser] promo backstop failed for {k}: {e}")
+
+        # 4a2. FAMILY-AS-CATCH-ALL demotion (founder 2026-07-26: "we made a
+        #      decision to leave the label blank if we weren't sure - I STILL
+        #      don't see that happening"). The blank-attribution rule is live
+        #      and correct, but it only fires on child == 'Unknown'. When the
+        #      model's uncertainty comes out as 'Family' instead, the render
+        #      layer reads it as a positive claim and prints a pill. A pill is
+        #      a claim: "Elite Chess & Sabre Fencing Summer Camp - Last Day"
+        #      tagged Family asserts every child goes to fencing camp.
+        #      Demote to 'Unknown' so the EXISTING rule renders it blank. Only
+        #      ever moves a claim toward silence; never invents a kid.
+        if _family_catch_all_demotion_enabled():
+            try:
+                from attribution_rules import family_label_is_really_unsure
+                _n_kids = len([c for c in (self.known_children or []) if c])
+                for k in ('events', 'action_items', 'schedule_changes',
+                          'items_to_bring'):
+                    for it in (all_results.get(k) or []):
+                        if not isinstance(it, dict):
+                            continue
+                        fld = ('child' if ('child' in it
+                                           and 'child_name' not in it)
+                               else 'child_name')
+                        if (it.get(fld) or '').strip().lower() != 'family':
+                            continue
+                        title = (it.get('title') or it.get('task')
+                                 or it.get('change') or it.get('item') or '')
+                        if family_label_is_really_unsure(
+                                title, it.get('description') or '', _n_kids):
+                            it[fld] = 'Unknown'
+                            it['_routing_source'] = 'family_catch_all_demoted'
+            except Exception as e:
+                print(f"[parser] family catch-all demotion failed: {e}")
 
         # 4b. Weekday-date sanity check — catch Tuesday→Wednesday slips
         #     that the prompt's rule 2c didn't prevent. Acts on items
