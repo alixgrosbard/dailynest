@@ -31144,6 +31144,38 @@ def admin_sms_moment_preview():
     return ev
 
 
+@app.route('/admin/sms/debug-last')
+def admin_sms_debug_last():
+    """FOUNDER diagnostic: the last 20 inbound-SMS parse captures (exact
+    text the parser was given + exact items it returned). Populated only
+    for the founder's own messages — see sms_inbound._debug_capture.
+    Fail-closed on ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import json as _json
+    db = Database()
+    rows = []
+    try:
+        with db._connection() as conn:
+            import sqlite3 as _sq
+            conn.row_factory = _sq.Row
+            for r in conn.execute(
+                    "SELECT id, created_at, payload FROM sms_debug_capture "
+                    "ORDER BY id DESC LIMIT 20").fetchall():
+                try:
+                    payload = _json.loads(r['payload'])
+                except Exception:
+                    payload = {'raw': r['payload']}
+                rows.append({'id': r['id'], 'created_at': r['created_at'],
+                             **payload})
+    except Exception as e:
+        return {'ok': False, 'error': f'{type(e).__name__}',
+                'note': 'No captures yet (table appears on first founder text).'}
+    return {'ok': True, 'captures': rows}
+
+
 @app.route('/admin/sms/moment-backtest')
 def admin_sms_moment_backtest():
     """Replay the right-moment qualifier over the past N days (default 14,

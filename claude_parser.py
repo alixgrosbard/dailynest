@@ -3339,6 +3339,28 @@ class _BatchOverflow(Exception):
 
 
 class ClaudeParser:
+    def _role_header(self) -> str:
+        """The prompt's opening frame, provenance-aware.
+
+        2026-07-26 pilot: with user_submitted rule 3 in place, a texted
+        conversation screenshot STILL parsed to zero items (audit row:
+        fetch=402606b ocr=365c -> nothing_found). The opening line said the
+        job is "kid-related emails" — a header that tells the model to
+        ignore an adult dinner plan no matter what rule 3 says below it.
+        The frame must match the provenance too."""
+        if getattr(self, 'user_submitted', False):
+            return (
+                "You are a helpful assistant for a busy working parent. She "
+                "sent you this content herself (a text message, or a photo "
+                "she snapped) because she wants something in it remembered. "
+                "Extract the events and to-dos it contains — school-related "
+                "or not, kids or not. Dinner plans with a friend, an "
+                "appointment, a schedule change all count.")
+        return (
+            "You are a helpful assistant for a busy working parent. Your "
+            "job is to analyze their kid-related emails and extract "
+            "important information.")
+
     def _rule_3_conversations(self) -> str:
         """Prompt rule 3, which flips on provenance.
 
@@ -5410,7 +5432,7 @@ Return ONLY the JSON object. No commentary."""
         if _multi_date_list_extraction_enabled():
             camp_milestone_block = camp_milestone_block + _MULTI_DATE_LIST_RULE_2M
 
-        prompt = f"""You are a helpful assistant for a busy working parent. Your job is to analyze their kid-related emails and extract important information.
+        prompt = f"""{self._role_header()}
 
 {personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {local_now(self.timezone).strftime('%A, %B %d, %Y')}
 TODAY'S DATE (ISO): {today_iso(self.timezone)}

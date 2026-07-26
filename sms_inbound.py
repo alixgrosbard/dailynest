@@ -1045,7 +1045,40 @@ def _parse_only(db, user, email_for_parser, parser_factory):
         from forward_in import _default_parser
         user_tz = user.get('timezone') or 'America/New_York'
         parser = _default_parser(db, user, user_tz)
-    return parser.parse_emails([email_for_parser]) or {}
+    parsed = parser.parse_emails([email_for_parser]) or {}
+    _debug_capture(db, user, email_for_parser, parsed)
+    return parsed
+
+
+def _debug_capture(db, user, email_for_parser, parsed):
+    """FOUNDER-ONLY diagnostic trail: persist exactly what the parser was
+    given (the caption + OCR text) and exactly what it returned, so a
+    zero-item parse is a readable fact instead of a guessing round (the
+    2026-07-19..26 saga took four rounds because every intermediate was
+    invisible). Scoped hard to the founder's own account — this stores HER
+    OWN message content for her own debugging, never JP's or Becky's.
+    Keeps the newest 20 rows. Never raises."""
+    try:
+        if (user.get('email') or '').lower() != 'alixgrosbard@gmail.com':
+            return
+        payload = json.dumps({
+            'body': (email_for_parser.get('body') or '')[:4000],
+            'parsed': parsed,
+        }, separators=(',', ':'))[:8000]
+        with db._connection() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS sms_debug_capture ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                "payload TEXT)")
+            conn.execute(
+                "INSERT INTO sms_debug_capture (payload) VALUES (?)",
+                (payload,))
+            conn.execute(
+                "DELETE FROM sms_debug_capture WHERE id NOT IN "
+                "(SELECT id FROM sms_debug_capture ORDER BY id DESC LIMIT 20)")
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms-inbound] debug capture failed (non-fatal): {e}")
 
 
 def _received_iso(user):

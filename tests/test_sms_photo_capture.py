@@ -183,3 +183,54 @@ def test_mcs_hosted_photo_is_fetched_not_dropped(temp_db, monkeypatch):
         'https://mcs.us1.twilio.com/Content/ME123', 'image/png')
     assert got is not None
     assert got[0][:8] == b'\x89PNG\r\n\x1a\n'
+
+
+# ===========================================================================
+# Founder debug capture (2026-07-26): the four-round diagnosis happened
+# because no intermediate was visible. The parser's input + output now
+# persist for the founder's own messages.
+# ===========================================================================
+
+def test_debug_capture_records_founder_parse(temp_db):
+    _opted_in_user(temp_db, email='alixgrosbard@gmail.com')
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='dinner with sara tuesday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    with temp_db._connection() as conn:
+        rows = conn.execute(
+            "SELECT payload FROM sms_debug_capture").fetchall()
+    assert len(rows) == 1
+    import json as _j
+    payload = _j.loads(rows[0][0])
+    assert 'dinner with sara tuesday' in payload['body']
+    assert 'parsed' in payload
+
+
+def test_debug_capture_never_stores_other_users(temp_db):
+    """JP's and Becky's message content must never land in the debug
+    table — founder-own-data only."""
+    _opted_in_user(temp_db, email='beckykatzdavis@gmail.com')
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='private message'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    with temp_db._connection() as conn:
+        try:
+            rows = conn.execute(
+                "SELECT payload FROM sms_debug_capture").fetchall()
+        except Exception:
+            rows = []
+    assert rows == []
+
+
+def test_role_header_flips_on_provenance():
+    """The prompt's opening frame must not fight rule 3: user-submitted
+    content is framed as hers-to-remember, not 'kid-related emails'."""
+    import claude_parser
+    p = object.__new__(claude_parser.ClaudeParser)
+    p.user_submitted = True
+    assert 'sent you this content herself' in p._role_header()
+    assert 'kid-related emails' not in p._role_header()
+    p.user_submitted = False
+    assert 'kid-related emails' in p._role_header()
