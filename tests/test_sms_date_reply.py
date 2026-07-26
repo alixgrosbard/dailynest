@@ -282,3 +282,51 @@ def test_resolve_date_phrase_finds_day_inside_sentence():
         'dentist Aug 28 at 3', 'America/New_York', now=NOW) == '2026-08-28'
     assert sms_inbound._resolve_date_phrase(
         'remind me to call the school', 'America/New_York', now=NOW) is None
+
+
+# ===========================================================================
+# Inbound audit logging (2026-07-25): until now only our REPLIES were logged,
+# so a failing capture was undiagnosable from /admin/sms/status.
+# ===========================================================================
+
+def test_inbound_is_logged_with_outcome(temp_db):
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='hello there'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    rows = [r for r in temp_db.get_sms_log(limit=10)
+            if r['direction'] == 'inbound']
+    assert rows, 'inbound message was not logged'
+    assert 'nothing_found' in rows[0]['status']
+
+
+def test_inbound_log_records_media_and_ocr_counters(temp_db):
+    """The counters that distinguish a fetch failure from a thin OCR."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, media_url='https://x/y.jpg',
+                media_ctype='image/jpeg'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink(),
+        fetch_media=lambda u, c: (b'12345', 'image/jpeg'),
+        ocr=lambda b, c: '')
+    rows = [r for r in temp_db.get_sms_log(limit=10)
+            if r['direction'] == 'inbound']
+    assert rows
+    status = rows[0]['status']
+    assert 'media=1' in status
+    assert 'fetch=5b' in status      # bytes actually arrived
+    assert 'ocr=0c' in status        # transcription came back empty
+
+
+def test_inbound_logging_never_breaks_the_webhook(temp_db, monkeypatch):
+    """Audit logging is best-effort: a log failure must not 500 Twilio."""
+    _opted_in_user(temp_db)
+    monkeypatch.setattr(temp_db, 'log_sms',
+                        lambda **kw: (_ for _ in ()).throw(RuntimeError('x')))
+    parser = _FakeParser({'events': [], 'action_items': []})
+    result = sms_inbound.process_inbound_sms(
+        _params(body='hello'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    assert result['status'] == 'nothing_found'

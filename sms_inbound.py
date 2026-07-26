@@ -445,6 +445,53 @@ def process_inbound_sms(params: dict, db, *,
                         ocr=None,
                         send_sms=None,
                         log=None) -> dict:
+    """Thin wrapper that LOGS every inbound message + its outcome.
+
+    Until 2026-07-25 only our outbound replies were logged, so a failing
+    capture ("Hmm, I couldn't find a date or to-do in that one") was
+    undiagnosable from the admin log — no record of what arrived, whether a
+    photo came with it, or whether the transcription produced anything. The
+    row we write is privacy-scoped like every other sms_log row (phone
+    last-4 + a 40-char preview) with the outcome status and media/ocr
+    counters appended so the next failure is readable.
+    """
+    _diag = {}
+    try:
+        result = _process_inbound_sms(
+            params, db, parser_factory=parser_factory,
+            fetch_media=fetch_media, ocr=ocr, send_sms=send_sms, log=log,
+            _diag=_diag)
+    except Exception:
+        _safe_log_inbound(db, params, {'status': 'exception'}, _diag)
+        raise
+    _safe_log_inbound(db, params, result, _diag)
+    return result
+
+
+def _safe_log_inbound(db, params, result, diag):
+    """Write the inbound audit row. Never raises into the webhook."""
+    try:
+        media = (params.get('NumMedia') or '0').strip() or '0'
+        bits = [str((result or {}).get('status') or 'unknown')]
+        if media not in ('0', ''):
+            bits.append(f"media={media}")
+            bits.append(f"fetch={diag.get('media_bytes', 0)}b")
+            bits.append(f"ocr={diag.get('ocr_chars', 0)}c")
+        db.log_sms(direction='inbound',
+                   phone=(params.get('From') or ''),
+                   body=(params.get('Body') or ''),
+                   status=' '.join(bits)[:120])
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms-inbound] audit log failed (non-fatal): {e}")
+
+
+def _process_inbound_sms(params: dict, db, *,
+                         parser_factory=None,
+                         fetch_media=None,
+                         ocr=None,
+                         send_sms=None,
+                         log=None,
+                         _diag=None) -> dict:
     """Process ONE inbound (already signature-verified) Twilio SMS.
 
     `params` is the Twilio form POST (From, Body, MessageSid, NumMedia,
@@ -581,7 +628,8 @@ def process_inbound_sms(params: dict, db, *,
             result['status'] = 'audio_unsupported'
             return result
         media_url = (params.get('MediaUrl0') or '').strip()
-        ocr_text = _ocr_media(media_url, media_ctype, fetch_media, ocr, log)
+        ocr_text = _ocr_media(media_url, media_ctype, fetch_media, ocr, log,
+                              _diag)
 
     # Nothing to work with (no caption, no OCR text): say so honestly —
     # never ask "want me to add this?" with empty hands (founder pilot bug
@@ -867,7 +915,7 @@ def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result)
 # Media fetch (real path; tests inject fetch_media)
 # ---------------------------------------------------------------------------
 
-def _ocr_media(media_url, media_ctype, fetch_media, ocr, log):
+def _ocr_media(media_url, media_ctype, fetch_media, ocr, log, _diag=None):
     """Download the one media attachment and OCR it. Returns extracted text or
     None. All failures return None (the caller falls back to the confirm ask).
     fetch_media + ocr are injectable seams so tests never hit the network."""
@@ -881,10 +929,15 @@ def _ocr_media(media_url, media_ctype, fetch_media, ocr, log):
     if not fetched:
         return None
     image_bytes, ctype = fetched
+    if _diag is not None:
+        _diag['media_bytes'] = len(image_bytes or b'')
     if not image_bytes:
         return None
     try:
-        return (ocr or _default_ocr)(image_bytes, ctype or media_ctype)
+        _text = (ocr or _default_ocr)(image_bytes, ctype or media_ctype)
+        if _diag is not None:
+            _diag['ocr_chars'] = len(_text or '')
+        return _text
     except Exception as e:
         log(f"OCR failed: {type(e).__name__}: {e}")
         return None
