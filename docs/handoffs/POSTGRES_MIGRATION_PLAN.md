@@ -842,11 +842,43 @@ instance.
 
 **Why this is severe, not just another translation nuance:** every signed-up user has a
 household (the backfill made this universal), so this isn't a rare interaction — it is *the*
-normal case. Two live call sites in `web_server.py` depend on `delete_user` working:
-1. The customer-facing **self-service "delete my account"** flow — currently degrades to a
-   caught exception + a "we hit an error, email us and we'll remove it manually" flash message
-   (not a hard crash, but self-service deletion is effectively non-functional under Postgres).
-2. `/admin/delete-user/<email>` — **uncaught**, would 500.
+normal case.
+
+**Correction (2026-07-26), after the hub independently verified this finding and asked two
+follow-up questions this doc originally answered imprecisely:**
+
+1. **Does today's SQLite-backed production account deletion actually succeed?** Yes. `db =
+   Database()` in `/account/delete` (`web_server.py:5558`) calls the real SQLite
+   `database.py:delete_user`, and SQLite never enforces `REFERENCES` (§2.2) — the DELETE
+   statements run clean, `cursor.rowcount > 0` on the final `users` delete, the method returns
+   `True`, and the `try/except` around it (`web_server.py:5588-5593`) never fires FOR THIS
+   REASON. **Self-service account deletion is NOT broken for real customers today.** It silently
+   leaves an orphaned `households` row behind (a real, accumulating data-integrity artifact —
+   dead `primary_user_id` pointing at a deleted user), but that's invisible today, not a live
+   product failure. The "we hit an error, email us" flash message is a generic catch-all for
+   ANY exception in that block (a genuinely unrelated DB error, a locked SQLite file, etc.) —
+   it is not something the `households` gap currently triggers. This is a **cutover blocker**,
+   not a **live incident**.
+2. **Is `/admin/delete-user/<email>` a call site of `delete_user`, and could it 500 the
+   worker?** This doc's earlier wording was wrong to call it a call site — **it isn't one.**
+   `admin_delete_user` (`web_server.py:21431`) has its own separate, hand-rolled inline deletion
+   block (`import sqlite3` + raw `db._connection()` + a DIFFERENT, independently-stale table
+   list that still says `oauth_tokens`/`drip_log` — table names that were renamed to
+   `user_tokens`/`user_drips` at some point and no longer exist; each DELETE is wrapped in
+   `except sqlite3.OperationalError: pass`, so those two now silently no-op). This route also
+   never touches `households`. Net effect: under today's SQLite production this endpoint always
+   returns `200 {'status': 'deleted', ...}` — it does NOT 500 — while leaving MORE orphaned
+   data than `delete_user` does (both `user_tokens`/`user_drips` rows AND the `households` row
+   survive). Separately, even if it did raise: an uncaught exception in a Flask view returns a
+   500 HTTP response for that one request via Werkzeug's WSGI-boundary handling — it does not
+   crash or kill the gunicorn worker process; the worker keeps serving subsequent requests
+   normally. This route is gated on `ADMIN_KEY` (fails closed, per this repo's standard admin
+   pattern), so it isn't publicly reachable either way. This route is raw inline SQLite-specific
+   code in `web_server.py`, entirely outside `database.py`/`database_pg.py` — it's part of the
+   already-tracked §2.13 "`web_server.py` bypasses `database.py` in ~35+ places" scope, not
+   something this Phase 1 method-translation pass touches. Fixing its stale table list and
+   missing `households` cleanup is a separate, smaller, pre-existing cleanup item — flagged here
+   for whoever picks up §2.13, not bundled into the `delete_user` product decision above.
 
 **Deliberately NOT fixed here, per this project's mirror-don't-fix rule** — `database_pg.py`'s
 `delete_user` reproduces `database.py`'s exact table list (including the missing `households`
@@ -863,16 +895,33 @@ than asserting a uniform outcome the method cannot actually deliver on both back
 mirrors the same honesty principle as the `get_hidden_judge_relevance_rows` finding above and
 the `get_pending_drips` divergence: the test documents reality, not intent.
 
-**Action required before cutover (not before the rest of Phase 1 continues):** whoever owns
-`database.py`'s household/delete semantics needs to decide the correct behavior and update BOTH
-`database.py` and `database_pg.py` together (this is one of the rare cases where a real product
-decision, not a mechanical translation, is the blocker) — most likely either (a) `delete_user`
-also deletes every `households` row where `primary_user_id = user_id` (straightforward for solo
-households; needs a decision for paired ones), or (b) reassigns `primary_user_id` to the other
-household member when paired, refusing/erroring only when no reassignment target exists. Until
-that ships, self-service account deletion is silently degraded (not broken loudly) under
-SQLite-backed production today too — it just happens to leak an orphan row instead of raising,
-which is arguably worse since nobody notices.
+**Product decision made (2026-07-26, by the hub) — ready to implement as its own change, NOT
+bundled into this migration:**
+
+- **Solo household (1 member):** `delete_user` also deletes the `households` row. It's an empty
+  container at that point — no data loss.
+- **Paired household (2 members):** the household row must NOT be deleted — the remaining
+  member is a live paying customer whose data (kids, events, dismissals — everything scoped to
+  `household_id`) lives there. Instead, reuse the EXISTING unpair semantics
+  (`/admin/household/unpair`'s underlying logic in `web_server.py`/`database.py`): promote the
+  remaining member to primary, repoint `households.primary_user_id` to them, and drop the
+  billing tier back to `individual`. **Do not reinvent this path** — there must be exactly one
+  code path for "a household loses a member," whether triggered by admin unpair or by user
+  deletion.
+- **Hard invariant to test for:** deleting a shared household out from under an active second
+  parent must be IMPOSSIBLE. Whoever implements this needs a dedicated test pinning exactly
+  that — a paired household's non-deleted member must retain their household, their kids, and
+  their data after the other member calls `delete_user`.
+
+This needs its own commit, its own review, and its own dual-backend tests — updating
+`database.py` and `database_pg.py` together, since it's a real behavior change, not a
+translation. Until it ships, self-service account deletion is silently degraded (not broken
+loudly) under SQLite-backed production today too — it leaks an orphan `households` row for solo
+users instead of raising, which nobody currently notices; for paired users the risk is worse in
+principle (a delete could theoretically leave a dangling reference into a household the other
+parent still depends on) though the exact current SQLite behavior for that specific case hasn't
+been separately traced here — worth confirming as part of implementing the fix above, not
+assumed.
 
 ---
 
