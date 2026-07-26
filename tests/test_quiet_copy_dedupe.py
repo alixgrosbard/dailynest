@@ -126,3 +126,44 @@ class TestSourceContract:
     def test_all_three_sites_share_one_flag(self):
         src = self._src()
         assert src.count('_quiet_copy_dedupe_enabled()') >= 4
+
+
+class TestSubtitleRestatementGuard:
+    """A subtitle that merely repeats the title is noise, and dropping it
+    loses nothing. The parser-description path has checked this since June;
+    the synthesized _why path never did, so a synthesis that echoed the title
+    printed the same sentence twice (beckykatzdavis, 2026-07-25, Aug 2:
+    "Stevie's 4th Birthday Party at Mohawk Day Camp" under itself)."""
+
+    TITLE = "Stevie's 4th Birthday Party at Mohawk Day Camp"
+
+    def test_synthesized_why_that_restates_the_title_is_dropped(self):
+        out = DigestSender._v2_why_subtitle(
+            {'title': self.TITLE, '_why': self.TITLE})
+        assert self.TITLE not in out
+
+    def test_restatement_detected_through_punctuation_and_case(self):
+        out = DigestSender._v2_why_subtitle(
+            {'title': self.TITLE,
+             '_why': "stevies 4th birthday party at mohawk day camp."})
+        assert 'mohawk' not in out.lower()
+
+    def test_restatement_detected_through_whitespace(self):
+        out = DigestSender._v2_why_subtitle(
+            {'title': self.TITLE,
+             '_why': "Stevie's  4th   Birthday Party at Mohawk Day Camp"})
+        assert 'Mohawk' not in out
+
+    def test_a_real_subtitle_still_renders(self):
+        out = DigestSender._v2_why_subtitle(
+            {'title': self.TITLE,
+             '_why': 'Drop-off party. RSVP by Friday and bring a swimsuit.'})
+        assert 'swimsuit' in out
+
+    def test_description_path_restatement_still_dropped(self):
+        out = DigestSender._v2_why_subtitle(
+            {'title': self.TITLE, 'description': self.TITLE})
+        assert 'Mohawk' not in out
+
+    def test_no_title_no_crash(self):
+        assert isinstance(DigestSender._v2_why_subtitle({'_why': 'x'}), str)

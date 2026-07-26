@@ -8529,6 +8529,24 @@ class DigestSender:
         # title-only — rather than show a confidently-wrong description. Applies
         # to both the synthesized _why and the parser description paths.
         _row_title = item.get('title') or item.get('task') or ''
+        # RESTATEMENT GUARD — both paths. The description fallback above has
+        # checked "is this just the title again?" since June, but the
+        # synthesized _why path never did, so a synthesis that echoed the
+        # title printed the same sentence directly under itself. Founder
+        # spot-check 2026-07-25 (beckykatzdavis, Aug 2): "Stevie's 4th
+        # Birthday Party at Mohawk Day Camp" rendered as its own subtitle.
+        # Dropping a pure restatement loses nothing — the title already said
+        # it — so this is unconditional rather than flagged.
+        if why:
+            try:
+                def _restate_norm(s):
+                    return re.sub(r'\s+', ' ', re.sub(
+                        r'[^a-z0-9 ]', '', (s or '').lower())).strip()
+                if _restate_norm(why) == _restate_norm(_row_title):
+                    why = ''
+            except Exception as _rs_e:
+                print(f"[v2 restatement guard] skipped "
+                      f"(non-fatal): {_rs_e}")
         if why and (_subtitle_is_foreign_party(why, _row_title)
                     or _subtitle_honoree_mismatch(why, _row_title)):
             why = ''
