@@ -434,6 +434,92 @@ def run_watchdog_sweep() -> dict:
     return out
 
 
+# Human-readable names for the utm_content slugs the Wave 1 Meta ads carry,
+# so the alert says which ad won rather than making the founder decode a slug.
+_AD_LABELS = {
+    '4a_school_starts': 'School Starts Soon',
+    '5a_picture_day': 'Picture Day',
+    '4b_same_inbox': 'Same Inbox',
+    '6a_avalanche': 'Avalanche',
+}
+
+
+def _notify_new_signup(user_id: str):
+    """Email the founder the moment a new customer finishes signing up.
+
+    Called once per user from _fire_first_digest_async, behind the same
+    atomic claim that guarantees a single first digest, so it cannot
+    double-send across the onboarding and /billing/success paths.
+
+    Includes the paid-ad attribution captured at landing (utm_* columns on
+    users) so the answer to "is the spend working" is in the email itself
+    rather than requiring a trip to Ads Manager.
+    """
+    db = Database()
+    u = db.get_user(user_id) or {}
+    email = (u.get('email') or user_id or '').strip()
+    name = (u.get('display_name') or u.get('name') or '').strip()
+
+    try:
+        kids = db.get_user_children(user_id) or []
+    except Exception:
+        kids = []
+    kid_bits = []
+    for k in kids:
+        knm = (k.get('name') or '').strip()
+        sch = (k.get('school') or '').strip()
+        kid_bits.append(f"{knm} at {sch}" if knm and sch else (knm or sch))
+    kid_line = '; '.join([b for b in kid_bits if b]) or 'none recorded'
+
+    src = (u.get('utm_source') or '').strip()
+    content = (u.get('utm_content') or '').strip()
+    campaign = (u.get('utm_campaign') or '').strip()
+    if src:
+        ad_name = _AD_LABELS.get(content, content or 'unknown ad')
+        origin = f"PAID: {ad_name} ({src}"
+        origin += f", {campaign})" if campaign else ")"
+    else:
+        origin = 'Organic / direct (no paid attribution)'
+
+    when = datetime.now().strftime('%b %d, %-I:%M %p')
+    subject = f"New signup: {name or email}"
+    details = (
+        f"Who:    {name or '(no name)'} <{email}>\n"
+        f"Came from: {origin}\n"
+        f"Kids:   {kid_line}\n"
+        f"Time:   {when} (server time)\n"
+    )
+
+    try:
+        from email_service import send_email
+        send_email(
+            to=ADMIN_ALERT_EMAIL,
+            subject=subject,
+            html_body=(
+                '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
+                'padding:20px;max-width:520px;">'
+                '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
+                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">New signup</p>'
+                f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
+                f'{name or email}</h2>'
+                '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
+                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Email</td>'
+                f'<td>{email}</td></tr>'
+                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Came from</td>'
+                f'<td><strong>{origin}</strong></td></tr>'
+                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Kids</td>'
+                f'<td>{kid_line}</td></tr>'
+                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">When</td>'
+                f'<td>{when}</td></tr>'
+                '</table></div>'
+            ),
+            text_body=details,
+        )
+        print(f"[NewSignup] alerted founder for {email} ({origin})")
+    except Exception as e:
+        print(f"[NewSignup] send failed for {email}: {e}")
+
+
 def _send_admin_alert(subject: str, details: str):
     """Send an alert email to the admin when something breaks."""
     try:
@@ -2103,6 +2189,17 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
                 _email = _u.get('email', uid)
             except Exception:
                 _email = uid
+
+            # NEW-CUSTOMER ALERT. Rides the same atomic claim that guarantees
+            # one first-digest per user, so it fires exactly once no matter
+            # which path got here (onboarding completion or /billing/success)
+            # and never double-sends. Inside the thread so a slow or failing
+            # send can't delay the page the customer is looking at, and fully
+            # swallowed so alerting can never break a signup.
+            try:
+                _notify_new_signup(uid)
+            except Exception as _e:
+                print(f"[NewSignup] alert failed for user={uid}: {_e!r}")
 
             # Phase 1: 30-day backfill. Non-fatal, but alert the founder so a
             # Dani-shape failure (signup OK but 0 digests) surfaces fast.
