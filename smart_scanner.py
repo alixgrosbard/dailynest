@@ -588,7 +588,7 @@ class SmartScanner:
         """
         print(f"Running scan preview for the past {hours_back} hours...")
 
-        emails_metadata = self._fetch_email_metadata(hours_back)
+        emails_metadata = self._fetch_email_metadata(hours_back, prefer_newest=True)
         print(f"  Found {len(emails_metadata)} total emails")
 
         if not emails_metadata:
@@ -2546,8 +2546,17 @@ Return ONLY the JSON, no other text."""
             except Exception:
                 pass
 
-    def _fetch_email_metadata(self, hours_back: int) -> List[Dict]:
-        """Fetch just metadata (sender, subject, snippet) for classification."""
+    def _fetch_email_metadata(self, hours_back: int,
+                              prefer_newest: bool = False) -> List[Dict]:
+        """Fetch just metadata (sender, subject, snippet) for classification.
+
+        prefer_newest forces newest-first truncation even on a wide window.
+        Catch-up scans deliberately keep the OLDEST slice (that mail is the
+        at-risk tail a catch-up exists to recover), but the signup preview
+        wants the opposite: it is proving "here is what is in your inbox now"
+        to someone deciding whether to pay, so a month-old slice is the wrong
+        evidence. Only the preview passes this.
+        """
         after_time = datetime.now() - timedelta(hours=hours_back)
         after_timestamp = int(after_time.timestamp())
 
@@ -2581,7 +2590,7 @@ Return ONLY the JSON, no other text."""
         # Gmail's newest-first order — the freshest mail is what matters there.
         # 24 is the normal per-user window (config scan_hours); >24 = catch-up.
         NORMAL_WINDOW_HOURS = 24
-        is_catch_up = hours_back > NORMAL_WINDOW_HOURS
+        is_catch_up = hours_back > NORMAL_WINDOW_HOURS and not prefer_newest
         messages = []
         page_token = None
         # Fetch one page past MAX_FETCH so we can SEE the truncation (list total

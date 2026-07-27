@@ -7,7 +7,7 @@
     <img src="/static/logo.svg" alt="DailyNest" style="height: 44px; margin-bottom: 20px;">
     <div class="step-indicator">Scanning your inbox</div>
     <h1 id="scan-title">Checking your email...</h1>
-    <p class="text-muted mb-20" id="scan-subtitle">This takes about 30 seconds.</p>
+    <p class="text-muted mb-20" id="scan-subtitle">This can take a minute or two. Worth the wait.</p>
 </div>
 
 <!-- Loading state -->
@@ -147,7 +147,12 @@
     var jobId = null;
     var pollTimer = null;
     var pollCount = 0;
-    var maxPolls = 40; // 40 polls x 3 seconds = 120 seconds timeout
+    var maxPolls = 75; // 75 polls x 3 seconds = 225 seconds timeout.
+    // A 30-day preview fetches up to 400 messages via sequential Gmail
+    // metadata calls (~100s) plus Claude classification batches (~40s), so
+    // the old 120s ceiling cut off real inboxes mid-scan. Headroom matters
+    // more than speed here: this page is the only proof of value before the
+    // paywall, and a timeout lands right after the Gmail consent screen.
 
     // Start the scan
     fetch('{{ url_for("api_scan_start") }}', {method: 'POST', headers: {'Content-Type': 'application/json'}})
