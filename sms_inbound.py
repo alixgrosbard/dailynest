@@ -634,6 +634,63 @@ def _lead_date_label(parsed: dict) -> str:
         return ''
 
 
+_ITEM_BUCKETS = (
+    ('action_items', ('task', 'title'), 'deadline'),
+    ('events', ('title', 'event', 'name'), 'date'),
+    ('schedule_changes', ('change', 'title'), 'date'),
+    ('items_to_bring', ('item', 'title'), 'deadline'),
+)
+
+
+def _collapse_cross_bucket_dupes(parsed: dict) -> int:
+    """Drop items that restate another item in a different bucket.
+
+    Founder screenshot 2026-07-27: a two-line note produced FOUR items —
+    the parser emitted each thing as an action_item ("Bring cupcakes for
+    Ethical Culture bake sale") AND as an items_to_bring ("Cupcakes"). The
+    reply then said "4 things ... plus 1 more", and her question about the
+    phantom couldn't be answered sensibly.
+
+    Rule: when one item's content words are a SUBSET of another's and their
+    dates agree (or the shorter has none), the shorter is a restatement —
+    keep the richer one. Only collapses across DIFFERENT buckets; two real
+    to-dos in one bucket are never touched. Returns how many were dropped.
+    """
+    entries = []   # (bucket, index, words, date, length)
+    for key, fields, date_field in _ITEM_BUCKETS:
+        for i, it in enumerate(parsed.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            title = next((it.get(f) for f in fields
+                          if (it.get(f) or '').strip()), '') or ''
+            words = _content_words_sms(title)
+            if words:
+                entries.append((key, i, words,
+                                (it.get(date_field) or '').strip(),
+                                len(title)))
+
+    drop = set()
+    for a in entries:
+        for b in entries:
+            if a[0] == b[0] or (a[0], a[1]) in drop:
+                continue
+            # a is a restatement of b when a's words are contained in b's
+            # and b is the richer phrasing.
+            if a[2] < b[2] and a[4] < b[4]:
+                if not a[3] or not b[3] or a[3] == b[3]:
+                    drop.add((a[0], a[1]))
+                    break
+
+    if not drop:
+        return 0
+    for key, _f, _d in _ITEM_BUCKETS:
+        items = parsed.get(key) or []
+        if items:
+            parsed[key] = [it for i, it in enumerate(items)
+                           if (key, i) not in drop]
+    return len(drop)
+
+
 def _name_all(parsed: dict, tz_name: str = None, limit: int = 4) -> str:
     """Name EVERY item with its own date: "Bring cupcakes Mon Jul 27, Bring
     brownies Tue Jul 28".
@@ -916,6 +973,12 @@ def _process_inbound_sms(params: dict, db, *,
     received_iso = _received_iso(user)
     try:
         parsed = _parse_only(db, user, email_for_parser, parser_factory) or {}
+        # Collapse the parser's cross-bucket restatements BEFORE anything
+        # counts, names, or commits them (2026-07-27: a 2-line note read as
+        # "4 things ... plus 1 more").
+        _dropped = _collapse_cross_bucket_dupes(parsed)
+        if _dropped and log:
+            log(f"collapsed {_dropped} cross-bucket duplicate item(s)")
     except Exception as e:
         # Fail-open: nothing was parked, so an ask would dead-end at YES.
         # Say we couldn't read it and invite a retry instead.

@@ -484,3 +484,95 @@ def test_other_questions_still_get_coming_soon(temp_db):
                                                  'action_items': []}),
         send_sms=sink)
     assert result['status'] == 'question_deferred'
+
+
+def test_cross_bucket_restatements_collapse(temp_db):
+    """The '4 things' bug: the parser emitted each thing twice (action_item
+    + items_to_bring). Two lines in must be two items out."""
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', BAKE_SALE_OCR,
+        {'events': [],
+         'action_items': [
+             {'task': 'Bring cupcakes for Ethical Culture bake sale',
+              'deadline': '', 'urgency': 'normal'},
+             {'task': 'Bring brownies for Ethical Culture bake sale',
+              'deadline': '', 'urgency': 'normal'}],
+         'items_to_bring': [
+             {'item': 'Cupcakes', 'deadline': ''},
+             {'item': 'Brownies', 'deadline': ''}]})
+    body = sink.bodies[0]
+    assert '2 things' in body, body
+    assert 'plus' not in body.lower()
+    assert 'Mon' in body and 'Tue' in body
+
+
+def test_collapse_keeps_genuinely_distinct_items():
+    parsed = {
+        'events': [], 'schedule_changes': [],
+        'action_items': [{'task': 'Bring cupcakes', 'deadline': '2026-07-27'}],
+        'items_to_bring': [{'item': 'Swim goggles', 'deadline': '2026-07-27'}],
+    }
+    dropped = sms_inbound._collapse_cross_bucket_dupes(parsed)
+    assert dropped == 0
+    assert len(parsed['action_items']) == 1
+    assert len(parsed['items_to_bring']) == 1
+
+
+def test_collapse_never_merges_two_items_in_one_bucket():
+    """Two real to-dos in the same bucket are never collapsed, even when
+    one's words are a subset of the other's."""
+    parsed = {'events': [], 'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [
+                  {'task': 'Bring cupcakes', 'deadline': ''},
+                  {'task': 'Bring cupcakes and napkins for the bake sale',
+                   'deadline': ''}]}
+    assert sms_inbound._collapse_cross_bucket_dupes(parsed) == 0
+    assert len(parsed['action_items']) == 2
+
+
+def test_collapse_respects_conflicting_dates():
+    """Same words, DIFFERENT dates = two real occurrences, not a dupe."""
+    parsed = {'events': [], 'schedule_changes': [],
+              'action_items': [{'task': 'Bring cupcakes for the bake sale',
+                                'deadline': '2026-07-27'}],
+              'items_to_bring': [{'item': 'Cupcakes',
+                                  'deadline': '2026-08-04'}]}
+    assert sms_inbound._collapse_cross_bucket_dupes(parsed) == 0
+
+
+def test_multi_item_ask_persists_nothing_until_yes(temp_db):
+    """Founder process check 2026-07-27: when we SAY 'Reply YES to add
+    them', nothing may be in the digest yet."""
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [],
+        'action_items': [
+            {'task': 'Bring cupcakes for the bake sale', 'deadline': '',
+             'urgency': 'normal'},
+            {'task': 'Bring brownies for the bake sale', 'deadline': '',
+             'urgency': 'normal'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, message_sid='SMproc',
+                media_url='https://mcs.us1.twilio.com/Content/MEp',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink,
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: BAKE_SALE_OCR)
+    assert result['status'] == 'confirm_asked'
+    assert 'Reply YES' in sink.bodies[0]
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 0, 'items landed in the digest before YES'
+    # And YES then commits exactly those two.
+    sms_inbound.process_inbound_sms(
+        _params(body='YES', message_sid='SMprocyes'), temp_db,
+        send_sms=_SmsSink())
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 2
