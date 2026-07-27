@@ -6657,16 +6657,27 @@ class Database:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
 
-            # Stage 1
+            # Stage 1 — scoped 2026-07-27: the old key (user, source email,
+            # item_type) treated ANY second action item from one email as a
+            # duplicate of the first, so an email or texted photo carrying
+            # two real tasks silently dropped the second (founder bake-sale
+            # note: "Monday - cupcakes / Tuesday - brownies" persisted only
+            # cupcakes; same collapse applies to multi-deadline school
+            # newsletters). The key now includes the normalized task text:
+            # a re-parse of the same email still dedupes (same strings),
+            # while distinct tasks from one source both persist. Reworded
+            # re-parse drift is caught downstream by Stage 2 (fuzzy,
+            # date+type-scoped) and Stage 2b (exact-text twins).
             if source_email_id:
+                _stage1_norm = _normalize_event_title(task or '')
                 cursor.execute(
-                    """SELECT item_id FROM action_items
+                    """SELECT item_id, task FROM action_items
                        WHERE user_id = ? AND source_email_id = ? AND item_type = ?""",
                     (user_id, source_email_id, item_type)
                 )
-                existing = cursor.fetchone()
-                if existing:
-                    return existing['item_id']
+                for _row in cursor.fetchall():
+                    if _normalize_event_title(_row['task'] or '') == _stage1_norm:
+                        return _row['item_id']
 
             # Stage 2b — EXACT-text twin dedup across source emails
             # (2026-06-12 spot-check, karina.rousou: five daily reminder

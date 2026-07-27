@@ -322,3 +322,97 @@ def test_typed_text_never_gets_the_not_kid_question(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] != 'not_kid_asked'
     assert not any("kid-related" in b for b in sink.bodies)
+
+
+# ===========================================================================
+# The bake-sale note (founder test 2026-07-27): "Monday - bring cupcakes /
+# Tuesday - bring brownies". Two to-dos whose days are IN the note. The
+# reply must propose BOTH with DISTINCT days; one YES commits both.
+# ===========================================================================
+
+BAKE_SALE_OCR = (
+    "Bake sale - ethical culture\n"
+    "Monday - bring cupcakes\n"
+    "Tuesday- bring brownies")
+
+def _bake_sale_parsed():
+    """Fresh copy per test — _resolve_item_weekdays stamps dates onto the
+    dict it's given, so sharing one module-level dict poisons later tests."""
+    return {
+        'events': [],
+        'action_items': [
+            {'task': 'Bring cupcakes for Ethical Culture bake sale',
+             'deadline': '', 'urgency': 'normal'},
+            {'task': 'Bring brownies for Ethical Culture bake sale',
+             'deadline': '', 'urgency': 'normal'},
+        ],
+    }
+
+
+def test_bake_sale_note_proposes_both_items_with_distinct_days(temp_db):
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', BAKE_SALE_OCR,
+        _bake_sale_parsed())
+    assert result['status'] == 'confirm_asked'
+    body = sink.bodies[0]
+    assert '2 things' in body
+    assert 'cupcakes' in body
+    assert 'brownies' in body
+    assert 'What date should I use?' not in body
+    # Distinct weekdays resolved from the note's own lines.
+    assert 'Mon' in body and 'Tue' in body
+
+
+def test_bake_sale_yes_commits_both_with_their_own_dates(temp_db):
+    _opted_in_user(temp_db)
+    import json as _j
+    parser = _FakeParser(_bake_sale_parsed())
+    sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, message_sid='SMbake',
+                media_url='https://mcs.us1.twilio.com/Content/ME7',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink(),
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: BAKE_SALE_OCR)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='YES', message_sid='SMbakeyes'), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'yes_added'
+    with temp_db._connection() as conn:
+        rows = conn.execute(
+            "SELECT task, deadline FROM action_items ORDER BY task"
+        ).fetchall()
+    assert len(rows) == 2
+    deadlines = {r[0]: r[1] for r in rows}
+    cup = next(v for k, v in deadlines.items() if 'cupcakes' in k)
+    brown = next(v for k, v in deadlines.items() if 'brownies' in k)
+    assert cup and brown and cup != brown   # DISTINCT days, both real
+
+
+def test_multi_blank_date_reply_bounces_instead_of_sweeping(temp_db):
+    """A single 'Monday' reply to a two-blank payload must not stamp both."""
+    _opted_in_user(temp_db)
+    import json as _j
+    # Park a payload with two dateless items and NO weekday lines to
+    # resolve (so blanks survive parking).
+    parser = _FakeParser(_j.loads(_j.dumps({
+        'events': [],
+        'action_items': [
+            {'task': 'Bring cupcakes', 'deadline': '', 'urgency': 'normal'},
+            {'task': 'Bring brownies', 'deadline': '', 'urgency': 'normal'},
+        ]})))
+    sms_inbound.process_inbound_sms(
+        _params(body='cupcakes and brownies for the bake sale',
+                message_sid='SMblank2'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Monday', message_sid='SMmon'), temp_db, send_sms=sink)
+    assert result['status'] == 'date_reply_ambiguous'
+    assert 'not sure' in sink.bodies[0]
+    # Nothing committed.
+    with temp_db._connection() as conn:
+        n = conn.execute("SELECT COUNT(*) FROM action_items").fetchone()[0]
+    assert n == 0

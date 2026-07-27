@@ -880,17 +880,29 @@ def test_add_action_item_creates_row(db):
 
 
 def test_add_action_item_stage1_dedup_same_email(db):
-    """Stage 1: same source_email_id + item_type returns the existing row."""
+    """Stage 1 rescoped 2026-07-27: same source email + same NORMALIZED TASK
+    dedupes (re-parse idempotency preserved); a DIFFERENT task from the same
+    email is a real second item and must persist. The old key (email + type
+    only) silently dropped every second task from one source — the founder's
+    bake-sale note ("Monday - cupcakes / Tuesday - brownies") kept only the
+    cupcakes, and multi-deadline school newsletters hit the same collapse."""
     user_id = _make_user(db)
     first_id = db.add_action_item(
         item_id=uuid.uuid4().hex, task="RSVP for field trip", user_id=user_id,
         source_email_id="msg_1", item_type="action",
     )
+    # Same email, same task (re-parse) -> deduped to the first row.
+    reparse_id = db.add_action_item(
+        item_id=uuid.uuid4().hex, task="RSVP for field trip", user_id=user_id,
+        source_email_id="msg_1", item_type="action",
+    )
+    assert reparse_id == first_id
+    # Same email, DIFFERENT task -> its own row.
     second_id = db.add_action_item(
-        item_id=uuid.uuid4().hex, task="Something totally different text",
+        item_id=uuid.uuid4().hex, task="Bring brownies for the bake sale",
         user_id=user_id, source_email_id="msg_1", item_type="action",
     )
-    assert second_id == first_id
+    assert second_id != first_id
 
 
 def test_add_action_item_stage2b_exact_twin_dedup(db):

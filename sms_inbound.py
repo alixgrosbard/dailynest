@@ -66,6 +66,10 @@ REPLY_DATE_ASK = "Got it: {title}. What date should I use?"
 REPLY_DATE_GUESS = ("Got it: {title}. Is that {guess}? Reply YES, or text "
                     "me the right date.")
 REPLY_DATE_APPLIED = "Added: {title}, {when}."
+# Multi-item proposal: every parked item carries its own resolved date
+# (founder test 2026-07-27, the bake-sale note: "Monday - cupcakes /
+# Tuesday - brownies" must propose BOTH with DISTINCT days).
+REPLY_MULTI_GUESS = "Got it, {n} things: {listing}. Reply YES to add them."
 # NOTHING_FOUND: founder pilot bug 2026-07-19 — we used to ask "want me to
 # add this?" even when extraction found nothing, so YES dead-ended at
 # "nothing waiting." Never ask a question whose answer is a dead end.
@@ -285,6 +289,19 @@ def _looks_kid_related(db, owner_uid, parsed: dict,
         # the not-kid question must never speed-bump the core use case.
         if _KID_DOMAIN_RE.search(text):
             return True
+        # The kids' REGISTERED SCHOOL names count too (founder bake-sale
+        # note 2026-07-27: "Bake sale - ethical culture" names her kids'
+        # school, not a kid, and carries no generic school word). Match on
+        # distinctive words from each child's school field; require two
+        # hits for multi-word names so 'culture' alone can't false-match.
+        for c in (db.get_user_children(owner_uid) or []):
+            school_words = [w for w in _content_words_sms(c.get('school'))
+                            if len(w) > 3 and w not in ('school',)]
+            if not school_words:
+                continue
+            hits = sum(1 for w in school_words if w in text)
+            if hits >= min(2, len(school_words)):
+                return True
         return False
     except Exception:
         return True
@@ -294,7 +311,8 @@ _KID_DOMAIN_RE = re.compile(
     r'\b(school|elementary|kindergarten|preschool|camp|grade|class(?:room)?|'
     r'teacher|principal|pta|pto|recess|aftercare|after-school|carpool|'
     r'dismissal|dismissed|permission slip|field trip|spirit (?:day|week)|'
-    r'theme day|homework|recital|tuition|backpack|playdate|'
+    r'theme day|homework|recital|tuition|backpack|playdate|bake sale|'
+    r'book fair|picture day|fundraiser|'
     r'kid|kids|child|children|son|daughter)\b')
 
 
@@ -329,6 +347,102 @@ def _merge_parsed(a: dict, b: dict) -> dict:
                 'items_to_bring'):
         out[key] = list(out.get(key) or []) + list((b or {}).get(key) or [])
     return out
+
+
+_WEEKDAY_RE = re.compile(
+    r'\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b',
+    re.IGNORECASE)
+
+
+def _resolve_item_weekdays(parsed: dict, combined_text: str,
+                           tz_name: str = None, now=None) -> int:
+    """Stamp per-item dates from weekday words in the SOURCE's own lines.
+
+    Founder test 2026-07-27: a note reading "Monday - bring cupcakes /
+    Tuesday - bring brownies" produced two dateless to-dos and a "what date
+    should I use?" — but the note NAMED the days. For each held item lacking
+    a date, find the source line that mentions the item (shared distinctive
+    word) and, if that line carries a weekday, resolve it FORWARD from
+    receipt. The days come from her own note, so this is resolution, not
+    invention. Items stay HELD (a photo still confirms before committing) —
+    but the ask can now propose real dates per item, and one YES commits
+    them all with DISTINCT dates. Returns how many items were stamped."""
+    lines = [ln for ln in (combined_text or '').splitlines() if ln.strip()]
+    stamped = 0
+    for key, text_fields, date_field in (
+            ('events', ('title', 'event', 'name'), 'date'),
+            ('schedule_changes', ('change', 'title'), 'date'),
+            ('action_items', ('task', 'title'), 'deadline'),
+            ('items_to_bring', ('item', 'title'), 'deadline')):
+        for it in (parsed.get(key) or []):
+            if not isinstance(it, dict) or (it.get(date_field) or '').strip():
+                continue
+            item_text = next((it.get(f) for f in text_fields
+                              if (it.get(f) or '').strip()), '') or ''
+            words = {w for w in _content_words_sms(item_text) if len(w) > 3}
+            if not words:
+                continue
+            # BEST-matching weekday line wins, not the first line sharing
+            # any word — 'bring' alone matched the cupcakes line for the
+            # brownies too and stamped both Monday (caught by the bake-sale
+            # fixture test). Tie across different weekdays = ambiguous, no
+            # stamp.
+            best = None            # (overlap, weekday_word)
+            tied_across_days = False
+            for ln in lines:
+                m = _WEEKDAY_RE.search(ln)
+                if not m:
+                    continue
+                overlap = len(words & _content_words_sms(ln))
+                if not overlap:
+                    continue
+                if best is None or overlap > best[0]:
+                    best = (overlap, m.group(1))
+                    tied_across_days = False
+                elif overlap == best[0] and \
+                        m.group(1).lower() != best[1].lower():
+                    tied_across_days = True
+            if best and not tied_across_days:
+                iso = _parse_date_reply(best[1], tz_name, now=now)
+                if iso:
+                    it[date_field] = iso
+                    stamped += 1
+    return stamped
+
+
+def _content_words_sms(text: str) -> set:
+    return {w for w in re.findall(r'[a-z0-9]+', (text or '').lower())
+            if len(w) > 2}
+
+
+def _dated_items_listing(parsed: dict, tz_name: str = None) -> list:
+    """[(title, iso_date)] for every held item that now carries a date."""
+    out = []
+    for key, text_fields, date_field in (
+            ('events', ('title', 'event', 'name'), 'date'),
+            ('schedule_changes', ('change', 'title'), 'date'),
+            ('action_items', ('task', 'title'), 'deadline'),
+            ('items_to_bring', ('item', 'title'), 'deadline')):
+        for it in (parsed.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            title = next((it.get(f) for f in text_fields
+                          if (it.get(f) or '').strip()), '') or ''
+            d = (it.get(date_field) or '').strip()
+            if title and d:
+                out.append((title.strip(), d))
+    return out
+
+
+def _count_blank_dates(parsed: dict) -> int:
+    n = 0
+    for key, field in (('events', 'date'), ('schedule_changes', 'date'),
+                       ('action_items', 'deadline'),
+                       ('items_to_bring', 'deadline')):
+        for it in (parsed.get(key) or []):
+            if isinstance(it, dict) and not (it.get(field) or '').strip():
+                n += 1
+    return n
 
 
 def _suggested_date(parsed: dict):
@@ -815,6 +929,12 @@ def _process_inbound_sms(params: dict, db, *,
         return result
 
     if has_held:
+        # The source's own weekday words become per-item dates BEFORE the
+        # payload parks, so a later YES commits every item with its OWN day
+        # (founder test 2026-07-27: the bake-sale note named Monday AND
+        # Tuesday; asking "what date?" was wrong, and a single answer would
+        # have swept one date across both items).
+        _resolve_item_weekdays(held, combined_text, user.get('timezone'))
         # Park the ungrounded remainder for a later YES (whole payload when
         # nothing was grounded).
         payload = json.dumps({'email': email_for_parser, 'parsed': held},
@@ -826,20 +946,32 @@ def _process_inbound_sms(params: dict, db, *,
         if has_held:
             # Ask about the DATE by name rather than a bare "reply YES" —
             # she's in a live thread and can just answer (founder call
-            # 2026-07-25). A parser suggestion becomes "Is that Tue Jul 28?";
-            # with none, an open "what date?". Either way a date-shaped
-            # reply commits it, and YES still adds it undated.
+            # 2026-07-25). When every parked item now carries its own date,
+            # propose them ALL; otherwise a single suggestion becomes "Is
+            # that Tue Jul 28?", and with nothing, an open "what date?".
             _titles = _pending_titles(held)
             _title = _titles[0] if _titles else 'that'
-            _suggested = _suggested_date(held)
-            if _suggested:
-                _reply(send_sms, user, REPLY_DATE_GUESS.format(
-                    title=_title,
-                    guess=_friendly_date(_suggested, user.get('timezone'))),
-                    log, result)
+            _dated = _dated_items_listing(held, user.get('timezone'))
+            if len(_dated) > 1 and _count_blank_dates(held) == 0:
+                listing = ', '.join(
+                    f"{_fit_title(t)} "
+                    f"{_friendly_date(d, user.get('timezone'))}"
+                    for t, d in _dated[:3])
+                if len(_dated) > 3:
+                    listing += f", plus {len(_dated) - 3} more"
+                _reply(send_sms, user, REPLY_MULTI_GUESS.format(
+                    n=len(_dated), listing=listing), log, result)
             else:
-                _reply(send_sms, user,
-                       REPLY_DATE_ASK.format(title=_title), log, result)
+                _suggested = _suggested_date(held)
+                if _suggested:
+                    _reply(send_sms, user, REPLY_DATE_GUESS.format(
+                        title=_title,
+                        guess=_friendly_date(_suggested,
+                                             user.get('timezone'))),
+                        log, result)
+                else:
+                    _reply(send_sms, user,
+                           REPLY_DATE_ASK.format(title=_title), log, result)
             result['status'] = 'confirm_asked'
         else:
             # Parse produced NOTHING (no items at all): never ask a YES
@@ -895,7 +1027,24 @@ def _handle_date_reply(db, user, owner_uid, pending, iso_date, sms_id,
     except Exception:
         held = {}
     email_dict = held.get('email') or {}
-    parsed = _apply_date_to_parsed(held.get('parsed') or {}, iso_date)
+    parsed = held.get('parsed') or {}
+    # One replied date may fill ONE blank. With several blank items the
+    # answer is ambiguous (whose date is it?) — never sweep it across all
+    # of them (founder test 2026-07-27: a reply of "Monday" would have
+    # landed on the brownies too). Multiple blanks: bounce the question
+    # back naming both rather than guessing.
+    if _count_blank_dates(parsed) > 1:
+        titles = _pending_titles(parsed)
+        _reply(send_sms, user,
+               ("I have {n} things waiting ({titles}) and I'm not sure "
+                "which one that date is for. Text it like 'cupcakes "
+                "Monday' and I'll sort them out.").format(
+                    n=len(titles),
+                    titles=', '.join(_fit_title(t, 30) for t in titles[:3])),
+               log, result)
+        result['status'] = 'date_reply_ambiguous'
+        return result
+    parsed = _apply_date_to_parsed(parsed, iso_date)
     held_source = email_dict.get('id') or sms_id
 
     try:
@@ -925,6 +1074,16 @@ def _handle_date_reply(db, user, owner_uid, pending, iso_date, sms_id,
         _reply(send_sms, user, REPLY_ALREADY, log, result)
         result['status'] = 'date_reply_already'
     return result
+
+
+def _fit_title(title: str, limit: int = 40) -> str:
+    t = (title or '').strip()
+    if len(t) <= limit:
+        return t
+    cut = t[:limit - 3]
+    if ' ' in cut:
+        cut = cut.rsplit(' ', 1)[0]
+    return cut + '...'
 
 
 def _friendly_date(iso_date: str, tz_name: str = None) -> str:
