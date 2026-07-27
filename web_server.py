@@ -2843,7 +2843,14 @@ def api_scan_start():
 
                 gmail = GmailClient(credentials=creds)
                 scanner = SmartScanner(gmail_client=gmail)
-                results = scanner.scan_preview(hours_back=168)
+                # 30 days, matching the first digest's backfill
+                # (_fire_first_digest_async runs run_initial_scan_for_user at
+                # hours_back=720). The preview is the ONLY proof of value a
+                # cold visitor sees before the paywall, so it must not look at
+                # a shorter window than the digest they are about to buy. At 7
+                # days an off-season signup (July, between camp sessions) could
+                # land on an empty page immediately before being asked to pay.
+                results = scanner.scan_preview(hours_back=720)
 
                 db.update_scan_job(job_id, status='complete', results=results)
             except Exception as e:

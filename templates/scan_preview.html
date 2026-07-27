@@ -62,9 +62,9 @@
 <!-- Zero results state (hidden initially) -->
 <div id="zero-state" style="display: none;">
     <div class="card" style="text-align: center; padding: 32px;">
-        <p style="font-size: 16px; color: var(--text); margin-bottom: 8px; font-weight: 600;">We didn't find kid-related emails from the past week.</p>
+        <p style="font-size: 16px; color: var(--text); margin-bottom: 8px; font-weight: 600;">Your inbox is quiet right now. That's normal for this time of year.</p>
         <p style="font-size: 14px; color: #7C7C8A; margin-bottom: 24px;">
-            That's fine. DailyNest will keep scanning going forward. You can also tell us what to look for.
+            Summer is the quiet season. The school and activity email starts a week or two before the first bell, and DailyNest is already watching for it. Tell us anything specific you want us to catch.
         </p>
         <textarea id="zero-override-text" rows="3" placeholder="e.g., soccer team emails from Coach Martinez, emails from Bright Horizons daycare" style="margin-bottom: 12px;"></textarea>
         <div style="display: flex; gap: 12px; justify-content: center;">
@@ -129,7 +129,7 @@
 <script>
 (function() {
     var messages = [
-        "Looking through the last week of email...",
+        "Looking through the last month of email...",
         "Finding messages about school, activities, and appointments...",
         "Almost done. Organizing what we found..."
     ];
@@ -191,13 +191,13 @@
 
         if (!results || results.total === 0) {
             document.getElementById('scan-title').textContent = 'No kid-related emails found';
-            document.getElementById('scan-subtitle').textContent = 'We checked the past 7 days.';
+            document.getElementById('scan-subtitle').textContent = 'We checked the past 30 days.';
             document.getElementById('zero-state').style.display = 'block';
             return;
         }
 
         document.getElementById('scan-title').textContent = 'Here\'s what we found';
-        document.getElementById('scan-subtitle').textContent = results.total + ' kid-related emails from the past week.';
+        document.getElementById('scan-subtitle').textContent = results.total + ' kid-related emails from the past 30 days.';
         document.getElementById('results-state').style.display = 'block';
 
         var grid = document.getElementById('category-grid');
