@@ -736,8 +736,10 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 4) -> str:
             new_time = _friendly_time(it.get('new_time') or '')
             if new_time and new_time not in label:
                 label = f"{label}, {new_time}" if label else new_time
+            clean_title, connector = _strip_trailing_when(title)
+            joiner = f" {connector}" if (connector and label) else ''
             named.append(
-                f"{_fit_title(_strip_trailing_when(title))} {label}".strip())
+                f"{_fit_title(clean_title)}{joiner} {label}".strip())
     if not named:
         return ''
     if len(named) <= limit:
@@ -1337,16 +1339,38 @@ _TRAILING_RELATIVE_RE = re.compile(
     re.IGNORECASE)
 
 
-def _strip_trailing_when(title: str) -> str:
-    """Drop a trailing day reference from a title we're about to date."""
+# "moved from (its/the) usual day/time" is parser scaffolding. Left in, it
+# strands the appended date on the FROM side: "moved from usual day Thu Jul
+# 30, 5:30pm" reads as if Thursday were the OLD day (founder 2026-07-27).
+_FROM_USUAL_RE = re.compile(
+    r'\s*\bfrom\s+(?:its|the|their)?\s*usual\s+(?:day|time|schedule)\b',
+    re.IGNORECASE)
+
+
+def _strip_trailing_when(title: str):
+    """Prepare a title for an appended date. Returns (title, connector).
+
+    The connector is 'to' when the title ended with "... to <weekday>", so
+    the caller can re-attach the resolved date on the correct side:
+    "Soccer practice moved TO Thu Jul 30" rather than the ambiguous
+    "Soccer practice moved from usual day Thu Jul 30" (founder
+    2026-07-27: "it sounds like July 30, 5:30 is the usual day")."""
     t = (title or '').strip()
+    connector = ''
     for _ in range(2):        # e.g. "... to Thursday this week"
+        m = _TRAILING_WHEN_RE.search(t)
+        if m and re.match(r'^[\s,]*to\b', m.group(0), re.IGNORECASE):
+            connector = 'to'
         new = _TRAILING_RELATIVE_RE.sub('', _TRAILING_WHEN_RE.sub('', t))
         new = new.rstrip(' ,;-').strip()
         if new == t or not new:
             break
         t = new
-    return t or (title or '').strip()
+    # Drop the now-dangling "from usual day" scaffolding.
+    cleaned = _FROM_USUAL_RE.sub('', t).rstrip(' ,;-').strip()
+    if cleaned:
+        t = cleaned
+    return (t or (title or '').strip()), connector
 
 
 def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result):

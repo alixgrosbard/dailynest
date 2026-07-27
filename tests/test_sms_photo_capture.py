@@ -661,11 +661,24 @@ def test_strip_trailing_when_keeps_real_titles():
     keep = ('Pajama Day', 'Crazy Hair Day', 'Bring cupcakes',
             'Sunday School registration')
     for t in keep:
-        assert sms_inbound._strip_trailing_when(t) == t, t
-    # Trailing references go.
+        assert sms_inbound._strip_trailing_when(t) == (t, ''), t
+    # Trailing references go, and a 'to' connector is reported back so the
+    # caller can re-attach the date on the right side.
     assert sms_inbound._strip_trailing_when(
-        'Soccer practice moved to Thursday') == 'Soccer practice moved'
+        'Soccer practice moved to Thursday') == ('Soccer practice moved', 'to')
     assert sms_inbound._strip_trailing_when(
-        'Return library books tomorrow') == 'Return library books'
+        'Return library books tomorrow') == ('Return library books', '')
     assert sms_inbound._strip_trailing_when(
-        'Pack swim bag on Friday') == 'Pack swim bag'
+        'Pack swim bag on Friday') == ('Pack swim bag', '')
+
+
+def test_moved_to_reads_unambiguously():
+    """Founder 2026-07-27: 'moved from usual day Thu Jul 30, 5:30pm'
+    sounded like Thursday was the OLD day. Keep the 'to'."""
+    parsed = {'events': [], 'action_items': [], 'items_to_bring': [],
+              'schedule_changes': [{
+                  'change': 'Soccer practice moved from usual day to Thursday',
+                  'date': '2026-07-30', 'new_time': '17:30'}]}
+    out = sms_inbound._name_all(parsed)
+    assert out == 'Soccer practice moved to Thu Jul 30, 5:30pm'
+    assert 'usual day' not in out
