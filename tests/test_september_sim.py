@@ -1010,6 +1010,66 @@ def test_grader_prompt_still_says_abstaining_not_wrong_kid():
     assert 'do NOT mark such an item WRONG_KID' in p
 
 
+def test_grader_prompt_bans_catch_all_labels_as_wrong_kid():
+    """The founder's rule restored after ba0635b: "Family"/"Household"/"All"/
+    "Both"/"Unknown" and similar catch-all labels are NOT a valid child
+    attribution. When we don't know the child the pill must be BLANK, not a
+    catch-all; a catch-all used in place of blank is WRONG_KID with a
+    "CATCH-ALL LABEL:" detail prefix."""
+    p = sim_september._GRADE_SYSTEM
+    # The catch-all labels must be named as invalid.
+    assert 'CATCH-ALL LABELS ARE NOT A CHILD' in p
+    for label in ('"Family"', '"Household"', '"All"', '"Both"', '"Unknown"'):
+        assert label in p
+    # It must route to WRONG_KID with the detail-prefix convention.
+    assert 'A catch-all label used in place of blank is WRONG_KID' in p
+    assert 'CATCH-ALL LABEL:' in p
+    # The correct value when the child is unknown is BLANK, not a catch-all.
+    assert 'the correct value is BLANK, never a catch-all label' in p
+
+
+def test_grader_prompt_catch_all_ban_does_not_weaken_roster_inference():
+    """The catch-all ban and the roster-supported-inference clause are
+    compatible: roster inference names a REAL child (OK); the catch-all rule
+    bans a FAKE one. Both clauses must be present verbatim."""
+    p = sim_september._GRADE_SYSTEM
+    # Roster-supported inference (ba0635b) still present verbatim.
+    assert 'roster-supported inference is CORRECT, not a guess' in p
+    assert 'EXACTLY ONE child in the roster attends' in p
+    # And the prompt explicitly reconciles the two (REAL child OK, FAKE banned).
+    assert 'names a REAL roster child and is OK; the catch-all rule bans a FAKE one.' in p
+
+
+def test_grader_prompt_abstention_clause_unchanged():
+    """The catch-all restoration must not disturb abstention-is-correct."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'abstaining' in p.lower()
+    assert 'Guessing a child is the error; abstaining (leaving the kid blank) is NOT.' in p
+    assert 'do NOT mark such an item WRONG_KID' in p
+
+
+def test_grader_prompt_extra_item_covers_adult_congregation_content():
+    """EXTRA_ITEM must explicitly cover adult-only / congregation-wide
+    affiliation-org programming with no child hook (the BRCA webinar + adult
+    author talk from the synagogue newsletter). No new class is added."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'adult-only or congregation-wide programming from an affiliation org' in p
+    # Affiliation orgs named.
+    for org in ('synagogue', 'church', 'JCC', 'museum'):
+        assert org in p
+    assert 'no child-specific hook' in p
+    # It stays out of the digest under ANY pill, including blank.
+    assert "does not belong in a kids' digest under ANY pill" in p
+
+
+def test_discrepancy_classes_unchanged_after_catch_all_restore():
+    """No new discrepancy class was introduced (rule moratorium)."""
+    assert sim_september.DISCREPANCY_CLASSES == (
+        'OK', 'MISSED_EVENT', 'WRONG_DATE', 'WRONG_KID',
+        'MISSED_TASK', 'EXTRA_ITEM', 'DEMOTED_TO_TRAY',
+    )
+
+
 def test_unplaceable_finding_counts_while_grading_ok_on_attribution():
     """An UNPLACEABLE-prefixed finding increments summary.unplaceable_items and
     lists the offending title, while the finding still grades OK — so the

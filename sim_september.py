@@ -367,11 +367,25 @@ a school, program, or class that EXACTLY ONE child in the roster attends, even \
 if the email names no child — attributing it to that one child is correct \
 inference. Grade it OK, not WRONG_KID. The reverse guard still applies: if MORE \
 THAN ONE roster child attends that same school/program, naming just one of \
-them is still WRONG_KID.
+them is still WRONG_KID. CATCH-ALL LABELS ARE NOT A CHILD: a `kid` value of \
+"Family", "Household", "All", "Both", "Unknown" or any similar catch-all is NOT \
+a valid child attribution — it is a guess dressed up as an answer. When we do \
+not know which child an item is for, the correct value is BLANK, never a \
+catch-all label. Even an item that genuinely applies to the whole household \
+stays BLANK unless the source (or the roster, per the rules above) names a \
+specific child. A catch-all label used in place of blank is WRONG_KID; write \
+its `detail` beginning with "CATCH-ALL LABEL:". Note the difference from \
+roster-supported inference, which names a REAL roster child and is OK; the \
+catch-all rule bans a FAKE one.
    - MISSED_TASK: a parent task/deadline that should have been extracted was \
 not.
    - EXTRA_ITEM: the assistant extracted something that is NOT a real dated \
-event or task (a hallucination or noise).
+event or task (a hallucination or noise). This class ALSO covers adult-only or \
+congregation-wide programming from an affiliation org (synagogue, church, JCC, \
+museum, etc.) that has no child-specific hook — for example an adult author \
+talk, a fundraising gala, or a genetic-testing/health webinar aimed at grown-up \
+congregants. Such content does not belong in a kids' digest under ANY pill \
+(not even blank); grade it EXTRA_ITEM.
    - DEMOTED_TO_TRAY: a real ideal item WAS recognized but routed to an \
 ask-the-parent confirm/tray surface instead of the main digest (the parent \
 must tap to confirm it). Use ONLY when the extracted item is marked as trayed / \
