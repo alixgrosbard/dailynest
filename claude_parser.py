@@ -3462,6 +3462,14 @@ class ClaudeParser:
         # filter and the prompt's TODAY'S DATE, so a west-of-UTC evening
         # digest doesn't drop same-day events. None -> legacy server-local.
         self.timezone = timezone
+        # TEST SEAM ONLY (replay clock, 2026-07-27). When a caller replays
+        # historical mail while the machine clock says "now", the prompt's
+        # "TODAY'S DATE" would resolve undated relative phrases ("October 5")
+        # forward to the wrong year. Setting as_of_date to the mail's own era
+        # makes the parser reason as-of that day. Default None = read the real
+        # clock, so the PRODUCTION path is byte-identical when this is unset.
+        # Accepts an ISO 'YYYY-MM-DD' string. Only sim_september sets it.
+        self.as_of_date = None
         # Truncation tuned for: enough room for long school newsletters AFTER
         # body compaction strips URL noise (~30-50% reduction). 12k strikes a
         # balance — original 3k was dropping bottom-of-newsletter events,
@@ -3475,6 +3483,38 @@ class ClaudeParser:
         # Camp guides are bounded, so keep them whole up to this higher cap.
         self.max_camp_body_length = 30000
         self.batch_size = 10  # Process emails in batches
+
+    def _prompt_today_iso(self, email_date: str = None) -> str:
+        """'YYYY-MM-DD' for the prompt's TODAY'S DATE line.
+
+        Resolution order (test seam, production-inert):
+          1. `email_date` — the email's own send date, when the caller has it
+             in scope (per-email fidelity at the single-email chunk sites).
+          2. `self.as_of_date` — a replay clock set by sim_september only.
+          3. The real clock in the parent's timezone (production path).
+
+        With as_of_date unset AND no email_date, this returns exactly
+        today_iso(self.timezone), so production is byte-identical.
+        """
+        if email_date:
+            return email_date
+        if self.as_of_date:
+            return self.as_of_date
+        return today_iso(self.timezone)
+
+    def _prompt_today_display(self) -> str:
+        """Human-readable 'Weekday, Month DD, YYYY' for TODAY'S DATE.
+
+        Honors as_of_date (replay clock) when set; otherwise the real clock.
+        Byte-identical to local_now(self.timezone).strftime(...) when unset.
+        """
+        if self.as_of_date:
+            try:
+                return datetime.strptime(
+                    self.as_of_date, '%Y-%m-%d').strftime('%A, %B %d, %Y')
+            except (TypeError, ValueError):
+                pass
+        return local_now(self.timezone).strftime('%A, %B %d, %Y')
 
     @staticmethod
     def _normalize_children(children) -> List[Dict]:
@@ -5019,7 +5059,7 @@ class ClaudeParser:
         prompt = f"""You are extracting EVERY dated bullet from a school newsletter.
 
 EMAIL SEND DATE: {email_date or 'unknown'}
-TODAY'S DATE: {today_iso(self.timezone)}
+TODAY'S DATE: {self._prompt_today_iso(email_date)}
 
 NEWSLETTER BODY:
 {body}
@@ -5215,7 +5255,7 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
         prompt = f"""You are reading ONE email for a busy parent and capturing what it asks of them, by date. Be COMPLETE, but group by the REAL THING — never shred one event into many rows.
 
 EMAIL SEND DATE: {email_date or 'unknown'}
-TODAY'S DATE: {today_iso(self.timezone)}
+TODAY'S DATE: {self._prompt_today_iso(email_date)}
 
 EMAIL BODY:
 {body}
@@ -5489,8 +5529,8 @@ Return ONLY the JSON object. No commentary."""
 
         prompt = f"""{self._role_header()}
 
-{personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {local_now(self.timezone).strftime('%A, %B %d, %Y')}
-TODAY'S DATE (ISO): {today_iso(self.timezone)}
+{personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {self._prompt_today_display()}
+TODAY'S DATE (ISO): {self._prompt_today_iso()}
 
 EMAILS TO ANALYZE:
 {emails_text}
@@ -5887,7 +5927,7 @@ STRICT RULES:
    - If an invite says "Thu. Jun. 11" the date is June 11, NOT today's date. NEVER substitute today's date when a specific date is stated in the email.
    - If an email says "Jun. 11" or "June 11", the date is 2026-06-11. Parse the ACTUAL month and day from the text.
 
-6. Today is {local_now(self.timezone).strftime('%A, %B %d, %Y')}. Only extract items for today or the future.
+6. Today is {self._prompt_today_display()}. Only extract items for today or the future.
 
 7. NEWSLETTERS WITH MULTIPLE EVENTS: school and activity newsletters routinely list several upcoming
    dates as a bulleted "Reminders" or "Upcoming Events" section. EXTRACT EVERY DATED BULLET as its

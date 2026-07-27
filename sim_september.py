@@ -776,6 +776,20 @@ def run_september_sim(user_id, start_date, end_date,
     events, actions = [], []
     for i in range(0, len(kid_emails), bsize):
         chunk = kid_emails[i:i + bsize]
+        # Replay clock (Amendment B6, extended to the parser's own "today").
+        # We replay 2025 mail while the machine clock says 2026, so leaving the
+        # parser to read the real clock resolves undated relative phrases
+        # ("October 5") forward to the WRONG year. Anchor the parser's TODAY'S
+        # DATE to the batch's NEWEST email send date — the era the mail was
+        # written in, which is what a production parse (run within days of
+        # arrival) would see. The single-email chunk sites derive per-email
+        # dates on their own; this batch-level anchor governs the main prompt.
+        # Residual: within a batch, emails older than the newest see the newest
+        # date at the main site, but same-window batches (the September fetch)
+        # share an era so the year is always correct.
+        batch_dates = [parser._email_date_to_iso(e.get('date', '')) for e in chunk]
+        batch_dates = [d for d in batch_dates if d]
+        parser.as_of_date = max(batch_dates) if batch_dates else None
         try:
             b = parse_fn(parser, chunk) or {}
         except Exception as e:
