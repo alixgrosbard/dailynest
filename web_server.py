@@ -5837,18 +5837,29 @@ def _sim_results_dir():
 
 
 def _run_september_sim_job(user_id, start_date, end_date, max_emails,
-                           result_path):
+                           result_path, runs=1):
     """Daemon-thread body: run the sim and write the result JSON to
     result_path. Never raises out of the thread — a failure writes an error
-    result so the poller sees it."""
+    result so the poller sees it.
+
+    runs > 1 uses the median+band governance path (aggregate_multi_run): the
+    parser and scanner run at production temperature, so a SINGLE run is a
+    coin flip (the same account measured 19%, 77% and 22% on 2026-07-27 with
+    no product change). The published weekly number is a median of N with the
+    spread visible, never a bare point estimate."""
     import json as _json
     import sim_september
     payload = {'status': 'running', 'user_id': user_id,
                'start': start_date, 'end': end_date}
     try:
-        result = sim_september.run_september_sim(
-            user_id=user_id, start_date=start_date, end_date=end_date,
-            max_emails=max_emails)
+        if runs and int(runs) > 1:
+            result = sim_september.run_september_sim_multi(
+                user_id=user_id, start_date=start_date, end_date=end_date,
+                runs=int(runs), max_emails=max_emails)
+        else:
+            result = sim_september.run_september_sim(
+                user_id=user_id, start_date=start_date, end_date=end_date,
+                max_emails=max_emails)
         payload = {'status': 'done', 'result': result}
     except Exception as e:
         import traceback
@@ -5954,6 +5965,14 @@ def admin_september_sim():
     # same ceiling internally.
     max_emails = max(1, min(max_emails, sim_september.MAX_EMAILS_HARD_CEILING))
 
+    # &runs=N -> median+band governance number instead of a single coin flip.
+    # Clamped by sim_september to [1, MULTI_RUN_MAX].
+    try:
+        sim_runs = int(request.args.get('runs', '1'))
+    except (TypeError, ValueError):
+        sim_runs = 1
+    sim_runs = max(1, min(sim_runs, sim_september.MULTI_RUN_MAX))
+
     ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
     result_path = os.path.join(
         results_dir, f"sim_{ts}_{user['id'][:8]}.json")
@@ -5967,7 +5986,8 @@ def admin_september_sim():
 
     threading.Thread(
         target=_run_september_sim_job,
-        args=(user['id'], start_date, end_date, max_emails, result_path),
+        args=(user['id'], start_date, end_date, max_emails, result_path,
+              sim_runs),
         daemon=True, name='september-sim',
     ).start()
 
@@ -5976,6 +5996,7 @@ def admin_september_sim():
         'user': user_email,
         'window': {'start': start_date, 'end_exclusive': end_date},
         'max_emails': max_emails,
+        'runs': sim_runs,
         'result_file': os.path.basename(result_path),
         'poll': '/admin/september-sim?key=...&status=1  (add &full=1 for detail)',
     }, 202
