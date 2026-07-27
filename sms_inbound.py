@@ -729,7 +729,15 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 4) -> str:
                 continue
             d = (it.get(date_field) or '').strip()
             label = _friendly_date(d, tz_name) if d else ''
-            named.append(f"{_fit_title(title)} {label}".strip())
+            # A schedule change carries the NEW time in its own field; the
+            # date field often has none. Without this the reply dropped the
+            # whole point of "practice moves to Thursday, 5:30 not 5:00"
+            # (founder 2026-07-27).
+            new_time = _friendly_time(it.get('new_time') or '')
+            if new_time and new_time not in label:
+                label = f"{label}, {new_time}" if label else new_time
+            named.append(
+                f"{_fit_title(_strip_trailing_when(title))} {label}".strip())
     if not named:
         return ''
     if len(named) <= limit:
@@ -1289,12 +1297,56 @@ def _fit_title(title: str, limit: int = 40) -> str:
 
 
 def _friendly_date(iso_date: str, tz_name: str = None) -> str:
-    """'2026-07-28' -> 'Tue Jul 28' (bare ISO reads like a receipt)."""
+    """'2026-07-28' -> 'Tue Jul 28'. A parser date may carry a TIME
+    ('2026-07-30 17:30' — the events schema is "YYYY-MM-DD or YYYY-MM-DD
+    HH:MM if time specified"), and dropping it lost the whole point of a
+    time-change message (founder 2026-07-27: "What about the time
+    change?"). Renders as 'Thu Jul 30, 5:30pm'."""
+    raw = (iso_date or '').strip()
     try:
         from datetime import datetime as _dt
-        return _dt.strptime(iso_date, '%Y-%m-%d').strftime('%a %b %-d')
+        label = _dt.strptime(raw[:10], '%Y-%m-%d').strftime('%a %b %-d')
     except Exception:
-        return iso_date
+        return raw
+    t = _friendly_time(raw[10:])
+    return f"{label}, {t}" if t else label
+
+
+def _friendly_time(fragment: str) -> str:
+    """'17:30' -> '5:30pm'; '17:00' -> '5pm'. Empty for anything unclear."""
+    m = re.search(r'(\d{1,2}):(\d{2})', fragment or '')
+    if not m:
+        return ''
+    hh, mm = int(m.group(1)), m.group(2)
+    if not (0 <= hh <= 23):
+        return ''
+    suffix = 'am' if hh < 12 else 'pm'
+    h12 = hh % 12 or 12
+    return f"{h12}{'' if mm == '00' else ':' + mm}{suffix}"
+
+
+# Trailing day/date phrases the parser leaves inside a title. We append the
+# resolved date ourselves, so leaving them produces "moved to Thursday Thu
+# Jul 30" (founder 2026-07-27: "Why is the date said twice?").
+_TRAILING_WHEN_RE = re.compile(
+    r'[\s,]*\b(?:on|to|for|this|next|starting|beginning)?\s*'
+    r'(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+    r'(?:\s+(?:this|next)\s+week)?\s*$', re.IGNORECASE)
+_TRAILING_RELATIVE_RE = re.compile(
+    r'[\s,]*\b(?:tomorrow|today|tonight|this week|next week)\s*$',
+    re.IGNORECASE)
+
+
+def _strip_trailing_when(title: str) -> str:
+    """Drop a trailing day reference from a title we're about to date."""
+    t = (title or '').strip()
+    for _ in range(2):        # e.g. "... to Thursday this week"
+        new = _TRAILING_RELATIVE_RE.sub('', _TRAILING_WHEN_RE.sub('', t))
+        new = new.rstrip(' ,;-').strip()
+        if new == t or not new:
+            break
+        t = new
+    return t or (title or '').strip()
 
 
 def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result):

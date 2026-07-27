@@ -622,3 +622,50 @@ def test_weakly_related_items_on_same_date_both_survive():
         'action_items': [], 'items_to_bring': [],
     }
     assert sms_inbound._collapse_cross_bucket_dupes(parsed) == 0
+
+
+# ===========================================================================
+# Time + no-double-date (founder 2026-07-27: "Why is the date said twice?
+# What about the time change?")
+# ===========================================================================
+
+def test_schedule_change_shows_the_new_time():
+    parsed = {'events': [], 'action_items': [], 'items_to_bring': [],
+              'schedule_changes': [{
+                  'change': 'Soccer practice moved from usual day to Thursday',
+                  'date': '2026-07-30', 'new_time': '17:30'}]}
+    out = sms_inbound._name_all(parsed)
+    assert '5:30pm' in out
+    # ...and the day is said ONCE.
+    assert 'Thursday' not in out
+    assert out.count('Thu') == 1
+
+
+def test_event_time_inside_the_date_field_is_shown():
+    """The events schema is 'YYYY-MM-DD or YYYY-MM-DD HH:MM'."""
+    assert sms_inbound._friendly_date('2026-07-30 17:30') == \
+        'Thu Jul 30, 5:30pm'
+    assert sms_inbound._friendly_date('2026-07-30') == 'Thu Jul 30'
+
+
+def test_friendly_time_forms():
+    assert sms_inbound._friendly_time('17:00') == '5pm'
+    assert sms_inbound._friendly_time('09:15') == '9:15am'
+    assert sms_inbound._friendly_time('12:00') == '12pm'
+    assert sms_inbound._friendly_time('00:30') == '12:30am'
+    assert sms_inbound._friendly_time('nonsense') == ''
+
+
+def test_strip_trailing_when_keeps_real_titles():
+    """A day word that IS the event's name must survive."""
+    keep = ('Pajama Day', 'Crazy Hair Day', 'Bring cupcakes',
+            'Sunday School registration')
+    for t in keep:
+        assert sms_inbound._strip_trailing_when(t) == t, t
+    # Trailing references go.
+    assert sms_inbound._strip_trailing_when(
+        'Soccer practice moved to Thursday') == 'Soccer practice moved'
+    assert sms_inbound._strip_trailing_when(
+        'Return library books tomorrow') == 'Return library books'
+    assert sms_inbound._strip_trailing_when(
+        'Pack swim bag on Friday') == 'Pack swim bag'
