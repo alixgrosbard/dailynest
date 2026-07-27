@@ -2374,26 +2374,48 @@ test as one function, not two identical ones), plus schema_drift's 4 and
 relative_date_translation's 7 — 873 total, all green — against local Postgres 18.4 and the real
 Render dev instance; full local suite re-run clean.
 
-**Remaining scope (~19 of 371 methods, excluding the 5 deliberately-unported bootstrap
-methods):** `get_user_priorities`, `set_user_priorities`,
-`log_attribution_correction`,
-`log_classification_outcome`, `resolve_classification_outcomes`, `delete_reparse_targets`,
-`get_class_life_for_week`, `upsert_class_life_entry`, `get_sender_history_entities`,
-`upsert_discovered_kid`, `get_user_by_phone`,
-`cleanup_old_records`, `gate_day_stats`). `claude_calls`' two methods
-(`record_claude_call`/`get_claude_spend_rollup`) remain plain CRUD, NOT gated by the hub's
-retention-policy conversation (that's about whether to ADD a new TTL/purge mechanism, not a
-blocker on translating what already exists) — pick up whenever convenient. `_get_connection`/
-`_init_db` and `backfill_household_schedules`/`backfill_households`/`normalize_school_names`
-remain deliberately unported — SQLite boot-only machinery with no Postgres equivalent (schema
-comes from Alembic). Continuing the same batch-by-batch discipline. Each new batch should keep
-getting its own test coverage in `tests/test_database_dual.py` and should specifically try to
-break any gotcha category it's the first to touch — that's the pattern that found §2.16
-through §2.23 and the get_pending_drips divergence, none of which were visible from reading
-the schema first. Treat that as the standing method, not a one-off — but also don't force a
-new finding where none exists, as several recent batches have demonstrated (a good sign: the
-catalog is maturing, and most remaining tables are smaller and simpler than what's already
-done).
+**Update 2026-07-26: the originally-scoped Phase 1 method list is COMPLETE — 367 of
+database.py's 377 methods (~97%).** `get_user_by_phone`, `upsert_discovered_kid`,
+`record_claude_call`, `get_claude_spend_rollup`, `get_sender_history_entities`,
+`upsert_class_life_entry`, `get_class_life_for_week`, `cleanup_old_records`, `gate_day_stats`,
+`get_user_priorities`, `set_user_priorities`, `delete_reparse_targets`,
+`log_attribution_correction`, `log_classification_outcome`, `resolve_classification_outcomes` —
+the full remaining tail from the previous update. No new gotcha-catalog entries; every pattern
+in this batch (`datetime('now', ?)`/`datetime('now', '-N days')` parametrized and inlined
+intervals, `date('now', '-N days')` as a whole-day integer offset with a `::text` cast against
+`substr(...)`-derived TEXT columns, `date(col) = ?` as `col::date = %s::date`, `INSERT OR
+IGNORE` as `ON CONFLICT ... DO NOTHING`) was an application of an already-catalogued §2.4/§2.3
+shape. One thing worth confirming rather than assuming:
+`resolve_classification_outcomes` passes a raw Python `datetime` object (not `.isoformat()`) as
+its cutoff parameter — checked directly that this does NOT hit the `get_pending_drips`/
+`get_abandoned_billing_eligible_users` lexical-comparison trap, because SQLite's own (deprecated)
+default datetime adapter produces a space-separated string matching `CURRENT_TIMESTAMP`'s own
+format, and psycopg2 adapts a native `datetime` directly — both backends compare chronologically
+correctly here. 37 new test functions (74 across both backends) covering every method above,
+including `cleanup_old_records`'s future-vs-past event/action retention rules and its
+scoped-vs-global (`user_id=None`) code paths, `gate_day_stats`'s per-status-bucket counts,
+`delete_reparse_targets`'s confirmed/done protection guards, and `resolve_classification_outcomes`'s
+confirmed/no_action/mixed bucketing. `claude_calls`, `classification_outcomes`,
+`attribution_corrections`, and `class_life_history` added to `_PG_TRUNCATE_TABLES` — two of
+this batch's own new tests (`test_record_claude_call_missing_caller_is_noop`,
+`test_resolve_classification_outcomes_buckets_confirmed`) failed on first run against local
+Postgres from cross-test row leakage before that fix, a reminder that a missing truncate-list
+entry fails LOUD (wrong counts) rather than silently. Verified: 940 test functions across both
+backends, plus schema_drift's 4 and relative_date_translation's 7 — 947 total, all green —
+against local Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
+
+**What's left (6 methods, NOT part of the original scope) — appeared mid-session from other
+sessions' concurrent commits landing on `main`, so `database.py` grew from 371 to 377 methods
+during this work:** `set_preview_mode`/`clear_preview_mode`/`is_previewing`/
+`list_previewing_users` (a preview-mode feature, `database.py:12038-12096`) and
+`record_texting_beta_request` (`database.py:4320`) and `detected_camps_restore`
+(`database.py:13710`). Not read or translated yet — flagged here for whoever picks this up
+next rather than rushed in at the tail of an already-long session. `_get_connection`/`_init_db`
+and `backfill_household_schedules`/`backfill_households`/`normalize_school_names` remain
+deliberately unported — SQLite boot-only machinery with no Postgres equivalent (schema comes
+from Alembic); this is the permanent, by-design remainder, not a to-do. Continue the same
+batch-by-batch discipline for the 6 new methods: read them in full, check schema, translate,
+add dual-backend tests, verify against all three environments, update this doc.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

@@ -182,6 +182,16 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_user_by_phone(self, phone: str) -> Optional[Dict]:
+        phone = (phone or '').strip()
+        if not phone:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("SELECT * FROM users WHERE phone = %s", (phone,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_user_by_google_id(self, google_id: str) -> Optional[Dict]:
         """Get a user by Google ID."""
         with self._connection() as conn:
@@ -954,6 +964,29 @@ class PostgresDatabase:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM children WHERE id = %s", (child_id,))
 
+    def get_sender_history_entities(self, user_id: str, days: int = 180) -> List[Dict]:
+        """§2.4 catalog: datetime('now', '-N days') (inlined interval) ->
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'."""
+        if not user_id:
+            return []
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                f"""SELECT pe.sender       AS sender,
+                           ee.child_name   AS child_name,
+                           ee.last_seen    AS last_seen
+                    FROM extracted_entities ee
+                    JOIN processed_emails pe
+                      ON pe.email_id = ee.source_email_id
+                     AND pe.user_id  = ee.user_id
+                    WHERE ee.user_id = %s
+                      AND ee.source_email_id IS NOT NULL
+                      AND ee.source_email_id != ''
+                      AND ee.last_seen >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'""",
+                (user_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     # ============ KID_PROFILES ============
 
     def update_kid_profile(self, user_id: str, child_name: str,
@@ -1479,6 +1512,55 @@ class PostgresDatabase:
                     return existing[0]
             return event_id
 
+    def upsert_discovered_kid(self, user_id: str, name: str,
+                              inferred_school: str = None,
+                              sample_subjects: List[str] = None) -> str:
+        name = (name or '').strip()
+        if not name:
+            return ''
+        norm_name = name.lower()
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM discovered_kids WHERE user_id = %s AND LOWER(name) = %s",
+                (user_id, norm_name),
+            )
+            row = cursor.fetchone()
+            if row:
+                row = dict(row)
+                if row['status'] != 'pending':
+                    return row['id']
+                existing_samples = []
+                if row.get('sample_subjects'):
+                    try:
+                        existing_samples = json.loads(row['sample_subjects'])
+                    except (TypeError, ValueError):
+                        existing_samples = []
+                merged = list(dict.fromkeys(existing_samples + (sample_subjects or [])))[:5]
+                new_school = row.get('inferred_school')
+                if not new_school and inferred_school:
+                    new_school = inferred_school
+                cursor.execute(
+                    """UPDATE discovered_kids
+                       SET mention_count = mention_count + 1,
+                           last_seen = CURRENT_TIMESTAMP,
+                           sample_subjects = %s,
+                           inferred_school = %s
+                       WHERE id = %s""",
+                    (json.dumps(merged) if merged else None, new_school, row['id']),
+                )
+                return row['id']
+            else:
+                new_id = str(uuid.uuid4())
+                cursor.execute(
+                    """INSERT INTO discovered_kids
+                          (id, user_id, name, inferred_school, mention_count, sample_subjects)
+                       VALUES (%s, %s, %s, %s, 1, %s)""",
+                    (new_id, user_id, name, inferred_school,
+                     json.dumps(sample_subjects[:5]) if sample_subjects else None),
+                )
+                return new_id
+
     def count_pending_events_per_child(self, user_id: str) -> Dict[str, int]:
         """Return {lowercased_name: event_count} for distinct kid names in
         pending_events for this user."""
@@ -1760,6 +1842,32 @@ class PostgresDatabase:
             )
             row = cursor.fetchone()
             return row is not None and row[0] == 1
+
+    def delete_reparse_targets(self, user_id: str, source_email_id: str):
+        if not user_id or not source_email_id:
+            return (0, 0)
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """DELETE FROM pending_events
+                       WHERE user_id = %s AND source_email_id = %s
+                         AND (confirmed IS NULL OR confirmed = 0)
+                         AND (calendar_event_id IS NULL OR calendar_event_id = '')
+                         AND dismissed_at IS NULL""",
+                    (user_id, source_email_id))
+                ev = cur.rowcount
+                cur.execute(
+                    """DELETE FROM action_items
+                       WHERE user_id = %s AND source_email_id = %s
+                         AND (done IS NULL OR done = 0)
+                         AND dismissed_at IS NULL""",
+                    (user_id, source_email_id))
+                ac = cur.rowcount
+                return (ev, ac)
+        except Exception as e:
+            print(f"[DB] delete_reparse_targets failed: {e}")
+            return (0, 0)
 
     def is_event_dismissed(self, event_id: str) -> bool:
         """True if the event has been dismissed (dismissed_at IS NOT NULL)."""
@@ -2619,6 +2727,49 @@ class PostgresDatabase:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    # ============ CLAUDE_CALLS (spend telemetry) ============
+
+    def record_claude_call(self, caller: str, model: str,
+                            input_tokens: int = 0, output_tokens: int = 0,
+                            user_id: str = None) -> None:
+        if not caller:
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO claude_calls
+                       (caller, model, input_tokens, output_tokens, user_id)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (caller, model or '', int(input_tokens or 0),
+                     int(output_tokens or 0), user_id)
+                )
+        except Exception as e:
+            print(f"[claude_call] log failed: {e}")
+
+    def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
+        """§2.4 catalog: datetime('now', '-N days') (inlined interval) ->
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT caller, model,
+                              COUNT(*) AS calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                       FROM claude_calls
+                       WHERE called_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                       GROUP BY caller, model
+                       ORDER BY (COALESCE(SUM(input_tokens), 0) +
+                                COALESCE(SUM(output_tokens), 0)) DESC""",
+                )
+                cols = [c[0] for c in cursor.description]
+                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[claude_spend] rollup failed: {e}")
+            return []
+
     # ============ EMAIL_EVENTS (Resend webhook) ============
 
     def record_email_event(self, resend_event_id: str, event_type: str,
@@ -3264,6 +3415,64 @@ class PostgresDatabase:
             cursor.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
+    def upsert_class_life_entry(self, user_id: str, child_name: str,
+                                narrative: str, headline_phrase: str = None,
+                                source_email_id: str = None,
+                                source_subject: str = None) -> str:
+        if not narrative or not narrative.strip():
+            return ''
+        kid = (child_name or '').strip()
+        if not kid or kid.lower() in ('family', 'unknown', 'both'):
+            return ''
+        kid = self._canonicalize_for_write(
+            user_id, kid, log_prefix='upsert_class_life_entry'
+        )
+        gid = (source_email_id or '').strip() or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if gid:
+                cursor.execute(
+                    """SELECT id FROM class_life_history
+                       WHERE user_id = %s AND child_name = %s AND source_email_id = %s""",
+                    (user_id, kid, gid),
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    cursor.execute(
+                        """UPDATE class_life_history
+                           SET narrative = %s, headline_phrase = %s,
+                               source_subject = COALESCE(%s, source_subject)
+                           WHERE id = %s""",
+                        (narrative.strip(), (headline_phrase or '').strip() or None,
+                         source_subject, existing[0]),
+                    )
+                    return existing[0]
+            new_id = str(uuid.uuid4())
+            cursor.execute(
+                """INSERT INTO class_life_history
+                   (id, user_id, child_name, narrative, headline_phrase,
+                    source_email_id, source_subject)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (new_id, user_id, kid, narrative.strip(),
+                 (headline_phrase or '').strip() or None,
+                 gid or None, source_subject),
+            )
+            return new_id
+
+    def get_class_life_for_week(self, user_id: str, days: int = 7) -> List[Dict]:
+        """§2.4 catalog: datetime('now', ?) with a parametrized signed-days
+        string -> (NOW() AT TIME ZONE 'UTC') + %s::interval."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT * FROM class_life_history
+                   WHERE user_id = %s
+                     AND created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval
+                   ORDER BY created_at DESC""",
+                (user_id, f'-{days} days'),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def get_history_stats(self, user_id: str) -> Dict:
         """Return counts per child and per item type for the history
         timeline. Reuses _HISTORY_HIDDEN_TWIN_FILTER so the counts stay in
@@ -3288,6 +3497,95 @@ class PostgresDatabase:
             total = sum(by_child.values())
 
             return {'by_child': by_child, 'by_type': by_type, 'total': total}
+
+    def cleanup_old_records(self, days: int = 30, user_id: str = None):
+        """§2.4 catalog: datetime('now', ?) (parametrized interval) ->
+        (NOW() AT TIME ZONE 'UTC') + %s::interval; date('now', '-N days')
+        (inlined, whole-day integer offset per the get_week_ahead_events
+        precedent — interval addition would promote date to timestamp) ->
+        ((NOW() AT TIME ZONE 'UTC')::date - N)::text, cast to text since
+        it's compared against substr(start_time, 1, 10) (a TEXT column)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if user_id:
+                cursor.execute(
+                    """DELETE FROM processed_emails
+                       WHERE processed_at < (NOW() AT TIME ZONE 'UTC') + %s::interval AND user_id = %s""",
+                    (f'-{days} days', user_id)
+                )
+                cursor.execute(
+                    """DELETE FROM pending_events
+                       WHERE confirmed = 0 AND user_id = %s
+                         AND (
+                           (start_time IS NOT NULL AND start_time != ''
+                            AND substr(start_time, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - 3)::text)
+                           OR
+                           ((start_time IS NULL OR start_time = '')
+                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval)
+                         )""",
+                    (user_id, f'-{days} days')
+                )
+                cursor.execute(
+                    """DELETE FROM digest_history
+                       WHERE sent_at < (NOW() AT TIME ZONE 'UTC') + %s::interval AND user_id = %s""",
+                    (f'-{days} days', user_id)
+                )
+                cursor.execute(
+                    """DELETE FROM digest_jobs
+                       WHERE created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval AND user_id = %s""",
+                    (f'-{days} days', user_id)
+                )
+                cursor.execute(
+                    f"""DELETE FROM action_items
+                        WHERE user_id = %s
+                          AND (
+                            (done = 1 AND (done_at IS NULL OR done_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'))
+                            OR (deadline IS NOT NULL AND deadline != ''
+                                AND substr(deadline, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - {int(days)})::text)
+                            OR ((deadline IS NULL OR deadline = '')
+                                AND done = 0
+                                AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days')
+                          )""",
+                    (user_id,)
+                )
+            else:
+                cursor.execute(
+                    """DELETE FROM processed_emails
+                       WHERE processed_at < (NOW() AT TIME ZONE 'UTC') + %s::interval""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM pending_events
+                       WHERE confirmed = 0
+                         AND (
+                           (start_time IS NOT NULL AND start_time != ''
+                            AND substr(start_time, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - 3)::text)
+                           OR
+                           ((start_time IS NULL OR start_time = '')
+                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval)
+                         )""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM digest_history
+                       WHERE sent_at < (NOW() AT TIME ZONE 'UTC') + %s::interval""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    """DELETE FROM digest_jobs
+                       WHERE created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval""",
+                    (f'-{days} days',)
+                )
+                cursor.execute(
+                    f"""DELETE FROM action_items
+                        WHERE
+                          (done = 1 AND (done_at IS NULL OR done_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'))
+                          OR (deadline IS NOT NULL AND deadline != ''
+                              AND substr(deadline, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - {int(days)})::text)
+                          OR ((deadline IS NULL OR deadline = '')
+                              AND done = 0
+                              AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days')""",
+                )
 
 
     # ============ HELD_DIGESTS (pre-send digest safety gate) ============
@@ -4053,6 +4351,47 @@ class PostgresDatabase:
                 (user_id,),
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    def get_user_priorities(self, user_id: str) -> Dict[str, List[str]]:
+        user = self.get_user(user_id)
+        if not user:
+            return {'priorities': [], 'watch_keywords': [], 'skip_topics': []}
+
+        def _parse(val):
+            if not val:
+                return []
+            try:
+                parsed = json.loads(val)
+                return parsed if isinstance(parsed, list) else []
+            except (json.JSONDecodeError, TypeError):
+                return []
+
+        return {
+            'priorities': _parse(user.get('priorities')),
+            'watch_keywords': _parse(user.get('watch_keywords')),
+            'skip_topics': _parse(user.get('skip_topics')),
+        }
+
+    def set_user_priorities(self, user_id: str, priorities: List[str] = None,
+                             watch_keywords: List[str] = None,
+                             skip_topics: List[str] = None):
+        updates = {}
+        if priorities is not None:
+            updates['priorities'] = json.dumps([p.strip() for p in priorities if p and p.strip()])
+        if watch_keywords is not None:
+            updates['watch_keywords'] = json.dumps([k.strip() for k in watch_keywords if k and k.strip()])
+        if skip_topics is not None:
+            updates['skip_topics'] = json.dumps([t.strip() for t in skip_topics if t and t.strip()])
+
+        if not updates:
+            return
+
+        set_clause = ', '.join(f'{k} = %s' for k in updates.keys())
+        values = list(updates.values()) + [user_id]
+
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE users SET {set_clause} WHERE id = %s", values)
 
     # ============ DIGEST_RECIPIENTS ============
 
@@ -5285,6 +5624,37 @@ class PostgresDatabase:
             out.append(row)
         return out
 
+
+    def gate_day_stats(self, day_iso: str = None) -> Dict:
+        """§2.4 catalog: date(col) = ? -> col::date = %s::date (same
+        pattern as gate_alert_sent_today's date(created_at) = date('now')
+        translation, here comparing to a bound day string instead of
+        'now')."""
+        if not day_iso:
+            day_iso = (datetime.utcnow() - timedelta(days=1)).strftime('%Y-%m-%d')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) FROM digest_history "
+                "WHERE sent_at::date = %s::date", (day_iso,))
+            sent = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT COUNT(*) FROM held_digests "
+                "WHERE status = 'alerted' AND created_at::date = %s::date",
+                (day_iso,))
+            alerted = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT COUNT(*) FROM held_digests "
+                "WHERE status NOT IN ('alerted', 'pause_alert') "
+                "  AND created_at::date = %s::date", (day_iso,))
+            held = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT COUNT(*) FROM held_digests "
+                "WHERE status IN ('released', 'released_auto') "
+                "  AND released_at::date = %s::date", (day_iso,))
+            released = cursor.fetchone()[0]
+        return {'sent': int(sent), 'alerted': int(alerted),
+                'held': int(held), 'released': int(released)}
 
     # ============ DIGEST_QUALITY_EVENTS / EDITOR_ACTIONS ============
 
@@ -7649,6 +8019,56 @@ class PostgresDatabase:
             print(f"[auto_bind_sender_from_signals] failed: {e}")
             return False
 
+    def log_attribution_correction(self, user_id: str, item_id: str,
+                                   item_kind: str, source_email_id: str,
+                                   sender_domain: str, field_changed: str,
+                                   from_value: str = None, to_value: str = None,
+                                   parser_confidence_at_time: float = None,
+                                   sender_lock_applied: bool = False) -> None:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO attribution_corrections
+                       (user_id, item_id, item_kind, source_email_id,
+                        sender_domain, field_changed, from_value, to_value,
+                        parser_confidence_at_time, sender_lock_applied)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (user_id, item_id, item_kind, source_email_id or '',
+                     (sender_domain or '').lower(), field_changed,
+                     from_value, to_value,
+                     parser_confidence_at_time,
+                     1 if sender_lock_applied else 0),
+                )
+        except Exception as e:
+            print(f"[DB] log_attribution_correction failed: {e}")
+
+    def log_classification_outcome(self, user_id: str, source_email_id: str,
+                                   sender_domain: str, classifier_decision: str,
+                                   classifier_confidence: float = None,
+                                   items_extracted_count: int = 0) -> None:
+        """INSERT ... ON CONFLICT DO NOTHING on the unique (user_id,
+        source_email_id) index so re-scans don't dupe (§2.3: INSERT OR
+        IGNORE -> ON CONFLICT DO NOTHING)."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """INSERT INTO classification_outcomes
+                       (user_id, source_email_id, sender_domain,
+                        classifier_decision, classifier_confidence,
+                        items_extracted_count)
+                       VALUES (%s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (user_id, source_email_id) DO NOTHING""",
+                    (user_id, source_email_id,
+                     (sender_domain or '').lower(),
+                     classifier_decision,
+                     classifier_confidence,
+                     items_extracted_count or 0),
+                )
+        except Exception as e:
+            print(f"[DB] log_classification_outcome failed: {e}")
+
     def propagate_kid_correction(self, user_id: str, item: Dict,
                                  from_kid: str, to_kid: str) -> Dict[str, int]:
         """A3 entity write-back. Propagates a Fix-It reassignment to
@@ -7814,6 +8234,114 @@ class PostgresDatabase:
                 summary['binding_written'] = 1
             except Exception as e:
                 print(f"[A3] sender_kid_bindings write failed: {e}")
+
+        return summary
+
+    def resolve_classification_outcomes(self, observation_days: int = 7) -> Dict[str, int]:
+        """Nightly resolver. Passing a real Python datetime as the bound
+        cutoff parameter works identically to SQLite here — no
+        isoformat()-vs-stored-format mismatch (§2.4-adjacent): psycopg2
+        adapts a native datetime to the wire format directly, and SQLite's
+        own (deprecated) default datetime adapter also produces a
+        space-separated string, so both backends compare chronologically
+        correct. Distinct from get_pending_drips/get_abandoned_billing_
+        eligible_users, which explicitly call .isoformat() (T-separated)
+        and hit the lexical-comparison trap under SQLite."""
+        cutoff = datetime.now() - timedelta(days=observation_days)
+
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT id, user_id, source_email_id, items_extracted_count
+                   FROM classification_outcomes
+                   WHERE observation_window_closed_at IS NULL
+                     AND created_at < %s""",
+                (cutoff,),
+            )
+            rows = [dict(r) for r in cursor.fetchall()]
+
+        summary = {
+            'rows_resolved': 0,
+            'no_action': 0, 'confirmed': 0, 'rejected': 0,
+            'corrected': 0, 'mixed': 0,
+        }
+
+        for row in rows:
+            user_id = row['user_id']
+            sei = row['source_email_id']
+            items_count = row['items_extracted_count'] or 0
+
+            confirmed = rejected = edit_count = 0
+            last_at = None
+
+            with self._connection() as conn:
+                c = self._dict_cursor(conn)
+
+                c.execute(
+                    """SELECT
+                         COALESCE(SUM(CASE WHEN done = 1 AND dismissed_at IS NULL THEN 1 ELSE 0 END), 0) AS c,
+                         COALESCE(SUM(CASE WHEN dismissed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS r,
+                         MAX(COALESCE(done_at, dismissed_at)) AS last_at
+                       FROM action_items
+                       WHERE user_id = %s AND source_email_id = %s""",
+                    (user_id, sei),
+                )
+                a = c.fetchone()
+                confirmed += a['c'] or 0
+                rejected += a['r'] or 0
+                if a['last_at']:
+                    last_at = a['last_at']
+
+                c.execute(
+                    """SELECT
+                         COALESCE(SUM(CASE WHEN confirmed = 1 AND dismissed_at IS NULL THEN 1 ELSE 0 END), 0) AS c,
+                         COALESCE(SUM(CASE WHEN dismissed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS r,
+                         MAX(dismissed_at) AS last_at
+                       FROM pending_events
+                       WHERE user_id = %s AND source_email_id = %s""",
+                    (user_id, sei),
+                )
+                e = c.fetchone()
+                confirmed += e['c'] or 0
+                rejected += e['r'] or 0
+                if e['last_at'] and (not last_at or e['last_at'] > last_at):
+                    last_at = e['last_at']
+
+                c.execute(
+                    """SELECT COALESCE(COUNT(*), 0) AS n,
+                              MAX(created_at) AS last_at
+                       FROM attribution_corrections
+                       WHERE user_id = %s AND source_email_id = %s""",
+                    (user_id, sei),
+                )
+                cc = c.fetchone()
+                edit_count = cc['n'] or 0
+                if cc['last_at'] and (not last_at or cc['last_at'] > last_at):
+                    last_at = cc['last_at']
+
+            action_kinds = []
+            if confirmed > 0: action_kinds.append('confirmed')
+            if rejected > 0: action_kinds.append('rejected')
+            if edit_count > 0: action_kinds.append('corrected')
+
+            if items_count == 0 or len(action_kinds) == 0:
+                user_action = 'no_action'
+            elif len(action_kinds) == 1:
+                user_action = action_kinds[0]
+            else:
+                user_action = 'mixed'
+
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE classification_outcomes
+                       SET user_action = %s, user_action_at = %s,
+                           observation_window_closed_at = CURRENT_TIMESTAMP
+                       WHERE id = %s""",
+                    (user_action, last_at, row['id']),
+                )
+            summary['rows_resolved'] += 1
+            summary[user_action] = summary.get(user_action, 0) + 1
 
         return summary
 
@@ -9166,7 +9694,7 @@ class PostgresDatabase:
 
 # ============ Phase 1 vertical-slice status ============
 #
-# Translated so far (350 of database.py's 371 methods, ~94%): the full
+# Translated so far (367 of database.py's 377 methods, ~97%): the full
 # USERS group, token management, Stripe webhook idempotency, the full
 # CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
 # pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
@@ -9250,23 +9778,34 @@ class PostgresDatabase:
 # fallback). delete_user's table-existence check also needed a genuine
 # dialect swap: sqlite_master -> information_schema.tables.
 #
-# Verified: tests/test_database_dual.py passes both backends (837 test
-# functions across both backends — note delete_user's test branches per
-# backend rather than running twice identically — plus
-# test_schema_drift.py's 4 and test_relative_date_translation.py's 7 =
-# 873) against local Postgres 18.4 and the real Render dev instance.
+# Verified (previous batch): 837 test functions across both backends —
+# note delete_user's test branches per backend rather than running
+# twice identically — plus schema_drift's 4 and relative_date's 7 = 873.
 #
-# NOT yet translated (~19 of database.py's other methods, excluding 5
-# deliberately-unported bootstrap methods) — a shorter tail of
-# user-priority/attribution/classification helpers.
-# `claude_calls`' two methods (record_claude_call/
-# get_claude_spend_rollup) are plain CRUD, not gated by the hub's
-# retention-policy conversation (that's about ADDING a new TTL mechanism,
-# not blocking translation of what exists) — safe to translate whenever
-# convenient. `_get_connection`/`_init_db` and
+# — As of this update: the ORIGINALLY-SCOPED Phase 1 method list is
+# COMPLETE. This batch added get_user_by_phone, upsert_discovered_kid,
+# record_claude_call, get_claude_spend_rollup, get_sender_history_entities,
+# upsert_class_life_entry, get_class_life_for_week, cleanup_old_records,
+# gate_day_stats, get_user_priorities, set_user_priorities,
+# delete_reparse_targets, log_attribution_correction,
+# log_classification_outcome, resolve_classification_outcomes. No new
+# gotcha-catalog entries — every pattern here was an application of an
+# already-catalogued §2.3/§2.4 shape. 37 new test functions (74 across
+# both backends); claude_calls/classification_outcomes/
+# attribution_corrections/class_life_history added to
+# _PG_TRUNCATE_TABLES (two new tests failed from cross-test row leakage
+# before that fix — a missing truncate-list entry fails loud, not
+# silent). Verified: 940 test functions across both backends, plus
+# schema_drift's 4 and relative_date's 7 = 947, all green, against local
+# Postgres 18.4 and the real Render dev instance.
+#
+# NOT yet translated: 6 methods that appeared MID-SESSION from other
+# sessions' concurrent commits (database.py grew 371 -> 377 during this
+# work) — set_preview_mode/clear_preview_mode/is_previewing/
+# list_previewing_users (a preview-mode feature), record_texting_beta_
+# request, detected_camps_restore. Not read yet; next pickup. Plus the
+# permanent, by-design remainder: `_get_connection`/`_init_db` and
 # `backfill_household_schedules`/`backfill_households`/
-# `normalize_school_names` remain deliberately unported —
-# `_init_db()`-boot-only SQLite bootstrap machinery database_pg.py has no
-# equivalent of (Postgres schema comes from Alembic). Continue the
-# established batch-by-batch, test-every-batch discipline. See the plan
+# `normalize_school_names` — SQLite boot-only bootstrap machinery with
+# no Postgres equivalent (schema comes from Alembic). See the plan
 # doc's "What's NOT done yet" section for the exact resumption point.

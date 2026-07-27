@@ -79,7 +79,9 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'sender_kid_bindings', 'sender_kid_signals',
                         'extracted_entities', 'event_entities', 'entity_links',
                         'scan_jobs', 'pdf_retry_queue', 'camp_backfill_queue',
-                        'pending_form_submissions']
+                        'pending_form_submissions', 'claude_calls',
+                        'classification_outcomes', 'attribution_corrections',
+                        'class_life_history']
 
 
 def _truncate_pg(instance):
@@ -5069,3 +5071,414 @@ def test_add_label_parent(db):
 def test_add_label_parent_empty_name_returns_none(db):
     user_id = _make_user(db)
     assert db.add_label_parent(user_id, "   ") is None
+
+
+# ============ get_user_by_phone ============
+
+def test_get_user_by_phone(db):
+    user_id = _make_user(db)
+    db.update_user(user_id, phone="+15551234567")
+    user = db.get_user_by_phone("+15551234567")
+    assert user['id'] == user_id
+
+
+def test_get_user_by_phone_no_match(db):
+    assert db.get_user_by_phone("+15559999999") is None
+
+
+def test_get_user_by_phone_empty_input(db):
+    assert db.get_user_by_phone("") is None
+
+
+# ============ upsert_discovered_kid ============
+
+def test_upsert_discovered_kid_creates_then_merges(db):
+    user_id = _make_user(db)
+    kid_id = db.upsert_discovered_kid(user_id, "Jack", inferred_school="PS 1",
+                                       sample_subjects=["Subject A"])
+    assert kid_id
+
+    row = _fetch_one_dict(db, 'discovered_kids', 'id', kid_id)
+    assert row['mention_count'] == 1
+    assert row['inferred_school'] == "PS 1"
+
+    kid_id_2 = db.upsert_discovered_kid(user_id, "jack", sample_subjects=["Subject B"])
+    assert kid_id_2 == kid_id
+
+    row = _fetch_one_dict(db, 'discovered_kids', 'id', kid_id)
+    assert row['mention_count'] == 2
+    assert json.loads(row['sample_subjects']) == ["Subject A", "Subject B"]
+
+
+def test_upsert_discovered_kid_does_not_reopen_dismissed(db):
+    user_id = _make_user(db)
+    kid_id = db.upsert_discovered_kid(user_id, "Jack")
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE discovered_kids SET status = 'dismissed' WHERE id = {placeholder}",
+            (kid_id,))
+
+    kid_id_2 = db.upsert_discovered_kid(user_id, "Jack")
+    assert kid_id_2 == kid_id
+    row = _fetch_one_dict(db, 'discovered_kids', 'id', kid_id)
+    assert row['mention_count'] == 1  # unchanged — never reopened
+
+
+def test_upsert_discovered_kid_empty_name(db):
+    user_id = _make_user(db)
+    assert db.upsert_discovered_kid(user_id, "  ") == ''
+
+
+# ============ claude_calls (record_claude_call / get_claude_spend_rollup) ============
+
+def test_record_claude_call_and_get_spend_rollup(db):
+    user_id = _make_user(db)
+    db.record_claude_call("claude_parser", "claude-sonnet-4-6",
+                          input_tokens=100, output_tokens=50, user_id=user_id)
+    db.record_claude_call("claude_parser", "claude-sonnet-4-6",
+                          input_tokens=200, output_tokens=75, user_id=user_id)
+    db.record_claude_call("smart_scanner", "claude-sonnet-4-6",
+                          input_tokens=10, output_tokens=5, user_id=user_id)
+
+    rollup = db.get_claude_spend_rollup(days=7)
+    by_caller = {r['caller']: r for r in rollup}
+    assert by_caller['claude_parser']['calls'] == 2
+    assert by_caller['claude_parser']['input_tokens'] == 300
+    assert by_caller['claude_parser']['output_tokens'] == 125
+    assert by_caller['smart_scanner']['calls'] == 1
+    # Ordered by total tokens desc.
+    assert rollup[0]['caller'] == 'claude_parser'
+
+
+def test_record_claude_call_missing_caller_is_noop(db):
+    db.record_claude_call("", "claude-sonnet-4-6")  # must not raise
+    assert db.get_claude_spend_rollup(days=7) == []
+
+
+def test_get_claude_spend_rollup_excludes_old_calls(db):
+    db.record_claude_call("claude_parser", "claude-sonnet-4-6", input_tokens=1)
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    old_dt = datetime.now(timezone.utc) - timedelta(days=30)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE claude_calls SET called_at = {placeholder}",
+            (old_dt.replace(tzinfo=None),))
+
+    assert db.get_claude_spend_rollup(days=7) == []
+
+
+# ============ get_sender_history_entities ============
+
+def test_get_sender_history_entities(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Soccer practice", "coach@team.com",
+                            user_id=user_id)
+    db.upsert_extracted_entity(user_id, "Jack", "person", "Coach Bob",
+                               source_email_id="gmail-1")
+
+    rows = db.get_sender_history_entities(user_id, days=180)
+    assert len(rows) == 1
+    assert rows[0]['sender'] == "coach@team.com"
+    assert rows[0]['child_name'] == "Jack"
+
+
+def test_get_sender_history_entities_no_user(db):
+    assert db.get_sender_history_entities(None) == []
+
+
+def test_get_sender_history_entities_drops_unmatched_source_email(db):
+    user_id = _make_user(db)
+    # No processed_emails row for gmail-2 -> inner join drops it.
+    db.upsert_extracted_entity(user_id, "Jack", "person", "Coach Bob",
+                               source_email_id="gmail-2")
+    assert db.get_sender_history_entities(user_id, days=180) == []
+
+
+# ============ class_life_history ============
+
+def test_upsert_and_get_class_life_entry(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    entry_id = db.upsert_class_life_entry(
+        user_id, "Jack", "Jack had a great week in art class.",
+        headline_phrase="Great week in art", source_email_id="gmail-1",
+        source_subject="Weekly Newsletter")
+    assert entry_id
+
+    entries = db.get_class_life_for_week(user_id, days=7)
+    assert len(entries) == 1
+    assert entries[0]['narrative'] == "Jack had a great week in art class."
+
+
+def test_upsert_class_life_entry_dedups_by_source_email(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    id1 = db.upsert_class_life_entry(user_id, "Jack", "First version",
+                                     source_email_id="gmail-1")
+    id2 = db.upsert_class_life_entry(user_id, "Jack", "Updated version",
+                                     source_email_id="gmail-1")
+    assert id1 == id2
+
+    entries = db.get_class_life_for_week(user_id, days=7)
+    assert len(entries) == 1
+    assert entries[0]['narrative'] == "Updated version"
+
+
+def test_upsert_class_life_entry_empty_narrative_returns_empty(db):
+    user_id = _make_user(db)
+    assert db.upsert_class_life_entry(user_id, "Jack", "   ") == ''
+
+
+def test_upsert_class_life_entry_generic_kid_returns_empty(db):
+    user_id = _make_user(db)
+    assert db.upsert_class_life_entry(user_id, "family", "Some narrative") == ''
+
+
+def test_get_class_life_for_week_excludes_old_entries(db):
+    user_id = _make_user(db)
+    db.add_child(user_id, name="Jack")
+    entry_id = db.upsert_class_life_entry(user_id, "Jack", "Old narrative",
+                                          source_email_id="gmail-1")
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    old_dt = (datetime.now(timezone.utc) - timedelta(days=30)).replace(tzinfo=None)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE class_life_history SET created_at = {placeholder} WHERE id = {placeholder}",
+            (old_dt, entry_id))
+
+    assert db.get_class_life_for_week(user_id, days=7) == []
+
+
+# ============ cleanup_old_records ============
+
+def _backdate(db_, table, id_col, id_val, date_col, dt):
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE {table} SET {date_col} = {placeholder} WHERE {id_col} = {placeholder}",
+            (dt, id_val))
+
+
+def test_cleanup_old_records_removes_old_processed_emails(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Subject", "sender@x.com", user_id=user_id)
+    old_dt = (datetime.now(timezone.utc) - timedelta(days=60)).replace(tzinfo=None)
+    _backdate(db, 'processed_emails', 'email_id', 'gmail-1', 'processed_at', old_dt)
+
+    db.cleanup_old_records(days=30, user_id=user_id)
+
+    assert _fetch_one_dict(db, 'processed_emails', 'email_id', 'gmail-1') is None
+
+
+def test_cleanup_old_records_keeps_future_unconfirmed_events(db):
+    user_id = _make_user(db)
+    future = (datetime.now(timezone.utc) + timedelta(days=30)).strftime('%Y-%m-%d %H:%M:%S')
+    event_id = _insert_event(db, user_id, start_time=future, confirmed=0)
+
+    db.cleanup_old_records(days=30, user_id=user_id)
+
+    assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is not None
+
+
+def test_cleanup_old_records_removes_past_unconfirmed_events(db):
+    user_id = _make_user(db)
+    past = (datetime.now(timezone.utc) - timedelta(days=10)).strftime('%Y-%m-%d %H:%M:%S')
+    event_id = _insert_event(db, user_id, start_time=past, confirmed=0)
+
+    db.cleanup_old_records(days=30, user_id=user_id)
+
+    assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is None
+
+
+def test_cleanup_old_records_removes_old_completed_action(db):
+    user_id = _make_user(db)
+    old_done_at = (datetime.now(timezone.utc) - timedelta(days=60)).strftime('%Y-%m-%d %H:%M:%S')
+    item_id = _insert_action(db, user_id, done=1, done_at=old_done_at)
+
+    db.cleanup_old_records(days=30, user_id=user_id)
+
+    assert _fetch_one_dict(db, 'action_items', 'item_id', item_id) is None
+
+
+def test_cleanup_old_records_no_user_scopes_globally(db):
+    user_id = _make_user(db)
+    db.mark_email_processed("gmail-1", "Subject", "sender@x.com", user_id=user_id)
+    old_dt = (datetime.now(timezone.utc) - timedelta(days=60)).replace(tzinfo=None)
+    _backdate(db, 'processed_emails', 'email_id', 'gmail-1', 'processed_at', old_dt)
+
+    db.cleanup_old_records(days=30)  # no user_id -> global cleanup
+
+    assert _fetch_one_dict(db, 'processed_emails', 'email_id', 'gmail-1') is None
+
+
+# ============ gate_day_stats ============
+
+def test_gate_day_stats(db):
+    user_id = _make_user(db)
+    day = "2026-08-01"
+    _insert_digest_history(db, user_id, sent_at=f"{day} 10:00:00")
+    hold_id = db.create_held_digest(user_id, "x@example.com", "reasons", "<html></html>",
+                                    status='alerted')
+    _set_held_digest_fields(db, hold_id, created_at=f"{day} 09:00:00")
+
+    stats = db.gate_day_stats(day)
+    assert stats['sent'] == 1
+    assert stats['alerted'] == 1
+
+
+def test_gate_day_stats_defaults_to_yesterday(db):
+    stats = db.gate_day_stats()
+    assert set(stats.keys()) == {'sent', 'alerted', 'held', 'released'}
+
+
+# ============ get_user_priorities / set_user_priorities ============
+
+def test_set_and_get_user_priorities(db):
+    user_id = _make_user(db)
+    db.set_user_priorities(user_id, priorities=["soccer", "  piano  "],
+                           watch_keywords=["urgent"], skip_topics=["spam"])
+
+    prefs = db.get_user_priorities(user_id)
+    assert prefs['priorities'] == ["soccer", "piano"]
+    assert prefs['watch_keywords'] == ["urgent"]
+    assert prefs['skip_topics'] == ["spam"]
+
+
+def test_set_user_priorities_partial_update_leaves_others_unset(db):
+    user_id = _make_user(db)
+    db.set_user_priorities(user_id, priorities=["soccer"])
+    db.set_user_priorities(user_id, watch_keywords=["urgent"])
+
+    prefs = db.get_user_priorities(user_id)
+    assert prefs['priorities'] == ["soccer"]
+    assert prefs['watch_keywords'] == ["urgent"]
+
+
+def test_get_user_priorities_missing_user(db):
+    prefs = db.get_user_priorities("does-not-exist")
+    assert prefs == {'priorities': [], 'watch_keywords': [], 'skip_topics': []}
+
+
+def test_set_user_priorities_all_none_is_noop(db):
+    user_id = _make_user(db)
+    db.set_user_priorities(user_id)  # must not raise
+    prefs = db.get_user_priorities(user_id)
+    assert prefs == {'priorities': [], 'watch_keywords': [], 'skip_topics': []}
+
+
+# ============ delete_reparse_targets ============
+
+def test_delete_reparse_targets_removes_unprotected_rows(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, source_email_id="gmail-1", confirmed=0)
+    item_id = _insert_action(db, user_id, source_email_id="gmail-1", done=0)
+
+    events_deleted, actions_deleted = db.delete_reparse_targets(user_id, "gmail-1")
+    assert events_deleted == 1
+    assert actions_deleted == 1
+    assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is None
+    assert _fetch_one_dict(db, 'action_items', 'item_id', item_id) is None
+
+
+def test_delete_reparse_targets_protects_confirmed_event(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id, source_email_id="gmail-1", confirmed=1)
+
+    events_deleted, _ = db.delete_reparse_targets(user_id, "gmail-1")
+    assert events_deleted == 0
+    assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is not None
+
+
+def test_delete_reparse_targets_protects_done_action(db):
+    user_id = _make_user(db)
+    item_id = _insert_action(db, user_id, source_email_id="gmail-1", done=1)
+
+    _, actions_deleted = db.delete_reparse_targets(user_id, "gmail-1")
+    assert actions_deleted == 0
+    assert _fetch_one_dict(db, 'action_items', 'item_id', item_id) is not None
+
+
+def test_delete_reparse_targets_missing_args(db):
+    assert db.delete_reparse_targets(None, "gmail-1") == (0, 0)
+
+
+# ============ attribution_corrections / classification_outcomes ============
+
+def test_log_attribution_correction(db):
+    user_id = _make_user(db)
+    event_id = _insert_event(db, user_id)
+    db.log_attribution_correction(user_id, event_id, "event", "gmail-1",
+                                  "School.org", "child_name",
+                                  from_value="Jack", to_value="Lucie",
+                                  parser_confidence_at_time=0.8,
+                                  sender_lock_applied=True)
+
+    row = _fetch_one_dict(db, 'attribution_corrections', 'item_id', event_id)
+    assert row['sender_domain'] == "school.org"
+    assert row['from_value'] == "Jack"
+    assert row['to_value'] == "Lucie"
+    assert row['sender_lock_applied'] == 1
+
+
+def test_log_classification_outcome_dedups(db):
+    user_id = _make_user(db)
+    db.log_classification_outcome(user_id, "gmail-1", "School.org", "kid_relevant",
+                                  classifier_confidence=0.9, items_extracted_count=2)
+    db.log_classification_outcome(user_id, "gmail-1", "School.org", "skip")  # dup, ignored
+
+    row = _fetch_one_dict(db, 'classification_outcomes', 'source_email_id', 'gmail-1')
+    assert row['classifier_decision'] == "kid_relevant"  # first write wins
+
+
+def test_resolve_classification_outcomes_buckets_confirmed(db):
+    user_id = _make_user(db)
+    db.log_classification_outcome(user_id, "gmail-1", "school.org", "kid_relevant",
+                                  items_extracted_count=1)
+    item_id = _insert_action(db, user_id, source_email_id="gmail-1",
+                             done=1, done_at="2020-01-01 00:00:00")
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    old_dt = (datetime.now(timezone.utc) - timedelta(days=10)).replace(tzinfo=None)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE classification_outcomes SET created_at = {placeholder} "
+            f"WHERE source_email_id = {placeholder}",
+            (old_dt, "gmail-1"))
+
+    summary = db.resolve_classification_outcomes(observation_days=7)
+    assert summary['rows_resolved'] == 1
+    assert summary['confirmed'] == 1
+
+    row = _fetch_one_dict(db, 'classification_outcomes', 'source_email_id', 'gmail-1')
+    assert row['user_action'] == 'confirmed'
+    assert row['observation_window_closed_at'] is not None
+
+
+def test_resolve_classification_outcomes_no_action_when_nothing_extracted(db):
+    user_id = _make_user(db)
+    db.log_classification_outcome(user_id, "gmail-1", "school.org", "skip",
+                                  items_extracted_count=0)
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    old_dt = (datetime.now(timezone.utc) - timedelta(days=10)).replace(tzinfo=None)
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE classification_outcomes SET created_at = {placeholder}",
+            (old_dt,))
+
+    summary = db.resolve_classification_outcomes(observation_days=7)
+    assert summary['no_action'] == 1
+
+
+def test_resolve_classification_outcomes_skips_recent_rows(db):
+    user_id = _make_user(db)
+    db.log_classification_outcome(user_id, "gmail-1", "school.org", "kid_relevant",
+                                  items_extracted_count=1)
+    # created_at defaults to "now" — inside the observation window, not yet resolved.
+    summary = db.resolve_classification_outcomes(observation_days=7)
+    assert summary['rows_resolved'] == 0
