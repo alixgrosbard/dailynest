@@ -21514,6 +21514,33 @@ def admin_dismiss_discovered(email):
             'remaining_pending': [p['name'] for p in db.list_pending_discovered_kids(user['id'])]}
 
 
+@app.route('/admin/kid-profiles/<email>')
+def admin_kid_profiles(email):
+    """READ-ONLY: dump kid_profiles rows for a user's children. Glossary Tier 1
+    probe (docs/designs/HOUSEHOLD_GLOSSARY_TIER1.md): tells us whether the
+    classroom/teacher facts the glossary wants are ALREADY captured by the
+    existing kid_profile_signals pipeline before we build anything new."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    user = db.get_user_by_email((email or '').strip())
+    if not user:
+        return {'error': 'user not found'}, 404
+    out = []
+    for child in (db.get_user_children(user['id']) or []):
+        name = child.get('name')
+        if not name:
+            continue
+        try:
+            prof = db.get_kid_profile(user['id'], name)
+        except Exception as e:
+            prof = {'error': str(e)[:120]}
+        out.append({'child': name, 'profile': prof})
+    return {'user': email, 'profiles': out}
+
+
 @app.route('/admin/email-body/<email>')
 def admin_email_body(email):
     """Show the body html2text gives us for emails matching a subject filter.
