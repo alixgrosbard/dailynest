@@ -234,3 +234,91 @@ def test_role_header_flips_on_provenance():
     assert 'kid-related emails' not in p._role_header()
     p.user_submitted = False
     assert 'kid-related emails' in p._role_header()
+
+
+# ===========================================================================
+# Non-kid photo content (founder copy 2026-07-26): be honest that it looks
+# off-domain and hand her the override — never the false "couldn't find a
+# date or to-do".
+# ===========================================================================
+
+DINNER_OCR = (
+    "My Tuesday dinner was cancelled if it's better to swap instead of Wed?\n"
+    "Yea! Let's do it")
+
+
+def test_non_kid_photo_asks_the_honest_question(temp_db):
+    """The founder's dinner screenshot: items found, no kid signal ->
+    her copy, not 'nothing found'."""
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', DINNER_OCR,
+        {'events': [{'title': 'Dinner with Sara', 'date': '2026-07-28',
+                     'child': ''}], 'action_items': []})
+    assert result['status'] == 'not_kid_asked'
+    assert "doesn't look kid-related" in sink.bodies[0]
+    assert sms_inbound.REPLY_NOTHING_FOUND not in sink.bodies
+
+
+def test_non_kid_photo_yes_commits(temp_db):
+    """'Just say the word' — an affirmation commits the parked dinner."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [{'title': 'Dinner with Sara',
+                                      'date': '2026-07-28', 'child': ''}],
+                          'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, message_sid='SMdinner',
+                media_url='https://mcs.us1.twilio.com/Content/ME9',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink(),
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: DINNER_OCR)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='sure', message_sid='SMword'), temp_db, send_sms=sink)
+    assert result['status'] == 'yes_added'
+    assert 'Dinner with Sara' in sink.bodies[0]
+
+
+def test_non_kid_dateless_photo_asks_for_the_date_too(temp_db):
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', DINNER_OCR,
+        {'events': [{'title': 'Dinner with Sara', 'date': '', 'child': ''}],
+         'action_items': []})
+    assert result['status'] == 'not_kid_asked'
+    body = sink.bodies[0]
+    assert "doesn't look kid-related" in body
+    assert 'date' in body.lower()
+
+
+def test_kid_named_photo_skips_the_question(temp_db):
+    """A photo mentioning a registered kid never gets the not-kid ask."""
+    uid = _opted_in_user(temp_db)
+    temp_db.add_child(user_id=uid, name='Jack')
+    parser = _FakeParser({'events': [{'title': 'Trampoline party',
+                                      'date': '2026-08-02', 'child': ''}],
+                          'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1,
+                media_url='https://mcs.us1.twilio.com/Content/ME8',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink,
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: "Jack's invited to a trampoline party Aug 2")
+    assert result['status'] != 'not_kid_asked'
+
+
+def test_typed_text_never_gets_the_not_kid_question(temp_db):
+    """Founder ruling 2026-07-25 preserved: typed words are her intent."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [{'title': 'Dinner with Sara',
+                                      'date': '2026-07-28', 'child': ''}],
+                          'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='dinner with sara July 28'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] != 'not_kid_asked'
+    assert not any("kid-related" in b for b in sink.bodies)

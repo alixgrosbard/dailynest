@@ -73,6 +73,16 @@ REPLY_NOTHING_FOUND = ("Hmm, I couldn't find a date or to-do in that one. "
                        "Try a photo of the flyer itself, or just text me "
                        "the details.")
 REPLY_ALREADY = "Good news, that one's already in your Digest."
+# Non-kid PHOTO content (founder copy 2026-07-26): the parser found items
+# but nothing ties them to her kids. Saying "couldn't find a date or to-do"
+# would be false — be honest and hand her the override. Scoped to photos:
+# TYPED text never gets this question (founder ruling 2026-07-25, "of
+# course I want it in my digest").
+REPLY_NOT_KID = ("Hmm, this doesn't look kid-related. Still want it in "
+                 "your Digest? Just say the word.")
+REPLY_NOT_KID_DATELESS = ("Hmm, this doesn't look kid-related, and I don't "
+                          "see a date. Want it in your Digest? Text me the "
+                          "date and I'll add it.")
 REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a flyer or "
                      "the details and I'm on it.")
 REPLY_QUESTION = ("I can't answer questions quite yet, that's coming soon. "
@@ -122,7 +132,9 @@ def _is_yes(text: str) -> bool:
     """A plain YES (case/whitespace-insensitive). Only a bare affirmation
     commits a held payload — 'yes please add the thing' is NOT a bare YES, so
     it flows through as a fresh message instead of silently committing."""
-    return (text or '').strip().lower() in ('yes', 'y', 'yes.', 'yes!')
+    return (text or '').strip().lower().rstrip('.!') in (
+        'yes', 'y', 'yep', 'yeah', 'sure', 'ok', 'okay', 'add it',
+        'yes please')
 
 
 _MONTHS = {m: i for i, m in enumerate(
@@ -246,6 +258,44 @@ def _resolve_date_phrase(text: str, tz_name: str = None, now=None):
     if not m:
         return None
     return _parse_date_reply(m.group(1), tz_name, now=now)
+
+
+def _looks_kid_related(db, owner_uid, parsed: dict,
+                       combined_text: str) -> bool:
+    """Does anything tie this capture to the household's kids? True when any
+    parsed item carries a child, or any registered kid's first name appears
+    in the text. Fail-OPEN toward kid-related — the not-kid question is a
+    speed bump we only want when we're fairly sure (founder copy
+    2026-07-26)."""
+    try:
+        for key in ('events', 'action_items', 'schedule_changes',
+                    'items_to_bring'):
+            for it in (parsed.get(key) or []):
+                if isinstance(it, dict) and (
+                        it.get('child') or it.get('child_name') or ''
+                ).strip():
+                    return True
+        text = (combined_text or '').lower()
+        for c in (db.get_user_children(owner_uid) or []):
+            first = ((c.get('name') or '').split() or [''])[0].lower()
+            if len(first) > 2 and first in text:
+                return True
+        # School/camp vocabulary counts as kid signal: flyers rarely name a
+        # specific kid ("MAPLE GROVE ELEMENTARY ... Early Dismissal"), and
+        # the not-kid question must never speed-bump the core use case.
+        if _KID_DOMAIN_RE.search(text):
+            return True
+        return False
+    except Exception:
+        return True
+
+
+_KID_DOMAIN_RE = re.compile(
+    r'\b(school|elementary|kindergarten|preschool|camp|grade|class(?:room)?|'
+    r'teacher|principal|pta|pto|recess|aftercare|after-school|carpool|'
+    r'dismissal|dismissed|permission slip|field trip|spirit (?:day|week)|'
+    r'theme day|homework|recital|tuition|backpack|playdate|'
+    r'kid|kids|child|children|son|daughter)\b')
 
 
 def _any_items(parsed: dict) -> bool:
@@ -747,6 +797,22 @@ def _process_inbound_sms(params: dict, db, *,
     has_held = bool(held.get('events') or held.get('action_items')
                     or held.get('schedule_changes')
                     or held.get('items_to_bring'))
+
+    # PHOTO content with no kid signal: be honest that it looks off-domain
+    # and hand her the override (founder copy 2026-07-26). Nothing commits
+    # yet — the WHOLE payload parks; an affirmation (or a date, when it
+    # also lacks one) commits it. Typed text never hits this branch.
+    if (ocr_text and (has_grounded or has_held)
+            and not _looks_kid_related(db, owner_uid, parsed,
+                                       combined_text)):
+        payload = json.dumps({'email': email_for_parser, 'parsed': parsed},
+                             separators=(',', ':'))
+        db.add_sms_pending_confirm(message_sid or sms_id, user['id'],
+                                   owner_uid, payload)
+        ask = (REPLY_NOT_KID if has_grounded else REPLY_NOT_KID_DATELESS)
+        _reply(send_sms, user, ask, log, result)
+        result['status'] = 'not_kid_asked'
+        return result
 
     if has_held:
         # Park the ungrounded remainder for a later YES (whole payload when
