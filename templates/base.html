@@ -271,6 +271,22 @@
                 color: var(--coral-deep, #D55A53);
                 font-weight: 700;
             }
+            /* iOS Safari auto-zooms the page when a focused field is under
+               16px, and does not zoom back out on blur. At 15px every
+               onboarding field (name, school, grade, teacher, recipient
+               email, the scan-override textareas) triggered it, so a phone
+               user got a zoomed, horizontally-shifted form on first tap and
+               stayed there for the rest of signup. Paid traffic is ~90%
+               mobile, so this sat in front of nearly every new customer. */
+            input, select, textarea {
+                font-size: 16px;
+            }
+            /* Sub-44px controls are hard to hit accurately on a phone; Back,
+               Remove, and Add-another sat around 37px. */
+            .btn {
+                padding: 13px 22px;
+                min-height: 44px;
+            }
         }
         h1, h2, h3 {
             margin-bottom: 15px;

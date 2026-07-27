@@ -2342,9 +2342,13 @@ def onboard_children():
             if grade is None:
                 missing.append('grade')
             if missing:
+                # Name only what's actually missing. The old text asked for
+                # both every time, so a parent who supplied a school and
+                # forgot the grade was told to add the thing already on
+                # screen, which reads as the form being broken.
                 flash(
-                    "Add a school and grade for each kid so we can route their "
-                    "emails correctly.",
+                    f"Add {' and '.join(missing)} for {name} so we can route "
+                    "their emails to the right kid.",
                     'error',
                 )
                 return redirect(url_for('onboard_children'))
