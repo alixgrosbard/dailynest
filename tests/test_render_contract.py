@@ -102,22 +102,44 @@ class _FullStubDB:
         return lambda *a, **k: None
 
 
+# The renderer resolves "today" via DigestSender._v2_now_local() (recipient TZ),
+# NOT the system clock. A fixture built off datetime.now() and a sender left on
+# its own clock can therefore land in different Sun-Sat weeks, which changes
+# which bucket claims an item (this-week vs Looking-Ahead) and, for school-wide
+# kid-less items, whether they demote into the compact General School section
+# (no <!--dn-row-->) or leak out as a normal row. That made the golden-row
+# assertion roll red at a week boundary. `_CLOCK`, when set by a test, pins BOTH
+# the fixture dates (_d/_iso) AND the sender's clock to one instant, so a shape's
+# routing is deterministic and weekday-parametrizable. Default None = live now(),
+# preserving every other test's behavior.
+_CLOCK = None
+
+
+def _now():
+    return _CLOCK if _CLOCK is not None else datetime.now()
+
+
 def _sender(variant='prod'):
     s = DigestSender(None, 'https://dailynest.io', _FullStubDB(), user_id='u-test')
     s._render_variant = variant
     # The On-your-list undated section is founder/env-gated in prod; force it on
     # so the heavy shape actually exercises the count-bearing eyebrow (R2).
     s._force_todo_surface = True
+    if _CLOCK is not None:
+        # Pin the renderer's clock to the same instant the fixtures are built off
+        # (the 6118b6a idiom) so bucketing is weekday-deterministic.
+        s._v2_local_now_cache = _CLOCK
+        s._v2_now_local = lambda: _CLOCK
     return s
 
 
 def _d(days_out):
     """An ISO datetime `days_out` days from now, inside the 30-day render horizon."""
-    return (datetime.now() + timedelta(days=days_out)).strftime('%Y-%m-%d 09:00')
+    return (_now() + timedelta(days=days_out)).strftime('%Y-%m-%d 09:00')
 
 
 def _iso(days_out):
-    return (datetime.now() + timedelta(days=days_out)).strftime('%Y-%m-%d')
+    return (_now() + timedelta(days=days_out)).strftime('%Y-%m-%d')
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +195,25 @@ def _shape_four_kid():
 def _shape_unknown_pill_less():
     # child = None → the attribution-blank rule renders the row pill-less (never
     # an 'Unknown' or 'Family' chip). R7 asserts no 'Unknown' pill leaked.
+    # Titles are deliberately NOT school-wide: a kid-less item with a school-wide
+    # title (e.g. "All-School Picnic") is BY DESIGN demoted into the compact
+    # General School section, which emits no <!--dn-row-->, so it can't stand in
+    # for "a pill-less item still renders a NORMAL row." The all-school routing
+    # is covered separately by _shape_all_school_general below.
+    return {
+        'events': [{'title': 'Piano recital', 'date': _d(3), 'child': None,
+                    'id': 'ev-1', 'gmail_id': 'g1'}],
+        'action_items': [{'task': 'Bring the cleats', 'deadline': _iso(5),
+                          'child': None, '_action_id': 'a1', 'gmail_id': 'g2'}],
+        'items_to_bring': [], 'schedule_changes': [], 'coming_up': []}
+
+
+def _shape_all_school_general():
+    # child = None AND a school-wide title → both items route into the compact
+    # "General School" section (surface S5), which renders them VISIBLY as
+    # one-line entries but emits NO <!--dn-row--> marker. Kept as its own shape so
+    # the General-School partition stays lint-covered without polluting the
+    # normal-row assertion in test_golden_shapes_render_rows.
     return {
         'events': [{'title': 'All-School Picnic', 'date': _d(3), 'child': None,
                     'id': 'ev-1', 'gmail_id': 'g1'}],
@@ -187,6 +228,7 @@ _GOLDEN_SHAPES = {
     'heavy': _shape_heavy,
     'four_kid': _shape_four_kid,
     'unknown_pill_less': _shape_unknown_pill_less,
+    'all_school_general': _shape_all_school_general,
 }
 
 
@@ -218,12 +260,65 @@ def test_golden_heavy_actually_exercises_on_your_list_count():
     assert '<!--dn-onlist:' in html
 
 
-def test_golden_shapes_render_rows():
-    """Sanity: the non-empty shapes actually produce rendered rows (so R1's
-    'every row has an affordance' assertion isn't vacuously true)."""
-    for name in ('light', 'heavy', 'four_kid', 'unknown_pill_less'):
-        html = _sender('prod')._generate_html_v2(_GOLDEN_SHAPES[name](), 25)
-        assert html.count('<!--dn-row-->') >= 1, name
+import contextlib
+
+
+@contextlib.contextmanager
+def _pinned_clock(dt):
+    """Pin BOTH the fixture-date helpers and the sender clock to `dt` for the
+    duration of the block. Weekday-deterministic: the same shape renders the same
+    buckets no matter what day CI runs. Always restores the live clock."""
+    global _CLOCK
+    prev = _CLOCK
+    _CLOCK = dt
+    try:
+        yield
+    finally:
+        _CLOCK = prev
+
+
+# A pinned Monday and a pinned Saturday. These two weekdays sit on opposite sides
+# of the Sun-Sat week boundary for an item 3-5 days out, which is exactly the
+# split that regressed here (a now+5 item is inside this week on Monday but in
+# Looking-Ahead on Saturday). Parametrizing both keeps the row assertion honest
+# on every weekday instead of only the day CI happens to run.
+_PINNED_DAYS = [
+    pytest.param(datetime(2026, 7, 27, 8, 0), id='mon'),   # Monday
+    pytest.param(datetime(2026, 8, 1, 8, 0), id='sat'),    # Saturday
+]
+
+
+@pytest.mark.parametrize('clock', _PINNED_DAYS)
+def test_golden_shapes_render_rows(clock):
+    """Sanity: the non-empty NORMAL-row shapes actually produce rendered rows (so
+    R1's 'every row has an affordance' assertion isn't vacuously true). The
+    all_school_general shape is intentionally EXCLUDED — its kid-less school-wide
+    items demote into the compact General School section (surface S5), which
+    renders them visibly but emits no <!--dn-row--> by design; it's covered by
+    test_golden_all_school_routes_to_general_school below. Weekday-parametrized so
+    a week-boundary bucket shift can never roll this red at midnight again."""
+    with _pinned_clock(clock):
+        for name in ('light', 'heavy', 'four_kid', 'unknown_pill_less'):
+            html = _sender('prod')._generate_html_v2(_GOLDEN_SHAPES[name](), 25)
+            assert html.count('<!--dn-row-->') >= 1, f'{name} @ {clock:%a}'
+
+
+@pytest.mark.parametrize('clock', _PINNED_DAYS)
+@pytest.mark.parametrize('variant', ('prod', 'new'))
+def test_golden_all_school_routes_to_general_school(clock, variant):
+    """The kid-less school-wide shape must render its items in the compact
+    'General School' section on EVERY weekday — visible, never dropped. This is
+    the anti-silent-drop guard for the surface that legitimately carries no
+    <!--dn-row-->: whichever side of the week boundary the items fall on, they
+    stay in the digest. Regression anchor for the 2026-07-27 CI red, where the
+    now+5 school-wide to-do leaked out of the partition on one weekday and into
+    it on another."""
+    with _pinned_clock(clock):
+        html = _sender(variant)._generate_html_v2(_shape_all_school_general(), 25)
+    assert 'General School' in html, f'no General School section @ {clock:%a}/{variant}'
+    # Both items reach the recipient regardless of which bucket claimed them.
+    assert 'All-School Picnic' in html, f'event dropped @ {clock:%a}/{variant}'
+    assert 'library books' in html, f'to-do dropped @ {clock:%a}/{variant}'
 
 
 # ===========================================================================
