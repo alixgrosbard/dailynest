@@ -464,8 +464,37 @@ def run_september_sim(user_id, start_date, end_date,
     # founder finds errors"). config.claude.sim_grader_model overrides;
     # default is an Opus-class grader. Scanner + parser keep `model` — the
     # sim must measure the same pipeline customers get.
+    # Default is claude-opus-4-7: it is PROVEN callable in this deployment
+    # today (briefing_generator.py + blog_drafter.py both run it in live
+    # crons), which satisfies A1's independent-grader requirement (Opus-class,
+    # distinct from the parser's sonnet-4-6) without the silent-death risk a
+    # non-callable id carries here. The config.claude.sim_grader_model override
+    # seam is kept exactly as A1 intended, so the grader can be moved later.
     grader_model = (config.get('claude', {}).get('sim_grader_model')
-                    or 'claude-opus-4-8')
+                    or 'claude-opus-4-7')
+    # Retry model for grading: a failing grade batch is retried ONCE. By default
+    # the retry uses the SAME independent grader model — that absorbs transient
+    # blips (rate limits, timeouts, one bad call) without ever falling back to
+    # the parser's own model family. Falling back cross-family would let the
+    # parser effectively grade itself, defeating the whole point of A1 grader
+    # independence; and because the failure this guard was built for was
+    # SYSTEMATIC (a model the key couldn't call at all), a cross-family fallback
+    # would have quietly produced a compromised number for days instead of the
+    # loud failure that finally surfaced it. An independence-violating number is
+    # more dangerous than no number, because caveat flags get dropped in use.
+    #
+    # The config.claude.grader_fallback_model seam exists but defaults to unset.
+    # If it IS set, it must NOT equal the parser model (config.claude.model) —
+    # configuring the parser as the grader's fallback silently violates A1, so
+    # we refuse it and fail loud rather than use it.
+    _parser_model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    grader_fallback_model = config.get('claude', {}).get('grader_fallback_model')
+    grader_fallback_rejected = None
+    if grader_fallback_model and grader_fallback_model == _parser_model:
+        grader_fallback_rejected = grader_fallback_model
+        grader_fallback_model = None
+    # Absent a valid distinct override, the retry re-runs the same grader model.
+    grader_retry_model = grader_fallback_model or grader_model
     # Grader temperature: config.claude.sim_temperature overrides the default
     # (0.0). A key present-but-null means "use the model default" (temp=1.0);
     # absent means the DEFAULT_GRADER_TEMPERATURE. Scanner + parser are NOT
@@ -618,6 +647,49 @@ def run_september_sim(user_id, start_date, end_date,
             return _default_grade_batch(entries, mdl,
                                         temperature=grader_temperature)
 
+    # Shared grading provenance across BOTH grade passes (main + capture-audit,
+    # which share the same swallow — a broken grader takes the drop-detection
+    # backstop dark in the same failure). A batch that raises is retried ONCE on
+    # the SAME independent grader (grader_retry_model, == grader_model unless a
+    # distinct, non-parser override is configured); only if THAT retry also
+    # raises is the batch counted failed. Never let an empty grade look like a
+    # measured zero: a failed batch is loud, not silently coerced to {}.
+    grade_prov = {
+        'model_used': None,        # model that actually produced findings
+        'fallback_used': False,    # True if the retry was needed on any batch
+        'failures': 0,             # batches that failed after the retry
+        'error': None,             # first exception (type: message), truncated
+    }
+
+    def _grade_with_fallback(chunk, label):
+        """Run one grade batch on grader_model, retrying ONCE on
+        grader_retry_model (the same independent grader by default). Returns
+        (result_dict_or_None, failed_bool) and updates grade_prov. A None result
+        with failed=True means the batch is unmeasured — callers must NOT treat
+        it as an empty (all-clean) grade. The retry never crosses into the
+        parser's model family, so a recovered run keeps A1 independence."""
+        try:
+            res = grade_batch(chunk, grader_model) or {}
+            if grade_prov['model_used'] is None:
+                grade_prov['model_used'] = grader_model
+            return res, False
+        except Exception as primary_e:
+            print(f"[sim] grade {label} failed on {grader_model}: {primary_e}")
+            if grade_prov['error'] is None:
+                grade_prov['error'] = (
+                    f"{type(primary_e).__name__}: {primary_e}")[:300]
+            try:
+                res = grade_batch(chunk, grader_retry_model) or {}
+                grade_prov['fallback_used'] = True
+                if grade_prov['model_used'] is None:
+                    grade_prov['model_used'] = grader_retry_model
+                return res, False
+            except Exception as retry_e:
+                print(f"[sim] grade {label} retry ALSO failed on "
+                      f"{grader_retry_model}: {retry_e}")
+                grade_prov['failures'] += 1
+                return None, True
+
     graded_emails = []
     grade_entries = []
     for em in kid_emails:
@@ -632,11 +704,14 @@ def run_september_sim(user_id, start_date, end_date,
 
     for i in range(0, len(grade_entries), GRADE_BATCH_SIZE):
         chunk = grade_entries[i:i + GRADE_BATCH_SIZE]
-        try:
-            result = grade_batch(chunk, grader_model) or {}
-        except Exception as e:
-            print(f"[sim] grade batch {i // GRADE_BATCH_SIZE} failed: {e}")
-            result = {}
+        result, failed = _grade_with_fallback(
+            chunk, f"batch {i // GRADE_BATCH_SIZE}")
+        if failed:
+            # Unmeasured batch: do NOT synthesize empty grades for these
+            # emails — an empty grade reads as "all clean" and would flatter
+            # the aggregate. Skip them; grading_status='failed' will surface at
+            # the top level so the whole run is treated as unmeasured.
+            continue
         by_index = {}
         for row in (result.get('emails') or []):
             try:
@@ -681,10 +756,12 @@ def run_september_sim(user_id, start_date, end_date,
             missed = []
             for i in range(0, len(entries), GRADE_BATCH_SIZE):
                 chunk = entries[i:i + GRADE_BATCH_SIZE]
-                try:
-                    res = grade_batch(chunk, grader_model) or {}
-                except Exception as e:
-                    print(f"[sim] capture-audit batch {i} failed: {e}")
+                res, failed = _grade_with_fallback(
+                    chunk, f"capture-audit batch {i}")
+                if failed:
+                    # Same swallow the main loop had: a dead grader takes the
+                    # drop-detection backstop dark too. Counted in grade_prov;
+                    # grading_status will be 'failed' at the top level.
                     continue
                 rows = {}
                 for row in (res.get('emails') or []):
@@ -726,6 +803,50 @@ def run_september_sim(user_id, start_date, end_date,
         capture_audit = {'ran': False, 'reason': str(_ca_e)[:200]}
     summary['capture_audit'] = capture_audit
 
+    # --- grading status: a failed grader must NOT read as a measured zero ---
+    # The whole September plan steers by these numbers. If any grade batch
+    # ultimately failed (after the fallback retry), the run is UNMEASURED: the
+    # headline metrics are blanked to None and grading_status='failed' is
+    # surfaced at the TOP level so every reader (the endpoint, the nightly
+    # analyst, a human) sees the failure immediately instead of an empty
+    # scoreboard that looks like a clean, all-clear inbox.
+    grade_batch_failures = grade_prov['failures']
+    grading_status = 'failed' if grade_batch_failures > 0 else 'ok'
+    # A configured grader_fallback_model equal to the parser model is an A1
+    # violation attempt: refuse it AND fail the run loud, so a misconfiguration
+    # can never quietly produce an independence-compromised number. This is
+    # surfaced even if grading otherwise succeeded — the config itself is unsafe.
+    if grader_fallback_rejected is not None:
+        grading_status = 'failed'
+        if grade_prov['error'] is None:
+            grade_prov['error'] = (
+                'ConfigError: grader_fallback_model == parser model '
+                f"({grader_fallback_rejected}) violates A1 grader "
+                'independence; refused')[:300]
+    if grading_status == 'failed':
+        # Blank every derived headline/measurement so nothing presents as if it
+        # were measured. by_class / counts stay for forensics, but the numbers
+        # a reader would quote are None with the failure flag next to them.
+        for _m in ('hit_rate_v2', 'precision', 'hit_rate_v2_per_email',
+                   'tray_rate', 'hit_rate'):
+            if _m in summary:
+                summary[_m] = None
+        summary['grading_status'] = 'failed'
+    else:
+        summary['grading_status'] = 'ok'
+
+    grader_meta = {
+        'grader_model': grader_model,              # the model requested
+        'grader_model_used': grade_prov['model_used'],  # the one that graded
+        'grader_retry_model': grader_retry_model,  # the once-retry model
+        'grader_fallback_used': grade_prov['fallback_used'],  # retry was needed
+        'grader_fallback_rejected': grader_fallback_rejected,  # unsafe config
+        'grading_status': grading_status,
+        'grade_batch_failures': grade_batch_failures,
+        'grader_error': grade_prov['error'],       # type+message, ≤300 chars
+    }
+    summary['grader'] = grader_meta
+
     # --- prove customer STATE was never touched ---------------------------
     # Whole-file hash is only meaningful on a quiet DB (tests); in prod the
     # scheduler writes concurrently and the two deliberate write classes
@@ -746,6 +867,17 @@ def run_september_sim(user_id, start_date, end_date,
         'user_id': user_id,
         'window': {'start': start_date, 'end_exclusive': end_date},
         'model': model,
+        # Grading provenance at the TOP level (was previously never written —
+        # only the parser 'model' was). grading_status is the first thing any
+        # reader should check: 'failed' means the numbers below are unmeasured.
+        'grading_status': grading_status,
+        'grader_model': grader_model,
+        'grader_model_used': grade_prov['model_used'],
+        'grader_retry_model': grader_retry_model,
+        'grader_fallback_used': grade_prov['fallback_used'],
+        'grader_fallback_rejected': grader_fallback_rejected,
+        'grade_batch_failures': grade_batch_failures,
+        'grader_error': grade_prov['error'],
         'generated_at': datetime.now(timezone.utc).isoformat(),
         'counts': {
             'in_window': total_in_window,
@@ -821,6 +953,7 @@ def aggregate_multi_run(run_results):
             'values': vals,
         }
     per_run = []
+    grading_failures = 0
     for i, r in enumerate(run_results, 1):
         s = r.get('summary') or {}
         row = {'run': i}
@@ -828,9 +961,17 @@ def aggregate_multi_run(run_results):
             row[m] = s.get(m)
         row['should_have_ideal_items'] = s.get('should_have_ideal_items')
         row['captured'] = (r.get('counts') or {}).get('captured')
+        row['grading_status'] = r.get('grading_status', 'ok')
+        if r.get('grading_status') == 'failed':
+            grading_failures += 1
         per_run.append(row)
+    # If ANY run failed grading, the median band is computed over fewer runs
+    # than requested — surface that loudly so a partly-unmeasured band isn't
+    # read as a clean N-run governance number.
     return {
         'runs': len(run_results),
+        'grading_failures': grading_failures,
+        'grading_status': 'failed' if grading_failures else 'ok',
         'metrics': metrics,
         'per_run': per_run,
         'first_run': (run_results[0] if run_results else None),
