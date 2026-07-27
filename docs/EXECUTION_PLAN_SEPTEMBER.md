@@ -37,10 +37,17 @@ is recorded inline.
 - [ ] **F1. Flip Render Auto-Deploy to "After CI Checks Pass."** (SRE#2)
       2 minutes. Until this, any red push from any session reaches all 50
       families. Acceptance: a failing CI branch does not deploy.
-- [ ] **F2. R2 backup setup** (SRE#4): create bucket `dailynest-backups`,
-      API token, paste R2_ENDPOINT_URL / R2_BUCKET / R2_ACCESS_KEY_ID /
-      R2_SECRET_ACCESS_KEY + BACKUP_ENCRYPTION_KEY into Render; key into
-      password manager. ~30 min. Then T8 (drill) runs autonomously.
+      **CI-reliability precondition now MET (checked 2026-07-26):** the hub
+      had been holding this flip because CI runs were hanging 90+ minutes,
+      which would have stalled deploys behind a stuck queue. The last 8 runs
+      all completed in minutes (7 green, 1 legitimate failure). Safe to flip.
+- [x] **F2. R2 backup setup** (SRE#4) — **ALREADY DONE, DO NOT REDO.**
+      Verified 2026-07-26 via `/admin/backup/status`: `backup_enabled: true`,
+      9 logged runs, most recent 2026-07-26 07:30, 75.8MB encrypted,
+      `ok: true`, no errors. The restore drill also passed end to end
+      (261MB restored, integrity check clean, 52 users). All five Render
+      values are in place. Zero founder minutes remaining here; T8 already
+      runs autonomously.
 - [ ] **F3. Ads-timing decision** (PM#5): recommendation = run acquisition
       as a founding-member waitlist with delayed-start trials ("we onboard
       founding families in waves so your first week is our best week");
