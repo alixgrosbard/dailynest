@@ -514,6 +514,17 @@ def _apply_date_to_parsed(parsed: dict, iso_date: str) -> dict:
     return parsed
 
 
+_WHATS_WAITING_RE = re.compile(
+    r'\b(what|which)\b.{0,30}\b(more|else|other|waiting|pending|those|them|'
+    r'they)\b', re.IGNORECASE | re.DOTALL)
+
+
+def _asks_whats_waiting(text: str) -> bool:
+    """Is she asking what's in the holding tray? ("What are the 2 more?",
+    "what else is waiting?"). Answerable from local state."""
+    return bool(_WHATS_WAITING_RE.search(text or ''))
+
+
 def _looks_like_question(text: str) -> bool:
     """A caption that reads like a question is never confident enough to
     auto-add — even if the parser happened to find a date, the parent is asking
@@ -623,15 +634,43 @@ def _lead_date_label(parsed: dict) -> str:
         return ''
 
 
-def _added_reply(parsed: dict) -> str:
-    n = _count_items(parsed)
-    title = _lead_title(parsed)
-    when = _lead_date_label(parsed)
-    if when:
-        title = f"{title} on {when}"
-    if n <= 1:
-        return REPLY_ADDED.format(title=title)
-    return REPLY_ADDED_PLUS.format(title=title, n=n - 1)
+def _name_all(parsed: dict, tz_name: str = None, limit: int = 4) -> str:
+    """Name EVERY item with its own date: "Bring cupcakes Mon Jul 27, Bring
+    brownies Tue Jul 28".
+
+    Founder 2026-07-27: "naming one of the items and '2 more' isn't helpful.
+    First of all, it makes it seem like there are 3 total. There are only 2.
+    Just name them." Naming them also makes a missing date VISIBLE (an item
+    with no date shows bare), which is how "Monday wasn't resolved" surfaced
+    at all. Only past `limit` do we fall back to counting the tail."""
+    named = []
+    for key, text_fields, date_field in (
+            ('events', ('title', 'event', 'name'), 'date'),
+            ('schedule_changes', ('change', 'title'), 'date'),
+            ('action_items', ('task', 'title'), 'deadline'),
+            ('items_to_bring', ('item', 'title'), 'deadline')):
+        for it in (parsed.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            title = next((it.get(f) for f in text_fields
+                          if (it.get(f) or '').strip()), '') or ''
+            if not title.strip():
+                continue
+            d = (it.get(date_field) or '').strip()
+            label = _friendly_date(d, tz_name) if d else ''
+            named.append(f"{_fit_title(title)} {label}".strip())
+    if not named:
+        return ''
+    if len(named) <= limit:
+        return ', '.join(named)
+    return ', '.join(named[:limit]) + f", plus {len(named) - limit} more"
+
+
+def _added_reply(parsed: dict, tz_name: str = None) -> str:
+    listing = _name_all(parsed, tz_name)
+    if not listing:
+        return REPLY_ADDED.format(title='that')
+    return f"Got it. Added: {listing}."
 
 
 def _reply(send_sms, user, body, log, result):
@@ -640,6 +679,13 @@ def _reply(send_sms, user, body, log, result):
     Fail-soft: a send error never breaks the webhook."""
     if not send_sms or not body:
         return
+    # House rule: no em-dashes in customer copy, ever. Parser-built titles
+    # carry them ("Bake Sale at Ethical Culture Fieldston School — Bring
+    # Brownies", founder screenshot 2026-07-27), so scrub at the ONE
+    # chokepoint every outbound reply passes through.
+    body = (body.replace(' — ', ', ').replace('—', ', ')
+                .replace(' – ', ', ').replace('–', ', '))
+    body = re.sub(r'\s+', ' ', body).replace(' ,', ',').strip()
     try:
         send_sms(user.get('phone'), body, force=True)
         result['replied'] = True
@@ -885,6 +931,34 @@ def _process_inbound_sms(params: dict, db, *,
     # individually: grounded dates commit, everything else parks for YES. A
     # single grounded date never sweeps ungrounded siblings into the commit.
     if _looks_like_question(body_text) and not ocr_text:
+        # "What are the 2 more?" is a question about OUR OWN last message,
+        # answerable from the parked payload with no model call. Deflecting
+        # it with "I can't answer questions yet" was absurd (founder,
+        # 2026-07-27). Handle that one class here; everything else still
+        # gets the honest coming-soon.
+        if _asks_whats_waiting(body_text):
+            _pending_row = None
+            try:
+                _pending_row = db.get_newest_pending_confirm(user['id'])
+            except Exception:
+                _pending_row = None
+            if _pending_row:
+                try:
+                    _p = json.loads(_pending_row.get('payload')
+                                    or '{}').get('parsed') or {}
+                except Exception:
+                    _p = {}
+                _listing = _name_all(_p, user.get('timezone'))
+                if _listing:
+                    _reply(send_sms, user,
+                           f"Waiting: {_listing}. Reply YES to add "
+                           f"{'them' if _count_items(_p) > 1 else 'it'}.",
+                           log, result)
+                    result['status'] = 'listed_pending'
+                    return result
+            _reply(send_sms, user, REPLY_YES_NOTHING, log, result)
+            result['status'] = 'listed_pending_empty'
+            return result
         # A plain-text QUESTION with no photo isn't an item at all — answer
         # honestly instead of the confirm-ask (founder plan-ahead review
         # 2026-07-19). A question CAPTION on a photo still holds the photo's
@@ -1040,13 +1114,22 @@ def _process_inbound_sms(params: dict, db, *,
     result['events'], result['actions'] = events, actions
 
     if events or actions:
+        _tz = user.get('timezone')
         if has_held:
+            # NAME the waiting items too, with whatever date each resolved
+            # to. The old copy ("Plus 2 more. Some items had no clear
+            # date.") hid both what they were and whether their day had
+            # been figured out — the founder had to ask "what are the 2
+            # more?" and could not see that Monday never resolved
+            # (2026-07-27).
+            _held_listing = _name_all(held, _tz)
             _reply(send_sms, user,
-                   _added_reply(grounded) +
-                   " Some items had no clear date. Reply YES to add those too.",
+                   f"{_added_reply(grounded, _tz)} "
+                   f"Also waiting: {_held_listing}. Reply YES to add "
+                   f"{'those' if _count_items(held) > 1 else 'that'} too.",
                    log, result)
         else:
-            _reply(send_sms, user, _added_reply(grounded), log, result)
+            _reply(send_sms, user, _added_reply(grounded, _tz), log, result)
         result['status'] = 'added'
     else:
         # Grounded date but nothing persisted: it already exists in the

@@ -159,7 +159,8 @@ def test_confident_dated_photo_commits_single(temp_db):
     assert result['status'] == 'added'
     assert result['events'] == 1
     # Reply names the lead item, no "Plus N more" for a single item.
-    assert sink.bodies == ['Got it. Added: Back to School Night on Friday, August 14.']
+    # Reply names the item + its date (2026-07-27: name them, don't count).
+    assert sink.bodies == ['Got it. Added: Back to School Night Fri Aug 14.']
     # It persisted under the user with the sms- source marker.
     with temp_db._connection() as conn:
         rows = [r[0] for r in conn.execute(
@@ -183,10 +184,14 @@ def test_confident_dated_multi_item_reply_shape(temp_db):
         _params(body=body), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added'
-    # Lead item named, the rest COUNTED not enumerated.
-    assert sink.bodies == ['Got it. Added: Field Day on Friday, August 14. Plus 2 more.']
-    assert 'Picture Day' not in sink.bodies[0]
-    assert 'Sign the slip' not in sink.bodies[0]
+    # Founder 2026-07-27: NAME every item with its own date. "Plus 2 more"
+    # hid what they were and implied a wrong total.
+    assert sink.bodies == [
+        'Got it. Added: Field Day Fri Aug 14, Picture Day Sat Aug 15, '
+        'Sign the slip Fri Aug 14.']
+    assert 'Picture Day' in sink.bodies[0]
+    assert 'Sign the slip' in sink.bodies[0]
+    assert 'Plus' not in sink.bodies[0]
 
 
 # ===========================================================================
@@ -486,9 +491,14 @@ def test_mixed_payload_commits_grounded_holds_ungrounded(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added'
     assert result['events'] == 1 and result['actions'] == 0
-    assert sink.bodies[0].startswith('Got it. Added: Back to School Night on Friday, August 14.')
-    assert 'Reply YES to add those too' in sink.bodies[0]
-    assert 'red folder' not in sink.bodies[0]
+    assert sink.bodies[0].startswith(
+        'Got it. Added: Back to School Night Fri Aug 14.')
+    # Waiting items are NAMED now, and the pronoun agrees with the
+    # count (2026-07-27).
+    assert 'Also waiting: Buy a red folder' in sink.bodies[0]
+    assert 'Reply YES to add that too' in sink.bodies[0]
+    # (Was: the held item must NOT be named. Founder reversed that
+    # 2026-07-27 — naming them is the point.)
     # The dateless action is parked, not persisted.
     held = temp_db.get_newest_pending_confirm(uid)
     assert held is not None
@@ -554,7 +564,7 @@ def test_schedule_change_photo_commits_or_holds_never_vanishes(temp_db):
         _params(body=body), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added', (result, sink.bodies)
-    assert sink.bodies[0].startswith('Got it. Added: Half day of camp on ')
+    assert sink.bodies[0].startswith('Got it. Added: Half day of camp ')
     with temp_db._connection() as conn:
         row = conn.execute(
             "SELECT title, memory_type FROM pending_events WHERE user_id = ? "

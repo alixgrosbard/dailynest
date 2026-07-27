@@ -440,3 +440,47 @@ def test_weekday_segments_splitter():
     # Newline structure with one weekday per line passes through.
     segs2 = sms_inbound._weekday_segments('a\nMonday - x\nTuesday - y')
     assert segs2 == ['a', 'Monday - x', 'Tuesday - y']
+
+
+def test_reply_never_contains_an_em_dash(temp_db):
+    """House rule: no em-dashes in customer copy. Parser titles carry them
+    (founder screenshot 2026-07-27: 'Ethical Culture Fieldston School —
+    Bring Brownies'), so the reply chokepoint scrubs."""
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', BAKE_SALE_OCR,
+        {'events': [], 'action_items': [
+            {'task': 'Bake Sale at Ethical Culture — Bring Brownies',
+             'deadline': '2026-07-28', 'urgency': 'normal'}]})
+    assert sink.bodies
+    for b in sink.bodies:
+        assert '—' not in b and '–' not in b
+
+
+def test_whats_waiting_question_lists_the_pending_items(temp_db):
+    """'What are the 2 more?' is about OUR last message — answer it from
+    local state, never 'I can't answer questions yet' (founder
+    2026-07-27)."""
+    _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Bring cupcakes', 'deadline': '', 'urgency': 'normal'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='cupcakes for the bake sale', message_sid='SMpark9'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='What are the 2 more?', message_sid='SMask9'),
+        temp_db, send_sms=sink)
+    assert result['status'] == 'listed_pending'
+    assert 'Bring cupcakes' in sink.bodies[0]
+    assert sms_inbound.REPLY_QUESTION not in sink.bodies
+
+
+def test_other_questions_still_get_coming_soon(temp_db):
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='where is soccer practice?'), temp_db,
+        parser_factory=lambda u, d: _FakeParser({'events': [],
+                                                 'action_items': []}),
+        send_sms=sink)
+    assert result['status'] == 'question_deferred'
