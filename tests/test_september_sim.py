@@ -721,6 +721,59 @@ def test_discrepancy_class_list_unchanged():
     )
 
 
+def test_grader_prompt_org_in_title_test_is_concrete():
+    """The prompt must give the grader a concrete org-in-title test so it
+    calibrates placeability the same way the product rule does."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'a program unambiguously tied to one' in p
+    assert '"Ethical Culture Health Form due" passes and "Health form due" does' in p
+
+
+def test_unplaceable_finding_counts_while_grading_ok_on_attribution():
+    """An UNPLACEABLE-prefixed finding increments summary.unplaceable_items and
+    lists the offending title, while the finding still grades OK — so the
+    attribution dimension is untouched (item_hits/OK count includes it) and only
+    the separate title-placeability count moves."""
+    graded = [{
+        'id': 'e1',
+        'subject': 'Health form',
+        'ideal_events': [],
+        'ideal_tasks': [{'task': 'Health form due', 'deadline': '2025-09-10',
+                         'kid': ''}],
+        'findings': [{'class': 'OK',
+                      'detail': "UNPLACEABLE: 'Health form due' has no kid and "
+                                "no org in the title"}],
+    }]
+    s = sim_september._aggregate(graded, [])
+    assert s['unplaceable_items'] == 1
+    assert len(s['unplaceable_titles']) == 1
+    assert s['unplaceable_titles'][0]['id'] == 'e1'
+    assert s['unplaceable_titles'][0]['detail'].startswith('UNPLACEABLE:')
+    # Attribution graded OK: the finding is still an OK, so the class rollup and
+    # item-hit count include it. No new class, math untouched.
+    assert s['by_class']['OK'] == 1
+    assert s['by_class']['WRONG_KID'] == 0
+    assert s['item_hits'] == 1
+
+
+def test_unplaceable_zero_when_blank_kid_items_carry_org():
+    """When every blank-kid item's title names the org, nothing is UNPLACEABLE.
+    Plain OK findings (no UNPLACEABLE: prefix) must not be counted."""
+    graded = [{
+        'id': 'e1',
+        'subject': 'Health form',
+        'ideal_events': [],
+        'ideal_tasks': [{'task': 'Ethical Culture Health Form due',
+                         'deadline': '2025-09-10', 'kid': ''}],
+        'findings': [{'class': 'OK',
+                      'detail': "correct, org in title lets parent place it"}],
+    }]
+    s = sim_september._aggregate(graded, [])
+    assert s['unplaceable_items'] == 0
+    assert s['unplaceable_titles'] == []
+    assert s['by_class']['OK'] == 1
+
+
 # ---------------------------------------------------------------------------
 # Window-level unique-item accounting (thread-level double-count fix)
 # ---------------------------------------------------------------------------

@@ -370,7 +370,10 @@ quality problem, but it is a TITLE/context defect, not a wrong-kid one. Do NOT \
 class it WRONG_KID and do NOT invent a new class for it. Instead, still grade \
 the attribution dimension OK, and note the problem in that finding's `detail` \
 text with the prefix "UNPLACEABLE:" (e.g. "UNPLACEABLE: 'Health form due' has \
-no kid and no org in the title").
+no kid and no org in the title"). The org-in-title test is concrete: the title \
+must name the school, camp, or organization (or a program unambiguously tied to \
+one), so "Ethical Culture Health Form due" passes and "Health form due" does \
+not.
 
 Example pair (near-miss distinction): a school-wide "Ethical Culture Health \
 Form due" extracted with a blank kid is OK — the org in the title lets the \
@@ -1248,6 +1251,15 @@ def _aggregate(graded_emails, scanner_verdicts):
     """
     class_counts = {c: 0 for c in DISCREPANCY_CLASSES}
     wrong_date_emails = []
+    # Unplaceable items: a blank-kid item whose title carries no school/org, so
+    # the parent can't place it. The grader keeps grading such items OK on
+    # attribution (blank is not WRONG_KID) but flags them by prefixing the
+    # finding detail with "UNPLACEABLE:". This is a derived count off that
+    # convention — no new class, no change to the scoring math (founder decision
+    # 2026-07-27: attribution correctness and title placeability are separate
+    # defects and must stay separately visible).
+    unplaceable_items = 0
+    unplaceable_titles = []
     true_negatives = 0
     for ge in graded_emails:
         if _is_correctly_empty(ge):
@@ -1262,6 +1274,15 @@ def _aggregate(graded_emails, scanner_verdicts):
                     'subject': ge.get('subject'),
                     'detail': f.get('detail'),
                 })
+            detail = (f.get('detail') or '').strip()
+            if detail.startswith('UNPLACEABLE:'):
+                unplaceable_items += 1
+                if len(unplaceable_titles) < 10:
+                    unplaceable_titles.append({
+                        'id': ge.get('id'),
+                        'subject': ge.get('subject'),
+                        'detail': detail,
+                    })
 
     # --- Per-email recall (kept for locating failures, NOT the headline) ----
     # should_have_per_email = every ideal event + task the grader named, summed
@@ -1381,6 +1402,11 @@ def _aggregate(graded_emails, scanner_verdicts):
         'by_class': class_counts,
         'wrong_date_count': class_counts['WRONG_DATE'],
         'wrong_date_emails': wrong_date_emails,
+        # Title-placeability defect (blank kid + no org in title). Separate from
+        # attribution correctness — those items still grade OK on the kid
+        # dimension. Titles capped at 10 for readability.
+        'unplaceable_items': unplaceable_items,
+        'unplaceable_titles': unplaceable_titles,
         'scanner_captured': captured,
         'scanner_dropped': dropped,
     }
