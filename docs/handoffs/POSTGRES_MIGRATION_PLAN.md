@@ -2420,18 +2420,56 @@ entry fails LOUD (wrong counts) rather than silently. Verified: 940 test functio
 backends, plus schema_drift's 4 and relative_date_translation's 7 — 947 total, all green —
 against local Postgres 18.4 and the real Render dev instance; full local suite re-run clean.
 
-**What's left (6 methods, NOT part of the original scope) — appeared mid-session from other
-sessions' concurrent commits landing on `main`, so `database.py` grew from 371 to 377 methods
-during this work:** `set_preview_mode`/`clear_preview_mode`/`is_previewing`/
-`list_previewing_users` (a preview-mode feature, `database.py:12038-12096`) and
-`record_texting_beta_request` (`database.py:4320`) and `detected_camps_restore`
-(`database.py:13710`). Not read or translated yet — flagged here for whoever picks this up
-next rather than rushed in at the tail of an already-long session. `_get_connection`/`_init_db`
-and `backfill_household_schedules`/`backfill_households`/`normalize_school_names` remain
-deliberately unported — SQLite boot-only machinery with no Postgres equivalent (schema comes
-from Alembic); this is the permanent, by-design remainder, not a to-do. Continue the same
-batch-by-batch discipline for the 6 new methods: read them in full, check schema, translate,
-add dual-backend tests, verify against all three environments, update this doc.
+**Update 2026-07-26 (later same day): the 6 methods that landed mid-session are also
+translated — 373 of database.py's 377 methods (~99%). Only the 5 permanently-unported
+bootstrap methods remain; every real translatable method in `database.py` now has a
+`database_pg.py` counterpart.** `set_preview_mode`, `clear_preview_mode`, `is_previewing`,
+`list_previewing_users`, `record_texting_beta_request`, `detected_camps_restore`. Two things
+worth flagging:
+
+1. **A new Alembic migration was required, not just a method translation**: `record_texting_
+   beta_request` creates its own table lazily, inline inside the method
+   (`CREATE TABLE IF NOT EXISTS texting_beta_requests`, `database.py:4331-4338`) — the ONLY
+   table in the entire codebase created this way; every other one goes through `_init_db()`.
+   Grepped the whole class body to confirm this is genuinely singular before treating it as an
+   edge case rather than a pattern needing a general fix. Added migration `0008` +
+   `migrations/sql/0008_texting_beta_requests.sql` (same table, matching the SQLite DDL) and
+   applied it to all three Postgres targets (local dev, local test, the real Render dev
+   instance) — same "mirror the schema, don't invent new behavior" discipline as every prior
+   migration this project has added.
+2. **A real, narrow test-infrastructure gap this surfaced, fixed rather than worked around**:
+   `test_schema_drift.py`'s `_live_sqlite_tables()` only instantiates `Database()` (which runs
+   `_init_db()`) — it never calls `record_texting_beta_request()`, so it couldn't see the one
+   lazily-created table, and `test_no_orphaned_migrations` flagged migration `0008` as a false
+   positive (a migration for a table the guard couldn't observe existing on the SQLite side).
+   Fixed by having `_live_sqlite_tables()` also call `record_texting_beta_request()` once with
+   placeholder args, purely for its `CREATE TABLE IF NOT EXISTS` side effect — this makes the
+   helper genuinely live up to its own stated purpose ("every table a fresh `Database()`
+   actually creates... reflects what really gets created") rather than narrowing the test's
+   detection power. Separately, the migration's own SQL used `CREATE TABLE IF NOT EXISTS`
+   (mirroring SQLite's idempotent lazy-create) — the test's regex parser
+   (`CREATE TABLE\s+(\w+)`) isn't `IF NOT EXISTS`-aware and captured the literal word `IF` as a
+   phantom table name, breaking `test_no_orphaned_migrations` a second, different way. Grepped
+   to confirm every other migration's `CREATE TABLE` statement omits `IF NOT EXISTS` (Alembic
+   tracks applied revisions itself, so per-statement idempotency isn't needed there) and
+   dropped it from `0008`'s SQL to match convention, rather than teaching the regex a new case
+   for a pattern nothing else uses.
+
+14 new test functions (28 across both backends): the full preview-mode lifecycle (set with an
+explicit date, set with the `'always'` default, the started-at-stamps-once idempotence, both
+expired/not-yet-expired date-comparison branches, the no-user/no-preview-set fail-closed paths,
+and the review-surface listing), the texting-beta upsert-refreshes-not-duplicates behavior, and
+`detected_camps_restore`'s dry-run-vs-execute round trip (confirming a plain-not-keepable row
+stays dismissed while only the keepable one gets restored). `texting_beta_requests` added to
+`_PG_TRUNCATE_TABLES`. Verified: `test_database_dual.py` + `test_schema_drift.py` (now
+genuinely all green, not green-with-a-workaround) + `test_relative_date_translation.py` — 975
+total, all green — against local Postgres 18.4 and the real Render dev instance; full local
+suite re-run clean.
+
+`_get_connection`/`_init_db` and `backfill_household_schedules`/`backfill_households`/
+`normalize_school_names` remain deliberately unported — SQLite boot-only machinery with no
+Postgres equivalent (schema comes from Alembic); this is the permanent, by-design remainder of
+Phase 1's method-translation work, not a to-do.
 
 **Known schema drift since the Phase 0 snapshot (2026-07-16), now closed:** `sms_pending_confirms`
 (commit `6718462`) had no migration — fixed via `0002` + the drift guard test, see §5. The

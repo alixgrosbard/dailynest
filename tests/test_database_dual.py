@@ -81,7 +81,7 @@ _PG_TRUNCATE_TABLES = ['processed_emails', 'processed_stripe_events', 'user_toke
                         'scan_jobs', 'pdf_retry_queue', 'camp_backfill_queue',
                         'pending_form_submissions', 'claude_calls',
                         'classification_outcomes', 'attribution_corrections',
-                        'class_life_history']
+                        'class_life_history', 'texting_beta_requests']
 
 
 def _truncate_pg(instance):
@@ -5482,3 +5482,136 @@ def test_resolve_classification_outcomes_skips_recent_rows(db):
     # created_at defaults to "now" — inside the observation window, not yet resolved.
     summary = db.resolve_classification_outcomes(observation_days=7)
     assert summary['rows_resolved'] == 0
+
+
+# ============ preview mode ============
+
+def test_set_and_clear_preview_mode(db):
+    user_id = _make_user(db)
+    assert db.set_preview_mode(user_id, until="2026-09-01") is True
+
+    row = _fetch_one_dict(db, 'users', 'id', user_id)
+    assert row['preview_until'] == "2026-09-01"
+    assert row['preview_started_at'] is not None
+
+    assert db.clear_preview_mode(user_id) is True
+    row = _fetch_one_dict(db, 'users', 'id', user_id)
+    assert row['preview_until'] is None
+
+
+def test_set_preview_mode_defaults_to_always(db):
+    user_id = _make_user(db)
+    db.set_preview_mode(user_id)
+    row = _fetch_one_dict(db, 'users', 'id', user_id)
+    assert row['preview_until'] == 'always'
+
+
+def test_set_preview_mode_stamps_started_at_once(db):
+    user_id = _make_user(db)
+    db.set_preview_mode(user_id, until="2026-09-01")
+    first = _fetch_one_dict(db, 'users', 'id', user_id)['preview_started_at']
+
+    db.set_preview_mode(user_id, until="2026-10-01")
+    second = _fetch_one_dict(db, 'users', 'id', user_id)['preview_started_at']
+    assert str(first) == str(second)
+
+
+def test_set_preview_mode_no_user_id(db):
+    assert db.set_preview_mode(None) is False
+
+
+def test_is_previewing_always(db):
+    user_id = _make_user(db)
+    db.set_preview_mode(user_id, until="always")
+    assert db.is_previewing(user_id) is True
+
+
+def test_is_previewing_date_not_yet_expired(db):
+    user_id = _make_user(db)
+    db.set_preview_mode(user_id, until="2026-12-31")
+    assert db.is_previewing(user_id, today_iso="2026-08-01") is True
+
+
+def test_is_previewing_date_expired(db):
+    user_id = _make_user(db)
+    db.set_preview_mode(user_id, until="2026-01-01")
+    assert db.is_previewing(user_id, today_iso="2026-08-01") is False
+
+
+def test_is_previewing_no_preview_set(db):
+    user_id = _make_user(db)
+    assert db.is_previewing(user_id) is False
+
+
+def test_is_previewing_no_user_id(db):
+    assert db.is_previewing(None) is False
+
+
+def test_list_previewing_users(db):
+    user_a = _make_user(db)
+    user_b = _make_user(db)
+    db.set_preview_mode(user_a, until="always")
+
+    rows = db.list_previewing_users()
+    assert len(rows) == 1
+    assert rows[0]['id'] == user_a
+
+
+def test_list_previewing_users_empty(db):
+    _make_user(db)
+    assert db.list_previewing_users() == []
+
+
+# ============ texting_beta_requests ============
+
+def test_record_texting_beta_request_creates_then_refreshes(db):
+    ok = db.record_texting_beta_request("Parent@Example.com", "+15551234567")
+    assert ok is True
+
+    row = _fetch_one_dict(db, 'texting_beta_requests', 'phone', '+15551234567')
+    assert row['email'] == "parent@example.com"
+    first_requested_at = row['requested_at']
+
+    ok2 = db.record_texting_beta_request("new@example.com", "+15551234567")
+    assert ok2 is True
+    row = _fetch_one_dict(db, 'texting_beta_requests', 'phone', '+15551234567')
+    assert row['email'] == "new@example.com"  # refreshed, not duplicated
+
+
+# ============ detected_camps_restore ============
+
+def test_detected_camps_restore_dry_run_and_execute(db):
+    user_id = _make_user(db)
+    db.upsert_detected_camp(user_id, "campmohawk.com", camp_name="Camp Mohawk")
+    db.upsert_detected_camp(user_id, "spam-domain.com", camp_name="Spam Domain")
+    db.dismiss_detected_camp(user_id, "campmohawk.com")
+    db.dismiss_detected_camp(user_id, "spam-domain.com")
+
+    def keepable_fn(domain, camp_name, signals):
+        return 'camp' in domain  # only campmohawk.com qualifies
+
+    dry = db.detected_camps_restore(keepable_fn, execute=False)
+    assert dry['count'] == 1
+    assert dry['matched'][0]['domain'] == "campmohawk.com"
+    assert dry['executed'] is False
+
+    # Dry run touched nothing.
+    still_dismissed = db.get_detected_camps(user_id, include_dismissed=True)
+    assert all(c['dismissed_at'] is not None for c in still_dismissed
+               if c['domain'] == "campmohawk.com")
+
+    result = db.detected_camps_restore(keepable_fn, execute=True)
+    assert result['count'] == 1
+    assert result['executed'] is True
+
+    active = db.get_detected_camps(user_id)
+    assert {c['domain'] for c in active} == {"campmohawk.com"}
+    # spam-domain.com stays dismissed.
+    everything = db.get_detected_camps(user_id, include_dismissed=True)
+    spam_row = next(c for c in everything if c['domain'] == "spam-domain.com")
+    assert spam_row['dismissed_at'] is not None
+
+
+def test_detected_camps_restore_not_callable_returns_empty(db):
+    out = db.detected_camps_restore("not-a-function")
+    assert out == {'matched': [], 'count': 0, 'executed': False}

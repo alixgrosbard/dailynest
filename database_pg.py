@@ -53,6 +53,7 @@ from database import (
     _grade_int_to_current_grade_text,
     _grade_int_to_current_grade_text_full,
     grade_label_for,
+    _row_signals,
 )
 
 import psycopg2
@@ -5109,6 +5110,80 @@ class PostgresDatabase:
             print(f"[DB] is_reauth_required failed: {e}")
             return False
 
+    PREVIEW_ALWAYS = 'always'
+
+    def set_preview_mode(self, user_id: str, until=None) -> bool:
+        """Put a user IN preview mode. Idempotent; stamps
+        preview_started_at once."""
+        if not user_id:
+            return False
+        val = (until or self.PREVIEW_ALWAYS)
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE users SET preview_until = %s, "
+                    "preview_started_at = COALESCE(preview_started_at, %s) "
+                    "WHERE id = %s", (val, datetime.now(), user_id))
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_preview_mode failed: {e}")
+            return False
+
+    def clear_preview_mode(self, user_id: str) -> bool:
+        """GO LIVE: the family starts receiving their own digest."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute("UPDATE users SET preview_until = NULL "
+                            "WHERE id = %s", (user_id,))
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[DB] clear_preview_mode failed: {e}")
+            return False
+
+    def is_previewing(self, user_id: str, today_iso: str = None) -> bool:
+        """True when this user's digest must NOT go to them yet. Fail-CLOSED
+        to False so a read error can never silently withhold a live
+        customer's digest."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT preview_until FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+            val = (row[0] if row else None)
+            if not val:
+                return False
+            val = str(val).strip()
+            if val.lower() == self.PREVIEW_ALWAYS:
+                return True
+            today = today_iso or datetime.now().strftime('%Y-%m-%d')
+            return val[:10] >= today
+        except Exception as e:
+            print(f"[DB] is_previewing failed (fail-open to live): {e}")
+            return False
+
+    def list_previewing_users(self) -> list:
+        """Every user currently in preview mode, for the review surface."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT id, email, display_name, preview_until, "
+                    "preview_started_at, wave_start_date FROM users "
+                    "WHERE preview_until IS NOT NULL "
+                    "ORDER BY preview_started_at")
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_previewing_users failed: {e}")
+            return []
+
     def set_pause_until(self, user_id: str, iso_date_or_none) -> bool:
         """Set (or clear) the vacation-pause resume date on a user row."""
         val = (iso_date_or_none or None)
@@ -6715,6 +6790,44 @@ class PostgresDatabase:
             out['error'] = str(e)[:300]
         return out
 
+    def detected_camps_restore(self, keepable_fn, execute: bool = False) -> Dict:
+        """REPAIR: restore detected camps a past cleanup sweep wrongly
+        dismissed. keepable_fn(domain, camp_name, signals) -> bool decides
+        under CURRENT rules whether the row should exist. Clears
+        dismissed_at only; never invents a row. DRY by default."""
+        out = {'matched': [], 'count': 0, 'executed': bool(execute)}
+        if not callable(keepable_fn):
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT user_id, domain, camp_name, email_count, signals "
+                    "FROM detected_camps WHERE dismissed_at IS NOT NULL")
+                rows = cursor.fetchall()
+                for r in rows:
+                    try:
+                        ok = keepable_fn(r['domain'], r['camp_name'],
+                                         _row_signals(r))
+                    except Exception:
+                        ok = False
+                    if ok:
+                        out['matched'].append({
+                            'user_id': r['user_id'], 'domain': r['domain'],
+                            'camp_name': r['camp_name'],
+                            'email_count': r['email_count']})
+                out['count'] = len(out['matched'])
+                if execute and out['matched']:
+                    for m in out['matched']:
+                        cursor.execute(
+                            "UPDATE detected_camps SET dismissed_at = NULL "
+                            "WHERE user_id = %s AND domain = %s",
+                            (m['user_id'], m['domain']))
+        except Exception as e:
+            print(f"[DB] detected_camps_restore failed: {e}")
+            out['error'] = str(e)[:300]
+        return out
+
     def detected_camps_person_name_cleanup(self, classify_fn,
                                             execute: bool = False) -> Dict:
         """Rewrite/dismiss detected_camps.camp_name values that are person
@@ -7370,6 +7483,22 @@ class PostgresDatabase:
     # count_pending_events_per_child (called by list_pending_discovered_kids
     # below) are already translated earlier in this file (part of the
     # resolver-chain dependency batch).
+
+    def record_texting_beta_request(self, email: str, phone: str) -> bool:
+        """Store a texting-beta opt-in request. texting_beta_requests
+        (migration 0008, mirroring database.py's inline CREATE TABLE) has
+        phone as a true PRIMARY KEY, so the ON CONFLICT target is simply
+        (phone) — no nullable-composite-key wrinkle here (§2.16 doesn't
+        apply)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO texting_beta_requests (phone, email) VALUES (%s, %s) "
+                "ON CONFLICT (phone) DO UPDATE SET "
+                "email = excluded.email, requested_at = CURRENT_TIMESTAMP",
+                (phone, (email or '').strip().lower()),
+            )
+            return True
 
     def dismiss_grade_prompt(self, child_id: str) -> bool:
         """Stamp children.grade_confirmed_at without changing the grade —
@@ -9692,120 +9821,52 @@ class PostgresDatabase:
             return row[0] == user_id
 
 
-# ============ Phase 1 vertical-slice status ============
+# ============ Phase 1 vertical-slice status: METHOD TRANSLATION COMPLETE ============
 #
-# Translated so far (367 of database.py's 377 methods, ~97%): the full
-# USERS group, token management, Stripe webhook idempotency, the full
-# CHILDREN CRUD and KID_PROFILES, the full read/lifecycle surface of
-# pending_events + action_items, PROCESSED_EMAILS, DIGEST_JOBS,
-# DIGEST_HISTORY, CHILD_HISTORY, HELD_DIGESTS, AFFORDANCE_CLICKS,
-# ITEM_ASSIGNMENTS, DISMISS_SIGNALS, ENGAGEMENT_EVENTS, WATCHED_SENDERS,
-# BLOCKED_SENDERS/BLOCKED_DOMAINS, DIGEST_RECIPIENTS, DIGEST_PARENTS,
-# CONTENT_CATEGORIES, REFERRALS, the full LUP backing store, the rest of
-# HOUSEHOLDS, USER_DRIPS, get_all_user_events, EMAIL_EVENTS, reauth/
-# vacation-pause/report-a-mistake, reengagement flows, WAITLIST,
-# draft_events/briefing_snapshots, ADMIN_ACTIONS, CODE_TEST_SENDS,
-# RADAR_RUN_SNAPSHOTS/RADAR_COMPARE_RESULTS, the full DIGEST_QUALITY_EVENTS/
-# EDITOR_ACTIONS surface, the full QA_FINDINGS + finding-fingerprint
-# subsystem, RADAR_ITEMS, OBSERVATIONS, OBS_LINKS,
-# get_legacy_rows_for_source_email, the full CAPTURE_LOG surface, the full
-# DETECTED_CAMPS subsystem, the full SMS surface, the full DEMO_FUNNEL_LEADS
-# table, two sender-lookup reads, the full DISCOVERED_KIDS/
-# DISCOVERY_TELEMETRY surface, the full LEARNED_SENDERS table, the
-# sender_kid_bindings reads, the full LEARNED_MARKETING_SENDERS table, the
-# full SENDER_KID_SIGNALS write paths (log_sender_kid_signals,
-# aggregate_sender_kid_signals, auto_bind_sender_from_signals) and
-# propagate_kid_correction (the A3 entity write-back), and — as of this
-# update — the rest of the EVENT_ENTITIES/ENTITY_LINKS Phase-0-rebuild
-# surface (get_entities_for_user, create_entity, accumulate_entity,
-# update_entity_date, link_item_to_entity, set_entity_block_key,
-# get_links_for_entity) plus the remaining EXTRACTED_ENTITIES methods
-# (upsert_extracted_entity, list_entities_for_child,
-# count_entities_for_child), the full SCAN_JOBS table (create_scan_job,
-# update_scan_job, get_scan_job, get_latest_scan_results,
-# cleanup_scan_jobs), the full PDF_RETRY_QUEUE table (enqueue_pdf_retry,
-# list_pdf_retry, bump_pdf_retry, dequeue_pdf_retry), and — as of this
-# update — the full CAMP_BACKFILL_QUEUE table plus the list_camp_* reads
-# and backfill_child_programs_from_camp (list_camp_email_ids,
-# list_camp_users, list_camp_emails_with_meta, enqueue_camp_backfill,
-# claim_camp_backfill_batch, mark_camp_backfill, camp_backfill_counts,
-# reset_camp_backfill, backfill_child_programs_from_camp), the full
-# PENDING_FORM_SUBMISSIONS table (stash_pending_form, consume_pending_form,
-# cleanup_expired_pending_forms), the full SURVEY system
-# (mark_survey_answered, mark_survey_dismissed, get_survey_state), and —
-# as of this update — the full GRADE-ADVANCE system (advance_child_grade,
-# plan_grade_advance_for_child, execute_grade_advance_for_child) and the
-# full critic/judge review + date-demotion/restore surface
-# (get_renderable_items_for_critic_sweep, count_unreviewed_renderable_items,
-# mark_event_critic_reviewed, mark_action_critic_reviewed,
-# mark_event_judge_reviewed, mark_action_judge_reviewed,
-# demote_event_dateless, restore_event_date, demote_action_dateless,
-# restore_action_date), and — as of this update — the full HIDDEN-ITEMS
-# surface (get_hidden_judge_relevance_rows, get_hidden_topics,
-# get_user_unhidden_topics, mass_unhide_topic_rematch,
-# get_hidden_items_for_user_since), and — as of this update — the
-# digest-scheduling/billing-eligibility/user-management core
-# (claim_first_digest, release_first_digest, mark_roster_confirmed,
-# unmark_roster_confirmed, delete_user, get_users_due_for_digest,
-# get_abandoned_billing_eligible_users, mark_abandoned_billing_email_sent,
-# mark_reauth_required, disengaged_winback_segment, get_digest_content,
-# verify_ownership, ensure_owner_parent, add_label_parent).
+# 373 of database.py's 377 methods translated (~99%). The only methods
+# without a database_pg.py counterpart are the 5 permanently-unported
+# bootstrap methods below — every real, translatable method has one.
+# Full batch-by-batch narrative (18+ batches) lives in the plan doc's
+# §5/§6; this footer is now just a pointer, not a running log.
 #
-# Full narrative for every batch lives in the plan doc's §5/§6 — this
-# footer stays a compact pointer.
-#
-# ⚠️ MOST IMPORTANT FINDING THIS BATCH, flagged prominently in the plan
-# doc (search "MUST-FIX-BEFORE-CUTOVER"): delete_user is 100% broken
-# under Postgres for every normal user. Its cleanup-table list has never
-# included `households`, and every signed-up user has one
-# (households.primary_user_id REFERENCES users(id) NOT NULL, no ON
-# DELETE clause). SQLite never enforces FKs (§2.2) so the original
-# silently orphans the households row; Postgres enforces for real and
-# raises ForeignKeyViolation on every call. Mirrored faithfully (same
-# table list), NOT fixed — the correct fix is a product decision
-# (delete vs. reassign the household) outside this migration's scope.
-# The dual-backend test branches per backend to document the actual
-# divergence rather than asserting a success neither backend can
-# honestly deliver as currently written.
-#
-# Two smaller findings: (1) get_abandoned_billing_eligible_users has
-# the same class of divergence as get_pending_drips — a lexical
-# TEXT-vs-isoformat() cutoff comparison that's buggy under SQLite but
-# becomes a real chronological comparison under Postgres (more correct
-# there, not fixed on the SQLite side); (2)
-# disengaged_winback_segment's sort key needed the same str()-cast fix
-# as list_sender_kid_bindings_grouped's sort key (real datetime vs ''
-# fallback). delete_user's table-existence check also needed a genuine
-# dialect swap: sqlite_master -> information_schema.tables.
-#
-# Verified (previous batch): 837 test functions across both backends —
-# note delete_user's test branches per backend rather than running
-# twice identically — plus schema_drift's 4 and relative_date's 7 = 873.
-#
-# — As of this update: the ORIGINALLY-SCOPED Phase 1 method list is
-# COMPLETE. This batch added get_user_by_phone, upsert_discovered_kid,
-# record_claude_call, get_claude_spend_rollup, get_sender_history_entities,
-# upsert_class_life_entry, get_class_life_for_week, cleanup_old_records,
-# gate_day_stats, get_user_priorities, set_user_priorities,
-# delete_reparse_targets, log_attribution_correction,
-# log_classification_outcome, resolve_classification_outcomes. No new
-# gotcha-catalog entries — every pattern here was an application of an
-# already-catalogued §2.3/§2.4 shape. 37 new test functions (74 across
-# both backends); claude_calls/classification_outcomes/
-# attribution_corrections/class_life_history added to
-# _PG_TRUNCATE_TABLES (two new tests failed from cross-test row leakage
-# before that fix — a missing truncate-list entry fails loud, not
-# silent). Verified: 940 test functions across both backends, plus
-# schema_drift's 4 and relative_date's 7 = 947, all green, against local
-# Postgres 18.4 and the real Render dev instance.
-#
-# NOT yet translated: 6 methods that appeared MID-SESSION from other
-# sessions' concurrent commits (database.py grew 371 -> 377 during this
-# work) — set_preview_mode/clear_preview_mode/is_previewing/
-# list_previewing_users (a preview-mode feature), record_texting_beta_
-# request, detected_camps_restore. Not read yet; next pickup. Plus the
-# permanent, by-design remainder: `_get_connection`/`_init_db` and
-# `backfill_household_schedules`/`backfill_households`/
+# Permanently unported, by design, not a to-do: `_get_connection`/
+# `_init_db` and `backfill_household_schedules`/`backfill_households`/
 # `normalize_school_names` — SQLite boot-only bootstrap machinery with
-# no Postgres equivalent (schema comes from Alembic). See the plan
-# doc's "What's NOT done yet" section for the exact resumption point.
+# no Postgres equivalent (schema comes from Alembic migrations instead).
+#
+# ⚠️ OPEN MUST-FIX-BEFORE-CUTOVER ITEM (search the plan doc for
+# "MUST-FIX-BEFORE-CUTOVER" for the full writeup + the hub's decided
+# product spec for the fix): `delete_user`'s cleanup-table list has
+# never included `households`, and every signed-up user has one. SQLite
+# never enforces FKs so this silently orphans the household row today
+# (confirmed harmless for live customers by direct reproduction, not
+# just code-reading — self-service deletion succeeds, just leaks a row);
+# Postgres enforces for real and raises `ForeignKeyViolation` on every
+# call. Mirrored faithfully here, NOT fixed — the real fix (solo
+# household: delete it; paired household: reuse the existing
+# `/admin/household/unpair` promotion path, never delete a household
+# with a second active parent in it) is scoped as its own reviewed
+# change with its own tests, not bundled into this translation pass.
+#
+# Two documented, deliberately-unfixed SQLite-vs-Postgres BEHAVIOR
+# divergences remain parked for Phase 3 dual-write validation (search
+# the plan doc for each name): `get_pending_drips` and
+# `get_abandoned_billing_eligible_users` both do a lexical TEXT-vs-
+# `.isoformat()` cutoff comparison that's buggy under SQLite (same-day
+# time-of-day can misjudge) but becomes a correct chronological
+# comparison under Postgres — more correct there, intentionally not
+# "fixed" on the SQLite side since that's a product change outside this
+# migration's scope.
+#
+# Full gotcha catalog: §2.1 through §2.24 in the plan doc, plus the two
+# named findings above (`get_hidden_judge_relevance_rows`'s broken
+# action_items query, mirrored not fixed) and the `delete_user` finding.
+# Migrations `0001` through `0008` cover every table/column this
+# translation touched, applied and verified against local dev, local
+# test, and the real Render dev Postgres instances (18.4).
+#
+# Verified: the full `test_database_dual.py` + `test_schema_drift.py` +
+# `test_relative_date_translation.py` suite is green against local
+# Postgres 18.4 and the real Render dev instance; the full local test
+# suite (SQLite-backed, unrelated to this file) is green with zero
+# regressions from any batch in this effort.

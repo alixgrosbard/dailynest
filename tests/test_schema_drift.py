@@ -56,10 +56,23 @@ def _live_sqlite_tables():
     """Every table a fresh Database() actually creates, read straight from
     sqlite_master — not from reading database.py's source, so this reflects
     what really gets created, including anything a migration's try/except
-    guard might skip under some condition."""
+    guard might skip under some condition.
+
+    texting_beta_requests (added 2026-07-2x) is the one table in this
+    codebase created lazily inside a regular method
+    (record_texting_beta_request's own `CREATE TABLE IF NOT EXISTS`) rather
+    than during _init_db() — every other table is created at construction
+    time. Without triggering it here, this helper would under-report what a
+    running app actually creates (its own stated purpose above), and
+    migration 0008 — which mirrors this table into Postgres, same as every
+    other table — would misfire test_no_orphaned_migrations as a false
+    positive. Triggered with harmless placeholder args purely for its
+    CREATE TABLE IF NOT EXISTS side effect; the temp DB is discarded either
+    way."""
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "drift_check.db")
-        Database(db_path=db_path)
+        db = Database(db_path=db_path)
+        db.record_texting_beta_request('drift-check@example.com', 'drift-check-phone')
         conn = sqlite3.connect(db_path)
         try:
             rows = conn.execute(
