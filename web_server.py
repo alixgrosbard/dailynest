@@ -5943,7 +5943,12 @@ def admin_september_sim():
         max_emails = int(request.args.get('max', sim_september.MAX_EMAILS_PER_RUN))
     except (TypeError, ValueError):
         max_emails = sim_september.MAX_EMAILS_PER_RUN
-    max_emails = max(1, min(max_emails, sim_september.MAX_EMAILS_PER_RUN))
+    # Clamp to the HARD ceiling, not the default: a deliberate diagnostic run
+    # on a high-volume inbox must be able to ask for more than the 200 default
+    # (a silent clamp to the default is what hid a truncated window and made an
+    # under-examined inbox read as "no school mail"). sim_september applies the
+    # same ceiling internally.
+    max_emails = max(1, min(max_emails, sim_september.MAX_EMAILS_HARD_CEILING))
 
     ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
     result_path = os.path.join(
