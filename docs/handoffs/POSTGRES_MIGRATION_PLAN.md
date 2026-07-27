@@ -821,7 +821,7 @@ intended. Fixing the real gap (adding `source_sender` to `action_items`, or drop
 query) is a `database.py` product decision outside this migration's scope — flagged here for
 whoever owns that surface, not silently patched.
 
-### ⚠️ MUST-FIX-BEFORE-CUTOVER: `delete_user` is 100% broken under Postgres for every normal user — `households` is missing from its cleanup list, and real FK enforcement (§2.2) turns that gap into a hard failure
+### ✅ RESOLVED 2026-07-26 (was ⚠️ MUST-FIX-BEFORE-CUTOVER): `delete_user` is 100% broken under Postgres for every normal user — `households` is missing from its cleanup list, and real FK enforcement (§2.2) turns that gap into a hard failure
 
 Found writing the dual-backend test for `delete_user` (2026-07-22) — this is the single most
 severe finding of the whole Phase 1 effort so far, more actionable than a routine gotcha, so it
@@ -938,6 +938,66 @@ raise today. For PAIRED households specifically: the same no-FK-enforcement mech
 delete would also succeed without raising there too (by the identical logic), but that exact
 scenario was not separately reproduced here — worth confirming as part of implementing the
 priority-3 fix below, not assumed by extrapolation from the solo case.
+
+**RESOLVED (2026-07-26): implemented per the hub's product decision above, in both
+`database.py` and `database_pg.py` together (a real behavior change, not a translation — its
+own review, as requested).** `delete_user` now:
+
+- **Solo household:** deletes the `households` row alongside the user.
+- **Paired household:** never deletes the household row. If the departing user was primary,
+  promotes the remaining active member (repoints `households.primary_user_id`, sets their
+  `role = 'primary'`). Billing is deliberately left untouched — per the hub's answer to the
+  clarifying question this fix surfaced (see below), `cancel_subscription_on_account_delete`
+  (`billing.py:560`) already alerts the founder to review the tier by hand when a paired
+  household loses a member, and auto-reverting it here would race ahead of that manual review.
+
+**A genuine mid-implementation discovery, found by testing rather than assumed: the fix as
+scoped by the original product decision wasn't sufficient on its own.** Checking every household
+by `users.household_id` (the user's CURRENT household) missed a real, already-existing
+production pattern: `_handle_pair_callback` (`auth.py:572`) calls `create_user()` for every new
+invited partner — which auto-creates a SOLO household with them as primary — and THEN
+immediately repoints them into the inviter's shared household via `update_user(household_id=
+invite['household_id'], role='partner')`. The partner's original auto-created solo household is
+never cleaned up; it sits abandoned, still `primary_user_id`-referencing them, forever. **Every
+invited partner in production today carries one of these.** A first-pass implementation that
+only looked at `users.household_id` still hit `ForeignKeyViolation` under Postgres for exactly
+this — the ordinary, common case of a paired partner deleting their account — caught immediately
+by the dual-backend test for that scenario failing on the Postgres side. Fixed by broadening the
+lookup: `delete_user` now finds every `households` row where `primary_user_id = this user`
+(via `SELECT id FROM households WHERE primary_user_id = ?`), not just their current one, and
+applies the same solo-delete/paired-promote logic to each. This one query change handles both
+the user's real current household AND any abandoned pairing-flow orphan in a single pass,
+without touching `auth.py`'s pairing flow at all — a narrower, more defensive fix than also
+patching the pairing flow to clean up after itself (which remains a real, smaller, independent
+cleanup opportunity for whoever next touches `_handle_pair_callback`, not folded into this
+change).
+
+**Two clarifying questions asked and answered before writing any code** (both decisions
+recorded here for the implementation's rationale, not left implicit): (1) who promotes the
+remaining partner to primary when the departing user IS the primary — decided: build it as new,
+tested logic in this fix, since no existing code path does this today (`/admin/household/unpair`
+only handles removing a *non-primary* partner; it never repoints `primary_user_id`); (2) should
+`delete_user` auto-revert the household's billing tier to `individual` — decided: no, leave it
+untouched, since `cancel_subscription_on_account_delete` already has a deliberate,
+founder-reviewed manual process for this exact scenario (a prior-incident-driven safety valve,
+not an oversight) and automating it here would risk racing ahead of that review.
+
+**Hard invariant, tested and confirmed on both backends plus the real Render dev instance:**
+deleting a shared household out from under an active second parent is impossible —
+`test_delete_user_paired_primary_leaves_partner_promoted` and
+`test_delete_user_paired_partner_leaves_household_survives_untouched` (which specifically
+builds its partner the same way `_handle_pair_callback` does in production, to actually exercise
+the orphan-cleanup fix rather than a simplified test-only shape) both assert the household
+survives, the correct member ends up primary, and the surviving member's kids/data are intact.
+`test_delete_user_no_current_household_id_still_cleans_up_owned_household` confirms the
+`primary_user_id`-keyed lookup (not `household_id`-keyed) actually matters — a user whose
+`household_id` was nulled out still has their owned household found and cleaned up.
+
+Full test suite: `test_database_dual.py` + `test_schema_drift.py` +
+`test_relative_date_translation.py` all green against local Postgres 18.4 and the real Render
+dev instance; the full local (SQLite) suite is green with zero regressions
+(`tests/test_deletion_flow.py`'s existing 27 tests, which exercise `delete_user` from the real
+`/account/delete` flow, all still pass unchanged).
 
 ---
 

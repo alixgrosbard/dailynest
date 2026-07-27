@@ -3638,6 +3638,35 @@ class Database:
 
         Returns True if the user row was deleted. Skips tables that don't exist
         (logs a warning) so this is safe across schema drift.
+
+        Household handling (2026-07-26 fix — see docs/handoffs/
+        POSTGRES_MIGRATION_PLAN.md's MUST-FIX-BEFORE-CUTOVER writeup for the
+        incident this closes): households.primary_user_id is NOT NULL
+        REFERENCES users(id) with no ON DELETE clause, and every signed-up
+        user has a household.
+
+        Handles every household row where THIS user is the recorded
+        primary — not just their current households.household_id — because
+        _handle_pair_callback (auth.py) calls create_user() for a new
+        partner (auto-creating a solo household with them as primary) and
+        THEN immediately repoints their household_id into the inviter's
+        shared household, abandoning that solo household as a still-extant,
+        never-cleaned-up row. Every invited partner in production carries
+        one of these today. Iterating "every household I'm primary of"
+        catches both their real current household AND any such abandoned
+        one in a single pass, without needing a separate fix to the pairing
+        flow.
+
+        Per household: if another ACTIVE member still points their
+        household_id at it, that's a live paired household — NEVER delete
+        it, promote that member to primary so households.primary_user_id
+        stays valid. Otherwise (solo, or an abandoned orphan with no real
+        members) — delete the household row; it's an empty container
+        either way. Billing is DELIBERATELY untouched here —
+        cancel_subscription_on_account_delete (billing.py) already alerts
+        the founder to review the tier by hand when a paired household
+        loses a member; auto-reverting billing_tier here would race ahead
+        of that manual review.
         """
         # Tables with a user_id column — deleted by user_id.
         # IMPORTANT: keep this list complete to avoid orphan rows after
@@ -3666,6 +3695,26 @@ class Database:
 
         with self._connection() as conn:
             cursor = conn.cursor()
+
+            cursor.execute(
+                "SELECT id FROM households WHERE primary_user_id = ?", (user_id,))
+            owned_household_ids = [row[0] for row in cursor.fetchall()]
+            for household_id in owned_household_ids:
+                cursor.execute(
+                    "SELECT id FROM users WHERE household_id = ? AND id != ? "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (household_id, user_id))
+                other_member = cursor.fetchone()
+                if other_member:
+                    cursor.execute(
+                        "UPDATE households SET primary_user_id = ? WHERE id = ?",
+                        (other_member[0], household_id))
+                    cursor.execute(
+                        "UPDATE users SET role = 'primary' WHERE id = ?",
+                        (other_member[0],))
+                else:
+                    cursor.execute(
+                        "DELETE FROM households WHERE id = ?", (household_id,))
 
             # Check which of the expected tables actually exist
             cursor.execute(

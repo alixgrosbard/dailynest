@@ -4859,42 +4859,123 @@ def test_mark_and_unmark_roster_confirmed(db):
 
 
 def test_delete_user_removes_row_and_child_data(db):
-    """Real, severe finding (2026-07-22), not a translation bug: delete_user's
-    table list never includes `households`, and create_user auto-creates a
-    1-person household for every new user (matching database.py's own
-    behavior) whose `primary_user_id` FK references this user with NOT NULL,
-    no ON DELETE clause. SQLite never enforces FKs (§2.2), so the SQLite
-    original "succeeds" while silently leaving an orphaned households row
-    pointing at a deleted user_id. Postgres enforces the FK for real and
-    raises ForeignKeyViolation on ANY delete_user call for ANY normal user —
-    this is 100% reproducible, not an edge case, since every signed-up user
-    gets a household. Live call sites: the customer-facing "delete my
-    account" self-service flow (web_server.py, caught and shown as a
-    friendly "email us" error — degrades silently rather than crashing) and
-    an admin endpoint (uncaught). NOT fixed here per this project's
-    mirror-don't-fix rule — the correct fix (delete vs. reassign the
-    household, product judgment) is outside this migration's scope and is
-    flagged prominently in the plan doc as a must-resolve-before-cutover
-    item. This test documents the actual current divergence rather than
-    asserting a success this method cannot deliver under Postgres today."""
     user_id = _make_user(db)
     child_id = db.add_child(user_id, name="Jack")
     event_id = _insert_event(db, user_id)
 
-    if isinstance(db, Database):
-        deleted = db.delete_user(user_id)
-        assert deleted is True
-        assert db.get_user(user_id) is None
-        assert _fetch_one_dict(db, 'children', 'id', child_id) is None
-        assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is None
-    else:
-        import psycopg2
-        with pytest.raises(psycopg2.errors.lookup('23503')):  # foreign_key_violation
-            db.delete_user(user_id)
+    deleted = db.delete_user(user_id)
+    assert deleted is True
+    assert db.get_user(user_id) is None
+    assert _fetch_one_dict(db, 'children', 'id', child_id) is None
+    assert _fetch_one_dict(db, 'pending_events', 'event_id', event_id) is None
 
 
 def test_delete_user_missing_user_returns_false(db):
     assert db.delete_user("does-not-exist") is False
+
+
+def test_delete_user_solo_household_deletes_household_row(db):
+    """2026-07-26 fix (see the plan doc's MUST-FIX-BEFORE-CUTOVER writeup):
+    households.primary_user_id REFERENCES users(id) NOT NULL, no ON DELETE
+    clause, and every signed-up user has a household (create_user
+    auto-creates a 1-person one). Deleting a solo household's only member
+    also deletes the household — an empty container once the user is gone.
+    Confirmed against BOTH backends now: SQLite no longer silently orphans
+    the row, and Postgres's real FK enforcement no longer raises
+    ForeignKeyViolation on this, the ordinary case."""
+    user_id = _make_user(db)
+    household_id = db.get_user(user_id)['household_id']
+
+    deleted = db.delete_user(user_id)
+    assert deleted is True
+    assert db.get_user(user_id) is None
+    assert db.fetch_household(household_id) is None
+
+
+def test_delete_user_paired_partner_leaves_household_survives_untouched(db):
+    """The non-primary member deleting their account must not disturb the
+    shared household at all — the primary keeps their household, role, and
+    data. This also exercises the realistic production shape: partner_id
+    is built exactly like _handle_pair_callback (auth.py) builds a real
+    invited partner — create_user() first (auto-creating partner_id's OWN
+    solo household as its primary), then repointed into the shared
+    household via update_user(household_id=...). That first solo household
+    is abandoned but still extant, exactly like every real invited partner
+    in production carries today; delete_user must clean IT up too (not
+    just decline to touch the shared one), or the FK still blocks this
+    exact delete under Postgres."""
+    primary_id = _make_user(db)
+    household_id = db.get_user(primary_id)['household_id']
+    partner_id = _make_user(db)
+    partner_stale_household_id = db.get_user(partner_id)['household_id']
+    db.update_user(partner_id, household_id=household_id, role='partner')
+    db.add_child(primary_id, name="Jack")
+
+    deleted = db.delete_user(partner_id)
+    assert deleted is True
+    assert db.get_user(partner_id) is None
+
+    hh = db.fetch_household(household_id)
+    assert hh is not None
+    assert hh['primary_user_id'] == primary_id
+    primary_row = db.get_user(primary_id)
+    assert primary_row is not None
+    assert primary_row['role'] == 'primary'
+    assert len(db.get_user_children(primary_id)) == 1
+
+    # The partner's own abandoned solo household (from before pairing) is
+    # cleaned up too — it's an orphan with no members, not the shared one.
+    assert db.fetch_household(partner_stale_household_id) is None
+
+
+def test_delete_user_paired_primary_leaves_partner_promoted(db):
+    """HARD INVARIANT (per the hub's product decision): deleting a shared
+    household out from under an active second parent must be IMPOSSIBLE.
+    When the PRIMARY deletes their account, the remaining partner is
+    promoted to primary and keeps their household, kids, and data. Billing
+    tier is deliberately left untouched — cancel_subscription_on_account_
+    delete (billing.py) already alerts the founder to review it by hand."""
+    primary_id = _make_user(db)
+    household_id = db.get_user(primary_id)['household_id']
+    partner_id = _make_user(db)
+    db.update_user(partner_id, household_id=household_id, role='partner')
+    db.add_child(partner_id, name="Lucie")
+
+    deleted = db.delete_user(primary_id)
+    assert deleted is True
+    assert db.get_user(primary_id) is None
+
+    hh = db.fetch_household(household_id)
+    assert hh is not None, "household must survive — a live second parent depends on it"
+    assert hh['primary_user_id'] == partner_id
+    assert hh['billing_tier'] == 'individual'  # untouched, not auto-reverted
+
+    partner_row = db.get_user(partner_id)
+    assert partner_row is not None
+    assert partner_row['role'] == 'primary'
+    assert partner_row['household_id'] == household_id
+    assert len(db.get_user_children(partner_id)) == 1
+
+
+def test_delete_user_no_current_household_id_still_cleans_up_owned_household(db):
+    """The household lookup is keyed on households.primary_user_id, NOT
+    users.household_id — so even if a user's household_id has been nulled
+    out (or was never set), a household row where they're still the
+    recorded primary is found and cleaned up. Confirms the fix isn't
+    accidentally scoped too narrowly to "their current household" only."""
+    user_id = _make_user(db)
+    original_household_id = db.get_user(user_id)['household_id']
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE users SET household_id = NULL WHERE id = {placeholder}",
+            (user_id,))
+
+    deleted = db.delete_user(user_id)
+    assert deleted is True
+    assert db.get_user(user_id) is None
+    assert db.fetch_household(original_household_id) is None
 
 
 def test_get_users_due_for_digest(db):

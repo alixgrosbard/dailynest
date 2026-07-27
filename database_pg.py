@@ -300,7 +300,23 @@ class PostgresDatabase:
         existence check becomes information_schema.tables (Postgres's
         standard-SQL catalog view) — pg_tables would also work but
         information_schema is the portable choice already used by
-        test_schema_drift.py elsewhere in this project."""
+        test_schema_drift.py elsewhere in this project.
+
+        Household handling (2026-07-26 fix, mirrors database.py exactly —
+        see docs/handoffs/POSTGRES_MIGRATION_PLAN.md's
+        MUST-FIX-BEFORE-CUTOVER writeup): handles every household row
+        where THIS user is the recorded primary, not just their current
+        household_id — _handle_pair_callback (auth.py) auto-creates a solo
+        household for every new partner via create_user(), then
+        immediately repoints them into the inviter's shared household,
+        abandoning that solo household as a still-extant row. Every
+        invited partner in production carries one of these. Per household:
+        another active member still pointing at it means a live paired
+        household — never delete it, promote that member to primary.
+        Otherwise (solo, or an abandoned orphan) — delete the household
+        row. Billing is deliberately untouched — cancel_subscription_on_
+        account_delete (billing.py) already alerts the founder to review
+        the tier by hand."""
         user_id_tables = [
             'watched_senders',
             'digest_recipients',
@@ -323,6 +339,27 @@ class PostgresDatabase:
         ]
         with self._connection() as conn:
             cursor = conn.cursor()
+
+            cursor.execute(
+                "SELECT id FROM households WHERE primary_user_id = %s", (user_id,))
+            owned_household_ids = [row[0] for row in cursor.fetchall()]
+            for household_id in owned_household_ids:
+                cursor.execute(
+                    "SELECT id FROM users WHERE household_id = %s AND id != %s "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (household_id, user_id))
+                other_member = cursor.fetchone()
+                if other_member:
+                    cursor.execute(
+                        "UPDATE households SET primary_user_id = %s WHERE id = %s",
+                        (other_member[0], household_id))
+                    cursor.execute(
+                        "UPDATE users SET role = 'primary' WHERE id = %s",
+                        (other_member[0],))
+                else:
+                    cursor.execute(
+                        "DELETE FROM households WHERE id = %s", (household_id,))
+
             cursor.execute(
                 "SELECT table_name FROM information_schema.tables "
                 "WHERE table_schema = 'public'"
@@ -9834,19 +9871,22 @@ class PostgresDatabase:
 # `normalize_school_names` — SQLite boot-only bootstrap machinery with
 # no Postgres equivalent (schema comes from Alembic migrations instead).
 #
-# ⚠️ OPEN MUST-FIX-BEFORE-CUTOVER ITEM (search the plan doc for
-# "MUST-FIX-BEFORE-CUTOVER" for the full writeup + the hub's decided
-# product spec for the fix): `delete_user`'s cleanup-table list has
-# never included `households`, and every signed-up user has one. SQLite
-# never enforces FKs so this silently orphans the household row today
-# (confirmed harmless for live customers by direct reproduction, not
-# just code-reading — self-service deletion succeeds, just leaks a row);
-# Postgres enforces for real and raises `ForeignKeyViolation` on every
-# call. Mirrored faithfully here, NOT fixed — the real fix (solo
-# household: delete it; paired household: reuse the existing
-# `/admin/household/unpair` promotion path, never delete a household
-# with a second active parent in it) is scoped as its own reviewed
-# change with its own tests, not bundled into this translation pass.
+# ✅ RESOLVED 2026-07-26 (search the plan doc for "RESOLVED" under the
+# old "MUST-FIX-BEFORE-CUTOVER" heading for the full writeup):
+# `delete_user` now finds EVERY households row where this user is the
+# recorded primary_user_id (not just their current households.household_id)
+# and, per household, either deletes it (solo / abandoned orphan) or
+# promotes the remaining active member to primary (live paired household —
+# never deleted). The broader-than-households.household_id lookup was a
+# genuine mid-implementation discovery, not part of the original scope:
+# _handle_pair_callback (auth.py) auto-creates a solo household for every
+# invited partner via create_user() and then abandons it when repointing
+# them into the shared household, so a narrower fix still hit
+# ForeignKeyViolation on the ordinary case of a partner deleting their
+# account. Billing is deliberately untouched (a separate, already-existing
+# founder-review mechanism owns that). This was a real behavior change to
+# database.py, mirrored into this file in the same change — not a
+# translation, its own reviewed commit per the hub's explicit request.
 #
 # Two documented, deliberately-unfixed SQLite-vs-Postgres BEHAVIOR
 # divergences remain parked for Phase 3 dual-write validation (search
