@@ -165,18 +165,16 @@ def test_loop_force_includes_camp_logistics_email_not_sent_to_ai():
     assert email not in needs_classification
 
 
-def test_loop_promo_labeled_camp_email_survives_even_with_suppress_on():
+def test_loop_promo_labeled_camp_email_force_included():
     """Gap-isolating: a camp-domain email with a MARKETING subject (no
-    logistics/auto-include keyword) labeled CATEGORY_PROMOTIONS, with promo
-    hard-suppress ON. PRE-FIX this is dropped by Tier 6. POST-FIX the camp-recall
-    tier force-includes it via the 'sender' branch before the suppress tier runs.
-    This is the core gap the fix closes."""
+    logistics/auto-include keyword) labeled CATEGORY_PROMOTIONS. The camp-recall
+    tier force-includes it via the 'sender' branch. (Historically this also
+    guarded against the retired Tier 6 promo hard-suppress dropping it; that
+    suppress tier is gone as of 2026-07-27, but the force-include still holds.)"""
     s = _scanner()
     email = {'id': 'm2', 'sender': 'Future Stars <southampton@fscamps.com>',
              'subject': 'A cheerful hello from all of us',
              'snippet': 'Our camp family is so excited', 'labelIds': ['CATEGORY_PROMOTIONS']}
-    with patch.object(SmartScanner, '_load_user_context', return_value=_MIN_CTX), \
-         patch('smart_scanner._promotions_hard_suppress_enabled', return_value=True), \
-         patch.object(SmartScanner, '_user_in_promotions_allowlist', return_value=True):
+    with patch.object(SmartScanner, '_load_user_context', return_value=_MIN_CTX):
         auto_include_ids, needs_classification = s._keyword_pre_filter([email])
     assert 'm2' in auto_include_ids

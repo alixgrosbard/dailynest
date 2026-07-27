@@ -156,20 +156,19 @@ def test_trust_floor_does_not_help_unrelated_domain_still_drops():
     assert s._capture_verdicts['m3'][1] == 'learned_skip'
 
 
-def test_trust_floor_bypass_survives_promotions_hard_suppress():
+def test_trust_floor_bypass_reaches_ai_on_category_promotions():
     """A registered aftercare Mailchimp newsletter carrying CATEGORY_PROMOTIONS,
-    fresh skip, promo hard-suppress ON for an allowlisted user: the trust-floor
-    bypass must reach the AI, not be re-dropped by Tier 6."""
+    fresh skip: the trust-floor bypass must reach the AI. (The Tier 6 promo
+    hard-suppress that once threatened to re-drop it was retired 2026-07-27;
+    the trust-floor bypass is now sufficient on its own.)"""
     s = _scanner(_fresh_skip('sparrowclub.org'))
     email = {'id': 'm4', 'sender': 'Sparrow Club <news@sparrowclub.org>',
              'subject': 'A note for the 2026-27 year',
              'snippet': 'Please read when you have a moment.',
              'labelIds': ['CATEGORY_PROMOTIONS']}
-    with patch.object(SmartScanner, '_load_user_context', return_value=_CTX_SCHOOL), \
-         patch('smart_scanner._promotions_hard_suppress_enabled', return_value=True), \
-         patch.object(SmartScanner, '_user_in_promotions_allowlist', return_value=True):
+    with patch.object(SmartScanner, '_load_user_context', return_value=_CTX_SCHOOL):
         auto, needs = s._keyword_pre_filter([email])
-    assert email in needs, 'trust-floor email was re-dropped by Tier 6'
+    assert email in needs, 'trust-floor email should reach the AI'
     assert s._capture_verdicts['m4'][1] == 'skip_trust_floor'
 
 

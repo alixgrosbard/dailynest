@@ -78,25 +78,6 @@ SCHOOL_TOKEN_INSTITUTIONAL_SUFFIXES = {
 COMMON_WORD_KID_NAMES = {'jay', 'mason', 'hayes', 'riley', 'nash'}
 
 
-# Phase 2 of the trust-window filter. When this env var is truthy AND
-# the scanning user is in LUP_DIGEST_ALLOWLIST_INTENDED (re-used for the
-# rollout so the same 5 friendlies validate both filtering systems), two
-# end-of-cascade suppression tiers fire:
-#   Tier 6   — drop emails carrying Gmail's CATEGORY_PROMOTIONS label.
-#   Tier 6.5 — drop emails whose subject matches the high-precision
-#              promo regex below (catches the long tail of bulk
-#              marketers Gmail doesn't label).
-# Both run only AFTER every positive auto-include tier has rejected the
-# email, so the safety net is implicit. Env-flag-gated and allowlist-
-# scoped so the founder can ramp / roll back from the Render dashboard
-# without a redeploy. See LUP.md for the same rollout pattern. Read at
-# call time so a Render env-var flip applies on the next scan run, not
-# the next deploy.
-def _promotions_hard_suppress_enabled() -> bool:
-    from user_config import env_flag
-    return env_flag('PROMOTIONS_HARD_SUPPRESS_ENABLED', default_on=False)
-
-
 def _skip_amnesty_enabled() -> bool:
     """Default-OFF flag for the back-to-school Tier 5 skip amnesty (finding
     #1). When ON *and* today falls in the Aug 15 - Sep 30 window, learned-skip
@@ -166,95 +147,11 @@ def _source_ledger_enabled() -> bool:
     return raw in ('1', 'true', 'yes', 'on')
 
 
-# Tier 6.5 subject-line promo regex. Each alternation is a strong-enough
-# tell that a single match is sufficient to suppress an email that has
-# already been rejected by every positive auto-include tier above. Tuned
-# conservatively from the May 2026 PromotionsShadow sample — patterns
-# here mean nearly-certain marketing, not "might be marketing." Long-tail
-# subjects without these tells (e.g., "Hello, stripe season", "New
-# Arrivals") are intentionally NOT caught by this regex and fall through
-# to the AI classifier. Add to this list only after observing the new
-# false-negative pattern in production telemetry.
 import re as _re_promo_subject
-# PURE-RETAIL tells. Each alternation here is retail on its own — no kid/school/
-# camp email uses this phrasing — so a single match suppresses. Discount math,
-# BOGO, sitewide, shop/buy-now, new-collection, clearance, rewards-bait, VIP.
-_SUBJECT_PROMO_REGEX = _re_promo_subject.compile(
-    r'(?:\b\d{1,3}\s*%\s*off\b)'                             # 20% off / 60 % off
-    r'|(?:\b(?:up\s+to|extra)\s+\d{1,3}\s*%\b)'              # up to 50% / extra 25%
-    r'|(?:\bbogo\b)'                                         # BOGO
-    r'|(?:\bsitewide\b)'                                     # sitewide sale
-    r'|(?:\bsale\s+(?:ends?|just\s+got)\b)'                  # sale ends / sale just got better
-    r'|(?:\b\$\d+\s*off\b)'                                  # $20 off
-    r'|(?:\bsave\s*\$\d+\b)'                                 # save $50
-    r'|(?:\blimited[\s\-]time\s+offer\b)'                    # limited-time offer
-    # B-23 expansion (2026-05-29 marketing audit)
-    r'|(?:\bflash\s+(?:sale|deal)\b)'                        # flash sale / flash deal
-    r'|(?:\b(?:exclusive|sneak)\s+(?:preview|peek|access)\b)'# sneak peek / exclusive access
-    r'|(?:\b(?:shop|buy|order)\s+now\b)'                     # shop now / buy now
-    r'|(?:\bnew\s+collection\b)'                             # new collection
-    r'|(?:\blimited\s+(?:quantity|stock|edition)\b)'         # limited quantity/stock/edition
-    r'|(?:\bfree\s+(?:shipping|gift)\b)'                     # free shipping / free gift
-    r'|(?:\b\d+\s*%\s+(?:off|discount)\b)'                   # 30% discount
-    r'|(?:\bclearance\b)'                                    # clearance
-    r'|(?:\bgift\s*card\s+(?:earned|sent|available)\b)'      # rewards-bait
-    r'|(?:\bvip\s+(?:event|access|preview|sale)\b)',         # VIP event / VIP sale
-    _re_promo_subject.IGNORECASE,
-)
-
-# URGENCY tells that ALSO fire on real September school deadlines (finding #4):
-# 'Final day to turn in emergency contact forms', 'Last chance: fall soccer
-# sign-ups close tonight', 'Free trial week - fall classes now open'. The
-# 2026-06-28 adversarial review condemned exactly this tell set when it removed
-# the parallel Tier 6.7 subject path. So these suppress ONLY when a retail
-# co-signal (below) appears in the SAME subject — otherwise they route to the AI.
-_SUBJECT_URGENCY_REGEX = _re_promo_subject.compile(
-    r'(?:\b(?:last|final)\s+(?:day|chance|hours?)\b)'        # last day / final hours
-    r'|(?:\bfree\s+trial\b)'                                 # free trial
-    r'|(?:\b(?:hurry|don\'?t\s+miss\s+out)\b)',              # hurry / don't miss out
-    _re_promo_subject.IGNORECASE,
-)
-
-# Retail co-signal: an explicit commerce word. Used to qualify the urgency
-# tells above so 'last chance' on a forms deadline stays, while 'last chance:
-# 40% off sitewide' still drops. Kept narrow and retail-specific on purpose.
-_SUBJECT_RETAIL_SIGNAL_REGEX = _re_promo_subject.compile(
-    r'(?:\b\d{1,3}\s*%\s*(?:off|discount)\b)'
-    r'|(?:\b\$\d+\s*off\b)'
-    r'|(?:\bsave\s*\$\d+\b)'
-    r'|(?:\bbogo\b)'
-    r'|(?:\bsitewide\b)'
-    r'|(?:\bclearance\b)'
-    r'|(?:\b(?:on\s+)?sale\b)'
-    r'|(?:\bshop\b)'
-    r'|(?:\bcoupon\b)'
-    r'|(?:\bpromo\s*code\b)'
-    r'|(?:\bdeal\b)',
-    _re_promo_subject.IGNORECASE,
-)
-
-
 # Forward-prefix on a subject line ('Fwd: ...', 'FW: ...', 'Fw: ...'). Marks a
 # parent's explicit hand-off of a school email from their own inbox, whitelisted
 # past _exclude_own_emails's SENT-label / self-sender drop.
 _re_fwd_prefix = _re_promo_subject.compile(r'^\s*(?:fwd|fw)\s*:', _re_promo_subject.IGNORECASE)
-
-
-def _subject_looks_promo(subject: str) -> bool:
-    """True if the subject line carries an unambiguous marketing tell.
-
-    Two-track (finding #4): a PURE-RETAIL tell (_SUBJECT_PROMO_REGEX) matches on
-    its own. An URGENCY tell (last-day / free-trial / hurry) that also fires on
-    real September school deadlines only counts when a retail co-signal appears
-    in the same subject — otherwise it falls through to the AI classifier."""
-    if not subject:
-        return False
-    if _SUBJECT_PROMO_REGEX.search(subject):
-        return True
-    if (_SUBJECT_URGENCY_REGEX.search(subject)
-            and _SUBJECT_RETAIL_SIGNAL_REGEX.search(subject)):
-        return True
-    return False
 
 
 # Camp-recall tier (2026-06-07): high-value "important dates" camp vocabulary.
@@ -1268,72 +1165,6 @@ Return ONLY the JSON, no other text."""
         )
         return '\n'.join(lines) + '\n\n'
 
-    def _user_in_promotions_allowlist(self) -> bool:
-        """True iff this scanner's user is in the Phase 2 promotions hard-
-        suppress allowlist. Re-uses LUP_DIGEST_ALLOWLIST_INTENDED so the
-        same 5 friendlies validate both filtering systems during ramp.
-        Result is cached for the lifetime of one scan run."""
-        if hasattr(self, '_promotions_allowlist_cache'):
-            return self._promotions_allowlist_cache
-        out = False
-        try:
-            if self.user_id and self.db:
-                user = self.db.get_user(self.user_id) or {}
-                email = (user.get('email') or '').strip().lower()
-                if email:
-                    from digest_sender import LUP_DIGEST_ALLOWLIST_INTENDED
-                    out = email in LUP_DIGEST_ALLOWLIST_INTENDED
-        except Exception as e:
-            print(f"[PromotionsSuppress] allowlist lookup failed: {e}")
-            out = False
-        self._promotions_allowlist_cache = out
-        return out
-
-    def _seen_capture_log_domains(self) -> set:
-        """Set of sender domains this user has ANY prior capture_log history
-        for. Cached for the lifetime of one scan run. Used by the Tier 6/6.5
-        first-contact guard: a domain absent from this set is a first-touch
-        sender and must be routed to the AI once rather than dropped pre-AI on
-        a promotions signal (finding #3 — the new-school onboarding stream).
-        Fail-open: on any error return an empty set, which makes EVERY domain
-        look first-contact and so exempts all of them from the promo drop (the
-        safe direction — errs toward showing, never toward silent drops)."""
-        if hasattr(self, '_seen_domains_cache'):
-            return self._seen_domains_cache
-        out = set()
-        try:
-            if self.user_id and self.db and hasattr(
-                    self.db, 'get_capture_log_sender_domains'):
-                out = self.db.get_capture_log_sender_domains(self.user_id) or set()
-        except Exception as e:
-            print(f"[PromotionsSuppress] seen-domains lookup failed: {e}")
-            out = set()
-        self._seen_domains_cache = out
-        return out
-
-    def _promo_drop_exempt(self, domain: str) -> bool:
-        """True if a promotions hard-suppress (Tier 6/6.5) must NOT drop this
-        sender, for reasons independent of the promo signal itself:
-          - personal-domain sender (gmail/yahoo/etc.) — a bulk send from a
-            consumer address is a class-parent / room-parent list, not retail.
-          - first-contact sender — zero prior capture_log history for this
-            user, so the tier's 'every positive tier above already rejected it'
-            safety argument is null by construction. Route to the AI once; its
-            verdict then creates the history a future scan can rely on.
-        Fail-open: any error returns True (exempt = keep = route to AI)."""
-        try:
-            from sender_utils import is_personal_domain
-            if domain and is_personal_domain(domain):
-                return True
-        except Exception:
-            return True
-        try:
-            if domain and domain not in self._seen_capture_log_domains():
-                return True
-        except Exception:
-            return True
-        return False
-
     def _keyword_pre_filter(self, emails: List[Dict]) -> tuple:
         """
         Tier dispatch. First match wins. Re-ordered May 9 2026 so
@@ -1405,22 +1236,12 @@ Return ONLY the JSON, no other text."""
                    _classify_emails, so legitimately-skipped domains
                    stay locked while genuinely-changed ones unwind.
 
-          Tier 6 — Pre-AI promotions hard-suppress, Gmail label
-                   variant (Phase 2 of trust-window filter, May 2026).
-                   Env-flag-gated and allowlist-scoped during ramp.
-                   Drops residual CATEGORY_PROMOTIONS emails that no
-                   positive tier above wanted. Safety net is implicit:
-                   an email reaching this point has been actively
-                   rejected by every auto-include tier (school-token,
-                   kid-name, AUTO_INCLUDE keyword, learned-sender
-                   kid_relevant).
-
-          Tier 6.5 — Pre-AI promotions hard-suppress, subject regex
-                   variant. Same gate and safety net as Tier 6; catches
-                   the long tail of bulk marketers Gmail doesn't label
-                   (smaller boutiques, transactional-looking templates).
-                   Regex tuned conservatively — only nearly-certain
-                   promo tells fire.
+          Tier 6.7 — Retail/promo LEAK drop (MARKETING_LEAK_FIX,
+                   default OFF). Fleet-wide, domain-based end-of-cascade
+                   drop of known national retail brands / high-precision
+                   promo subjects from non-school senders. Replaced the
+                   retired Tier 6 / Tier 6.5 allowlist-scoped promotions
+                   hard-suppress (removed 2026-07-27).
 
           Else  — needs_classification: send to AI classifier.
         """
@@ -1773,8 +1594,8 @@ Return ONLY the JSON, no other text."""
             # real camp/school/studio senders on .com bulk-mail subdomains
             # (mail./email./news.) before any positive tier ran. Those now
             # fall through to the school-token / kid-name / keyword tiers and
-            # the AI; genuine marketing is still caught at Tier 6
-            # (CATEGORY_PROMOTIONS) and by the AI classifier.
+            # the AI; genuine marketing is still caught by the fleet-wide
+            # MARKETING_LEAK_FIX (Tier 6.7) and by the AI classifier.
             try:
                 from attribution_rules import marketing_drop_decision as _mkt_drop
                 _mk_text = re.sub(
@@ -1808,20 +1629,17 @@ Return ONLY the JSON, no other text."""
             except Exception:
                 pass
 
-            # Tier 2.25 (TELEMETRY, Phase 1 of trust-window filter):
-            # Gmail's CATEGORY_PROMOTIONS label is set server-side by
-            # Google's promotional-email classifier. We log emails that
-            # carry this label so we can keep measuring precision over
-            # time. The school-token gate (same logic as Tier 3 below)
-            # is computed here only to enrich the log line; suppression
-            # itself is done in Tier 6 below (the Phase 2 hard-suppress).
+            # Tier 2.25 (TELEMETRY): Gmail's CATEGORY_PROMOTIONS label is
+            # set server-side by Google's promotional-email classifier. We
+            # log emails that carry this label so we can keep measuring
+            # precision over time. The school-token gate (same logic as
+            # Tier 3 below) is computed here only to enrich the log line.
             #
-            # This tier intentionally still does NOT skip or auto-include
-            # the email — it falls through to the existing tiers
-            # unchanged. Pure observation. Phase 2 (Tier 6, end of
-            # cascade) is the actual enforcement layer; placement there
-            # uses every positive auto-include tier above as a free
-            # safety predicate.
+            # This tier does NOT skip or auto-include the email — it falls
+            # through to the existing tiers unchanged. Pure observation.
+            # (The Phase 2 hard-suppress that once enforced on this label,
+            # Tier 6, was retired 2026-07-27; residual CATEGORY_PROMOTIONS
+            # mail now reaches the AI classifier.)
             try:
                 labels = email.get('labelIds') or []
                 if 'CATEGORY_PROMOTIONS' in labels:
@@ -1961,12 +1779,7 @@ Return ONLY the JSON, no other text."""
                         # Fall through to the AI (do NOT auto-include): the AI
                         # confirms relevance and the auto-learn loop can flip
                         # the binding. Leaving the id unclassified here routes
-                        # it into the AI batch. Mark it so the downstream
-                        # promotions hard-suppress (Tier 6/6.5) can't silently
-                        # re-drop a registered-program domain before the AI reads
-                        # it — otherwise the trust floor is a no-op for the 14
-                        # allowlist users a bulk-mail school newsletter targets.
-                        email['_skip_bypass'] = True
+                        # it into the AI batch.
                     elif skip_amnesty_active:
                         # Back-to-school amnesty: skips unenforced for the whole
                         # Aug 15 - Sep 30 window — every email from every skip-
@@ -1975,7 +1788,6 @@ Return ONLY the JSON, no other text."""
                         # re-learning via the auto-learn loop.
                         _record_verdict(email, 'captured', 'skip_amnesty',
                                         'aug15-sep30 skip amnesty')
-                        email['_skip_bypass'] = True
                     elif self._is_skip_binding_fresh(last_seen):
                         # A camp email (Tier 2.15 flag) bypasses a fresh skip so
                         # the camp keyword tier / AI can still catch it — a camp
@@ -1993,106 +1805,20 @@ Return ONLY the JSON, no other text."""
                     auto_include_ids.append(email['id'])
                     continue
 
-            # Tier 6 — Pre-AI promotions hard-suppress (Phase 2 of the
-            # trust-window filter). An email reaching this point has been
-            # NOT auto-included by any positive tier (school-token, kid-
-            # name, AUTO_INCLUDE keyword, learned_senders kid_relevant)
-            # AND NOT skipped by any earlier hard-suppress (Tier 0/1/2)
-            # AND NOT learned-skipped (Tier 5). Tier 2.25 shadow telemetry
-            # has already shown that for emails carrying Gmail's
-            # CATEGORY_PROMOTIONS label, this end-of-cascade position is
-            # near-pure marketing. Drop without an AI call.
-            #
-            # Placement at end-of-cascade (not at Tier 2.25 where the
-            # shadow logs) is intentional: every positive auto-include
-            # tier above acts as an implicit safety predicate. If a
-            # registered school routes through a bulk-mail platform
-            # (Mailchimp etc.) and lands in CATEGORY_PROMOTIONS, Tier 3
-            # rescues it; if it mentions a registered kid by name,
-            # Tier 3.5 rescues it; if it contains an AUTO_INCLUDE
-            # keyword, Tier 4 rescues it; if the user has previously
-            # engaged with the sender, Tier 5 rescues it. Only the
-            # residue is suppressed here.
-            #
-            # Env-flag-gated + allowlist-scoped during initial ramp.
-            # A Tier 5 trust-floor / amnesty bypass (finding #1) explicitly
-            # routed this email to the AI; do NOT let the promotions
-            # hard-suppress re-drop it pre-AI (a registered school's Mailchimp
-            # newsletter routinely carries CATEGORY_PROMOTIONS).
-            if (_promotions_hard_suppress_enabled()
-                    and self._user_in_promotions_allowlist()
-                    and not email.get('_skip_bypass')):
-                labels = email.get('labelIds') or []
-                # First-contact + personal-domain guard (finding #3/#4). A
-                # domain we've never scanned for this user, or any consumer
-                # email provider, is routed to the AI instead of being dropped
-                # here — the tier's implicit safety net (every positive tier
-                # above already rejected it) does not hold for a never-seen
-                # new-school sender, and a bulk send from gmail/yahoo is a
-                # class-parent list, not retail.
-                _promo_exempt = self._promo_drop_exempt(domain)
-                if 'CATEGORY_PROMOTIONS' in labels and not _promo_exempt:
-                    print(
-                        f"[PromotionsSuppress] "
-                        f"user_id={(self.user_id or '')[:8]} "
-                        f"email_id={email.get('id', '')!r} "
-                        f"domain={domain!r} "
-                        f"subject={(email.get('subject') or '')[:40]!r}"
-                    )
-                    if self.db:
-                        try:
-                            self.db.log_classification_outcome(
-                                user_id=self.user_id,
-                                source_email_id=email.get('id', ''),
-                                sender_domain=domain,
-                                classifier_decision='auto_suppressed_promotions',
-                                items_extracted_count=0,
-                            )
-                        except Exception as _log_e:
-                            print(
-                                f"[PromotionsSuppress] "
-                                f"log_classification_outcome failed: {_log_e}"
-                            )
-                    _record_verdict(email, 'dropped', 'promotions',
-                                    'CATEGORY_PROMOTIONS label')
-                    continue
-
-                # Tier 6.5 — Subject-line promo regex. Catches the long
-                # tail of marketers Gmail doesn't label CATEGORY_PROMOTIONS
-                # (smaller boutiques, transactional-looking templates).
-                # Same env flag + allowlist + safety net as Tier 6 — the
-                # only difference is the signal source. Separate
-                # classification outcome so we can audit each tier's
-                # contribution independently.
-                if (_subject_looks_promo(email.get('subject') or '')
-                        and not _promo_exempt):
-                    print(
-                        f"[PromotionsSuppressSubject] "
-                        f"user_id={(self.user_id or '')[:8]} "
-                        f"email_id={email.get('id', '')!r} "
-                        f"domain={domain!r} "
-                        f"subject={(email.get('subject') or '')[:40]!r}"
-                    )
-                    if self.db:
-                        try:
-                            self.db.log_classification_outcome(
-                                user_id=self.user_id,
-                                source_email_id=email.get('id', ''),
-                                sender_domain=domain,
-                                classifier_decision='auto_suppressed_promotions_subject',
-                                items_extracted_count=0,
-                            )
-                        except Exception as _log_e:
-                            print(
-                                f"[PromotionsSuppressSubject] "
-                                f"log_classification_outcome failed: {_log_e}"
-                            )
-                    _record_verdict(email, 'dropped', 'promotions_subject',
-                                    'promo subject regex')
-                    continue
+            # (Tier 6 / Tier 6.5 — the pre-AI promotions hard-suppress that
+            # dropped residual CATEGORY_PROMOTIONS mail and promo-subject mail
+            # for the 14 LUP_DIGEST_ALLOWLIST_INTENDED users — was RETIRED
+            # 2026-07-27. It dropped mail before the AI ever read it, its
+            # false-negative rate was unmeasurable by construction
+            # (classification_outcomes never stores subject/body), and its
+            # cohort was inherited from the dismiss-learning rollout rather than
+            # chosen for this feature. The fleet-wide, domain-based
+            # MARKETING_LEAK_FIX (Tier 6.7 below) is the successor. Residual
+            # promo mail now reaches the AI classifier, which the tiers above
+            # and the AI itself reject on their own.)
 
             # Tier 6.7 — Retail/promo LEAK drop (MARKETING_LEAK_FIX, default OFF).
-            # End-of-cascade, like Tier 6: an email reaching this point was wanted
+            # End-of-cascade: an email reaching this point was wanted
             # by NO positive auto-include tier (school token, kid name, AUTO_INCLUDE
             # keyword, learned-positive, camp force-include), so dropping a known
             # national retail brand (Dick's, Instacart, Tordre) or a high-precision

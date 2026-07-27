@@ -125,22 +125,24 @@ class TestCascadeVerdicts:
         assert rows[0]['verdict'] == 'captured'
         assert rows[0]['tier'] == 'keyword'
 
-    def test_tier6_promotions_drop(self, scanner_with_db):
+    def test_category_promotions_reaches_ai_not_pre_dropped(self, scanner_with_db):
+        """The retired Tier 6 promo hard-suppress used to drop a
+        CATEGORY_PROMOTIONS email pre-AI (verdict dropped, tier promotions).
+        It's gone as of 2026-07-27: the email now reaches the AI classifier and
+        its capture-log verdict is finalized against the AI's decision. Here the
+        AI rejects it, so the terminal tier is ai_not_kid_related, not
+        promotions."""
         s, db, uid = scanner_with_db
-        # First-contact guard (finding #3): a promo sender is only Tier-6
-        # dropped once the user has prior capture_log history for the domain.
-        # Seed that history so this pins the STEADY-STATE drop behavior.
-        s._seen_domains_cache = {'boutique.com'}
-        with patch.object(ss_mod, '_promotions_hard_suppress_enabled',
-                          return_value=True), \
-             patch.object(s, '_user_in_promotions_allowlist',
-                          return_value=True):
-            rows = self._run(
-                s, db, uid,
-                _email('e6', 'deals@boutique.com', 'Hello there',
-                       labels=['CATEGORY_PROMOTIONS']))
+        _capture_enabled()
+        e = _email('e6', 'deals@boutique.com', 'Hello there',
+                   labels=['CATEGORY_PROMOTIONS'])
+        auto, remaining = s._keyword_pre_filter([e])
+        assert remaining and remaining[0]['id'] == 'e6'
+        assert 'e6' not in auto
+        s._flush_capture_log(kid_related_ids=set())
+        rows = db.get_capture_log_for_user(uid)
         assert rows[0]['verdict'] == 'dropped'
-        assert rows[0]['tier'] == 'promotions'
+        assert rows[0]['tier'] == 'ai_not_kid_related'
 
     def test_ai_kid_related_capture(self, scanner_with_db):
         s, db, uid = scanner_with_db
