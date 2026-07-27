@@ -1024,6 +1024,40 @@ def verify_unhide_token(user_id: str, item_kind: str, item_id: str, token: str) 
     return hmac.compare_digest(expected, token)
 
 
+def signed_grade_confirm_url(base_url: str, user_id: str, child_id: str,
+                             action: str = 'confirm') -> str:
+    """Tamper-proof one-tap URL for the fall-check email's per-kid buttons.
+
+    URL: {base_url}/grade-check/{action}/{child_id}?u={user_id}&t={hmac}
+
+    action is 'confirm' (That's right) or 'update' (opens the kid editor).
+    Token binds (user_id, child_id, action) so a leaked link only touches
+    THIS kid for THIS parent, and a confirm token can't be replayed as an
+    update. Same HMAC-over-SECRET_KEY threat model as signed_unhide_url;
+    this exists so the email works without a login session (the existing
+    /grade-advance/<id>/confirm route is POST + session-gated, which a
+    mail client can't satisfy)."""
+    if not user_id or not child_id or action not in ('confirm', 'update'):
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"gradecheck:{action}:{user_id}:{child_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/grade-check/{action}/{child_id}?u={user_id}&t={sig}"
+
+
+def verify_grade_confirm_token(user_id: str, child_id: str, action: str,
+                               token: str) -> bool:
+    """Counterpart for GET /grade-check/<action>/<child_id>."""
+    if not all([user_id, child_id, action, token]):
+        return False
+    if action not in ('confirm', 'update'):
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"gradecheck:{action}:{user_id}:{child_id}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
 def signed_hidden_review_url(base_url: str, user_id: str) -> str:
     """Tamper-proof URL to the collapsed Hidden box's 'Review' page, which
     lists every currently-hidden item with one-tap Add buttons. The token

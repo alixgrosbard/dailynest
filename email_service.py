@@ -851,10 +851,33 @@ def _render_grade_kid_surfaces(kid_lines):
         else:
             continue
         text_lines.append(f"  - {sentence}")
+        # One-tap confirm links, when the caller supplied the ids needed to
+        # sign them. Falls back to a plain sentence otherwise, so the older
+        # September announce path (which has no user_id on the kid dict) and
+        # any test fixture keep rendering exactly as before.
+        row_actions = ''
+        uid = (k.get('user_id') or '').strip()
+        cid = str(k.get('child_id') or k.get('id') or '').strip()
+        if uid and cid:
+            from digest_sender import signed_grade_confirm_url
+            base = 'https://dailynest.io'
+            yes_url = signed_grade_confirm_url(base, uid, cid, 'confirm')
+            no_url = signed_grade_confirm_url(base, uid, cid, 'update')
+            if yes_url and no_url:
+                row_actions = (
+                    "<div style=\"margin:7px 0 0 0;\">"
+                    f"<a href=\"{yes_url}\" style=\"font-family:Nunito,sans-serif;"
+                    "font-size:13px;font-weight:700;color:#4A7AE5;"
+                    "text-decoration:none;margin-right:16px;\">That's right</a>"
+                    f"<a href=\"{no_url}\" style=\"font-family:Nunito,sans-serif;"
+                    "font-size:13px;font-weight:700;color:#8A8A94;"
+                    "text-decoration:none;\">Update</a>"
+                    "</div>"
+                )
         html_rows.append(
             "<li style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;"
             "line-height:1.6;color:#1a1a1f;margin:0 0 8px 0;\">"
-            f"{_esc(sentence)}</li>"
+            f"{_esc(sentence)}{row_actions}</li>"
         )
 
     kid_block_html = (
@@ -952,7 +975,7 @@ def _fall_check_subject(kid_lines) -> str:
         joined = f"{names[0]} and {_possessive(names[1])}"
     else:
         joined = ", ".join(names[:-1]) + f", and {_possessive(names[-1])}"
-    return f"Quick check: {joined} info for fall"
+    return f"The school email avalanche is coming. Quick check on {joined} info."
 
 
 def _esc(s: str) -> str:
@@ -1139,11 +1162,13 @@ def send_grade_advance_email(to_email: str, first_name: str, kid_lines,
 # stamps grade_confirmed_at, so the later batch skips them).
 # ===========================================================================
 
-FALL_CHECK_SUBJECT = "Quick check: your kids' grades and schools for fall"
+FALL_CHECK_SUBJECT = "The school email avalanche is coming. One quick check first."
 
 FALL_CHECK_INTRO = (
-    "School's coming, and September is our busiest season. This quick check "
-    "makes sure every school email lands under the right kid:")
+    "Believe it or not, summer is almost over, and the back-to-school email "
+    "avalanche is about to start. Supply lists, forms, picture day, early "
+    "dismissals, all at once. We will read every one of them for you. First, "
+    "confirm we have your kids right so nothing lands under the wrong name:")
 
 
 def build_fall_check_email(first_name: str, kid_lines,
@@ -1172,8 +1197,8 @@ def build_fall_check_email(first_name: str, kid_lines,
     html = _build_grade_advance_html(
         safe_first, surfaces['kid_block_html'], surfaces['unknown_para_html'],
         settings_url,
-        headline_lead="Fall's almost here.",
-        headline_em="Let's make sure we have your kids right.",
+        headline_lead="Summer's almost over.",
+        headline_em="The school email avalanche is coming.",
         intro_line=FALL_CHECK_INTRO,
         closing_line=closing,
         cta_label='Open your dashboard &rarr;',

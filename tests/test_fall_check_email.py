@@ -46,22 +46,22 @@ class TestBuilder:
     def test_one_kid_subject_is_personalized_possessive(self):
         # Single kid -> the subject carries their possessive first name.
         subject, _h, _t = build_fall_check_email('Sarah', [_advancing('Jack')])
-        assert subject == "Quick check: Jack's info for fall"
+        assert subject == "The school email avalanche is coming. Quick check on Jack's info."
 
     def test_two_kid_subject_joins_and_possessive_on_last(self):
         kids = [_advancing('Jack'), _confirmed('Lucie')]
         subject, _h, _t = build_fall_check_email('Sarah', kids)
-        assert subject == "Quick check: Jack and Lucie's info for fall"
+        assert subject == "The school email avalanche is coming. Quick check on Jack and Lucie's info."
 
     def test_three_kid_subject_oxford_comma_and_possessive(self):
         kids = [_advancing('Jack'), _confirmed('Lucie'), _unknown('Silas')]
         subject, _h, _t = build_fall_check_email('Sarah', kids)
-        assert subject == "Quick check: Jack, Lucie, and Silas's info for fall"
+        assert subject == "The school email avalanche is coming. Quick check on Jack, Lucie, and Silas's info."
 
     def test_name_ending_in_s_gets_apostrophe_s(self):
         # House copy style: 'Silas' -> 'Silas's' (not 'Silas'').
         subject, _h, _t = build_fall_check_email('Sarah', [_advancing('Silas')])
-        assert subject == "Quick check: Silas's info for fall"
+        assert subject == "The school email avalanche is coming. Quick check on Silas's info."
 
     def test_four_names_falls_back_to_generic_subject(self):
         # 4+ names reads like a mail merge -> generic subject.
@@ -75,7 +75,7 @@ class TestBuilder:
         # the subject still personalizes off their names.
         kids = [_unknown('Jack'), _unknown('Lucie')]
         subject, _h, _t = build_fall_check_email('Sarah', kids)
-        assert subject == "Quick check: Jack and Lucie's info for fall"
+        assert subject == "The school email avalanche is coming. Quick check on Jack and Lucie's info."
 
     def test_empty_names_falls_back_to_generic_subject(self):
         # A kid_line with no name -> nothing to personalize -> generic.
@@ -89,18 +89,19 @@ class TestBuilder:
         # confirm surface) collapse to one name in the subject.
         kids = [_advancing('Jack'), _confirmed('jack')]
         subject, _h, _t = build_fall_check_email('Sarah', kids)
-        assert subject == "Quick check: Jack's info for fall"
+        assert subject == "The school email avalanche is coming. Quick check on Jack's info."
 
     def test_intro_present_in_text(self):
         _s, _h, text = build_fall_check_email('Sarah', [_advancing()])
         assert FALL_CHECK_INTRO in text
-        assert "School's coming," in text
+        assert "summer is almost over" in text
 
     def test_stakes_sentence_present_in_text_and_html(self):
         # Hub rewording 2026-07-19: stakes merged into the intro so the colon
         # still leads into the kid list.
-        stakes = ("September is our busiest season. This quick check makes "
-                  "sure every school email lands under the right kid:")
+        stakes = ("We will read every one of them for you. First, "
+                  "confirm we have your kids right so nothing lands under "
+                  "the wrong name:")
         _s, html, text = build_fall_check_email('Sarah', [_advancing()])
         assert stakes in text
         assert stakes in html
@@ -183,7 +184,7 @@ class TestEndpoint:
         assert body['families'] == 1
         fam = body['families_detail'][0]
         # Personalized subject flows through the endpoint's preview JSON.
-        assert fam['email_subject'] == "Quick check: Jack and Baby's info for fall"
+        assert fam['email_subject'] == "The school email avalanche is coming. Quick check on Jack and Baby's info."
         # Jack previews his fall grade; Baby is in the nudge list.
         assert 'Jack is starting 2nd grade at Maple Street School.' in fam['email_text']
         assert any(n['name'] == 'Baby' for n in fam['nudge'])

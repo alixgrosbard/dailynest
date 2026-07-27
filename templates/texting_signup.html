@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+
+{% block title %}Join the texting beta - DailyNest{% endblock %}
+
+{% block content %}
+<div style="max-width:540px;margin:52px auto 80px;">
+  {% if submitted %}
+    <div style="font-family:'Fraunces',Georgia,serif;font-size:34px;line-height:1.2;
+                color:var(--coral);margin-bottom:14px;">You're on the list.</div>
+    <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:var(--text);">
+      We're adding families to the texting beta in small batches so we can keep an eye on every
+      message. We'll text you a welcome note when your turn comes up. Nothing changes about your
+      daily email in the meantime.
+    </p>
+    <a href="{{ url_for('dashboard') }}"
+       style="display:inline-block;margin-top:22px;background:var(--blue);color:#fff;font-weight:700;
+              font-size:15px;padding:14px 30px;border-radius:100px;text-decoration:none;">
+      Back to your dashboard
+    </a>
+  {% else %}
+    <div style="font-size:12px;font-weight:800;letter-spacing:2.2px;text-transform:uppercase;
+                color:var(--coral);margin-bottom:12px;">In beta</div>
+    <h1 style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:36px;line-height:1.16;
+               color:var(--ink);margin:0 0 16px;letter-spacing:-0.5px;">
+      Get a text the night before <em style="color:var(--blue);font-style:italic;">it matters.</em>
+    </h1>
+    <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:var(--text);
+              margin:0 0 12px;">
+      When something important is happening the next day, we'll text you at 8pm the night before.
+      Picture day, an early dismissal, a form that's due.
+    </p>
+    <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:var(--text);
+              margin:0 0 28px;">
+      You can text us back too. Snap a photo of a flyer from the pickup line and we'll pull the
+      dates out of it.
+    </p>
+
+    {% if error %}
+      <div style="background:var(--coral-soft);border:1px solid var(--coral);border-radius:10px;
+                  padding:13px 16px;margin-bottom:20px;font-size:14px;font-weight:700;
+                  color:var(--coral-deep);">{{ error }}</div>
+    {% endif %}
+
+    <form method="POST" action="{{ url_for('texting_beta_signup') }}"
+          style="background:var(--paper);border:1px solid var(--line);border-radius:14px;
+                 padding:26px 28px;">
+      <label for="phone" style="display:block;font-size:13px;font-weight:800;letter-spacing:0.4px;
+                                text-transform:uppercase;color:var(--text-mute);margin-bottom:7px;">
+        Mobile number</label>
+      <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel"
+             value="{{ phone or '' }}" placeholder="(555) 123-4567" required
+             style="width:100%;padding:13px 15px;border:2px solid var(--line);border-radius:10px;
+                    font-size:16px;font-family:inherit;margin-bottom:18px;">
+
+      <label for="email" style="display:block;font-size:13px;font-weight:800;letter-spacing:0.4px;
+                                text-transform:uppercase;color:var(--text-mute);margin-bottom:7px;">
+        Email on your DailyNest account</label>
+      <input id="email" name="email" type="email" autocomplete="email"
+             value="{{ email or '' }}" placeholder="you@example.com" required
+             style="width:100%;padding:13px 15px;border:2px solid var(--line);border-radius:10px;
+                    font-size:16px;font-family:inherit;margin-bottom:20px;">
+
+      <label style="display:flex;gap:11px;align-items:flex-start;font-size:14px;line-height:1.5;
+                    color:var(--text);margin-bottom:22px;cursor:pointer;">
+        <input type="checkbox" name="consent" value="1" required
+               style="width:20px;height:20px;margin-top:2px;flex-shrink:0;">
+        <span>Yes, DailyNest can send me text messages about my kids' schedule. Message and data
+        rates may apply. Reply STOP any time to opt out.</span>
+      </label>
+
+      <button type="submit"
+              style="background:var(--blue);color:#fff;font-weight:700;font-size:16px;border:none;
+                     padding:15px 34px;border-radius:100px;cursor:pointer;font-family:inherit;">
+        Join the beta
+      </button>
+    </form>
+
+    <p style="font-size:13px;line-height:1.6;color:var(--text-mute);margin:18px 0 0;">
+      We're adding families in small batches, so there may be a short wait. We'll never share your
+      number, and you can stop the texts any time.
+    </p>
+  {% endif %}
+</div>
+{% endblock %}

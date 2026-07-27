@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block title %}{% if ok %}Thanks{% else %}Link problem{% endif %} - DailyNest{% endblock %}
+
+{% block content %}
+<div style="max-width:520px;margin:60px auto 80px;text-align:center;">
+  {% if ok %}
+    <div style="font-family:'Fraunces',Georgia,serif;font-size:34px;line-height:1.2;
+                color:var(--coral);margin-bottom:14px;">
+      {% if child_name %}Got it. {{ child_name }} is all set.{% else %}Got it. All set.{% endif %}
+    </div>
+    <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;
+              color:var(--text);margin:0 0 26px;">
+      Thanks for confirming. We'll make sure this year's school email lands under the right name.
+      You don't need to do anything else.
+    </p>
+  {% else %}
+    <div style="font-family:'Fraunces',Georgia,serif;font-size:32px;line-height:1.2;
+                color:var(--ink);margin-bottom:14px;">
+      {{ message or "That link isn't valid." }}
+    </div>
+    <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;
+              color:var(--text);margin:0 0 26px;">
+      You can always check your kids' grades and schools from your dashboard, or just reply
+      to the email and we'll fix it for you.
+    </p>
+  {% endif %}
+  <a href="{{ url_for('dashboard') }}"
+     style="display:inline-block;background:var(--blue);color:#fff;font-weight:700;font-size:15px;
+            padding:14px 30px;border-radius:100px;text-decoration:none;">
+    Open your dashboard
+  </a>
+</div>
+{% endblock %}
