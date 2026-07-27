@@ -852,13 +852,13 @@ def test_grader_prompt_states_abstention_is_correct():
 
 
 def test_grader_prompt_redefines_wrong_kid_as_guessing():
-    """WRONG_KID must be redefined around guessing a SPECIFIC child the source
-    does not support, covering both school-wide-tagged-to-one and
-    child-never-named cases."""
+    """WRONG_KID must be redefined around naming a SPECIFIC child that neither
+    the source nor the roster supports, covering both school-wide-tagged-to-one
+    and child-never-named cases."""
     p = sim_september._GRADE_SYSTEM
-    assert 'named a SPECIFIC child that the source does not support' in p
-    assert 'school-wide or applies to multiple children' in p
-    assert 'the email never indicates' in p
+    assert 'named a SPECIFIC child that neither the source' in p
+    assert 'applies to MULTIPLE roster children or the whole' in p
+    assert 'the email never indicates AND the roster does not' in p
     # The crux the founder wants: guessing is the error, abstaining is not.
     assert 'Guessing a child is the error; abstaining (leaving the kid blank) is NOT.' in p
 
@@ -905,6 +905,109 @@ def test_grader_prompt_org_in_title_test_is_concrete():
     p = sim_september._GRADE_SYSTEM
     assert 'a program unambiguously tied to one' in p
     assert '"Ethical Culture Health Form due" passes and "Health form due" does' in p
+
+
+# ---------------------------------------------------------------------------
+# Roster-supported attribution inference (founder rule 2026-07-26/27):
+# the engine SHOULD piece together clues across emails, so a child pinned down
+# by the household roster (school exactly one child attends) is CORRECT
+# inference, not a wild guess. The grader must be given the roster to see it.
+# ---------------------------------------------------------------------------
+def _grade_capture_client():
+    """A fake Anthropic client that records the create() kwargs (so tests can
+    read back the assembled prompt) and returns an empty grade."""
+    captured = {}
+
+    class _FakeResp:
+        content = [type('C', (), {'text': '{"emails": []}'})()]
+
+    class _FakeClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                captured.update(kwargs)
+                return _FakeResp()
+
+    return _FakeClient(), captured
+
+
+def test_render_roster_compact_one_line_per_child():
+    """_render_roster emits one line per named child with school/grade, and
+    skips children with no name; empty input yields the empty string."""
+    out = sim_september._render_roster([
+        {'name': 'Julian', 'school': 'Central Synagogue Nursery School',
+         'grade': 'Kindergarten'},
+        {'name': 'Mason', 'school': 'PS 267', 'grade': '2'},
+        {'name': '', 'school': 'ignored'},
+    ])
+    lines = [ln for ln in out.split('\n') if ln.strip()]
+    assert len(lines) == 2
+    assert 'Julian' in out and 'Central Synagogue Nursery School' in out
+    assert 'Mason' in out and 'PS 267' in out
+    assert 'ignored' not in out
+    assert sim_september._render_roster([]) == ''
+    assert sim_september._render_roster(None) == ''
+
+
+def test_roster_rendered_once_in_grade_prompt_not_per_email():
+    """The roster must appear exactly ONCE in the assembled prompt (a header
+    block), not repeated per graded email."""
+    client, captured = _grade_capture_client()
+    roster = "  - Julian, school: Central Synagogue Nursery School, grade: Kindergarten"
+    entries = [
+        {'subject': 's1', 'sender': 'x', 'body': 'b1', 'extracted': {}},
+        {'subject': 's2', 'sender': 'y', 'body': 'b2', 'extracted': {}},
+        {'subject': 's3', 'sender': 'z', 'body': 'b3', 'extracted': {}},
+    ]
+    sim_september._default_grade_batch(
+        entries, model='m', client=client, roster=roster)
+    prompt = captured['messages'][0]['content']
+    # The roster line appears once even though there are three emails.
+    assert prompt.count('Central Synagogue Nursery School') == 1
+    assert 'HOUSEHOLD ROSTER' in prompt
+
+
+def test_roster_block_omitted_when_no_roster():
+    """With no roster the header block is omitted entirely (no dangling label)."""
+    client, captured = _grade_capture_client()
+    sim_september._default_grade_batch(
+        [{'subject': 's', 'sender': 'x', 'body': 'b', 'extracted': {}}],
+        model='m', client=client, roster='')
+    prompt = captured['messages'][0]['content']
+    assert 'HOUSEHOLD ROSTER' not in prompt
+
+
+def test_grader_prompt_roster_support_clause_one_child_at_school():
+    """The founder's rule: an attribution IS SUPPORTED when the roster makes the
+    child unambiguous — a school/program EXACTLY ONE roster child attends, even
+    with no child named — and must be graded OK, not WRONG_KID."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'roster-supported inference is CORRECT, not a guess' in p
+    assert 'EXACTLY ONE child in the roster attends' in p
+    assert 'the household roster makes the child unambiguous' in p
+
+
+def test_grader_prompt_multi_child_reverse_guard():
+    """Reverse guard: if MORE THAN ONE roster child attends the same
+    school/program, naming just one is STILL WRONG_KID."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'if MORE THAN ONE roster child attends that same school/program' in p
+    assert 'still WRONG_KID' in p
+
+
+def test_grader_prompt_no_child_at_school_is_wrong_kid():
+    """No-roster-child-at-that-school guard: naming any child when NO roster
+    child attends the school/program is WRONG_KID."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'naming any child at all when NO roster child attends' in p
+
+
+def test_grader_prompt_still_says_abstaining_not_wrong_kid():
+    """The roster amendment must NOT weaken the standing rule that abstaining
+    (blank kid) is never WRONG_KID."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'Guessing a child is the error; abstaining (leaving the kid blank) is NOT.' in p
+    assert 'do NOT mark such an item WRONG_KID' in p
 
 
 def test_unplaceable_finding_counts_while_grading_ok_on_attribution():

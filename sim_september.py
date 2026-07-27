@@ -353,11 +353,21 @@ attribution dimension OK.
 extracted at all.
    - WRONG_DATE: an event/task was extracted but with the wrong date. THIS IS \
 THE MOST SERIOUS ERROR.
-   - WRONG_KID: the assistant named a SPECIFIC child that the source does not \
-support. This covers (a) naming exactly one child for an item that is actually \
-school-wide or applies to multiple children, and (b) naming a child the email \
-never indicates. Guessing a child is the error; abstaining (leaving the kid \
-blank) is NOT. Do NOT use WRONG_KID for a correctly-blank item.
+   - WRONG_KID: the assistant named a SPECIFIC child that neither the source \
+NOR the household roster supports. This covers (a) naming exactly one child for \
+an item that plainly applies to MULTIPLE roster children or the whole \
+household, (b) naming a child the email never indicates AND the roster does not \
+make unambiguous (wrong school, wrong grade, or a school no roster child \
+attends), and (c) naming any child at all when NO roster child attends the \
+school/program the email is about. Guessing a child is the error; abstaining \
+(leaving the kid blank) is NOT. Do NOT use WRONG_KID for a correctly-blank \
+item. IMPORTANT — roster-supported inference is CORRECT, not a guess: when the \
+household roster makes the child unambiguous — for example the email comes from \
+a school, program, or class that EXACTLY ONE child in the roster attends, even \
+if the email names no child — attributing it to that one child is correct \
+inference. Grade it OK, not WRONG_KID. The reverse guard still applies: if MORE \
+THAN ONE roster child attends that same school/program, naming just one of \
+them is still WRONG_KID.
    - MISSED_TASK: a parent task/deadline that should have been extracted was \
 not.
    - EXTRA_ITEM: the assistant extracted something that is NOT a real dated \
@@ -371,7 +381,13 @@ ATTRIBUTION RULE (read carefully): the `kid` field may be an empty string "" \
 meaning "the source does not specify a child." When an email is genuinely \
 school-wide, applies to multiple children, or is ambiguous about which child it \
 concerns, the ideal `kid` is "" — do NOT invent a child to fill it. A blank kid \
-is the correct answer there.
+is the correct answer there. BUT a child is NOT "invented" when the household \
+roster pins it down: if the email is from a school, class, or program that \
+exactly ONE roster child attends, that one child IS the supported attribution \
+even though the email names no child by name — do not treat that as an \
+invented guess. Only when two or more roster children share that school/program \
+(or no roster child attends it) does the source fail to support a single child, \
+and the ideal `kid` is "".
 
 UNPLACEABLE items: if an extracted item has NO kid AND its title does not name \
 the school, camp, or organization, the parent cannot place it — that is a real \
@@ -403,11 +419,39 @@ a single finding {"class": "OK", "detail": "correctly empty"}.
 """
 
 
-def _default_grade_batch(entries, model, client=None, temperature=_UNSET):
+def _render_roster(children):
+    """Compact one-line-per-child roster string for the grader prompt. Only the
+    fields that let the grader reason about attribution support: name, school,
+    grade. Rendered ONCE at the top of the prompt (not per email) so the grader
+    can tell legitimate household-knowledge inference (an email from a school
+    exactly one child attends) from a wild guess. Returns '' when there are no
+    children, in which case the roster block is omitted entirely."""
+    rows = []
+    for c in (children or []):
+        name = str(c.get('name') or '').strip()
+        if not name:
+            continue
+        school = str(c.get('school') or '').strip()
+        # grade may be stored as an int or a string; coerce before stripping.
+        grade = str(c.get('grade')).strip() if c.get('grade') is not None else ''
+        parts = [name]
+        if school:
+            parts.append(f"school: {school}")
+        if grade:
+            parts.append(f"grade: {grade}")
+        rows.append("  - " + ", ".join(parts))
+    return "\n".join(rows)
+
+
+def _default_grade_batch(entries, model, client=None, temperature=_UNSET,
+                         roster=''):
     """AI grader for one batch of graded-email entries. Injectable so tests
     pass a fake. `entries` is a list of dicts:
         {'subject','sender','body','extracted': {'events':[...],'actions':[...]}}
-    Returns the parsed JSON dict {'emails': [...]} from the model.
+    `roster` is a compact rendered household roster (child name / school /
+    grade), inserted ONCE below the system rules so the grader can judge
+    roster-supported attribution inference. Returns the parsed JSON dict
+    {'emails': [...]} from the model.
 
     Mirrors claude_parser's call idiom: anthropic.Anthropic(timeout=...),
     messages.create, strip code fences, json.loads.
@@ -438,7 +482,14 @@ def _default_grade_batch(entries, model, client=None, temperature=_UNSET):
             f"Body:\n{body}\n\n"
             f"ASSISTANT EXTRACTED: {extracted}\n"
         )
-    prompt = _GRADE_SYSTEM + "\n\n" + "\n".join(lines)
+    roster_block = ""
+    if (roster or '').strip():
+        roster_block = (
+            "\n\nHOUSEHOLD ROSTER (the children in this household, with the "
+            "school/grade we know for each — use this to judge whether an "
+            "attribution is SUPPORTED by household knowledge; see the WRONG_KID "
+            "rules above):\n" + roster.strip() + "\n")
+    prompt = _GRADE_SYSTEM + roster_block + "\n\n" + "\n".join(lines)
 
     create_kwargs = {
         'model': model,
@@ -733,10 +784,17 @@ def run_september_sim(user_id, start_date, end_date,
         grader_temperature_sent = grader_temperature
     else:
         grader_temperature_sent = None
+    # Compact household roster (child name / school / grade) for the grader.
+    # Rendered ONCE and closed over so every grade batch sees the same roster
+    # context — this is what lets the grader distinguish legitimate
+    # household-knowledge inference (an email from a school exactly one child
+    # attends) from a wild guess, per the founder's cross-email-clue direction.
+    grader_roster = _render_roster(shadow_db.get_user_children(shadow_user_id))
     if grade_batch is None:
         def grade_batch(entries, mdl):
             return _default_grade_batch(entries, mdl,
-                                        temperature=grader_temperature_sent)
+                                        temperature=grader_temperature_sent,
+                                        roster=grader_roster)
 
     # Shared grading provenance across BOTH grade passes (main + capture-audit,
     # which share the same swallow — a broken grader takes the drop-detection
