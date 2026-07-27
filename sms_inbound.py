@@ -672,14 +672,28 @@ def _collapse_cross_bucket_dupes(parsed: dict) -> int:
     drop = set()
     for a in entries:
         for b in entries:
-            if a[0] == b[0] or (a[0], a[1]) in drop:
+            if a[0] == b[0] or (a[0], a[1]) in drop or (b[0], b[1]) in drop:
                 continue
-            # a is a restatement of b when a's words are contained in b's
-            # and b is the richer phrasing.
-            if a[2] < b[2] and a[4] < b[4]:
-                if not a[3] or not b[3] or a[3] == b[3]:
-                    drop.add((a[0], a[1]))
-                    break
+            dates_agree = (not a[3] or not b[3] or a[3] == b[3])
+            # (i) a is a restatement of b when a's words are contained in
+            # b's and b is the richer phrasing ("Cupcakes" inside "Bring
+            # cupcakes for the bake sale").
+            if a[2] < b[2] and a[4] < b[4] and dates_agree:
+                drop.add((a[0], a[1]))
+                break
+            # (ii) An EVENT and its own SCHEDULE_CHANGE on the same date are
+            # one real thing described twice ("Soccer Practice, Riverside
+            # Field 4" + "Soccer practice moved from usual day", founder
+            # screenshot 2026-07-27). Neither contains the other, so the
+            # subset rule misses it. Requires a REAL shared date (not just
+            # compatible blanks) and 2+ shared content words; the shorter
+            # phrasing goes. Never touches unrelated siblings: "Get shin
+            # guards ready" shares only 'soccer' and survives.
+            if ({a[0], b[0]} == {'events', 'schedule_changes'}
+                    and a[3] and b[3] and a[3] == b[3]
+                    and len(a[2] & b[2]) >= 2 and a[4] < b[4]):
+                drop.add((a[0], a[1]))
+                break
 
     if not drop:
         return 0

@@ -576,3 +576,49 @@ def test_multi_item_ask_persists_nothing_until_yes(temp_db):
             "SELECT COUNT(*) FROM action_items WHERE user_id = ?",
             (uid,)).fetchone()[0]
     assert n == 2
+
+
+def test_event_and_its_schedule_change_collapse(temp_db):
+    """Founder screenshot 2026-07-27 (carpool thread): the same practice
+    came back as an event AND a schedule_change AND a real to-do, so the
+    reply said the same thing three times. The pair collapses; the shin
+    guards survive as a genuinely separate item."""
+    parsed = {
+        'events': [{'title': 'Soccer Practice, Riverside Field 4',
+                    'date': '2026-07-30', 'child': ''}],
+        'schedule_changes': [
+            {'change': 'Soccer practice moved from usual day to Thursday',
+             'date': '2026-07-30', 'child': ''}],
+        'action_items': [
+            {'task': 'Get shin guards ready for soccer',
+             'deadline': '2026-07-30', 'urgency': 'normal'}],
+    }
+    dropped = sms_inbound._collapse_cross_bucket_dupes(parsed)
+    assert dropped == 1
+    remaining = (len(parsed['events']) + len(parsed['schedule_changes'])
+                 + len(parsed['action_items']))
+    assert remaining == 2
+    assert parsed['action_items'], 'the shin guards must survive'
+
+
+def test_event_and_schedule_change_on_different_dates_both_survive():
+    """Two soccer entries on DIFFERENT days are two occurrences."""
+    parsed = {
+        'events': [{'title': 'Soccer practice', 'date': '2026-07-30'}],
+        'schedule_changes': [{'change': 'Soccer practice moved to Friday',
+                              'date': '2026-07-31'}],
+        'action_items': [], 'items_to_bring': [],
+    }
+    assert sms_inbound._collapse_cross_bucket_dupes(parsed) == 0
+
+
+def test_weakly_related_items_on_same_date_both_survive():
+    """One shared word is not a restatement."""
+    parsed = {
+        'events': [{'title': 'Soccer practice at Riverside',
+                    'date': '2026-07-30'}],
+        'schedule_changes': [{'change': 'Early dismissal for conferences',
+                              'date': '2026-07-30'}],
+        'action_items': [], 'items_to_bring': [],
+    }
+    assert sms_inbound._collapse_cross_bucket_dupes(parsed) == 0
