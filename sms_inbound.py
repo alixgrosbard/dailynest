@@ -354,6 +354,30 @@ _WEEKDAY_RE = re.compile(
     re.IGNORECASE)
 
 
+def _weekday_segments(text: str) -> list:
+    """Split text into segments each containing at most ONE weekday: first
+    by newlines, then any line carrying multiple weekdays is re-split at
+    each weekday token (the single-line-OCR case). Lines with zero or one
+    weekday pass through unchanged."""
+    out = []
+    for ln in (text or '').splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        hits = list(_WEEKDAY_RE.finditer(ln))
+        if len(hits) <= 1:
+            out.append(ln)
+            continue
+        starts = [m.start() for m in hits]
+        # Text before the first weekday joins the first segment.
+        bounds = [0] + starts[1:] + [len(ln)]
+        for i in range(len(starts)):
+            seg = ln[bounds[i]:bounds[i + 1]].strip()
+            if seg:
+                out.append(seg)
+    return out
+
+
 def _resolve_item_weekdays(parsed: dict, combined_text: str,
                            tz_name: str = None, now=None) -> int:
     """Stamp per-item dates from weekday words in the SOURCE's own lines.
@@ -367,8 +391,20 @@ def _resolve_item_weekdays(parsed: dict, combined_text: str,
     invention. Items stay HELD (a photo still confirms before committing) —
     but the ask can now propose real dates per item, and one YES commits
     them all with DISTINCT dates. Returns how many items were stamped."""
-    lines = [ln for ln in (combined_text or '').splitlines() if ln.strip()]
+    # Segment the source by WEEKDAY TOKENS, not only by newlines: OCR may
+    # return the whole note as one line ("... Monday - bring cupcakes
+    # Tuesday- bring brownies"), and newline-splitting would then put both
+    # weekdays in one segment and stamp nothing useful. Each segment is a
+    # weekday plus the text up to the next weekday; newline segments that
+    # carry exactly one weekday still work as before.
+    lines = _weekday_segments(combined_text)
     stamped = 0
+    # Pre-pass: word sets per dateless item, so each item can be matched by
+    # the words that DISTINGUISH it from its siblings. Parser-enriched
+    # titles share boilerplate ("... for Ethical Culture bake sale"), and
+    # raw-overlap matching pulled every item toward the header-carrying
+    # segment (both items stamped Monday, caught by the flat-OCR test).
+    pending = []   # (item_dict, date_field, words)
     for key, text_fields, date_field in (
             ('events', ('title', 'event', 'name'), 'date'),
             ('schedule_changes', ('change', 'title'), 'date'),
@@ -380,33 +416,39 @@ def _resolve_item_weekdays(parsed: dict, combined_text: str,
             item_text = next((it.get(f) for f in text_fields
                               if (it.get(f) or '').strip()), '') or ''
             words = {w for w in _content_words_sms(item_text) if len(w) > 3}
-            if not words:
+            if words:
+                pending.append((it, date_field, words))
+
+    for idx, (it, date_field, words) in enumerate(pending):
+        sibling_words = set()
+        for j, (_, _, w2) in enumerate(pending):
+            if j != idx:
+                sibling_words |= w2
+        distinctive = words - sibling_words
+        best = None            # (score, weekday_word)
+        tied_across_days = False
+        for ln in lines:
+            m = _WEEKDAY_RE.search(ln)
+            if not m:
                 continue
-            # BEST-matching weekday line wins, not the first line sharing
-            # any word — 'bring' alone matched the cupcakes line for the
-            # brownies too and stamped both Monday (caught by the bake-sale
-            # fixture test). Tie across different weekdays = ambiguous, no
-            # stamp.
-            best = None            # (overlap, weekday_word)
-            tied_across_days = False
-            for ln in lines:
-                m = _WEEKDAY_RE.search(ln)
-                if not m:
-                    continue
-                overlap = len(words & _content_words_sms(ln))
-                if not overlap:
-                    continue
-                if best is None or overlap > best[0]:
-                    best = (overlap, m.group(1))
-                    tied_across_days = False
-                elif overlap == best[0] and \
-                        m.group(1).lower() != best[1].lower():
-                    tied_across_days = True
-            if best and not tied_across_days:
-                iso = _parse_date_reply(best[1], tz_name, now=now)
-                if iso:
-                    it[date_field] = iso
-                    stamped += 1
+            ln_words = _content_words_sms(ln)
+            # Distinctive words decide; shared boilerplate only breaks
+            # ties among segments the distinctive words can't separate.
+            score = (len(distinctive & ln_words) * 100
+                     + len(words & ln_words))
+            if score <= 0:
+                continue
+            if best is None or score > best[0]:
+                best = (score, m.group(1))
+                tied_across_days = False
+            elif score == best[0] and \
+                    m.group(1).lower() != best[1].lower():
+                tied_across_days = True
+        if best and not tied_across_days:
+            iso = _parse_date_reply(best[1], tz_name, now=now)
+            if iso:
+                it[date_field] = iso
+                stamped += 1
     return stamped
 
 

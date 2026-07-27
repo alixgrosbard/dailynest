@@ -416,3 +416,27 @@ def test_multi_blank_date_reply_bounces_instead_of_sweeping(temp_db):
     with temp_db._connection() as conn:
         n = conn.execute("SELECT COUNT(*) FROM action_items").fetchone()[0]
     assert n == 0
+
+
+def test_bake_sale_single_line_ocr_still_resolves_distinct_days(temp_db):
+    """OCR sometimes flattens the note to ONE line. Weekday segmentation
+    must still give each item its own day (2026-07-27 retry failure)."""
+    flat_ocr = ("Bake sale - ethical culture Monday - bring cupcakes "
+                "Tuesday- bring brownies")
+    result, sink, _ = _run(
+        temp_db, 'convo_early_dismissal.png', flat_ocr, _bake_sale_parsed())
+    assert result['status'] == 'confirm_asked'
+    body = sink.bodies[0]
+    assert '2 things' in body
+    assert 'Mon' in body and 'Tue' in body
+
+
+def test_weekday_segments_splitter():
+    segs = sms_inbound._weekday_segments(
+        'Bake sale Monday - cupcakes Tuesday- brownies')
+    assert len(segs) == 2
+    assert 'cupcakes' in segs[0] and 'Monday' in segs[0]
+    assert 'brownies' in segs[1] and 'Tuesday' in segs[1]
+    # Newline structure with one weekday per line passes through.
+    segs2 = sms_inbound._weekday_segments('a\nMonday - x\nTuesday - y')
+    assert segs2 == ['a', 'Monday - x', 'Tuesday - y']

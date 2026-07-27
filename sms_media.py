@@ -29,9 +29,12 @@ MAX_OCR_TOKENS = 1500
 _OCR_PROMPT = (
     "This is a photo a parent texted in. Transcribe ALL the readable text you "
     "see, verbatim, preserving dates, times, names, and any 'RSVP by' / 'due' "
-    "lines exactly as written. Do not summarize, interpret, or add anything "
-    "that is not printed in the image. Do not invent a date. If the image has "
-    "no legible text, reply with the single word NONE.")
+    "lines exactly as written. Keep the image's LINE STRUCTURE: output one "
+    "line of text per visual line, in reading order (downstream code "
+    "associates each to-do with the day word on its own line). Do not "
+    "summarize, interpret, or add anything that is not printed in the image. "
+    "Do not invent a date. If the image has no legible text, reply with the "
+    "single word NONE.")
 
 
 def _model():
