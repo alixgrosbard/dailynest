@@ -129,6 +129,26 @@ DEFAULT_GRADER_TEMPERATURE = 0.0
 _UNSET = object()
 
 
+def _model_accepts_temperature(model_id):
+    """Opus-class models REJECT the `temperature` parameter (400
+    invalid_request_error: '`temperature` is deprecated for this model').
+    Discovered 2026-07-26: Amendment A1 moved the grader to Opus on 07-25, and
+    because we pin the grader to DEFAULT_GRADER_TEMPERATURE=0.0 for determinism,
+    every grade call started 400-ing — the dead-scoreboard root cause.
+
+    Match on 'opus' anywhere in the id, case-insensitive: deliberately broad so
+    any future opus-N-M is covered rather than a hardcoded list that rots. Every
+    other family (sonnet, haiku, ...) still accepts temperature.
+
+    NOTE ON DETERMINISM: when this returns False we lose the temperature=0 lever
+    on Opus — the API no longer allows it, so the grader IS stochastic there. Do
+    NOT re-add temperature for Opus thinking it's safe; it 400s. That stochastic
+    band is exactly why the governance number is a median of 3 runs with a
+    visible spread (aggregate_multi_run), not a single pinned figure.
+    """
+    return 'opus' not in (model_id or '').lower()
+
+
 # ----------------------------------------------------------------------------
 # Date-window Gmail query construction
 # ----------------------------------------------------------------------------
@@ -642,10 +662,22 @@ def run_september_sim(user_id, start_date, end_date,
         actions.extend(b.get('action_items') or [])
 
     # --- AI grading pass (batched) ----------------------------------------
+    # Opus-class graders REJECT temperature (see _model_accepts_temperature): if
+    # the resolved grader can't take it, OMIT the kwarg (pass the _UNSET-driven
+    # None path in _default_grade_batch) instead of sending 0.0, which 400s. We
+    # record the float actually sent (or None when omitted) in
+    # grader_temperature_sent so the run stays inspectable. Determinism note:
+    # omitting temperature on Opus means the grader is stochastic there — the
+    # median-of-3 governance band (aggregate_multi_run) absorbs that; do not
+    # re-add temperature for Opus.
+    if _model_accepts_temperature(grader_model):
+        grader_temperature_sent = grader_temperature
+    else:
+        grader_temperature_sent = None
     if grade_batch is None:
         def grade_batch(entries, mdl):
             return _default_grade_batch(entries, mdl,
-                                        temperature=grader_temperature)
+                                        temperature=grader_temperature_sent)
 
     # Shared grading provenance across BOTH grade passes (main + capture-audit,
     # which share the same swallow — a broken grader takes the drop-detection
@@ -844,6 +876,9 @@ def run_september_sim(user_id, start_date, end_date,
         'grading_status': grading_status,
         'grade_batch_failures': grade_batch_failures,
         'grader_error': grade_prov['error'],       # type+message, ≤300 chars
+        # float actually sent to the grader, or None when omitted (Opus rejects
+        # temperature; see _model_accepts_temperature).
+        'grader_temperature_sent': grader_temperature_sent,
     }
     summary['grader'] = grader_meta
 
@@ -878,6 +913,7 @@ def run_september_sim(user_id, start_date, end_date,
         'grader_fallback_rejected': grader_fallback_rejected,
         'grade_batch_failures': grade_batch_failures,
         'grader_error': grade_prov['error'],
+        'grader_temperature_sent': grader_temperature_sent,
         'generated_at': datetime.now(timezone.utc).isoformat(),
         'counts': {
             'in_window': total_in_window,
