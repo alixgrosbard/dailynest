@@ -74,9 +74,18 @@ TRAY_HIT_WEIGHT = 0.5
 # "shunt everything uncertain to the tray" regression. Start conservative.
 TRAY_RATE_CEILING = 0.15
 
-# Hard cap on emails graded per run, so a wide window can't saturate the
-# single web worker or blow the AI budget. The endpoint enforces this too.
+# Default cap on emails graded per run, so a wide window can't saturate the
+# single web worker or blow the AI budget by accident. A caller may EXCEED this
+# deliberately (see max_emails handling in run_september_sim), but never past
+# MAX_EMAILS_HARD_CEILING — an unbounded scan previously 502'd the single-worker
+# service, and each email costs model calls.
 MAX_EMAILS_PER_RUN = 200
+
+# Absolute ceiling on emails graded per run. Even an explicit caller-supplied
+# max is clamped down to this. Lets a deliberate diagnostic run examine a big
+# inbox (jpkafenbaum's September saturated the 200 default) without removing all
+# limits.
+MAX_EMAILS_HARD_CEILING = 1000
 
 # How many emails to send to the grader per AI call. Matches the parser's
 # batch_size idiom (bounded synchronous Claude calls).
@@ -563,7 +572,11 @@ def run_september_sim(user_id, start_date, end_date,
     real_db_hash_before = _hash_file(real_db_path)
     state_digest_before = _state_tables_digest(real_db_path)
 
-    max_emails = min(int(max_emails or MAX_EMAILS_PER_RUN), MAX_EMAILS_PER_RUN)
+    # An explicit caller value may EXCEED the default (a deliberate diagnostic
+    # run over a big inbox), but is clamped to MAX_EMAILS_HARD_CEILING and
+    # floored at 1. `max_emails or DEFAULT` keeps 0/None meaning "use default".
+    max_emails = max(1, min(int(max_emails or MAX_EMAILS_PER_RUN),
+                            MAX_EMAILS_HARD_CEILING))
 
     # --- shadow DB (structural write isolation) ---------------------------
     if shadow_dir is None:
@@ -604,6 +617,21 @@ def run_september_sim(user_id, start_date, end_date,
     meta = fetch_metadata(query, max_emails) or []
     meta = scanner._exclude_own_emails(meta)
     total_in_window = len(meta)
+    # TRUNCATION DETECTION. The fetch is bounded by max_emails; when it comes back
+    # at (or above) the cap, we cannot see the whole window and the recall number
+    # measures only the slice we examined. This must be LOUD (see result dict +
+    # summary below) so nobody quotes a truncated recall as an inbox-level number.
+    # `window_total_available` stays 'unknown': the bounded fetch deliberately
+    # never pages the full inbox (an unbounded scan 502'd the single worker), so
+    # we cannot know the true total without doing the thing the cap forbids.
+    window_truncated = total_in_window >= max_emails
+    window_total_available = 'unknown' if window_truncated else total_in_window
+    # WHICH slice we examined: the live fetch keeps the OLDEST tail of the window
+    # (Gmail returns newest-first; _live_fetch_metadata does messages[-cap:]) then
+    # we take the head here, so a truncated LIVE run over-samples the EARLY part
+    # of the window. Injected test seams control their own order; we report the
+    # live-path selection since that is what a real diagnostic run produces.
+    window_selection = 'oldest_first'
     meta = meta[:max_emails]
 
     # --- scanner verdicts (write-free pre-filter + AI classify) -----------
@@ -898,6 +926,16 @@ def run_september_sim(user_id, start_date, end_date,
     else:
         summary['grading_status'] = 'ok'
 
+    # TRUNCATION on the summary too, so no reader who only skims the summary can
+    # miss it. Unlike grading failure, the numbers here are VALID for what was
+    # examined — we do NOT blank them — but they must always travel with the flag
+    # so a truncated recall is never quoted as an inbox-level figure.
+    summary['window_truncated'] = window_truncated
+    if window_truncated:
+        summary['window_examined'] = len(meta)
+        summary['window_total_available'] = window_total_available
+        summary['window_selection'] = window_selection
+
     grader_meta = {
         'grader_model': grader_model,              # the model requested
         'grader_model_used': grade_prov['model_used'],  # the one that graded
@@ -937,6 +975,15 @@ def run_september_sim(user_id, start_date, end_date,
         # only the parser 'model' was). grading_status is the first thing any
         # reader should check: 'failed' means the numbers below are unmeasured.
         'grading_status': grading_status,
+        # TRUNCATION at the TOP level (mirrors grading_status loudness). When
+        # true, the recall/precision numbers below are valid ONLY for the
+        # window_examined slice — they are NOT blanked (the measurement is real
+        # for what was seen) but must never be quoted as an inbox-level number.
+        # window_selection tells you WHICH part of the window the slice covers.
+        'window_truncated': window_truncated,
+        'window_examined': len(meta),
+        'window_total_available': window_total_available,
+        'window_selection': window_selection,
         'grader_model': grader_model,
         'grader_model_used': grade_prov['model_used'],
         'grader_retry_model': grader_retry_model,
@@ -1021,6 +1068,7 @@ def aggregate_multi_run(run_results):
         }
     per_run = []
     grading_failures = 0
+    truncated_runs = 0
     for i, r in enumerate(run_results, 1):
         s = r.get('summary') or {}
         row = {'run': i}
@@ -1029,8 +1077,11 @@ def aggregate_multi_run(run_results):
         row['should_have_ideal_items'] = s.get('should_have_ideal_items')
         row['captured'] = (r.get('counts') or {}).get('captured')
         row['grading_status'] = r.get('grading_status', 'ok')
+        row['window_truncated'] = bool(r.get('window_truncated'))
         if r.get('grading_status') == 'failed':
             grading_failures += 1
+        if r.get('window_truncated'):
+            truncated_runs += 1
         per_run.append(row)
     # If ANY run failed grading, the median band is computed over fewer runs
     # than requested — surface that loudly so a partly-unmeasured band isn't
@@ -1039,6 +1090,11 @@ def aggregate_multi_run(run_results):
         'runs': len(run_results),
         'grading_failures': grading_failures,
         'grading_status': 'failed' if grading_failures else 'ok',
+        # If ANY run in the band was truncated, the band itself is a truncated
+        # measurement — surface it at the top of the aggregate so a partly- or
+        # wholly-truncated median is never read as an inbox-level number.
+        'window_truncated': truncated_runs > 0,
+        'truncated_runs': truncated_runs,
         'metrics': metrics,
         'per_run': per_run,
         'first_run': (run_results[0] if run_results else None),
@@ -1070,7 +1126,10 @@ def _live_fetch_metadata(scanner, query, cap):
     no modify, nothing marked read. Bounded by `cap`."""
     messages = []
     page_token = None
-    fetch_limit = min(int(cap), MAX_EMAILS_PER_RUN) + 50
+    # Honor a raised cap up to the hard ceiling (the caller may have asked for a
+    # deliberate big-inbox run); the +50 headroom lets the oldest-tail trim below
+    # still land on a full `cap` after own-email exclusion.
+    fetch_limit = min(int(cap), MAX_EMAILS_HARD_CEILING) + 50
     while len(messages) < fetch_limit:
         resp = scanner.service.users().messages().list(
             userId='me', q=query, maxResults=200, pageToken=page_token,

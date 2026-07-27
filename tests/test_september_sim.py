@@ -353,7 +353,9 @@ def test_cap_limits_graded_emails(real_db, tmp_path):
     assert result['counts']['max_emails_cap'] == 1
 
 
-def test_cap_clamped_to_hard_max(real_db, tmp_path):
+def test_cap_clamped_to_hard_ceiling(real_db, tmp_path):
+    """An absurd request is clamped to the HARD CEILING (not the default): a
+    deliberate diagnostic run may exceed the default, but never the ceiling."""
     db, uid = real_db
     result = sim_september.run_september_sim(
         user_id=uid, start_date='2025-08-15', end_date='2025-10-01',
@@ -366,7 +368,183 @@ def test_cap_clamped_to_hard_max(real_db, tmp_path):
         max_emails=99999,  # absurd request
         shadow_dir=str(tmp_path / 'shadow'),
     )
-    assert result['counts']['max_emails_cap'] <= sim_september.MAX_EMAILS_PER_RUN
+    assert (result['counts']['max_emails_cap']
+            == sim_september.MAX_EMAILS_HARD_CEILING)
+
+
+def test_explicit_max_above_default_is_honored(real_db, tmp_path):
+    """A caller may deliberately raise the cap ABOVE the default (200) up to the
+    hard ceiling — the min() no longer silently clamps it back to 200."""
+    db, uid = real_db
+    raised = sim_september.MAX_EMAILS_PER_RUN + 300  # 500, above default
+    result = sim_september.run_september_sim(
+        user_id=uid, start_date='2025-08-15', end_date='2025-10-01',
+        real_db=db,
+        fetch_metadata=_fake_fetch_metadata,
+        fetch_full=_fake_fetch_full,
+        classify_fn=_fake_classify,
+        parse_fn=_fake_parse,
+        grade_batch=_fake_grade_batch,
+        max_emails=raised,
+        shadow_dir=str(tmp_path / 'shadow'),
+    )
+    assert result['counts']['max_emails_cap'] == raised
+
+
+def test_max_below_default_still_honored(real_db, tmp_path):
+    """A caller value below the default is still honored (not raised to 200)."""
+    db, uid = real_db
+    result = sim_september.run_september_sim(
+        user_id=uid, start_date='2025-08-15', end_date='2025-10-01',
+        real_db=db,
+        fetch_metadata=_fake_fetch_metadata,
+        fetch_full=_fake_fetch_full,
+        classify_fn=_fake_classify,
+        parse_fn=_fake_parse,
+        grade_batch=_fake_grade_batch,
+        max_emails=50,
+        shadow_dir=str(tmp_path / 'shadow'),
+    )
+    assert result['counts']['max_emails_cap'] == 50
+
+
+def test_max_floored_at_one(real_db, tmp_path):
+    """A zero/None max means 'use the default'; a negative value floors at 1."""
+    db, uid = real_db
+    result = sim_september.run_september_sim(
+        user_id=uid, start_date='2025-08-15', end_date='2025-10-01',
+        real_db=db,
+        fetch_metadata=_fake_fetch_metadata,
+        fetch_full=_fake_fetch_full,
+        classify_fn=_fake_classify,
+        parse_fn=_fake_parse,
+        grade_batch=_fake_grade_batch,
+        max_emails=-5,
+        shadow_dir=str(tmp_path / 'shadow'),
+    )
+    assert result['counts']['max_emails_cap'] == 1
+
+
+# ---------------------------------------------------------------------------
+# Truncation loudness — a truncated window must never read as a clean inbox
+# ---------------------------------------------------------------------------
+def _run_with_meta(db, uid, tmp_path, meta_rows, max_emails):
+    def _fetch_meta(q, cap):
+        return list(meta_rows)[:cap]
+
+    def _fetch_full(scanner, ids):
+        return [{'id': i, 'sender': 'newsletter@dalton.org',
+                 'subject': 'Note', 'body': 'hello'} for i in ids]
+
+    return sim_september.run_september_sim(
+        user_id=uid, start_date='2025-08-15', end_date='2025-10-01',
+        real_db=db,
+        fetch_metadata=_fetch_meta,
+        fetch_full=_fetch_full,
+        classify_fn=_fake_classify,
+        parse_fn=_fake_parse,
+        grade_batch=_fake_grade_batch,
+        max_emails=max_emails,
+        shadow_dir=str(tmp_path / f'shadow_{max_emails}_{len(meta_rows)}'),
+    )
+
+
+def test_truncation_flag_set_when_fetch_hits_cap(real_db, tmp_path):
+    """When the fetch returns as many rows as the cap allows, the window is
+    truncated: flags loud at TOP level AND in the summary, and window_selection
+    is recorded. The recall/precision numbers are NOT blanked."""
+    db, uid = real_db
+    meta_rows = [
+        {'id': f'x{i}', 'sender': 'newsletter@dalton.org',
+         'subject': f'Note {i}', 'snippet': '', 'date': ''}
+        for i in range(10)
+    ]
+    result = _run_with_meta(db, uid, tmp_path, meta_rows, max_emails=5)
+
+    assert result['window_truncated'] is True
+    assert result['window_examined'] == 5
+    assert result['window_total_available'] == 'unknown'
+    assert result['window_selection'] == 'oldest_first'
+    # Loud in the summary too.
+    assert result['summary']['window_truncated'] is True
+    assert result['summary']['window_examined'] == 5
+    assert result['summary']['window_total_available'] == 'unknown'
+    assert result['summary']['window_selection'] == 'oldest_first'
+    # Numbers are still emitted for what was examined (grading OK here) — the
+    # truncation case, unlike a grader failure, does NOT blank them.
+    assert result['summary']['grading_status'] == 'ok'
+    assert 'hit_rate_v2' in result['summary']
+
+
+def test_truncation_flag_absent_when_under_cap(real_db, tmp_path):
+    """When the fetch comes back UNDER the cap, the window is complete: flag is
+    False, window_total_available is the real count, no over-claim of unknown."""
+    db, uid = real_db
+    meta_rows = [
+        {'id': f'x{i}', 'sender': 'newsletter@dalton.org',
+         'subject': f'Note {i}', 'snippet': '', 'date': ''}
+        for i in range(3)
+    ]
+    result = _run_with_meta(db, uid, tmp_path, meta_rows, max_emails=200)
+
+    assert result['window_truncated'] is False
+    assert result['window_total_available'] == 3
+    assert result['summary']['window_truncated'] is False
+    # When not truncated the summary carries only the boolean, no phantom
+    # examined/available keys implying a partial view.
+    assert 'window_examined' not in result['summary']
+
+
+def test_truncated_run_keeps_valid_numbers_with_flag(real_db, tmp_path):
+    """The core loudness contract: on a truncated run the numbers stay present
+    (valid for what was examined) but ALWAYS travel with window_truncated=True,
+    so no reader can quote a truncated recall as an inbox-level figure."""
+    db, uid = real_db
+    meta_rows = [
+        {'id': f'x{i}', 'sender': 'newsletter@dalton.org',
+         'subject': f'Picture Day {i}', 'snippet': '', 'date': ''}
+        for i in range(20)
+    ]
+    result = _run_with_meta(db, uid, tmp_path, meta_rows, max_emails=4)
+
+    assert result['window_truncated'] is True
+    s = result['summary']
+    # A quotable number is present AND the flag is right next to it.
+    assert s['grading_status'] == 'ok'
+    assert s['window_truncated'] is True
+
+
+def test_multi_run_aggregate_surfaces_truncation(real_db, tmp_path):
+    """If any run in the median band was truncated, the aggregate says so at the
+    top and per-run, so a partly-truncated band is never read as inbox-level."""
+    meta_rows = [
+        {'id': f'x{i}', 'sender': 'newsletter@dalton.org',
+         'subject': f'Note {i}', 'snippet': '', 'date': ''}
+        for i in range(10)
+    ]
+
+    def _fetch_meta(q, cap):
+        return list(meta_rows)[:cap]
+
+    def _fetch_full(scanner, ids):
+        return [{'id': i, 'sender': 'newsletter@dalton.org',
+                 'subject': 'Note', 'body': 'hello'} for i in ids]
+
+    db, uid = real_db
+    agg = sim_september.run_september_sim_multi(
+        user_id=uid, start_date='2025-08-15', end_date='2025-10-01', runs=2,
+        real_db=db,
+        fetch_metadata=_fetch_meta,
+        fetch_full=_fetch_full,
+        classify_fn=_fake_classify,
+        parse_fn=_fake_parse,
+        grade_batch=_fake_grade_batch,
+        max_emails=5,
+        shadow_dir=str(tmp_path / 'shadow_multi'),
+    )
+    assert agg['window_truncated'] is True
+    assert agg['truncated_runs'] == 2
+    assert all(row['window_truncated'] for row in agg['per_run'])
 
 
 def test_unknown_user_raises(real_db, tmp_path):
