@@ -607,7 +607,13 @@ def _lead_title(parsed: dict) -> str:
 
 
 def _count_items(parsed: dict) -> int:
-    return len(parsed.get('events') or []) + len(parsed.get('action_items') or [])
+    """Count EVERY bucket. Events + action_items alone undercounted: a
+    schedule change or a bring-item is a thing we're about to add, and the
+    count drives "N things" and the them/that pronoun (gallery, 2026-07-27).
+    """
+    return sum(len(parsed.get(k) or []) for k in
+               ('events', 'action_items', 'schedule_changes',
+                'items_to_bring'))
 
 
 def _lead_date_label(parsed: dict) -> str:
@@ -705,7 +711,7 @@ def _collapse_cross_bucket_dupes(parsed: dict) -> int:
     return len(drop)
 
 
-def _name_all(parsed: dict, tz_name: str = None, limit: int = 4) -> str:
+def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
     """Name EVERY item with its own date: "Bring cupcakes Mon Jul 27, Bring
     brownies Tue Jul 28".
 
