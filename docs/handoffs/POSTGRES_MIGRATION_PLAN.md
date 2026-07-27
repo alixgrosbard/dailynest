@@ -915,13 +915,29 @@ bundled into this migration:**
 
 This needs its own commit, its own review, and its own dual-backend tests — updating
 `database.py` and `database_pg.py` together, since it's a real behavior change, not a
-translation. Until it ships, self-service account deletion is silently degraded (not broken
-loudly) under SQLite-backed production today too — it leaks an orphan `households` row for solo
-users instead of raising, which nobody currently notices; for paired users the risk is worse in
-principle (a delete could theoretically leave a dangling reference into a household the other
-parent still depends on) though the exact current SQLite behavior for that specific case hasn't
-been separately traced here — worth confirming as part of implementing the fix above, not
-assumed.
+translation.
+
+**Confirmed by direct reproduction (2026-07-26), not just code-reading, after the hub asked
+this exact question a second time because the earlier phrasing read ambiguously:** built a
+throwaway SQLite DB with the real `Database` class, called `create_user()` (which auto-creates
+a 1-person household exactly like production), then called `delete_user()` — the exact call
+`/account/delete` makes. Result: `delete_user()` returns `True`, raises nothing, the `users` row
+is gone, and the `households` row survives with `primary_user_id` now pointing at a deleted
+user. **Self-service account deletion succeeds today, for real customers, on SQLite-backed
+production. It is not broken.** It silently leaks the orphan `households` row — invisible,
+nobody currently notices, a real but low-urgency data-integrity artifact — which is a
+cutover-blocker-priority issue, not a live incident or compliance problem. The "we hit an error,
+email us" flash message some users may have seen is a generic catch-all for a DIFFERENT,
+unrelated exception (a locked SQLite file, a disk error) — confirmed this by reading the route:
+the `try/except` at `web_server.py:5588-5593` wraps ONLY the `delete_user()` call (the earlier
+Stripe-cancel and Google-token-revoke steps each have their own separate `try/except` further up
+the same function), and `grep -rn "PRAGMA foreign_keys"` across every `.py` file in this repo
+returns zero matches — FK enforcement is never turned on anywhere, not just in the one
+`_connection()` call site checked earlier, closing off any path by which this specific gap could
+raise today. For PAIRED households specifically: the same no-FK-enforcement mechanism means a
+delete would also succeed without raising there too (by the identical logic), but that exact
+scenario was not separately reproduced here — worth confirming as part of implementing the
+priority-3 fix below, not assumed by extrapolation from the solo case.
 
 ---
 
