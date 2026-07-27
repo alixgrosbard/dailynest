@@ -659,6 +659,69 @@ def test_tray_class_registered_and_empty_window_safe():
 
 
 # ---------------------------------------------------------------------------
+# Attribution rubric: blank-kid-is-correct rule (founder rule 2026-07-27)
+# ---------------------------------------------------------------------------
+def test_grader_prompt_states_abstention_is_correct():
+    """The grader prompt must tell the model that a blank/empty kid is a
+    legitimate, correct answer when the source names no child — not a
+    WRONG_KID failure."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'NO kid attribution' in p
+    assert 'blank' in p.lower()
+    # It must explicitly say abstaining is not the error.
+    assert 'abstaining' in p.lower()
+    assert 'do NOT mark such an item WRONG_KID' in p
+
+
+def test_grader_prompt_redefines_wrong_kid_as_guessing():
+    """WRONG_KID must be redefined around guessing a SPECIFIC child the source
+    does not support, covering both school-wide-tagged-to-one and
+    child-never-named cases."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'named a SPECIFIC child that the source does not support' in p
+    assert 'school-wide or applies to multiple children' in p
+    assert 'the email never indicates' in p
+    # The crux the founder wants: guessing is the error, abstaining is not.
+    assert 'Guessing a child is the error; abstaining (leaving the kid blank) is NOT.' in p
+
+
+def test_grader_prompt_documents_unplaceable_detail_convention():
+    """An item with no kid AND no org in its title is a TITLE defect, noted in
+    the detail with an 'UNPLACEABLE:' prefix, NOT graded WRONG_KID and NOT a
+    new class."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'UNPLACEABLE:' in p
+    assert 'TITLE/context defect, not a wrong-kid one' in p
+    assert 'do NOT invent a new class for it' in p
+
+
+def test_grader_prompt_allows_empty_string_kid():
+    """The ideal-item schema must document that `kid` may be an empty string
+    meaning the source names no child, and instruct against inventing one."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'the `kid` field may be an empty string' in p
+    assert 'do NOT invent a child to fill it' in p
+    assert "when the source names no child" in p
+
+
+def test_grader_prompt_has_near_miss_example_pair():
+    """The founder's example pair must be present so the model calibrates the
+    OK-vs-WRONG_KID boundary the same way the product rule does."""
+    p = sim_september._GRADE_SYSTEM
+    assert 'Ethical Culture Health Form due' in p
+    assert 'one of three enrolled children' in p
+
+
+def test_discrepancy_class_list_unchanged():
+    """The rubric correction must NOT touch the class list, scoring math, or
+    aggregate logic — only the prompt text. Freeze the exact class tuple."""
+    assert sim_september.DISCREPANCY_CLASSES == (
+        'OK', 'MISSED_EVENT', 'WRONG_DATE', 'WRONG_KID',
+        'MISSED_TASK', 'EXTRA_ITEM', 'DEMOTED_TO_TRAY',
+    )
+
+
+# ---------------------------------------------------------------------------
 # Window-level unique-item accounting (thread-level double-count fix)
 # ---------------------------------------------------------------------------
 def test_reply_quote_not_double_counted():

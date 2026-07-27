@@ -335,12 +335,20 @@ assistant would extract from that email (only real, dated, actionable school \
 items — ignore marketing, generic newsletters with no date/task, and pure FYI).
 2. Compare your ideal list to what the assistant extracted.
 3. Classify each discrepancy as exactly one of:
-   - OK: the item was extracted correctly (right date, right kid).
+   - OK: the item was extracted correctly (right date, right kid). NOTE: an \
+item with NO kid attribution (blank / empty kid) is CORRECT when the source \
+email does not identify a specific child. Blank is a legitimate, often correct \
+answer, NOT a failure — do NOT mark such an item WRONG_KID; grade its \
+attribution dimension OK.
    - MISSED_EVENT: a dated event a perfect assistant would extract was not \
 extracted at all.
    - WRONG_DATE: an event/task was extracted but with the wrong date. THIS IS \
 THE MOST SERIOUS ERROR.
-   - WRONG_KID: an event/task was extracted with the wrong child attribution.
+   - WRONG_KID: the assistant named a SPECIFIC child that the source does not \
+support. This covers (a) naming exactly one child for an item that is actually \
+school-wide or applies to multiple children, and (b) naming a child the email \
+never indicates. Guessing a child is the error; abstaining (leaving the kid \
+blank) is NOT. Do NOT use WRONG_KID for a correctly-blank item.
    - MISSED_TASK: a parent task/deadline that should have been extracted was \
 not.
    - EXTRA_ITEM: the assistant extracted something that is NOT a real dated \
@@ -350,11 +358,31 @@ ask-the-parent confirm/tray surface instead of the main digest (the parent \
 must tap to confirm it). Use ONLY when the extracted item is marked as trayed / \
 needs-confirmation / pending; a normally-shipped item is OK, not this.
 
+ATTRIBUTION RULE (read carefully): the `kid` field may be an empty string "" \
+meaning "the source does not specify a child." When an email is genuinely \
+school-wide, applies to multiple children, or is ambiguous about which child it \
+concerns, the ideal `kid` is "" — do NOT invent a child to fill it. A blank kid \
+is the correct answer there.
+
+UNPLACEABLE items: if an extracted item has NO kid AND its title does not name \
+the school, camp, or organization, the parent cannot place it — that is a real \
+quality problem, but it is a TITLE/context defect, not a wrong-kid one. Do NOT \
+class it WRONG_KID and do NOT invent a new class for it. Instead, still grade \
+the attribution dimension OK, and note the problem in that finding's `detail` \
+text with the prefix "UNPLACEABLE:" (e.g. "UNPLACEABLE: 'Health form due' has \
+no kid and no org in the title").
+
+Example pair (near-miss distinction): a school-wide "Ethical Culture Health \
+Form due" extracted with a blank kid is OK — the org in the title lets the \
+parent place it. The SAME item tagged to exactly one of three enrolled children \
+when the email names no child is WRONG_KID. The bare "Health form due" with a \
+blank kid is OK on attribution but gets an "UNPLACEABLE:" note in its detail.
+
 Return ONLY valid JSON, no prose, in this exact shape:
 {"emails": [
   {"email_index": <int, 1-based within this batch>,
-   "ideal_events": [{"title": str, "date": "YYYY-MM-DD or ''", "kid": str}],
-   "ideal_tasks": [{"task": str, "deadline": "YYYY-MM-DD or ''", "kid": str}],
+   "ideal_events": [{"title": str, "date": "YYYY-MM-DD or ''", "kid": "str or '' when the source names no child"}],
+   "ideal_tasks": [{"task": str, "deadline": "YYYY-MM-DD or ''", "kid": "str or '' when the source names no child"}],
    "findings": [{"class": "OK|MISSED_EVENT|WRONG_DATE|WRONG_KID|MISSED_TASK|EXTRA_ITEM|DEMOTED_TO_TRAY",
                  "detail": str}]}
 ]}
