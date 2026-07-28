@@ -427,6 +427,24 @@ def _event_clustering_globally_enabled() -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _is_user_submitted(item) -> bool:
+    """Did the parent hand us this item herself?
+
+    Every row minted from a texted photo/note carries source_email_id
+    'sms-<MessageSid>' (sms_inbound.SMS_PREFIX) and every forwarded one
+    'fwd-...' (forward_in.FWD_PREFIX). She chose to send it, so RELEVANCE
+    filters must not silently hide it at render — the same principle the
+    parser already applies via ClaudeParser(user_submitted=True). Audit
+    2026-07-28 found LUP was the silent half of that leak: no footer, no
+    trace. Correctness behavior (dedup, past-date) is unaffected.
+    """
+    try:
+        sid = (item or {}).get('source_email_id') or ''
+    except Exception:
+        return False
+    return sid.startswith('sms-') or sid.startswith('fwd-')
+
+
 def _lup_filtering_globally_enabled() -> bool:
     """Returns False if LUP_FILTERING_ENABLED env var is set to a
     falsy string. Used by _lup_filter_for_render as the global
@@ -6993,6 +7011,9 @@ class DigestSender:
 
             kept_actions, kept_events = [], []
             for it in actions:
+                if _is_user_submitted(it):
+                    kept_actions.append(it)
+                    continue
                 hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
                 if hide:
                     self._lup_log_filtered_item(
@@ -7001,6 +7022,9 @@ class DigestSender:
                 else:
                     kept_actions.append(it)
             for it in events:
+                if _is_user_submitted(it):
+                    kept_events.append(it)
+                    continue
                 hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
                 if hide:
                     self._lup_log_filtered_item(

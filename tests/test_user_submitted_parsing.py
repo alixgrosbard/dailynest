@@ -123,3 +123,46 @@ def test_camp_action_required_rule_skipped_for_user_submitted(monkeypatch):
             and not getattr(submitted, 'user_submitted', False)) is False
     assert (cp._camp_action_required_extraction_enabled()
             and not getattr(scanned, 'user_submitted', False)) is True
+
+
+# ---- audit follow-ups (2026-07-28) ----------------------------------------
+
+def test_what_to_skip_no_longer_contradicts_rule_3():
+    """The audit's #1 finding: WHAT TO SKIP still ordered the model to skip
+    casual parent-to-parent content on EVERY parse, contradicting the
+    role header and rule 3 on the user-submitted path."""
+    scanned = _parser(user_submitted=False)
+    sent = _parser(user_submitted=True)
+    assert 'Casual parent-to-parent' in scanned._what_to_skip_header()
+    assert 'Casual parent-to-parent' not in sent._what_to_skip_header()
+    assert 'IN SCOPE' in sent._what_to_skip_header()
+    # The worked examples flip too: "another mom asking about a playdate =
+    # SKIP" is the exact opposite of what sent-in content needs.
+    assert 'playdate Saturday' in scanned._skip_distinction_line()
+    assert 'playdate Saturday' not in sent._skip_distinction_line()
+    assert 'SHE SENT US' in sent._skip_distinction_line()
+
+
+def test_lup_render_filter_skips_user_submitted():
+    """LUP was the SILENT half of the leak: a hidden item left no footer
+    trace at all. Items she texted or forwarded are now exempt."""
+    import digest_sender as ds
+    assert ds._is_user_submitted({'source_email_id': 'sms-MM123'}) is True
+    assert ds._is_user_submitted({'source_email_id': 'fwd-abc'}) is True
+    assert ds._is_user_submitted({'source_email_id': '18f9a0b1c'}) is False
+    assert ds._is_user_submitted({}) is False
+    assert ds._is_user_submitted(None) is False
+
+
+def test_user_submitted_prefix_survives_to_render(temp_db):
+    """The audit flagged this as unverified: the cheap render-side fix
+    depends on source_email_id reaching the filter with its prefix."""
+    uid = temp_db.create_user('p@example.com', 'g-p', 'P')
+    temp_db.add_action_item(item_id='a1', task='Bring cupcakes',
+                            user_id=uid, deadline='2026-08-01',
+                            source_email_id='sms-MM123')
+    rows = temp_db.get_open_action_items(uid)
+    assert rows
+    assert rows[0]['source_email_id'] == 'sms-MM123'
+    import digest_sender as ds
+    assert ds._is_user_submitted(rows[0]) is True
