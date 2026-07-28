@@ -105,6 +105,33 @@
             <p style="font-size: 13px; color: var(--text-mute, #8A8A94); margin: 12px 0 0;">Skip for now</p>
         </div>
 
+        <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px; margin-top: 20px;">
+            <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Your plan</div>
+            <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 14px;">
+                Either way your trial is free and you can switch later from Settings.
+            </p>
+
+            <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer;">
+                <input type="radio" name="billing_cadence" value="annual"
+                       {% if default_cadence != 'monthly' %}checked{% endif %}
+                       style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
+                <span style="flex: 1;">
+                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_annual_monthly }}/month, paid once a year</span>
+                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">{{ price_annual_total }} charged annually. Save 17%.</span>
+                </span>
+            </label>
+
+            <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; cursor: pointer;">
+                <input type="radio" name="billing_cadence" value="monthly"
+                       {% if default_cadence == 'monthly' %}checked{% endif %}
+                       style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
+                <span style="flex: 1;">
+                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_monthly }}/month, paid monthly</span>
+                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Cancel any month.</span>
+                </span>
+            </label>
+        </div>
+
         <div style="background: #F0F5FF; border: 1px solid #D6E0F5; border-radius: 12px; padding: 14px 16px; margin-top: 20px;">
             <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: payment setup</div>
             <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>{{ trial_days }}-day free trial</strong>. You won't be charged until day {{ charge_day }}, and you can cancel anytime from Settings.</p>
@@ -119,6 +146,19 @@
 </div>
 
 <script>
+function syncCadenceCards() {
+    var opts = document.querySelectorAll('.cadence-opt');
+    for (var i = 0; i < opts.length; i++) {
+        var input = opts[i].querySelector('input[type=radio]');
+        var on = input && input.checked;
+        opts[i].style.borderColor = on ? 'var(--blue, #4A7AE5)' : 'var(--line, #E4DCD0)';
+        opts[i].style.background = on ? '#F0F5FF' : 'transparent';
+    }
+}
+document.addEventListener('change', function(e) {
+    if (e.target && e.target.name === 'billing_cadence') syncCadenceCards();
+});
+
 function toggleTimeFields() {
     var freq = document.getElementById('digest_frequency').value;
     document.getElementById('single-time').style.display = (freq === 'daily' || freq === 'weekdays' || freq === 'weekly') ? '' : 'none';
@@ -139,5 +179,7 @@ try {
         }
     }
 } catch(e) {}
+
+syncCadenceCards();
 </script>
 {% endblock %}

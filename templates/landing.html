@@ -1329,6 +1329,27 @@
     var cad = document.getElementById('lp-price-cadence');
     var cardCta = document.getElementById('lp-card-cta');
     var cardCtaBase = cardCta ? cardCta.getAttribute('href').split('?')[0] : '';
+    // The hero and nav "Get Started" buttons are the most-clicked paths in,
+    // especially from ads. They need the toggle applied too.
+    var otherCtas = [], otherCtaBases = [];
+    var ctaSel = document.querySelectorAll('.lp-cta-btn, .lp-nav-cta');
+    for (var c = 0; c < ctaSel.length; c++) {
+        var h = ctaSel[c].getAttribute('href') || '';
+        if (h.indexOf('/auth/login') === -1 && h.indexOf('auth_login') === -1 && h.charAt(0) !== '/') continue;
+        // Keep any params already on the link (cohort=mothersday) and strip
+        // only the ones this toggle owns, so re-toggling doesn't stack them.
+        var parts = h.split('?');
+        var kept = [];
+        if (parts[1]) {
+            var kv = parts[1].split('&');
+            for (var q = 0; q < kv.length; q++) {
+                var name = kv[q].split('=')[0];
+                if (name !== 'plan' && name !== 'cadence') kept.push(kv[q]);
+            }
+        }
+        otherCtas.push(ctaSel[c]);
+        otherCtaBases.push(parts[0] + (kept.length ? ('?' + kept.join('&')) : ''));
+    }
 
     var state = {tier: 'individual', cadence: 'annual'};
 
@@ -1359,16 +1380,25 @@
         }
         {%- endif %}
 
-        // CTA href
-        if (cardCta) {
-            var params = [];
-            if (state.tier === 'household') params.push('plan=household');
-            if (state.cadence === 'monthly' && state.tier === 'household') params.push('cadence=monthly');
-            if (state.cadence === 'monthly' && state.tier === 'individual') params.push('plan=monthly');
-            // Preserve existing cohort param if present in the base href
-            var sep = cardCtaBase.indexOf('?') === -1 ? '?' : '&';
-            var href = cardCtaBase + (params.length ? (sep + params.join('&')) : '');
-            cardCta.setAttribute('href', href);
+        // CTA href. The hero and nav buttons get the same treatment as the
+        // pricing-card button: before this they ignored the toggle entirely,
+        // so someone who picked Monthly up here and then clicked the big
+        // hero button silently landed on the annual plan.
+        var params = [];
+        if (state.tier === 'household') params.push('plan=household');
+        if (state.cadence === 'monthly' && state.tier === 'household') params.push('cadence=monthly');
+        if (state.cadence === 'monthly' && state.tier === 'individual') params.push('plan=monthly');
+        var qs = params.join('&');
+
+        function applyPlanParams(el, base) {
+            if (!el) return;
+            var sep = base.indexOf('?') === -1 ? '?' : '&';
+            el.setAttribute('href', base + (qs ? (sep + qs) : ''));
+        }
+
+        applyPlanParams(cardCta, cardCtaBase);
+        for (var k = 0; k < otherCtas.length; k++) {
+            applyPlanParams(otherCtas[k], otherCtaBases[k]);
         }
     }
 

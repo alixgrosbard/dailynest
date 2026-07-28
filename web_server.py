@@ -2911,10 +2911,30 @@ def onboard_schedule():
         # background (above); /billing/success no-ops via the claim.
         try:
             from billing import create_checkout_session
+            # Cadence comes from the FORM, not the session. A cold visitor
+            # from an ad lands on "/" with no plan param and never touches
+            # the landing toggle (which only rewrites the pricing-card
+            # button, not the hero/nav CTAs), so session['signup_cadence']
+            # is unset and _resolve_price_id falls through to annual $240.
+            # They were being committed to a year with no visible choice.
+            # Reading it off this POST also survives Safari ITP evicting the
+            # session between the landing page and here, which would
+            # silently downgrade a monthly chooser to annual.
+            _form_cadence = (request.form.get('billing_cadence') or '').strip().lower()
+            if _form_cadence not in ('monthly', 'annual'):
+                _form_cadence = session.get('signup_cadence') or 'annual'
+            _plan = session.get('signup_plan')
+            # _resolve_price_id keys individual-monthly off plan=='monthly',
+            # so mirror the chosen cadence into plan for the individual tier.
+            if _plan != 'household':
+                # The form is authoritative. Clearing a stale plan='monthly'
+                # from the landing toggle matters: without it, switching to
+                # Annual on this screen would still be billed monthly.
+                _plan = 'monthly' if _form_cadence == 'monthly' else None
             checkout_url = create_checkout_session(
                 user_id, user.get('email', ''), request.host_url,
-                plan=session.get('signup_plan'),
-                cadence=session.get('signup_cadence'),
+                plan=_plan,
+                cadence=_form_cadence,
                 cohort=session.get('signup_cohort'),
             )
             return redirect(checkout_url)
@@ -2929,9 +2949,19 @@ def onboard_schedule():
     # reads the same signup_cohort). demo_funnel / mothersday_2026 = 30 days.
     from billing import trial_days_for_cohort
     trial_days = trial_days_for_cohort(session.get('signup_cohort'))
+    # Pre-select whatever the landing toggle chose, defaulting to annual.
+    # The selector itself is rendered here because this is the last screen
+    # before Stripe and, for ad traffic, the only place the choice is ever
+    # visible.
+    _is_household = (session.get('signup_plan') == 'household')
     return render_template(
         'onboard/schedule.html', user=user,
         trial_days=trial_days, charge_day=trial_days + 1,
+        default_cadence=(session.get('signup_cadence') or 'annual'),
+        is_household_plan=_is_household,
+        price_monthly=('$28' if _is_household else '$24'),
+        price_annual_monthly=('$25' if _is_household else '$20'),
+        price_annual_total=('$300' if _is_household else '$240'),
     )
 
 
