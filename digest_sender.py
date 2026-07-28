@@ -20315,16 +20315,27 @@ class DigestSender:
         # then Share the load. TIPS section label is blue Nunito 12px 800
         # uppercase letter-spacing 2.4px — differentiates from the coral
         # accent inside each banner.
+        # ONE tip per digest, never a stack. Each callout self-gates, so a
+        # brand-new parent with no kids and no recipients used to qualify for
+        # all four at once and got a wall of instruction above their first
+        # digest — the exact send that has to prove the product works. Paid
+        # traffic lands on this, so the first impression must be their kids'
+        # week, not a tutorial.
+        #
+        # Priority is by how much the tip improves the NEXT digest:
+        # add-kids first (without kids every digest is a generic
+        # everything-summary), then how to correct items, then sharing, then
+        # camps. The others are not lost, they surface on later sends once
+        # the higher-priority one is satisfied or dismissed.
         tips_block_html = ''
-        if onboarding_tip_html or add_kids_html or camp_html or share_load_html:
+        _tip = next((t for t in (add_kids_html, onboarding_tip_html,
+                                 share_load_html, camp_html) if t), '')
+        if _tip:
             tips_block_html = (
                 f'<div style="margin:0 0 14px 0;font-family:Nunito,sans-serif;'
                 f'font-size:12px;font-weight:800;color:#4A7AE5;'
-                f'letter-spacing:2.4px;text-transform:uppercase;">Tips</div>\n'
-                f'{onboarding_tip_html}\n'
-                f'{add_kids_html}\n'
-                f'{camp_html}\n'
-                f'{share_load_html}\n'
+                f'letter-spacing:2.4px;text-transform:uppercase;">Tip</div>\n'
+                f'{_tip}\n'
             )
 
         # Above-the-fold conditional blocks
