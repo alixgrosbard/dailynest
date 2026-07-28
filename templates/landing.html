@@ -1209,7 +1209,7 @@
             <span class="lp-price" id="lp-price-amount">$20</span>
             <span class="lp-per" id="lp-price-per">/month</span>
         </div>
-        <div class="lp-cadence" id="lp-price-cadence">$240/year, billed annually. Save 17% vs. monthly.</div>
+        <div class="lp-cadence" id="lp-price-cadence">$240 billed once a year. Save 17% vs. paying monthly.</div>
         {%- if landing_v3 %}
         <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
         {%- endif %}
@@ -1333,11 +1333,11 @@
     var state = {tier: 'individual', cadence: 'annual'};
 
     function priceFor(tier, cadence) {
-        if (tier === 'household' && cadence === 'annual')  return {amt: '$25', cad: '$300/year, billed annually. Save 11% vs. monthly.'};
+        if (tier === 'household' && cadence === 'annual')  return {amt: '$25', cad: '$300 billed once a year. Save 11% vs. paying monthly.'};
         if (tier === 'household' && cadence === 'monthly') return {amt: '$28', cad: 'Billed monthly. Cancel anytime.'};
         if (tier === 'individual' && cadence === 'monthly') return {amt: '$24', cad: 'Billed monthly. Cancel anytime.'};
         // default: individual annual
-        return {amt: '$20', cad: '$240/year, billed annually. Save 17% vs. monthly.'};
+        return {amt: '$20', cad: '$240 billed once a year. Save 17% vs. paying monthly.'};
     }
 
     function renderPrice() {

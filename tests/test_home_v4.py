@@ -1146,10 +1146,15 @@ def test_texting_row_in_beta(app, temp_db, monkeypatch):
     html = _render_dashboard(app, uid)
     assert 'In Beta' in html
     assert 'One number, both directions.' in html
-    assert 'Arriving this summer.' in html
-    # The trimmed blurb wording, not the old long version.
     assert 'we text you the night before' in html
     assert 'the evening before' not in html
+    # Texting is LIVE in beta, not forthcoming — "Arriving this summer" was
+    # still on the dashboard weeks after launch.
+    assert 'Arriving this summer' not in html
+    # And we must not claim we answer questions: a plain-text question
+    # currently returns "I can't answer questions quite yet" (c944ff2), so
+    # advertising an answer here would be a false capability claim.
+    assert 'answers from your family' not in html
 
 
 def test_recipients_add_someone_cue_always(app, temp_db, monkeypatch):
