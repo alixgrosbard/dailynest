@@ -267,7 +267,7 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
         )
         + _para(
             "Starting today, you'll get the same briefing in your own "
-            "inbox &mdash; no app, no account. School pickups, permission "
+            "inbox. No app, no account. School pickups, permission "
             "slips, picture-day reminders, all in one place."
         )
         + _para(
@@ -1420,7 +1420,7 @@ def _build_mothers_day_referral_v2_html(first_name: str, referral_url: str) -> s
         </p>
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:15px;line-height:1.5;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          &mdash; DailyNest
+          DailyNest
         </p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
@@ -1505,7 +1505,7 @@ def _build_lup_announcement_v2_html(first_name: str) -> str:
         'border:1px solid #D6DFFF;border-radius:12px;padding:6px 18px 14px;">\n'
         '<tr><td style="font-family:Nunito,sans-serif;font-size:13.5px;'
         'color:#4A4A52;line-height:1.6;padding-top:18px;">\n'
-        '  <span style="color:#E8726A;font-weight:700;">Heads up &mdash;</span> '
+        '  <span style="color:#E8726A;font-weight:700;">Heads up.</span> '
         'we noticed you skip <strong>Fundraising events</strong>. Starting today, '
         "we'll leave those out of your morning. "
         '<span style="color:#4A7AE5;font-weight:600;">Undo anytime in Settings</span>.\n'
