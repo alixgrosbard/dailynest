@@ -13076,11 +13076,14 @@ def admin_preview_drips():
         user_stats = _get_user_stats(user['id'], db)
         user_name = user.get('display_name', 'there')
     else:
+        # Sample stats for the no-real-user preview. Kept above the day-14
+        # drip-4 grid threshold (>= 30 emails AND >= 3 events) so the preview
+        # exercises the grid variant an admin expects to see.
         user_stats = {
-            'emails_processed': 24,
+            'emails_processed': 210,
             'events_found': 12,
-            'action_items': 5,
-            'digests_sent': 7,
+            'action_items': 31,
+            'digests_sent': 14,
         }
         user_name = 'there'
 
@@ -13434,11 +13437,13 @@ def admin_preview_email(template_key):
 
     sample_user_name = 'Sarah'
     sample_user_email = 'preview@example.com'
+    # Above the day-14 drip-4 grid threshold (>= 30 emails AND >= 3 events) so
+    # the template preview exercises the grid variant.
     sample_user_stats = {
-        'emails_processed': 24,
+        'emails_processed': 210,
         'events_found': 12,
-        'action_items': 5,
-        'digests_sent': 7,
+        'action_items': 31,
+        'digests_sent': 14,
     }
 
     captured = {'subject': '', 'html_body': '', 'text_body': ''}

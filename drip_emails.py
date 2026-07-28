@@ -430,47 +430,95 @@ def _drip_1(digest_time: str = None) -> dict:
     }
 
 
+# Day-14 receipt-of-value threshold (founder rule, Notion "Email drips" row 3).
+# The stat grid renders ONLY when the inbox produced real signal; below this
+# the numbers make the product look small on the exact day the card is charged,
+# so the grid is OMITTED entirely — never softened to filler like "a few".
+_DRIP4_MIN_EMAILS = 30
+_DRIP4_MIN_EVENTS = 3
+
+
 def _drip_4(user_stats: dict = None) -> dict:
-    """Day 14. Receipt of value. Real numbers from the user's first two
-    weeks. No conversion ask, no trial framing — just 'here's what we
-    did together.'"""
+    """Day 14. Receipt of value. When the first two weeks produced real signal
+    (>= 30 emails scanned AND >= 3 events found) we show the tally; otherwise
+    we OMIT the grid and let the email stand on the ongoing value, because a
+    grid of small/zero numbers on charge day makes the product look small
+    (founder rule; the send gate only guards digests_sent, so emails/events
+    can still be zero here for a low-signal co-parent inbox)."""
     stats = user_stats or {}
     digests = int(stats.get('digests_sent') or 0)
     emails = int(stats.get('emails_processed') or 0)
+    events = int(stats.get('events_found') or 0)
     items = int(stats.get('action_items') or 0)
 
-    text_body = (
-        "Two weeks of DailyNest.\n\n"
-        "You've been on DailyNest for two weeks. Here's what we did together.\n\n"
-        f"  - {digests} digests delivered\n"
-        f"  - {emails} emails scanned\n"
-        f"  - {items} items pulled out for you\n\n"
-        "Every time you correct something we got wrong, the digest gets "
-        "sharper.\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest · dailynest.io\n"
-        "Unsubscribe: https://dailynest.io/unsubscribe"
-    )
+    show_grid = emails >= _DRIP4_MIN_EMAILS and events >= _DRIP4_MIN_EVENTS
 
-    grid_stats = [
-        {'num': digests, 'label': 'Digests<br>delivered'},
-        {'num': emails,  'label': 'Emails<br>scanned'},
-        {'num': items,   'label': 'Items pulled<br>out for you'},
-    ]
-
-    content = (
-        _brand_headline('Two weeks of DailyNest. <em>Here\'s what happened.</em>')
-        + _body_para("You've been on DailyNest for two weeks. "
-                     "Here's what we did together.")
-        + _stat_grid(grid_stats, cols=3)
-        + _body_para(
-            "Every time you correct something we got wrong, the digest "
-            "gets sharper.",
-            margin='24px',
+    if show_grid:
+        text_body = (
+            "Two weeks of DailyNest.\n\n"
+            "You've been on DailyNest for two weeks. Here's what we did together.\n\n"
+            f"  - {digests} digests delivered\n"
+            f"  - {emails} emails scanned\n"
+            f"  - {items} items pulled out for you\n\n"
+            "Every time you correct something we got wrong, the digest gets "
+            "sharper.\n\n"
+            "Alix\n\n"
+            "--\n"
+            "DailyNest · dailynest.io\n"
+            "Unsubscribe: https://dailynest.io/unsubscribe"
         )
-        + _signoff_alix()
-    )
+
+        grid_stats = [
+            {'num': digests, 'label': 'Digests<br>delivered'},
+            {'num': emails,  'label': 'Emails<br>scanned'},
+            {'num': items,   'label': 'Items pulled<br>out for you'},
+        ]
+
+        content = (
+            _brand_headline('Two weeks of DailyNest. <em>Here\'s what happened.</em>')
+            + _body_para("You've been on DailyNest for two weeks. "
+                         "Here's what we did together.")
+            + _stat_grid(grid_stats, cols=3)
+            + _body_para(
+                "Every time you correct something we got wrong, the digest "
+                "gets sharper.",
+                margin='24px',
+            )
+            + _signoff_alix()
+        )
+    else:
+        # Below threshold: NO grid, NO numbers, NO filler. The email works as a
+        # short note about what DailyNest keeps doing in the background, so it
+        # never promises a tally it isn't going to show.
+        text_body = (
+            "Two weeks in.\n\n"
+            "You've been on DailyNest for two weeks. It's quietly watching "
+            "your school inbox so you don't have to. It pulls the dates, the "
+            "forms, and the things that need a reply into one place, out of "
+            "the pile of everything else.\n\n"
+            "Every time you correct something we got wrong, the digest gets "
+            "sharper.\n\n"
+            "Alix\n\n"
+            "--\n"
+            "DailyNest · dailynest.io\n"
+            "Unsubscribe: https://dailynest.io/unsubscribe"
+        )
+
+        content = (
+            _brand_headline('Two weeks in. <em>DailyNest\'s got your inbox.</em>')
+            + _body_para(
+                "You've been on DailyNest for two weeks. It's quietly watching "
+                "your school inbox so you don't have to. It pulls the dates, "
+                "the forms, and the things that need a reply into one place, "
+                "out of the pile of everything else."
+            )
+            + _body_para(
+                "Every time you correct something we got wrong, the digest "
+                "gets sharper.",
+                margin='24px',
+            )
+            + _signoff_alix()
+        )
 
     return {
         'subject': 'Your first two weeks',
