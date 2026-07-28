@@ -91,7 +91,21 @@ lock-screen truncation. No STOP footer on routine sends (consent was
 collected on the web form; STOP is handled inbound; the first-ever text to a
 user includes it once).
 
-Locked examples (use these shapes, vary only the specifics):
+REWORDED 2026-07-28 (founder): brand moves from PREFIX to SIGNATURE and
+the news leads. A lock screen truncates around 100 chars, so "DailyNest:"
+was spending the preview on our own name; the signature still identifies
+the sender for the majority who never save the contact (and keeps
+toll-free traffic identifiable). Current shapes:
+
+- Theme day: `Water Day tomorrow! Pack swimsuits and towels for Jack and
+  Lucie tonight. - DailyNest`
+- Form due: `Due tomorrow: Sign Jack's aquarium permission slip. Worth
+  doing tonight. - DailyNest`
+- Early pickup: `Early pickup at noon tomorrow for Mia. - DailyNest`
+- Multi-item: the tail already names DailyNest, so the signature is
+  dropped to avoid saying it twice.
+
+Superseded examples (kept for provenance):
 
 - Theme day: `DailyNest: Lay out Lucie's team jersey tonight. Favorite Team
   Day at camp tomorrow.`

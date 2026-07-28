@@ -151,24 +151,24 @@ def test_copy_form_due():
     items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': "Sign Jack's aquarium permission slip", 'key': 'a1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Sign Jack's aquarium permission slip tonight. "
-        "It's due tomorrow.")
+        "Due tomorrow: Sign Jack's aquarium permission slip. "
+        "Worth doing tonight. - DailyNest")
 
 
 def test_copy_gear_with_kid():
     items = [{'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
               'text': 'Favorite Team Day at camp', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Lay out the team jersey for Lucie tonight. "
-        "Favorite Team Day at camp tomorrow.")
+        "Favorite Team Day at camp tomorrow! Lay out the team jersey "
+        "for Lucie tonight. - DailyNest")
 
 
 def test_copy_gear_without_kid():
     items = [{'kind': 'gear', 'priority': 1, 'kid': '',
               'text': 'Field Day gear check', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Lay out what's needed tonight. "
-        "Field Day gear check tomorrow.")
+        "Field Day gear check tomorrow! Lay out what's needed "
+        "tonight. - DailyNest")
 
 
 def test_copy_pilot_night_one_regression():
@@ -178,8 +178,8 @@ def test_copy_pilot_night_one_regression():
     items = [{'kind': 'gear', 'priority': 1, 'kid': 'Jack,Lucie',
               'text': 'Water Day (Week 3)', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Pack swimsuits and towels for Jack and Lucie "
-        "tonight. Water Day tomorrow.")
+        "Water Day tomorrow! Pack swimsuits and towels for Jack and "
+        "Lucie tonight. - DailyNest")
 
 
 def test_copy_gear_suggestions():
@@ -192,8 +192,8 @@ def test_copy_gear_suggestions():
         items = [{'kind': 'gear', 'priority': 1, 'kid': 'Mia',
                   'text': title, 'key': 'e1'}]
         body = sms_moments.build_moment_text(items)
-        assert body.startswith(f"DailyNest: {expected} for Mia tonight."), \
-            body
+        assert f"{expected} for Mia tonight." in body, body
+        assert body.startswith(title), body
 
 
 def test_copy_two_kids_verb_agreement():
@@ -209,7 +209,7 @@ def test_copy_three_kids_says_the_kids():
               'kid': 'Jack,Lucie,Mia', 'text': 'Early dismissal',
               'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Heads up for the kids tomorrow. Early dismissal.")
+        "Early dismissal tomorrow for the kids. - DailyNest")
 
 
 def test_strip_admin_parens_conservative():
@@ -226,7 +226,7 @@ def test_copy_schedule_shift():
     items = [{'kind': 'schedule_shift', 'priority': 2, 'kid': 'Mia',
               'text': 'Early pickup at noon', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "DailyNest: Heads up for Mia tomorrow. Early pickup at noon.")
+        "Early pickup at noon tomorrow for Mia. - DailyNest")
 
 
 def test_copy_two_items_leads_with_most_important():
@@ -237,15 +237,15 @@ def test_copy_two_items_leads_with_most_important():
              {'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
               'text': 'Team Day at camp', 'key': 'e1'}]
     body = sms_moments.build_moment_text(items)
-    assert body == ("DailyNest: Sign Jack's aquarium slip tonight. "
-                    "It's due tomorrow. Plus 1 more in today's DailyNest.")
+    assert body == ("Due tomorrow: Sign Jack's aquarium slip. Worth doing "
+                    "tonight. Plus 1 more in today's DailyNest.")
 
 
 def test_copy_three_items_counts_the_rest():
     items = [{'kind': 'form_due', 'priority': 0, 'kid': '',
               'text': f'Task number {n}', 'key': f'a{n}'} for n in range(3)]
     body = sms_moments.build_moment_text(items)
-    assert 'Task number 0 tonight' in body
+    assert 'Task number 0' in body
     assert body.endswith("Plus 2 more in today's DailyNest.")
     assert 'Task number 1' not in body   # rest are counted, not named
 
@@ -302,7 +302,7 @@ def test_copy_truncation_never_lands_inside_parenthetical():
     body = sms_moments.build_moment_text(items)
     assert len(body) <= 160
     assert body.count('(') == body.count(')')   # no dangling paren
-    assert body.startswith("DailyNest: Due tomorrow: Complete Jack's "
+    assert body.startswith("Due tomorrow: Complete Jack's "
                            "Magnus Health records for ECFS...")
 
 
@@ -528,7 +528,7 @@ def test_copy_long_task_leads_with_deadline():
                       'message and notify camp if not received',
               'key': 'a1'}]
     body = sms_moments.build_moment_text(items)
-    assert body.startswith('DailyNest: Due tomorrow: Watch for Ramapo')
+    assert body.startswith('Due tomorrow: Watch for Ramapo')
     assert 'tonight. It' not in body
 
 
@@ -853,3 +853,45 @@ def test_tick_send_failure_stamps_failed(temp_db, monkeypatch):
     # The claim stands — we do NOT retry tonight (no retry loops on a
     # channel that costs money; tomorrow is a fresh day).
     assert temp_db.claim_sms_moment(uid, '2026-07-09') is False
+
+
+# ---- brand as signature, news first (founder 2026-07-28) ------------------
+
+def test_brand_is_a_signature_not_a_prefix():
+    """A lock screen truncates ~100 chars, so the opening words must be
+    the news. The brand still appears, for the majority who never save
+    the contact and to keep toll-free traffic identifiable."""
+    items = [{'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
+              'text': 'Water Day', 'key': 'e1'}]
+    body = sms_moments.build_moment_text(items)
+    assert not body.startswith('DailyNest:')
+    assert body.startswith('Water Day tomorrow!')
+    assert body.endswith(' - DailyNest')
+
+
+def test_brand_appears_exactly_once_on_multi_item_nights():
+    """The multi-item tail already names DailyNest; the signature would
+    say it twice."""
+    items = [{'kind': 'gear', 'priority': 1, 'kid': '', 'text': 'Water Day',
+              'key': 'e1'},
+             {'kind': 'form_due', 'priority': 0, 'kid': '',
+              'text': 'Sign the slip', 'key': 'a1'}]
+    body = sms_moments.build_moment_text(items)
+    assert body.count('DailyNest') == 1
+
+
+def test_every_shape_still_fits_one_segment():
+    shapes = [
+        {'kind': 'gear', 'priority': 1, 'kid': 'Jack,Lucie',
+         'text': 'Favorite Team Day (Theme Day Week 2)', 'key': 'e1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': "Complete Jack's Magnus Health records for ECFS "
+                 "(Vital Health Record, Prescription Medication Form)",
+         'key': 'a1'},
+        {'kind': 'schedule_shift', 'priority': 2, 'kid': 'Mia',
+         'text': 'Early pickup at noon', 'key': 'e2'},
+    ]
+    for shape in shapes:
+        for first in (False, True):
+            body = sms_moments.build_moment_text([shape], first_ever=first)
+            assert len(body) <= 160, (len(body), body)

@@ -61,6 +61,7 @@ WINDOW_END_MIN = 20 * 60 + 29       # 20:29 inclusive (slack, pre-quiet-hours)
 # like a gate failure and aborts the whole tick.
 TICK_MAX_SENDS = 25
 SMS_CHAR_LIMIT = 160
+SIGNATURE = ' - DailyNest'
 FIRST_TEXT_SUFFIX = ' Reply STOP to opt out.'
 
 
@@ -304,23 +305,26 @@ def _single_line(item: dict) -> str:
         # tonight. It's due...") — lead with the deadline instead, which
         # is robust to any task structure (backtest 2026-07-11 finding).
         if len(text) <= 60:
-            return f"{text} tonight. It's due tomorrow."
+            return f"Due tomorrow: {text}. Worth doing tonight."
         return f"Due tomorrow: {text}."
     if kind == 'gear':
+        # NEWS FIRST (founder 2026-07-28). A lock screen truncates around
+        # 100 chars, so the first words must be the thing she needs to
+        # know; the brand moves to a signature (see build_moment_text).
         title = _strip_admin_parens(text)
         for pattern, suggestion in _GEAR_SUGGESTIONS:
             if pattern.search(title):
                 who = f" for {kids}" if kids else ''
-                return f"{suggestion}{who} tonight. {title} tomorrow."
+                return f"{title} tomorrow! {suggestion}{who} tonight."
         if kids:
             verb = 'needs' if (',' not in kid and kids != 'the kids') \
                 else 'need'
-            return f"Lay out what {kids} {verb} tonight. {title} tomorrow."
-        return f"Lay out what's needed tonight. {title} tomorrow."
+            return f"{title} tomorrow! Lay out what {kids} {verb} tonight."
+        return f"{title} tomorrow! Lay out what's needed tonight."
     # schedule_shift
     if kids:
-        return f"Heads up for {kids} tomorrow. {text}."
-    return f"Heads up for tomorrow. {text}."
+        return f"{text} tomorrow for {kids}."
+    return f"{text} tomorrow."
 
 
 def build_moment_text(items: list, first_ever: bool = False) -> str:
@@ -331,9 +335,14 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     if not items:
         return ''
     suffix = FIRST_TEXT_SUFFIX if first_ever else ''
-    budget = SMS_CHAR_LIMIT - len(suffix)
+    # BRAND AS SIGNATURE, not prefix (founder 2026-07-28). A lock screen
+    # truncates around 100 chars, so the opening words must be the news,
+    # not our name. The signature still identifies the sender for the
+    # majority who never save the contact (and keeps toll-free traffic
+    # identifiable), it just stops eating the preview.
+    budget = SMS_CHAR_LIMIT - len(suffix) - len(SIGNATURE)
     if len(items) == 1:
-        return _fit('DailyNest: ' + _single_line(items[0]), budget) + suffix
+        return (_fit(_single_line(items[0]), budget) + SIGNATURE + suffix)
 
     # Multi-item nights: say the MOST IMPORTANT thing properly, count the
     # rest ("Plus 2 more in today's DailyNest."). Enumerating truncated
@@ -341,11 +350,13 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     # 2026-07-12, on the June 14 backtest render); the digest already
     # carries the details — the surfaced rule guarantees it. Items are
     # priority-sorted, so items[0] is the lead. The tail never truncates.
+    # The tail already names DailyNest, so the signature would say it
+    # twice ("...in today's DailyNest. - DailyNest").
     n_more = len(items) - 1
     tail = (f" Plus {n_more} more in today's DailyNest." if n_more > 1
             else " Plus 1 more in today's DailyNest.")
-    lead = _fit('DailyNest: ' + _single_line(items[0]),
-                budget - len(tail))
+    lead = _fit(_single_line(items[0]),
+                SMS_CHAR_LIMIT - len(suffix) - len(tail))
     return lead + tail + suffix
 
 
