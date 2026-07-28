@@ -62,18 +62,13 @@ def test_why_subtitle_unescapes_description_entities():
     assert 'Don’t' in out
 
 
-# ---------- Tips section (the '&rarr;' sighting) ----------
-
-def test_tips_callout_uses_real_arrow_character():
-    tmp = tempfile.mkdtemp()
-    try:
-        s = _sender_with_db(tmp)  # fresh user: age < 3 days, zero recipients
-        html = s._v2_render_share_load_top_callout()
-        assert html, 'callout should render for a fresh zero-recipient user'
-        assert '&rarr;' not in html, 'entity in copy can double-escape; use the char'
-        assert '→' in html
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+# ---------- Tips section: REMOVED 2026-07-28 ----------
+# test_tips_callout_uses_real_arrow_character guarded the share-load
+# promo callout's arrow character. That callout was deleted when the
+# digest went to ZERO promo cards (the digest proves, the drips ask),
+# so the test's subject no longer exists. Deleted rather than retargeted:
+# the entity-escaping concern it covered is still guarded by the footer
+# apostrophe test below, which runs on live copy.
 
 
 # ---------- footer (the '&rsquo;' sighting) ----------
