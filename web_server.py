@@ -2823,6 +2823,26 @@ def onboard_schedule():
             flash('Something went wrong saving your preferences. Please try again.', 'error')
             return redirect(url_for('onboard_schedule'))
 
+        # Texting-beta opt-in (optional). Records a REQUEST into the same
+        # queue the public /texting page writes to; it deliberately does not
+        # flip the user into the SMS pilot, because sends are still
+        # allowlist-gated and promising texts we won't deliver is the exact
+        # failure the pilot guard exists to prevent. Wrapped so a bad number
+        # or a storage error can never block someone completing signup.
+        try:
+            if (request.form.get('sms_beta_optin') or '').strip():
+                _digits = re.sub(r'\D', '', request.form.get('sms_beta_phone', '') or '')
+                if len(_digits) == 11 and _digits.startswith('1'):
+                    _digits = _digits[1:]
+                if len(_digits) == 10:
+                    db.record_texting_beta_request(
+                        email=(user.get('email') or ''), phone=f"+1{_digits}")
+                    print(f"[SMS-beta] onboarding opt-in stored ***{_digits[-4:]}")
+                else:
+                    print("[SMS-beta] onboarding opt-in skipped: unusable phone")
+        except Exception as e:
+            print(f"[SMS-beta] onboarding opt-in failed: {e!r}")
+
         # Propagate the chosen schedule into the household row the scheduler
         # reads. The household was created at signup with placeholder defaults
         # (America/New_York / 07:00); update_user above wrote only the per-user

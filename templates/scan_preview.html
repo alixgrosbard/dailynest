@@ -222,8 +222,34 @@
             grid.appendChild(card);
         }
 
+        // The per-day rate only helps when it's a big number. In the off
+        // season a real inbox yields something like "0.1 kid-related emails
+        // per day", which quantifies the product as pointless directly above
+        // the signup ask. Below a meaningful rate, name the senders we're now
+        // watching instead: sender recognition is the durable proof, and it
+        // holds up in July when volume does not.
         var summaryP = document.querySelector('#summary-line p');
-        summaryP.textContent = 'About ' + results.emails_per_day + ' kid-related emails per day.';
+        var perDay = parseFloat(results.emails_per_day || 0);
+        if (perDay >= 1) {
+            summaryP.textContent = 'About ' + results.emails_per_day +
+                ' kid-related emails per day. DailyNest reads every one.';
+        } else {
+            var names = [];
+            (results.categories || []).forEach(function(c) {
+                (c.senders || []).forEach(function(s) {
+                    if (s && names.indexOf(s) === -1) names.push(s);
+                });
+            });
+            if (names.length) {
+                var shown = names.slice(0, 3).join(', ');
+                summaryP.textContent = "We're now watching " + shown +
+                    (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '') +
+                    '. Quiet now, but school email picks up before the first bell.';
+            } else {
+                summaryP.textContent = "We're watching your inbox. School email " +
+                    'picks up in the weeks before the first bell.';
+            }
+        }
     }
 
     function showError(msg) {

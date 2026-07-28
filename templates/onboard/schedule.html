@@ -83,6 +83,26 @@
             </select>
         </div>
 
+        <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 16px 18px; margin-top: 20px;">
+            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+                <span style="font-size: 14px; font-weight: 700; color: var(--ink);">Get a text the night before</span>
+                <span style="font-size: 10px; font-weight: 800; letter-spacing: 1px; color: #8A6914; background: #F4EFDA; padding: 2px 7px; border-radius: 5px;">IN BETA</span>
+            </div>
+            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0 0 12px;">
+                When something important is happening the next day, we'll text you at 8pm the night before. Picture day, an early dismissal, a form that's due.
+            </p>
+            <label style="display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; color: var(--text); cursor: pointer;">
+                <input type="checkbox" name="sms_beta_optin" value="1" style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
+                <span>Yes, add me to the texting beta. Message and data rates may apply, reply STOP any time.</span>
+            </label>
+            <input type="tel" name="sms_beta_phone" inputmode="tel" autocomplete="tel"
+                   placeholder="(555) 123-4567"
+                   style="width: 100%; margin-top: 10px; padding: 11px 13px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit;">
+            <p style="font-size: 12px; color: var(--text-mute, #8A8A94); margin: 8px 0 0;">
+                We're adding families in small batches, so there may be a short wait. Skipping this changes nothing about your daily email.
+            </p>
+        </div>
+
         <div style="background: #F0F5FF; border: 1px solid #D6E0F5; border-radius: 12px; padding: 14px 16px; margin-top: 20px;">
             <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: payment setup</div>
             <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>14-day free trial</strong>. You won't be charged until day 15, and you can cancel anytime from Settings.</p>
