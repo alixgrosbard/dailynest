@@ -7478,9 +7478,13 @@ class DigestSender:
         # banner identifier. SHARE THE LOAD eyebrow + 19px headline
         # both dropped — section-level TIPS label (rendered by caller)
         # now does the categorization work. Body tightened: "— no app."
-        # removed, closing clause rewritten around the Who's got it?
-        # affordance. Bottom margin 24px -> 16px because this banner
+        # removed. Bottom margin 24px -> 16px because this banner
         # is now adjacent to the tip banner above.
+        # 2026-07-28: the "Tap Who's got it?" sentence was removed — that
+        # per-row control isn't rendered in the fleet-wide new layout, so the
+        # copy can't teach it. The card stays because its "Add a recipient"
+        # CTA is a live, working affordance; only the deleted-control sentence
+        # was stripped.
         return (
             f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
             f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
@@ -7489,8 +7493,7 @@ class DigestSender:
             f'Share the load.</div>'
             f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
             f'color:#2A2A33;margin:0 0 12px 0;">Co-parent, sitter, grandparent. They get the same '
-            f'briefing in their inbox. Tap <strong>Who\'s got it?</strong> '
-            f'to assign events or tasks, and everyone stays on the same page.</p>'
+            f'briefing in their inbox, so everyone stays on the same page.</p>'
             f'<a href="{add_recipient_url}" style="display:inline-block;background:#4A7AE5;'
             f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
             f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
@@ -20217,69 +20220,16 @@ class DigestSender:
         # pattern as the May 3 apology block. Visually: cream-deep
         # background sitting one tone darker than the page, soft coral
         # left rule, "WHAT'S NEW" eyebrow, Fraunces body. Bolded
-        # "Dismiss" and "Edit" so the eye lands on the affordance names
-        # that match the per-row labels.
-        # Onboarding tip banner. Trigger ladder, top-down (first match wins):
-        #   1. Has ever clicked Edit             -> hide forever (habit formed)
-        #   2. Age < 3 days                      -> default copy
-        #   3. Age < 4 days                      -> Edit-only if Dismiss clicked, else default
-        #   4. Age < 7 days                      -> hide (rest period)
-        #   5. Age >= 7 days, never clicked Edit -> Edit-only if Dismiss clicked, else default
-        # users.created_at is UTC (SQLite CURRENT_TIMESTAMP).
+        # Onboarding "Make DailyNest smarter" tip banner — DELETED 2026-07-28
+        # (founder: "strip the controls, strip 'we learn from it'"). Its entire
+        # copy taught two per-row controls (Edit, Dismiss) that the fleet-wide
+        # new layout no longer renders; the card had no purpose left once the
+        # controls it named were gone. Removed rather than rewritten (deletion
+        # preferred over inventing new copy for a card whose only job was a
+        # deleted control). `_onboarding_tip_active` stays on disk as the
+        # rollback artifact; to restore, re-add the render block here and put
+        # `onboarding_tip_html` back into the tips chooser tuple below.
         onboarding_tip_html = ''
-        try:
-            if self.user_id and self.db:
-                _user = self.db.get_user(self.user_id) or {}
-                _created_at = _user.get('created_at')
-                _age_days = None
-                if _created_at:
-                    try:
-                        _created_dt = datetime.strptime(
-                            str(_created_at)[:19], '%Y-%m-%d %H:%M:%S'
-                        )
-                        _age_days = (
-                            datetime.utcnow() - _created_dt
-                        ).total_seconds() / 86400.0
-                    except Exception:
-                        _age_days = None
-
-                _clicks = self.db.get_affordance_click_counts(self.user_id) or {}
-                _has_edited = (_clicks.get('edit') or 0) > 0
-
-                # First-3-days-only rule (see _onboarding_tip_active). After
-                # day 3 (or once the user has used Edit) the tip is gone.
-                _body_html = ''
-                if self._onboarding_tip_active(_age_days, _has_edited):
-                    _body_html = (
-                        f'Wrong kid or wrong date/time? Tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Edit</strong>. '
-                        f'Not relevant? Tap '
-                        f'<strong style="font-weight:600;color:#1A1A1F;">Dismiss</strong>. '
-                        f'DailyNest will learn and improve.'
-                    )
-
-                if _body_html:
-                    # New design (May 13): coral 16px Fraunces headline
-                    # "Make DailyNest smarter." replaces the TIP eyebrow.
-                    # Same chrome (white bg, coral left rule, asymmetric
-                    # radius) as the Share the Load callout below.
-                    # Bottom margin 24px -> 16px because this banner is
-                    # now adjacent to share_load_html (when present),
-                    # both grouped under a TIPS section label.
-                    onboarding_tip_html = (
-                        f'<div style="margin:0 0 16px 0;background:#FFFFFF;'
-                        f'border:1px solid #E4DCD0;border-left:3px solid #E8726A;'
-                        f'border-radius:0 12px 12px 0;padding:16px 20px;">'
-                        f'<div style="font-family:\'Fraunces\',Georgia,serif;'
-                        f'font-weight:500;font-size:16px;line-height:1.3;'
-                        f'color:#E8726A;margin:0 0 6px 0;">Make DailyNest smarter.</div>'
-                        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;'
-                        f'line-height:1.55;color:#2A2A33;margin:0;">'
-                        f'{_body_html}'
-                        f'</p></div>'
-                    )
-        except Exception as e:
-            print(f"[v2 onboarding tip banner] render failed (non-fatal): {e}")
 
         # Compute share_load_html here (moved up from inside the On
         # Deck sections list) so it can be grouped with the onboarding
@@ -20311,25 +20261,29 @@ class DigestSender:
             print(f"[v2 tips block] camp callout failed: {e}")
 
         # Assemble the TIPS block. Renders ONLY when at least one banner
-        # has content. Order: Make DailyNest smarter (tip), Add your kids,
-        # then Share the load. TIPS section label is blue Nunito 12px 800
-        # uppercase letter-spacing 2.4px — differentiates from the coral
-        # accent inside each banner.
-        # ONE tip per digest, never a stack. Each callout self-gates, so a
-        # brand-new parent with no kids and no recipients used to qualify for
-        # all four at once and got a wall of instruction above their first
-        # digest — the exact send that has to prove the product works. Paid
-        # traffic lands on this, so the first impression must be their kids'
-        # week, not a tutorial.
+        # has content. Order: Add your kids, then Share the load, then camps.
+        # TIPS section label is blue Nunito 12px 800 uppercase
+        # letter-spacing 2.4px — differentiates from the coral accent inside
+        # each banner.
+        # ONE tip per digest, never a stack (the ONE-ASK rule). Each callout
+        # self-gates, so a brand-new parent with no kids and no recipients
+        # used to qualify for several at once and got a wall of instruction
+        # above their first digest — the exact send that has to prove the
+        # product works. Paid traffic lands on this, so the first impression
+        # must be their kids' week, not a tutorial. `next()` over the priority
+        # tuple picks exactly one; the rest simply don't render that day. No
+        # rotation/persistence — deterministic highest-priority-eligible wins.
         #
         # Priority is by how much the tip improves the NEXT digest:
         # add-kids first (without kids every digest is a generic
-        # everything-summary), then how to correct items, then sharing, then
-        # camps. The others are not lost, they surface on later sends once
-        # the higher-priority one is satisfied or dismissed.
+        # everything-summary), then sharing, then camps. The others are not
+        # lost, they surface on later sends once the higher-priority one is
+        # satisfied or dismissed.
+        # (The old "Make DailyNest smarter" Edit/Dismiss tip was removed
+        # 2026-07-28 — see the deletion note above.)
         tips_block_html = ''
-        _tip = next((t for t in (add_kids_html, onboarding_tip_html,
-                                 share_load_html, camp_html) if t), '')
+        _tip = next((t for t in (add_kids_html, share_load_html, camp_html)
+                     if t), '')
         if _tip:
             tips_block_html = (
                 f'<div style="margin:0 0 14px 0;font-family:Nunito,sans-serif;'
@@ -20493,33 +20447,31 @@ class DigestSender:
 
         # NEW VARIANT footer rewrite (brief item 7): rows lose Edit, so the
         # footer can't teach it. The instructional Fraunces line becomes the
-        # Hide sentence + the reply prompt folded in; the italic "We'll learn
-        # from it." sign-off is unchanged; the separate muted reply line is
-        # dropped (it's now part of the instruction). Prod/old keep the exact
-        # existing three-line footer, byte-identical.
+        # Hide sentence + the reply prompt folded in. The italic "We'll learn
+        # from it." sign-off was STRIPPED 2026-07-28 (founder: strip the
+        # "we learn from it" language) — both variants. The remaining Hide +
+        # reply sentence stands on its own.
         if self._is_new_variant():
-            # letter-spacing:0 on both serif lines (item 6, Georgia-first).
+            # letter-spacing:0 on the serif line (item 6, Georgia-first).
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:0;">\n'
                 '    Hide anything that isn\'t yours. See something wrong? Just reply and tell us.</td></tr>\n'
-                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:0;">\n'
-                '    We’ll learn from it.</td></tr>\n'
             )
         else:
             footer_instruction_html = (
                 '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;font-weight:400;color:#1a1a1f;padding-top:24px;line-height:1.45;letter-spacing:-0.1px;">\n'
                 '    Tap <strong style="font-weight:600;">Edit</strong> on any event or task to change the kid or date.</td></tr>\n'
-                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:22px;font-weight:400;font-style:italic;color:#4A7AE5;padding-top:8px;line-height:1.3;letter-spacing:-0.2px;">\n'
-                '    We’ll learn from it.</td></tr>\n'
                 '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;font-weight:600;color:#8a8a94;padding-top:18px;line-height:1.5;">\n'
                 '    See something wrong? Just reply to this email and let us know.</td></tr>\n'
             )
 
         # NEW VARIANT footer sign-off (founder design, brief item 5): a warm,
         # state-aware sign-off line leads the footer table ("You're on top of
-        # it. Enjoy your evening." / "...your morning.") followed by a Digest
-        # settings link. The existing trust plumbing below it (Hide instruction,
-        # italic 'We'll learn from it.', hidden-items 'Left out:' line,
+        # it. Enjoy your evening." / "...your morning."). The trailing
+        # standalone "Digest settings" link was REMOVED 2026-07-28 to
+        # de-duplicate the footer — the settings link now lives only in the
+        # "Open Dashboard · Digest Settings" row below. The existing trust
+        # plumbing below it (Hide instruction, hidden-items 'Left out:' line,
         # unsubscribe) is untouched. Prod/old render no sign-off row.
         footer_signoff_html = ''
         if self._is_new_variant():
@@ -20531,20 +20483,21 @@ class DigestSender:
             # QUIET_COPY_DEDUPE: "You're on top of it" is a warm close after a
             # digest that showed the parent something. After a digest that
             # showed nothing it is the fifth restatement of "all quiet", so on
-            # a quiet day the sentence goes and only the settings link stays.
+            # a quiet day the sentence goes.
             _quiet_now = (_quiet_copy_dedupe_enabled()
                           and getattr(self, '_v2_digest_is_quiet', False))
-            _signoff_sentence = '' if _quiet_now else (
-                f'You’re on top of it. Enjoy your {_tod}. ')
-            footer_signoff_html = (
-                '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
-                'font-weight:400;color:#1a1a1f;line-height:1.45;letter-spacing:0;'
-                'padding-bottom:6px;">\n'
-                f'    {_signoff_sentence}'
-                + ('' if _quiet_now else
-                   '<span style="color:#8a8a94;font-weight:400;font-family:Nunito,sans-serif;font-size:13px;">&middot;</span> ')
-                + f'<a href="{self.base_url}/settings" style="color:#4A7AE5;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;">Digest settings</a></td></tr>\n'
-            )
+            # 2026-07-28 footer de-dup: the standalone "Digest settings" link
+            # that used to trail this sign-off was removed — the settings link
+            # lives only in the "Open Dashboard · Digest Settings" row below.
+            # With no link left, a quiet day (sentence also dropped) would
+            # leave an empty row, so skip the sign-off entirely when quiet.
+            if not _quiet_now:
+                footer_signoff_html = (
+                    '  <tr><td style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+                    'font-weight:400;color:#1a1a1f;line-height:1.45;letter-spacing:0;'
+                    'padding-bottom:6px;">\n'
+                    f'    You’re on top of it. Enjoy your {_tod}.</td></tr>\n'
+                )
 
         html_out = (
             '<!doctype html>\n<html lang="en"><head>\n'

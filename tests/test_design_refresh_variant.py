@@ -343,13 +343,17 @@ def test_new_variant_footer_signoff_present_in_full_render():
     html = s._generate_html_v2(dict(data), 11)
     # QUIET_COPY_DEDUPE (2026-07-25): this fixture is an EMPTY digest, and on
     # a quiet day "You're on top of it" was the fifth telling of "all quiet"
-    # -- the hero already said it. The sentence goes; the settings link, which
-    # is functional rather than reassuring, stays.
+    # -- the hero already said it. The sign-off sentence goes.
     assert 'You’re on top of it. Enjoy your' not in html
-    assert 'Digest settings' in html
-    # Trust plumbing kept.
+    # FOOTER DE-DUP (2026-07-28): the standalone lowercase "Digest settings"
+    # sign-off link was removed; the settings link now lives ONLY in the
+    # "Open Dashboard · Digest Settings" row. On a quiet day the sign-off row
+    # is dropped entirely (empty), so the lowercase variant is absent.
+    assert '>Digest settings<' not in html
+    assert html.count('>Digest Settings<') == 1
+    # Trust plumbing kept, minus the stripped "we'll learn from it" line.
     assert "Hide anything that isn't yours." in html
-    assert 'We’ll learn from it.' in html
+    assert 'learn from it' not in html
 
 
 def test_prod_full_render_has_no_founder_signoff():

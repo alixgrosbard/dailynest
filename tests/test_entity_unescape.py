@@ -82,10 +82,15 @@ def test_footer_uses_real_apostrophe_character():
     tmp = tempfile.mkdtemp()
     try:
         s = _sender_with_db(tmp)
+        s._render_variant = 'new'  # fleet-live layout carries the apostrophe line
         parsed = {'summary': '', 'events': [], 'action_items': [],
                   'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
         html = s._generate_html_v2(parsed, email_count=0)
         assert '&rsquo;' not in html, 'literal entity in footer copy'
-        assert 'We’ll learn from it.' in html
+        # The apostrophe-bearing footer line is now the Hide instruction — the
+        # italic "We'll learn from it." sign-off was stripped 2026-07-28. This
+        # still guards that footer copy renders a real apostrophe, not &rsquo;.
+        assert "Hide anything that isn't yours." in html
+        assert 'learn from it' not in html
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
