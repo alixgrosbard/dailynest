@@ -70,41 +70,42 @@ def _full_html(variant='new', db=None):
 # are eligible. The brand-new account below qualifies for BOTH add-kids and
 # share-the-load; exactly one card (the higher-priority add-kids) must render.
 # ---------------------------------------------------------------------------
-class TestOneAskRule:
-    def test_both_callouts_eligible_but_only_one_renders(self):
+class TestNoPromoCards:
+    """Founder decision 2026-07-28: the digest carries ZERO growth/education
+    cards. The digest is the product and its only job is proof; a growth ask
+    inside it weakens that proof, and on a free-trial user's FIRST digest it
+    turns "look what we found for you" into "here is your homework." Education
+    and growth asks live in the drip sequence. The only survivor is a single
+    diagnostic SENTENCE (no card, no CTA button) explaining why a digest is
+    light when no kids are registered."""
+
+    def test_brand_new_household_gets_no_promo_cards(self):
         db = _BrandNewStubDB()
-        s = _sender('new', db)
-        # Sanity: in isolation, BOTH callouts are individually eligible.
-        assert 'Add your kids' in s._v2_render_add_kids_top_callout()
-        assert 'Share the load' in s._v2_render_share_load_top_callout()
-
         html = _full_html('new', db)
-        # The assembled digest picks exactly one — add-kids wins on priority.
-        assert 'Add your kids' in html
+        # Every former card is gone, even though this household is the exact
+        # profile that used to qualify for all of them at once.
         assert 'Share the load' not in html
-
-    def test_add_kids_is_the_single_highest_priority_card(self):
-        # Two eligible callouts -> the digest renders add-kids, not share-load.
-        # The add-kids CARD renders exactly once (one settings/children CTA);
-        # share-load's card + its recipients CTA are absent entirely.
-        html = _full_html('new')
-        assert html.count('/settings/children') == 1
-        assert 'Share the load' not in html
+        assert 'Add your kids' not in html
+        assert 'Add a recipient' not in html
         assert '/settings/recipients' not in html
 
-    def test_share_load_wins_when_add_kids_not_eligible(self):
-        # A household WITH a kid drops add-kids; share-load is then the single
-        # eligible card and must render (proves the chooser isn't hard-wired to
-        # add-kids, it falls through the priority tuple).
+    def test_household_with_kid_also_gets_no_promo_cards(self):
         class _HasKidStubDB(_BrandNewStubDB):
             def get_user_children(self, *a, **k):
                 return [{'name': 'Nolan'}]
-        db = _HasKidStubDB()
-        s = _sender('new', db)
-        assert s._v2_render_add_kids_top_callout() == ''
+        html = _full_html('new', _HasKidStubDB())
+        assert 'Share the load' not in html
+        assert 'Add a recipient' not in html
+
+    def test_diagnostic_sentence_has_no_card_or_pill_button(self):
+        """The one permitted survivor states WHY the digest is light. It must
+        read as body copy: no bordered card, no pill CTA."""
+        db = _BrandNewStubDB()
         html = _full_html('new', db)
-        assert 'Share the load' in html
-        assert 'Add your kids' not in html
+        if 'no kids are set up yet' in html:
+            # It is a sentence, not a card: no pill button, no card border.
+            assert 'border-radius:100px' not in html
+            assert 'Add your kids \u2192' not in html
 
 
 # ---------------------------------------------------------------------------

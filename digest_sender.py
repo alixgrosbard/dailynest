@@ -7428,203 +7428,13 @@ class DigestSender:
             f"Who's got it?</a>"
         )
 
-    def _v2_render_share_load_top_callout(self) -> str:
-        """Compact 'Share the load' callout for users with zero
-        recipients. Sits at the top of the daily digest body, above the
-        "Today / Coming up / Looking ahead" sections, so the share-the-
-        load prompt isn't buried under the schedule.
-
-        Gates (returns '' if any fires):
-          - Account age >= 3 days. New-user activation surface only;
-            re-nudging users who never added a recipient is handled
-            via a separate out-of-band re-engagement process (per
-            the May 13 product call), not by spamming the digest
-            indefinitely.
-          - partner_nudge_dismissed_at set within the last 14 days.
-            Kept for belt-and-suspenders even though the 3-day age
-            gate makes it mostly redundant — gives users immediate
-            stop-it control if they dismiss on day 1.
-        """
-        if not self.user_id or not self.db:
-            return ''
-        try:
-            u = self.db.get_user(self.user_id) or {}
-            # Age gate: 3 days from account creation. Same created_at
-            # parsing pattern as the onboarding tip banner at ~line 5836.
-            _created_at = u.get('created_at')
-            if _created_at:
-                try:
-                    _created_dt = datetime.strptime(
-                        str(_created_at)[:19], '%Y-%m-%d %H:%M:%S'
-                    )
-                    _age_days = (datetime.utcnow() - _created_dt).total_seconds() / 86400.0
-                    if _age_days >= 3:
-                        return ''
-                except Exception:
-                    pass  # Can't compute age — fall through and let dismiss check handle it
-            dismissed = u.get('partner_nudge_dismissed_at')
-            if dismissed:
-                from datetime import datetime as _dt
-                try:
-                    dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
-                    if (_dt.now() - dt).days < 14:
-                        return ''
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        add_recipient_url = f'{self.base_url.rstrip("/")}/settings/recipients'
-        # New design (May 13): coral 16px Fraunces headline as the
-        # banner identifier. SHARE THE LOAD eyebrow + 19px headline
-        # both dropped — section-level TIPS label (rendered by caller)
-        # now does the categorization work. Body tightened: "— no app."
-        # removed. Bottom margin 24px -> 16px because this banner
-        # is now adjacent to the tip banner above.
-        # 2026-07-28: the "Tap Who's got it?" sentence was removed — that
-        # per-row control isn't rendered in the fleet-wide new layout, so the
-        # copy can't teach it. The card stays because its "Add a recipient"
-        # CTA is a live, working affordance; only the deleted-control sentence
-        # was stripped.
-        return (
-            f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
-            f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:500;font-size:16px;'
-            f'line-height:1.3;color:#E8726A;margin:0 0 6px 0;">'
-            f'Share the load.</div>'
-            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
-            f'color:#2A2A33;margin:0 0 12px 0;">Co-parent, sitter, grandparent. They get the same '
-            f'briefing in their inbox, so everyone stays on the same page.</p>'
-            f'<a href="{add_recipient_url}" style="display:inline-block;background:#4A7AE5;'
-            f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
-            f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
-            f'Add a recipient →</a>'
-            f'</div>'
-        )
-
-    def _v2_render_add_kids_top_callout(self) -> str:
-        """Compact 'Add your kids' callout for households with ZERO
-        registered kids. Sits in the TIPS block at the top of the digest.
-
-        A digest for a parent who never told us who's in their family is a
-        generic everything-summary — it can't zero in. Rather than silently
-        send lower-quality digests forever, we nudge them to add kids (which
-        instantly sharpens every future digest), with a one-click dismiss.
-
-        Gates (returns '' if any fires):
-          - At least one registered child  -> nothing to nudge; vanishes
-            permanently the moment they add a kid.
-          - kids_nudge_dismissed_at within the last 14 days -> snoozed.
-        """
-        if not self.user_id or not self.db:
-            return ''
-        try:
-            children = self.db.get_user_children(self.user_id) or []
-            if children:
-                return ''  # they have kids — no nudge
-            u = self.db.get_user(self.user_id) or {}
-            dismissed = u.get('kids_nudge_dismissed_at')
-            if dismissed:
-                from datetime import datetime as _dt
-                try:
-                    dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
-                    if (_dt.now() - dt).days < 14:
-                        return ''
-                except Exception:
-                    pass
-        except Exception:
-            return ''
-        add_kids_url = f'{self.base_url.rstrip("/")}/settings/children'
-        dismiss_url = signed_nudge_dismiss_url(self.base_url, self.user_id, 'kids')
-        dismiss_link = (
-            f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
-            f'font-size:12px;color:#9A958C;text-decoration:underline;'
-            f'margin-left:14px;">Dismiss</a>' if dismiss_url else ''
-        )
-        return (
-            f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
-            f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:500;font-size:16px;'
-            f'line-height:1.3;color:#E8726A;margin:0 0 6px 0;">'
-            f'Add your kids’ names and your digests get sharper.</div>'
-            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
-            f'color:#2A2A33;margin:0 0 12px 0;">Right now we’re summarizing everything. Tell us '
-            f'who’s in your family and we’ll zero in on what actually matters for them.</p>'
-            f'<a href="{add_kids_url}" style="display:inline-block;background:#4A7AE5;'
-            f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
-            f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
-            f'Add your kids →</a>{dismiss_link}'
-            f'</div>'
-        )
-
-    def _v2_render_camp_top_callout(self) -> str:
-        """Compact 'add your camps' callout for households that HAVE kids but
-        no camp/program logged yet. Sits in the TIPS block at the top of the
-        digest, just below the zero-kids callout (mutually exclusive with it).
-
-        Self-gating, so it never nags someone who's done:
-          - No registered kids -> the 'add your kids' callout owns that case.
-          - Any kid already has a camp/program -> vanishes (covers self-serve
-            AND a reply the founder enters; both write a program row).
-          - camp_nudge_dismissed_at within the last 14 days -> snoozed.
-
-        RETIRED 2026-06-26 (founder: "remove the top tip banners — they've all
-        seen them long enough"). The persistent top-of-digest nudges are turned
-        off. To restore the camp nudge, delete the early return below.
-        NOTE: this nudge is what drives parents to log their camps, which feeds
-        camp recognition — restoring it is a one-line change.
-        """
-        return ''
-        if not self.user_id or not self.db:
-            return ''
-        try:
-            children = self.db.get_user_children(self.user_id) or []
-            if not children:
-                return ''  # zero-kids case is the other callout's job
-            if any((c.get('programs') or c.get('camp')) for c in children):
-                return ''  # already has a camp/program — nothing to nudge
-            u = self.db.get_user(self.user_id) or {}
-            dismissed = u.get('camp_nudge_dismissed_at')
-            if dismissed:
-                from datetime import datetime as _dt
-                try:
-                    dt = _dt.fromisoformat(str(dismissed)) if isinstance(dismissed, str) else dismissed
-                    if (_dt.now() - dt).days < 14:
-                        return ''
-                except Exception:
-                    pass
-        except Exception:
-            return ''
-        add_camps_url = f'{self.base_url.rstrip("/")}/settings/children'
-        reply_url = ("mailto:hi@dailynest.io?subject=My%20kids%27%20camps"
-                     "&body=Here%20are%20my%20kids%27%20camps%20%28and%20which%20kid%29%3A%0A%0A")
-        dismiss_url = signed_nudge_dismiss_url(self.base_url, self.user_id, 'camp')
-        dismiss_link = (
-            f'<a href="{dismiss_url}" style="font-family:Nunito,sans-serif;'
-            f'font-size:12px;color:#9A958C;text-decoration:underline;'
-            f'margin-left:14px;">Dismiss</a>' if dismiss_url else ''
-        )
-        return (
-            f'<div style="margin:0 0 16px 0;background:#FFFFFF;border:1px solid #E4DCD0;'
-            f'border-left:3px solid #E8726A;border-radius:0 12px 12px 0;padding:16px 20px;">'
-            f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
-            f'letter-spacing:2.4px;text-transform:uppercase;color:#E8726A;margin:0 0 7px 0;">'
-            f'Summer prep</div>'
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-weight:500;font-size:16px;'
-            f'line-height:1.3;color:#1A1A1F;margin:0 0 6px 0;">'
-            f'Camp season’s here. <em style="font-style:italic;color:#4A7AE5;">'
-            f'Tell us what your kids are doing.</em></div>'
-            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:14px;line-height:1.55;'
-            f'color:#2A2A33;margin:0 0 12px 0;">Add each kid’s camps and programs, and we’ll '
-            f'flag the important dates &amp; reminders.</p>'
-            f'<a href="{add_camps_url}" style="display:inline-block;background:#4A7AE5;'
-            f'color:#FFFFFF;text-decoration:none;font-family:Nunito,sans-serif;font-size:13px;'
-            f'font-weight:700;padding:9px 18px;border-radius:100px;letter-spacing:0.2px;">'
-            f'Add your camps →</a>'
-            f'<a href="{reply_url}" style="font-family:Nunito,sans-serif;font-size:13px;'
-            f'color:#4A7AE5;text-decoration:none;margin-left:13px;">or just reply to this email</a>'
-            f'{dismiss_link}'
-            f'</div>'
-        )
+    # _v2_render_share_load_top_callout / _v2_render_add_kids_top_callout /
+    # _v2_render_camp_top_callout were DELETED 2026-07-28 (founder: zero
+    # growth/marketing/education callout cards in the digest). They had no
+    # caller outside the digest assembly, which no longer renders any
+    # onboarding card. The add-your-kids SIGNAL survives as a single plain
+    # diagnostic sentence in _generate_html_v2 (no card, no CTA). Restore
+    # from git history if a card ever comes back.
 
     def _v2_render_top_strip(self, actions: List[Dict], today_events: List[Dict]) -> str:
         """Top-of-digest "Who's got what" strip. Renders ONLY when at
@@ -18577,19 +18387,9 @@ class DigestSender:
                 f'{_esc(header)}</div>{"".join(lines)}</div>')
         return ''.join(out)
 
-    @staticmethod
-    def _onboarding_tip_active(age_days, has_edited):
-        """The 'Make DailyNest smarter' onboarding tip shows ONLY during a
-        user's first 3 days, then is gone for good — and is suppressed early
-        once the user has ever used Edit (habit formed).
-
-        New rule 2026-06-02 (per founder): replaces the old ladder that hid the
-        tip days 4-7 and then resurfaced it on EVERY digest forever until Edit
-        was tapped. Because this is purely age-based, it applies uniformly to
-        new AND existing users: any user already past day 3 stops seeing it on
-        their next digest, with no backfill.
-        """
-        return (age_days is not None and 0 <= age_days < 3 and not has_edited)
+    # _onboarding_tip_active was DELETED 2026-07-28 with the "Make DailyNest
+    # smarter" tip card (founder: zero education/growth cards in the digest).
+    # Restore from git history if the card ever returns.
 
     @staticmethod
     def _v2_action_bucket(deadline, today_str, tomorrow_str, eow_str):
@@ -20220,77 +20020,45 @@ class DigestSender:
         # pattern as the May 3 apology block. Visually: cream-deep
         # background sitting one tone darker than the page, soft coral
         # left rule, "WHAT'S NEW" eyebrow, Fraunces body. Bolded
-        # Onboarding "Make DailyNest smarter" tip banner — DELETED 2026-07-28
-        # (founder: "strip the controls, strip 'we learn from it'"). Its entire
-        # copy taught two per-row controls (Edit, Dismiss) that the fleet-wide
-        # new layout no longer renders; the card had no purpose left once the
-        # controls it named were gone. Removed rather than rewritten (deletion
-        # preferred over inventing new copy for a card whose only job was a
-        # deleted control). `_onboarding_tip_active` stays on disk as the
-        # rollback artifact; to restore, re-add the render block here and put
-        # `onboarding_tip_html` back into the tips chooser tuple below.
-        onboarding_tip_html = ''
-
-        # Compute share_load_html here (moved up from inside the On
-        # Deck sections list) so it can be grouped with the onboarding
-        # tip banner under a shared TIPS section label at the very top
-        # of the digest body. Same gates as before — 3-day age + zero
-        # recipients + 14-day dismiss silence.
-        share_load_html = ''
-        try:
-            if not self._v2_has_recipient_co_parent():
-                share_load_html = self._v2_render_share_load_top_callout()
-        except Exception as e:
-            print(f"[v2 tips block] share-load callout failed: {e}")
-
-        # Zero-kids callout — nudge parents who never registered a child to
-        # add them (every future digest gets sharper). Self-gating: empty
-        # once they have a kid, or while snoozed via the 14-day dismiss.
-        add_kids_html = ''
-        try:
-            add_kids_html = self._v2_render_add_kids_top_callout()
-        except Exception as e:
-            print(f"[v2 tips block] add-kids callout failed: {e}")
-
-        # 'Add your camps' callout — for households WITH kids but no camp logged.
-        # Self-gating: empty once any kid has a camp/program, or while snoozed.
-        camp_html = ''
-        try:
-            camp_html = self._v2_render_camp_top_callout()
-        except Exception as e:
-            print(f"[v2 tips block] camp callout failed: {e}")
-
-        # Assemble the TIPS block. Renders ONLY when at least one banner
-        # has content. Order: Add your kids, then Share the load, then camps.
-        # TIPS section label is blue Nunito 12px 800 uppercase
-        # letter-spacing 2.4px — differentiates from the coral accent inside
-        # each banner.
-        # ONE tip per digest, never a stack (the ONE-ASK rule). Each callout
-        # self-gates, so a brand-new parent with no kids and no recipients
-        # used to qualify for several at once and got a wall of instruction
-        # above their first digest — the exact send that has to prove the
-        # product works. Paid traffic lands on this, so the first impression
-        # must be their kids' week, not a tutorial. `next()` over the priority
-        # tuple picks exactly one; the rest simply don't render that day. No
-        # rotation/persistence — deterministic highest-priority-eligible wins.
+        # ALL onboarding/growth/education CALLOUTS REMOVED from the digest
+        # 2026-07-28 (founder directive). ZERO growth or marketing cards in the
+        # digest: the digest is the product and its job is proof — a growth ask
+        # inside it weakens the proof, and for a free-trial user's first
+        # impression it turns "look what we found for you" into "here is your
+        # homework." Education + growth asks live in the drip sequence, which
+        # exists for exactly this. Removed (not merely gated — house rule is
+        # deletion over parked husks):
+        #   - the "Make DailyNest smarter" Edit/Dismiss tip card (also taught
+        #     controls the new layout doesn't render — the very drift that
+        #     shipped instructions for three deleted buttons)
+        #   - the "Share the load" / "Add a recipient" co-parent growth card
+        #   - the "Add your kids" and "Add your camps" nudge cards
+        # The render helpers (_v2_render_share_load_top_callout,
+        # _v2_render_add_kids_top_callout, _v2_render_camp_top_callout,
+        # _onboarding_tip_active) had no non-digest caller and were deleted with
+        # this change; restore from git history if a card ever comes back.
         #
-        # Priority is by how much the tip improves the NEXT digest:
-        # add-kids first (without kids every digest is a generic
-        # everything-summary), then sharing, then camps. The others are not
-        # lost, they surface on later sends once the higher-priority one is
-        # satisfied or dismissed.
-        # (The old "Make DailyNest smarter" Edit/Dismiss tip was removed
-        # 2026-07-28 — see the deletion note above.)
-        tips_block_html = ''
-        _tip = next((t for t in (add_kids_html, share_load_html, camp_html)
-                     if t), '')
-        if _tip:
-            tips_block_html = (
-                f'<div style="margin:0 0 14px 0;font-family:Nunito,sans-serif;'
-                f'font-size:12px;font-weight:800;color:#4A7AE5;'
-                f'letter-spacing:2.4px;text-transform:uppercase;">Tip</div>\n'
-                f'{_tip}\n'
-            )
+        # The ONE thing that may remain is DIAGNOSTIC HONESTY: when the digest
+        # is thin/empty AND we can state a TRUE, SPECIFIC reason for it, one
+        # plain sentence explaining the emptiness is legitimate — it explains
+        # the digest's own state, not a marketing ask. No card, no CTA button,
+        # no eyebrow: a single line in the existing body copy style. The only
+        # such reason today: no children registered, so we can't attribute
+        # anything to a kid. If we can't state a true specific reason, we say
+        # nothing extra.
+        diagnostic_line_html = ''
+        try:
+            _no_kids = not (self.db.get_user_children(self.user_id) or []) \
+                if (self.user_id and self.db) else False
+            if _no_kids and not sections:
+                diagnostic_line_html = (
+                    '<p style="font-family:\'Fraunces\',Georgia,serif;'
+                    'font-size:16px;line-height:1.6;color:#4a4a52;margin:0 0 6px 0;">'
+                    'Your digest is light because no kids are set up yet, so '
+                    'there\'s nothing for us to match school mail against.</p>\n'
+                )
+        except Exception as e:
+            print(f"[v2 diagnostic line] failed (non-fatal): {e}")
 
         # Above-the-fold conditional blocks
         new_names_html = self._v2_render_new_names_block(parsed_data)
@@ -20545,12 +20313,17 @@ class DigestSender:
             '</div>\n'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">{date_label}</div>\n'
             f'{apology_html_v2}\n'
-            f'{tips_block_html}\n'
             f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
             f'{top_block_html}\n'
             f'{greeting_html}\n'
             f'{narrative_html}\n'
+            # Diagnostic honesty (2026-07-28): a single plain body line, no card
+            # and no CTA, that explains WHY a thin/empty digest is thin — only
+            # when we can state a true specific reason (no kids registered).
+            # Sits under the narrative so it reads as part of the digest's own
+            # account of itself, not a growth ask.
+            f'{diagnostic_line_html}'
             f'{proof_line_html}\n'
             # NEW VARIANT: egg-dot divider + week strip close the intro and
             # introduce the sections (founder design, brief items 1 + 4).
