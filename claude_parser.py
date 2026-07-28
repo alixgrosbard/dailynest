@@ -272,6 +272,74 @@ def _party_invite_reframe_enabled() -> bool:
     return env_flag('PARTY_INVITE_REFRAME', default_on=False)
 
 
+def _text_date_authority_enabled() -> bool:
+    """TEXT_DATE_AUTHORITY. Default ON; 0/false/no/off kills.
+
+    Founder spot check 2026-07-28, allisonrothbart: an item dated Thu Aug 13
+    whose own title reads "Plan and pack pajamas for camper for Friday July
+    10th". Its source is a "Special Events Calendar + Important Summer Dates"
+    email listing many dates at once, and the item was wired to the wrong one.
+    With the date its own words name, the item is in the past and drops out of
+    the digest entirely.
+
+    When an item's TITLE names an explicit calendar date (month/day, numeric,
+    or ISO -- never a weekday or a relative phrase, which are ambiguous) and
+    that date disagrees with the date we assigned, the assigned date is not
+    defensible: the title is verbatim from the email and our date is an
+    inference over a multi-date email. The email's own words win.
+
+    Uses the existing date_resolver rather than new matching machinery (the
+    Convergence Plan's moratorium: reuse, do not add a rule). Read at call
+    time."""
+    import os as _os
+    v = (_os.environ.get('TEXT_DATE_AUTHORITY') or '').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
+def _title_date_contradiction(title, assigned_iso):
+    """(corrected_iso, cue) when the title names an explicit calendar date that
+    differs from assigned_iso, else (None, '').
+
+    assigned_iso doubles as the year anchor, so a title saying "January 3" on a
+    late-December item resolves to the coming January rather than the one ten
+    months gone. Pure; never raises."""
+    try:
+        if not title or not assigned_iso:
+            return (None, '')
+        import date_resolver as _dr
+        anchor = (assigned_iso or '')[:10]
+        resolved, cue = _dr.resolve_reference(title, anchor)
+        # Explicit calendar classes ONLY. A weekday or a relative phrase does
+        # not out-rank an assigned date; an explicit month/day does.
+        if resolved is None or cue not in ('md_name', 'md_num', 'iso'):
+            return (None, '')
+        # date_resolver rolls a bare month/day FORWARD to its next occurrence,
+        # which is right for "an event is coming up" and wrong here: a title
+        # reading "July 10th" on an Aug 13 item means the July 10 that just
+        # passed, not the one eleven months out. Re-dating to 2027 would swap
+        # one hallucinated date for a worse one. Pick the nearest year to the
+        # anchor instead. An ISO cue carries its own year and is left alone.
+        if cue != 'iso':
+            from datetime import date as _d
+            a = _d.fromisoformat(anchor)
+            best = None
+            for yr in (a.year - 1, a.year, a.year + 1):
+                try:
+                    cand = _d(yr, resolved.month, resolved.day)
+                except ValueError:
+                    continue
+                gap = abs((cand - a).days)
+                if best is None or gap < best[0]:
+                    best = (gap, cand)
+            if best:
+                resolved = best[1]
+        if resolved.isoformat() == anchor:
+            return (None, '')
+        return (resolved.isoformat(), cue)
+    except Exception:
+        return (None, '')
+
+
 def _family_catch_all_demotion_enabled() -> bool:
     """FAMILY_CATCH_ALL_DEMOTION. Default ON; set to 0/false/no/off to kill.
 
@@ -4195,6 +4263,34 @@ class ClaudeParser:
                             it['_routing_source'] = 'family_catch_all_demoted'
             except Exception as e:
                 print(f"[parser] family catch-all demotion failed: {e}")
+
+        # 4a3. TEXT DATE AUTHORITY. When the title names an explicit calendar
+        #      date that contradicts the date we assigned, our date came from
+        #      inference over a multi-date email and the title came verbatim
+        #      from the sender. Take the title's date. See
+        #      _text_date_authority_enabled for the founder anchor.
+        if _text_date_authority_enabled():
+            try:
+                for k, dfield in (('events', 'date'),
+                                  ('action_items', 'deadline'),
+                                  ('schedule_changes', 'date'),
+                                  ('items_to_bring', 'deadline')):
+                    for it in (all_results.get(k) or []):
+                        if not isinstance(it, dict):
+                            continue
+                        assigned = (it.get(dfield) or '')[:10]
+                        text = (it.get('title') or it.get('task')
+                                or it.get('change') or it.get('item') or '')
+                        fixed, cue = _title_date_contradiction(text, assigned)
+                        if fixed:
+                            it[dfield] = fixed
+                            it['_date_corrected_from'] = assigned
+                            it['_date_authority'] = f'title_{cue}'
+                            print(f"[parser] title-date authority: "
+                                  f"{assigned} -> {fixed} ({cue}) "
+                                  f"for {text[:60]!r}")
+            except Exception as e:
+                print(f"[parser] text date authority failed: {e}")
 
         # 4b. Weekday-date sanity check — catch Tuesday→Wednesday slips
         #     that the prompt's rule 2c didn't prevent. Acts on items
