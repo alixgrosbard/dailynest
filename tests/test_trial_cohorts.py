@@ -55,15 +55,63 @@ def test_demo_funnel_cohort_gets_30_days(captured_session_kwargs):
     assert _trial_days(captured_session_kwargs, 'demo_funnel') == 30
 
 
-def test_billing_matches_auth_cohort_tuple():
-    """auth.py and billing.py each hardcode the 30-day cohort set. If one
-    is edited without the other, promise and charge date drift apart again.
-    This pins the billing side to the exact set auth.py uses."""
+def test_no_second_copy_of_the_cohort_rule():
+    """SUPERSEDES the old test_billing_matches_auth_cohort_tuple.
+
+    That test asserted auth.py and billing.py EACH hardcode the cohort tuple,
+    and pinned the two copies to match. It was the right guard while the rule
+    was duplicated, but duplication was the bug: a third copy landed in the
+    onboarding screen copy and drifted, telling demo_funnel and mothersday
+    users they had a 14-day trial while Stripe granted them 30.
+
+    The rule now lives once, in billing.trial_days_for_cohort. This test pins
+    the stronger invariant: no module may spell the cohort set out again.
+    Matching copies can drift; a single definition cannot.
+    """
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    # The literal cohort membership test, in any quoting/spacing style.
+    pattern = re.compile(
+        r"""in\s*\(\s*['"]mothersday_2026['"]\s*,\s*['"]demo_funnel['"]"""
+        r"""|in\s*\(\s*['"]demo_funnel['"]\s*,\s*['"]mothersday_2026['"]""")
+
+    offenders = []
+    for path in sorted(root.glob('*.py')):
+        if path.name.startswith('test_'):
+            continue
+        src = path.read_text(encoding='utf-8', errors='ignore')
+        for i, line in enumerate(src.split('\n'), 1):
+            if pattern.search(line):
+                offenders.append(f'{path.name}:{i}: {line.strip()}')
+
+    assert not offenders, (
+        'The 30-day cohort rule is spelled out again outside '
+        'billing.trial_days_for_cohort. Call that helper instead; a second '
+        'copy is exactly how the day-14-vs-day-30 bug happened twice:\n  '
+        + '\n  '.join(offenders))
+
+
+def test_single_source_of_truth_drives_every_caller():
+    """trial_days_for_cohort is the one definition, and the callers use it.
+
+    Guards the seam directly rather than by grepping: change the helper and
+    the Stripe grant must follow, or the copy a customer reads could disagree
+    with the charge date again.
+    """
     import inspect
+
     import auth
-    auth_src = inspect.getsource(auth.handle_oauth_callback)
-    assert "('mothersday_2026', 'demo_funnel')" in auth_src, (
-        "auth.py's 30-day cohort tuple changed; update billing.py's "
-        "create_checkout_session to match and fix this test's expectation")
-    billing_src = inspect.getsource(billing.create_checkout_session)
-    assert "('mothersday_2026', 'demo_funnel')" in billing_src
+
+    assert billing.trial_days_for_cohort(None) == 14
+    assert billing.trial_days_for_cohort('some_future_campaign') == 14
+    assert billing.trial_days_for_cohort('mothersday_2026') == 30
+    assert billing.trial_days_for_cohort('demo_funnel') == 30
+
+    for mod_src, who in (
+        (inspect.getsource(billing.create_checkout_session), 'billing checkout'),
+        (inspect.getsource(auth.handle_oauth_callback), 'auth trial_ends_at'),
+    ):
+        assert 'trial_days_for_cohort' in mod_src, (
+            f'{who} no longer derives trial length from the shared helper')
