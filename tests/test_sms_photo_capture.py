@@ -899,19 +899,69 @@ def test_short_list_still_names_every_item():
     assert 'things' not in body
 
 
-def test_user_submitted_prompt_demands_every_dated_item():
-    """Removing the camp narrowing was not enough — the model still
-    under-extracted (2 of 4 camp dates). A NEGATIVE instruction removed is
-    not a POSITIVE one added."""
-    import claude_parser
-    p = object.__new__(claude_parser.ClaudeParser)
-    p.user_submitted = True
-    header = p._role_header()
-    assert 'EXTRACT EVERY DATED ITEM' in header
-    assert 'four dates, return four items' in header
-    assert 'INCLUDE' in header
-    p.user_submitted = False
-    assert 'EXTRACT EVERY DATED ITEM' not in p._role_header()
+def test_extraction_bench_fails_when_dates_are_missing():
+    """REPLACES a tautological test (consultant audit 2026-07-28).
+
+    The old version asserted `'EXTRACT EVERY DATED ITEM' in header` — i.e.
+    that the prompt contains a sentence I wrote, which can never fail for
+    the reason that matters. The camp newsletter returned 2 of 4 dates
+    three separate times with CI green.
+
+    This asserts the BENCH's own contract instead: given a parser that
+    returns only 2 of the 4 expected dates, the bench must report FAIL.
+    The bench itself runs the real model server-side via
+    /admin/sms/extraction-bench."""
+    import sms_extraction_bench as bench
+
+    class _Under:
+        """Mimics the real failure: medication form + last day only."""
+        def parse_emails(self, emails):
+            return {'events': [{'title': 'Last Day of Camp',
+                                'date': '2026-08-14'}],
+                    'action_items': [{'task': 'Return medication form',
+                                      'deadline': '2026-08-03'}],
+                    'schedule_changes': [], 'items_to_bring': []}
+
+    out = bench.run_bench({}, {'timezone': 'America/New_York'},
+                          only='camp_newsletter_4_dates',
+                          parser_factory=lambda u, d: _Under())
+    assert out['verdict'] == 'FAIL'
+    r = out['results'][0]
+    assert r['passed'] is False
+    assert r['missing_dates'] == ['2026-08-09', '2026-08-11']
+
+
+def test_extraction_bench_passes_when_all_dates_present():
+    import sms_extraction_bench as bench
+
+    class _Complete:
+        def parse_emails(self, emails):
+            return {'events': [
+                        {'title': 'Visiting Day', 'date': '2026-08-09'},
+                        {'title': 'Color War', 'date': '2026-08-11'},
+                        {'title': 'Last Day of Camp', 'date': '2026-08-14'}],
+                    'action_items': [{'task': 'Return medication form',
+                                      'deadline': '2026-08-03'}],
+                    'schedule_changes': [], 'items_to_bring': []}
+
+    out = bench.run_bench({}, {'timezone': 'America/New_York'},
+                          only='camp_newsletter_4_dates',
+                          parser_factory=lambda u, d: _Complete())
+    assert out['verdict'] == 'PASS'
+    assert out['results'][0]['missing_dates'] == []
+
+
+def test_bench_cases_cover_the_real_founder_failures():
+    """The frozen fixtures ARE her screenshots, not invented samples."""
+    import sms_extraction_bench as bench
+    names = {c['name'] for c in bench.CASES}
+    assert 'camp_newsletter_4_dates' in names      # 2 of 4, three times
+    assert 'spirit_week_5_days' in names           # five weekdays
+    assert 'bake_sale_two_days' in names           # her typed note
+    assert 'carpool_thread_time_change' in names   # conversation shape
+    camp = next(c for c in bench.CASES
+                if c['name'] == 'camp_newsletter_4_dates')
+    assert len(camp['expect_dates']) == 4
 
 
 # ===========================================================================

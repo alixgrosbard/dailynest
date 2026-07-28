@@ -31388,6 +31388,41 @@ def admin_sms_moment_preview():
     return ev
 
 
+@app.route('/admin/sms/extraction-bench')
+def admin_sms_extraction_bench():
+    """Run the REAL parser over frozen founder screenshots and report
+    whether every expected date came back.
+
+    Exists because the founder was the only oracle for extraction quality
+    (consultant audit 2026-07-28): every SMS test injects the parsed
+    result, so CI stayed green while a camp newsletter returned 2 of 4
+    dated items three times. This runs server-side where
+    ANTHROPIC_API_KEY lives, so a prompt change is proven BEFORE it
+    reaches her phone.
+
+      /admin/sms/extraction-bench?key=...&user=EMAIL
+      /admin/sms/extraction-bench?key=...&user=EMAIL&case=camp_newsletter_4_dates
+
+    Read-only: parses text and compares. Writes nothing, sends nothing.
+    Costs a few Claude calls per run.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import sms_extraction_bench
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'ok': False, 'error': 'missing_user',
+                'usage': '/admin/sms/extraction-bench?key=...&user=<email>'}
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'ok': False, 'error': 'no_such_user'}
+    return sms_extraction_bench.run_bench(
+        db, user, only=(request.args.get('case') or '').strip() or None)
+
+
 @app.route('/admin/sms/debug-last')
 def admin_sms_debug_last():
     """FOUNDER diagnostic: the last 20 inbound-SMS parse captures (exact
