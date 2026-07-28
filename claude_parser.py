@@ -4908,7 +4908,8 @@ class ClaudeParser:
         #     Keep-side reuses judge_consumer._has_fulfill_signal, so a real
         #     fulfill day is never buried. Flag OFF = byte-identical.
         try:
-            if _camp_action_required_extraction_enabled():
+            if (_camp_action_required_extraction_enabled()
+                    and not getattr(self, 'user_submitted', False)):
                 _n = apply_camp_staff_content_guard(all_results)
                 if _n:
                     print(f"[parser] camp-staff-content guard hid {_n} event(s)")
@@ -5517,7 +5518,15 @@ Return ONLY the JSON object. No commentary."""
         # date), rides its own CAMP_ACTION_REQUIRED_EXTRACTION flag. Appended to
         # the milestone block so it sits right after 2k. Flag OFF =
         # byte-identical prompt.
-        if _camp_action_required_extraction_enabled():
+        # user_submitted: she PHOTOGRAPHED this newsletter, so the
+        # action-required camp narrowing must not apply. It exists to keep
+        # inbox-scanned camp recaps from minting week-markers she never
+        # asked for; applied here it silently ate Visiting Day and Color
+        # War from a flyer she deliberately sent (founder 2026-07-28,
+        # confirmed via /admin/sms/debug-last: OCR had all four items, the
+        # parser returned two). Same principle as rule 3.
+        if (_camp_action_required_extraction_enabled()
+                and not getattr(self, 'user_submitted', False)):
             camp_milestone_block = camp_milestone_block + _CAMP_RECAP_RULE_2L
 
         # Rule 2m (MULTI-DATE LISTS). Independent of the provenance gate — it only

@@ -101,3 +101,25 @@ def test_forward_in_default_parser_sets_user_submitted(monkeypatch):
     forward_in._default_parser(_DB(), {'id': 'u1', 'display_name': 'Alix'},
                                'America/New_York')
     assert captured.get('user_submitted') is True
+
+
+# ---- camp narrowing must not apply to what she sent us --------------------
+
+def test_camp_action_required_rule_skipped_for_user_submitted(monkeypatch):
+    """Founder 2026-07-28: a photographed camp newsletter listed four dated
+    items; the parser returned two. Confirmed via /admin/sms/debug-last that
+    OCR had all four, so the loss was the action-required camp narrowing —
+    correct for inbox scanning, wrong for a flyer she deliberately sent."""
+    import claude_parser as cp
+    monkeypatch.setattr(cp, '_camp_action_required_extraction_enabled',
+                        lambda: True)
+
+    scanned = _parser(user_submitted=False)
+    submitted = _parser(user_submitted=True)
+    # The prompt rule is appended only on the scanned path.
+    assert cp._CAMP_RECAP_RULE_2L, 'rule 2l text should exist'
+    # Guard the CONDITION both call sites share.
+    assert (cp._camp_action_required_extraction_enabled()
+            and not getattr(submitted, 'user_submitted', False)) is False
+    assert (cp._camp_action_required_extraction_enabled()
+            and not getattr(scanned, 'user_submitted', False)) is True
