@@ -3383,7 +3383,18 @@ class ClaudeParser:
                 "she snapped) because she wants something in it remembered. "
                 "Extract the events and to-dos it contains — school-related "
                 "or not, kids or not. Dinner plans with a friend, an "
-                "appointment, a schedule change all count.")
+                "appointment, a schedule change all count.\n\n"
+                "EXTRACT EVERY DATED ITEM. This is the most important rule "
+                "for content she sent us. If the page lists four dates, "
+                "return four items. Do NOT decide that some of them are "
+                "unimportant, routine, or 'just' informational — a camp "
+                "Visiting Day, a Color War, a last day, a due date are ALL "
+                "items she wants. She is not asking you to curate; she "
+                "already curated by sending it. Under-extracting is the "
+                "single worst failure here: a date she can see in the image "
+                "and cannot find in her digest destroys her trust in this "
+                "feature. When unsure whether something counts, INCLUDE "
+                "it.")
         return (
             "You are a helpful assistant for a busy working parent. Your "
             "job is to analyze their kid-related emails and extract "

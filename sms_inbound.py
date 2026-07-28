@@ -937,7 +937,29 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
     return f"{listing} {tail}".strip() if tail else listing
 
 
+# Beyond this many items, reading every one back is worse than a count:
+# she sent a long list precisely so she would not have to hold it in her
+# head (founder 2026-07-28: "If it's a long list, we don't need to repeat
+# all of them back. As long as we're certain it gets added.").
+NAME_EVERY_ITEM_UP_TO = 3
+
+
 def _added_reply(parsed: dict, tz_name: str = None) -> str:
+    n = _count_items(parsed)
+    if n > NAME_EVERY_ITEM_UP_TO:
+        # Name the SOONEST one so she can spot a wrong date immediately,
+        # and count the rest. The digest carries the detail.
+        rows = _dated_items_listing(parsed, tz_name)
+        soonest = ''
+        if rows:
+            rows = sorted(rows, key=lambda r: _sortable_date(r[1]))
+            title, d = rows[0]
+            soonest = (f"{_sms_phrase(title)} "
+                       f"{_friendly_date(d, tz_name)}").strip()
+        if soonest:
+            return (f"Got it, added {n} things. First up: {soonest}. "
+                    f"They're all in your digest.")
+        return f"Got it, added {n} things. They're all in your digest."
     listing = _name_all(parsed, tz_name)
     if not listing:
         return REPLY_ADDED.format(title='that')

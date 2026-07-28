@@ -868,3 +868,47 @@ def test_undated_items_sort_last():
               'action_items': [{'task': 'Buy a red folder', 'deadline': ''}]}
     out = sms_inbound._name_all(parsed, 'America/New_York')
     assert out.index('Field trip') < out.index('Buy a red folder')
+
+
+# ---- long lists: confirm the count, don't recite (founder 2026-07-28) ------
+
+def test_long_list_summarizes_instead_of_reciting():
+    parsed = {'events': [
+        {'title': 'Visiting Day - Riverside Day Camp', 'date': '2026-08-09'},
+        {'title': 'Color War - Riverside Day Camp', 'date': '2026-08-11'},
+        {'title': 'Last Day of Camp - Riverside Day Camp',
+         'date': '2026-08-14'}],
+        'action_items': [{'task': 'Return the medication form',
+                          'deadline': '2026-08-03'}],
+        'schedule_changes': [], 'items_to_bring': []}
+    body = sms_inbound._added_reply(parsed, 'America/New_York')
+    assert 'added 4 things' in body
+    # The SOONEST is named so a wrong date is still catchable.
+    assert 'Mon Aug 3' in body
+    assert 'Color War' not in body
+    assert len(body) <= 160
+
+
+def test_short_list_still_names_every_item():
+    parsed = {'events': [], 'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [
+                  {'task': 'Bring cupcakes', 'deadline': '2026-07-27'},
+                  {'task': 'Bring brownies', 'deadline': '2026-07-28'}]}
+    body = sms_inbound._added_reply(parsed, 'America/New_York')
+    assert 'cupcakes' in body and 'brownies' in body
+    assert 'things' not in body
+
+
+def test_user_submitted_prompt_demands_every_dated_item():
+    """Removing the camp narrowing was not enough — the model still
+    under-extracted (2 of 4 camp dates). A NEGATIVE instruction removed is
+    not a POSITIVE one added."""
+    import claude_parser
+    p = object.__new__(claude_parser.ClaudeParser)
+    p.user_submitted = True
+    header = p._role_header()
+    assert 'EXTRACT EVERY DATED ITEM' in header
+    assert 'four dates, return four items' in header
+    assert 'INCLUDE' in header
+    p.user_submitted = False
+    assert 'EXTRACT EVERY DATED ITEM' not in p._role_header()
