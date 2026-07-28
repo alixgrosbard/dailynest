@@ -62,9 +62,9 @@
 <!-- Zero results state (hidden initially) -->
 <div id="zero-state" style="display: none;">
     <div class="card" style="text-align: center; padding: 32px;">
-        <p style="font-size: 16px; color: var(--text); margin-bottom: 8px; font-weight: 600;">Your inbox is quiet right now. That's normal for this time of year.</p>
+        <p style="font-size: 16px; color: var(--text); margin-bottom: 8px; font-weight: 600;">{% if school_started %}Your inbox is quiet right now.{% else %}Your inbox is quiet right now. That's normal for this time of year.{% endif %}</p>
         <p style="font-size: 14px; color: #7C7C8A; margin-bottom: 24px;">
-            Summer is the quiet season. The school and activity email starts a week or two before the first bell, and DailyNest is already watching for it. Tell us anything specific you want us to catch.
+            {% if school_started %}DailyNest is watching your inbox and will surface school, camp, and activity mail as it arrives. Tell us anything specific you want us to catch.{% else %}Summer is the quiet season. The school and activity email starts a week or two before the first bell, and DailyNest is already watching for it. Tell us anything specific you want us to catch.{% endif %}
         </p>
         <textarea id="zero-override-text" rows="3" placeholder="e.g., soccer team emails from Coach Martinez, emails from Bright Horizons daycare" style="margin-bottom: 12px;"></textarea>
         <div style="display: flex; gap: 12px; justify-content: center;">
@@ -128,6 +128,9 @@
 
 <script>
 (function() {
+    // Server-computed so the seasonal copy retires itself once school
+    // starts, instead of depending on someone remembering to edit it.
+    var SCHOOL_STARTED = {{ 'true' if school_started else 'false' }};
     var messages = [
         "Looking through the last month of email...",
         "Finding messages about school, activities, and appointments...",
@@ -244,10 +247,13 @@
                 var shown = names.slice(0, 3).join(', ');
                 summaryP.textContent = "We're now watching " + shown +
                     (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '') +
-                    '. Quiet now, but school email picks up before the first bell.';
+                    (SCHOOL_STARTED
+                        ? ". We'll surface anything that needs you."
+                        : '. Quiet now, but school email picks up before the first bell.');
             } else {
-                summaryP.textContent = "We're watching your inbox. School email " +
-                    'picks up in the weeks before the first bell.';
+                summaryP.textContent = SCHOOL_STARTED
+                    ? "We're watching your inbox and will surface anything that needs you."
+                    : "We're watching your inbox. School email picks up in the weeks before the first bell.";
             }
         }
     }

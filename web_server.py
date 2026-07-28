@@ -1846,6 +1846,31 @@ def _in_summer_months(now=None) -> bool:
     return 5 <= now.month <= 8
 
 
+def _school_year_underway(now=None) -> bool:
+    """True once "before the first bell" has stopped being true for most users.
+
+    Any customer-facing copy that promises school email is still COMING must
+    check this, or it silently turns into a lie the week school starts and
+    keeps telling it until someone notices.
+
+    The boundary is Aug 10, chosen against the real start dates in our paid
+    geos rather than the calendar seasons: Atlanta Aug 3, Dallas/Nashville
+    Aug 11, LA Aug 12, Northeast ~Sep 3. Aug 10 keeps the off-season message
+    accurate for the majority while it is still true, and retires it before
+    the big Aug 11-12 wave. Deliberately NOT _in_summer_months (May-Aug),
+    which would keep promising a first bell to Georgia parents a week after
+    their kids went back.
+
+    Returns True Aug 10 through May 31; False June 1 through Aug 9.
+    """
+    now = now or datetime.now()
+    if now.month in (6, 7):
+        return False
+    if now.month == 8:
+        return now.day >= 10
+    return True
+
+
 def _grade_advance_window_open(now=None) -> bool:
     """True inside the fall grade-advance window Aug 20 – Sep 15 (inclusive)."""
     now = now or datetime.now()
@@ -2906,7 +2931,10 @@ def scan_preview():
     """Show the inbox scan preview page."""
     db = Database()
     user = db.get_user(session['user_id'])
-    return render_template('scan_preview.html', user=user)
+    # Drives the seasonal copy. Once school is underway, any line promising
+    # that school email is still coming is false, so the template swaps it.
+    return render_template('scan_preview.html', user=user,
+                           school_started=_school_year_underway())
 
 
 @app.route('/api/scan/start', methods=['POST'])
