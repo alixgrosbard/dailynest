@@ -3,6 +3,66 @@
 Paste this whole file as the opening prompt for the next session. It is written
 to be read cold, with no access to the prior transcript.
 
+## The goal, and the clock
+
+**The product goal: build the most accurate parenting tool on the market, and
+have it accurate before the school email starts arriving.**
+
+Accuracy is not a feature of DailyNest, it is the entire product. A parent hands
+over her inbox because she is trusting us to be right about her kid. One wrong
+date, one item tagged to the wrong child, one permission slip we silently
+dropped, and she is back to reading every email herself, except now she is also
+paying us. A digest that is 90 percent right is not 90 percent of a product. It
+is a product she cannot rely on, which is worth close to nothing. Wrong is worse
+than missing, and missing is worse than noisy.
+
+**The clock is real and it is short.** These are the actual start dates in our
+paid geos, taken from `_school_year_underway()` in `web_server.py:1849`, not
+from the calendar:
+
+- Atlanta: August 3
+- Dallas and Nashville: August 11
+- Los Angeles: August 12
+- Northeast: around September 3
+
+Today is July 28. Atlanta is six days out. The volume of real school email
+begins in under a week, and it ramps through August. Everything that is wrong in
+the extraction pipeline right now will be wrong at scale, on real parents, in
+the middle of a paid acquisition push, starting in six days.
+
+**What that means for how you prioritize.** This session was funnel and copy work,
+signup, pricing, and removing claims the product could not back up. That work was
+necessary because ads are already spending, but it is not the mission. The
+mission is accuracy: the scanner deciding correctly what is kid-related, the
+parser extracting the right date and the right child, the digest showing the
+right thing to the right parent. If you find yourself choosing between polishing
+a surface and fixing an extraction defect, fix the extraction defect. Read
+`docs/CONVERGENCE_PLAN.md` before any pipeline work, and lead status reports with
+the weekly accuracy number rather than a list of things you fixed.
+
+## The standard: triple check everything
+
+Alix asked for this explicitly and it is the direct lesson of this session. Do
+not report anything as true, working, live, or fixed on the strength of one
+observation.
+
+For anything you are about to tell her, verify it three independent ways where
+three exist. A change is not shipped because you committed it, it is shipped
+because the running site serves it. A claim in copy is not true because it sounds
+plausible, it is true because you traced it to the code path that produces the
+behavior. A fix is not working because the test passes, because the test may be
+asserting the wrong thing, which is exactly what happened here: four test files
+were pinning false strings in place and the suite stayed green for weeks.
+
+The three checks that caught real problems today were reading the code path,
+grepping the HTML the production server actually returned, and running the
+classifier on the literal input string before putting it in a mockup. Each one
+caught something the other two would have missed.
+
+When you cannot verify something, say so in those words. "I have not confirmed
+this" is always acceptable. Stating something as fact and being wrong is not,
+and it happened twice today. Both are documented below so they are not repeated.
+
 ## Who you are working for and how she works
 
 Alix, founder of DailyNest, non-technical on paid media and deliberately so. She
@@ -237,9 +297,22 @@ filter, or guard without deleting one first.
 
 ## First five minutes of the next session
 
-Read `docs/CONVERGENCE_PLAN.md` and this file. Run `curl -s
-https://dailynest.io/health` and compare to `git rev-parse --short origin/main`
-so you know what is actually deployed before you claim anything. Run the suite
-with `python3 -m pytest tests/ -q`, which takes about three minutes and should
-report 6,904 passing. Then write the three owed Notion entries, then ask Alix
-about the drip rewrite and her truncated sentence.
+Read `docs/CONVERGENCE_PLAN.md` and this file, in that order. Run `curl -s
+https://dailynest.io/health` and compare it to `git rev-parse --short
+origin/main` so you know what is actually deployed before you claim anything.
+Run the suite with `python3 -m pytest tests/ -q`, which takes about three
+minutes and should report 6,904 passing.
+
+Then clear the two things that are cheap and owed: the three Notion Production
+Log entries, and the two questions for Alix (the drip rewrite decision and her
+truncated sentence).
+
+Then get onto the mission. The open items listed above are surface work and
+housekeeping. None of them make the product more accurate, and accuracy against
+real school email in six days is what actually decides whether this works. The
+highest-value thing a fresh session can do is measure where extraction is wrong
+today, on real inboxes, and fix the largest class of error rather than the
+loudest anecdote. Ask Alix what the current weekly accuracy number is and where
+she is seeing it break. If nobody is measuring it, that is the first thing to
+build, because you cannot improve what you are not counting, and there are six
+days before the volume arrives.
