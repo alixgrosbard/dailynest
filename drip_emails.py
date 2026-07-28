@@ -9,6 +9,18 @@ The standalone "Co-parent reminder" and "Customization nudge" cron jobs
 are no longer needed — both are folded into this main sequence.
 """
 
+import os
+
+
+def _forward_in_address() -> str:
+    """The address customers forward PDFs to, from the SAME source of truth the
+    receiver + confirmation reply use (email_service.send_forward_in_confirmation
+    reads this env var; the inbound route in web_server handles save@). Never
+    hardcode a second literal here — a customer-facing 'forward to X' must always
+    match the mailbox that is actually listening. `upload@dailynest.io` is an
+    internal source_sender label for dashboard uploads, NOT an inbound address."""
+    return os.environ.get('FORWARD_IN_ADDRESS', 'save@dailynest.io')
+
 
 DRIP_SCHEDULE = {
     # Campaign v2 (May 16 2026). Five recurring drips + one one-shot
@@ -474,13 +486,18 @@ def _drip_4(user_stats: dict = None) -> dict:
 
 def _drip_7(greeting: str = '') -> dict:
     """Day 11. Forward a PDF. Anchors on a real moment (school calendar,
-    camp schedule, spring season PDF) and gives the forward-to address."""
+    camp schedule, spring season PDF) and gives the forward-to address.
+    The address is resolved from _forward_in_address() — the same source of
+    truth the inbound receiver uses — so the instruction can never point a
+    customer at a mailbox nothing is listening on (the upload@ dead-mailbox
+    bug, 2026-07-28)."""
+    fwd = _forward_in_address()
     text_body = (
         "Got a PDF schedule? Forward it to us.\n\n"
         "School calendars. Camp schedules. Spring season practice times. "
         "If a school or activity sends you a PDF, you don't have to type "
         "it in yourself.\n\n"
-        "Forward the email to upload@dailynest.io and we'll parse it, tag "
+        f"Forward the email to {fwd} and we'll parse it, tag "
         "the right kid, and add the dates to your digest.\n\n"
         "Anyone on your digest can forward to that address. Co-parent, "
         "sitter, anyone you've added.\n\n"
@@ -498,7 +515,7 @@ def _drip_7(greeting: str = '') -> dict:
             "type it in yourself."
         )
         + _body_para(
-            'Forward the email to <strong>upload@dailynest.io</strong> and '
+            f'Forward the email to <strong>{fwd}</strong> and '
             "we'll parse it, tag the right kid, and add the dates to your "
             "digest."
         )
