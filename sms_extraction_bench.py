@@ -122,6 +122,27 @@ def _titles(parsed: dict) -> list:
     return out
 
 
+def _diagnose(expected, raw_dates, final_dates) -> str:
+    """Name WHERE a date was lost, so the next fix targets the right layer."""
+    if not expected:
+        return 'n/a'
+    if not raw_dates or (raw_dates and str(raw_dates[0]).startswith(
+            'raw-capture-failed')):
+        return 'unknown (raw capture unavailable)'
+    missing_final = [d for d in expected if d not in (final_dates or [])]
+    if not missing_final:
+        return 'ok'
+    missing_raw = [d for d in expected if d not in raw_dates]
+    if missing_raw == missing_final:
+        return ('MODEL UNDER-EXTRACTED: the dates never came back from the '
+                'model, so no guard change can fix this — it is a prompt or '
+                'input-quality problem')
+    if not missing_raw:
+        return ('GUARD DROPPED: the model DID return these dates and the '
+                'post-extraction guard stack removed them')
+    return 'MIXED: some lost at the model, some at a guard'
+
+
 def run_bench(db, user, only=None, parser_factory=None) -> dict:
     """Parse every case with the REAL user-submitted parser and report
     pass/fail per case. parser_factory is an injectable seam so the unit
@@ -151,6 +172,19 @@ def run_bench(db, user, only=None, parser_factory=None) -> dict:
                             'error': f'{type(e).__name__}: {e}'})
             continue
 
+        # RAW (pre-guard) capture. Without this the bench can detect a
+        # missing date but not DIAGNOSE it: "the model returned 2" and
+        # "the model returned 4 and a guard dropped 2" look identical in
+        # the final output (consultant, 2026-07-28). _parse_batch is the
+        # model's own answer before the post-extraction guard stack runs.
+        raw_dates, raw_items = None, None
+        try:
+            raw = parser._parse_batch([email]) or {}
+            raw_dates = sorted(set(_extracted_dates(raw)))
+            raw_items = _count_items(raw)
+        except Exception as e:                        # noqa: BLE001
+            raw_dates = [f'raw-capture-failed: {type(e).__name__}']
+
         got_dates = _extracted_dates(parsed)
         missing = [d for d in (case.get('expect_dates') or [])
                    if d not in got_dates]
@@ -168,6 +202,13 @@ def run_bench(db, user, only=None, parser_factory=None) -> dict:
             'got_dates': sorted(set(got_dates)),
             'missing_dates': missing,
             'titles': _titles(parsed),
+            # The diagnosis: if raw has the date and final doesn't, a GUARD
+            # dropped it. If raw is missing it too, the MODEL under-extracted
+            # and no guard change can help.
+            'raw_dates_before_guards': raw_dates,
+            'raw_item_count': raw_items,
+            'diagnosis': _diagnose(case.get('expect_dates') or [],
+                                   raw_dates, got_dates),
         })
 
     passed = sum(1 for r in results if r.get('passed'))
