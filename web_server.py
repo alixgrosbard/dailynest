@@ -2862,6 +2862,10 @@ def onboard_schedule():
                 if len(_digits) == 10:
                     db.record_texting_beta_request(
                         email=(user.get('email') or ''), phone=f"+1{_digits}")
+                    # Surfaces the "save us to your contacts" card on the next
+                    # screen they land on, so our first text isn't an unknown
+                    # number they ignore or report as spam.
+                    session['sms_optin_just_saved'] = True
                     print(f"[SMS-beta] onboarding opt-in stored ***{_digits[-4:]}")
                 else:
                     print("[SMS-beta] onboarding opt-in skipped: unusable phone")
@@ -3573,8 +3577,26 @@ def dashboard():
 
         # Manage-subscription target: hidden for partners (same as v3). Billing
         # portal is a POST form in the template.
+        # One-time "save us to your contacts" card, shown on the first screen
+        # after a texting opt-in. Popped so it appears once and never nags.
+        # Durable check, not a session flag: the opt-in happens before the
+        # Stripe round-trip and this card renders after it, so session state
+        # can be gone by now (iOS ITP). Session only records that it's been
+        # shown, so the worst failure is showing twice rather than never.
+        _sms_just_saved = False
+        try:
+            if not session.get('sms_contact_card_shown'):
+                _sms_just_saved = db.has_texting_beta_request(user.get('email') or '')
+                if _sms_just_saved:
+                    session['sms_contact_card_shown'] = True
+        except Exception as _e:
+            print(f"[SMS-beta] contact-card check failed: {_e!r}")
+        session.pop('sms_optin_just_saved', None)
+
         return render_template('home_v4.html',
                               user=user,
+                              sms_optin_just_saved=_sms_just_saved,
+                              sms_from_number=os.environ.get('TWILIO_PHONE_NUMBER', '').strip(),
                               children=children,
                               home_kid_cards=home_kid_cards,
                               greeting_word=greeting_word,

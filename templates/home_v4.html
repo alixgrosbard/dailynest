@@ -349,6 +349,24 @@
 {% block content %}
 <div class="home4">
 
+    {# One-time card after a texting opt-in. Our first text arrives from an
+       unfamiliar number, which people ignore or report as spam; saving the
+       contact first is the cheapest fix. Popped from session in the route so
+       it shows once. #}
+    {% if sms_optin_just_saved %}
+    <div style="background: var(--paper, #fff); border: 1px solid var(--line, #E4DCD0);
+                border-left: 4px solid var(--coral, #E8726A); border-radius: 12px;
+                padding: 18px 20px; margin-bottom: 22px;">
+        <div style="font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 5px;">
+            Save DailyNest to your contacts
+        </div>
+        <p style="font-size: 13.5px; color: var(--text-dim, #5B5B66); line-height: 1.55; margin: 0;">
+            So our texts show up as DailyNest, not a mystery number.{% if sms_from_number %}
+            <br><a href="sms:{{ sms_from_number }}" style="font-weight: 700; color: var(--blue, #4A7AE5); text-decoration: none;">{{ sms_from_number }}</a>{% endif %}
+        </p>
+    </div>
+    {% endif %}
+
     <h1 class="home4-greeting">{{ greeting_word }}, <em>{{ greeting_name }}</em>.</h1>
 
     {# Ten-second status line: derived in the route from the next dated events

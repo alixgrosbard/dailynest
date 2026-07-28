@@ -4394,6 +4394,32 @@ class Database:
             conn.commit()
             return True
 
+    def has_texting_beta_request(self, email: str) -> bool:
+        """True if this email has an unapproved texting-beta request.
+
+        Used to decide whether to show the "save us to your contacts" card.
+        Reading the durable row rather than a session flag matters because the
+        opt-in happens BEFORE the Stripe round-trip and the card renders
+        after it; iOS Safari can evict session state in between, and a
+        session-only flag would silently never show. Worst case here is the
+        card appearing twice, which is harmless; the session-only version
+        fails by never appearing at all.
+        """
+        if not (email or '').strip():
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT 1 FROM texting_beta_requests "
+                    "WHERE email = ? AND approved_at IS NULL LIMIT 1",
+                    ((email or '').strip().lower(),),
+                )
+                return cur.fetchone() is not None
+        except Exception:
+            # Table may not exist yet on a fresh DB; absence is not an error.
+            return False
+
     def dismiss_grade_prompt(self, child_id: str) -> bool:
         """Stamp children.grade_confirmed_at without changing the grade —
         used when a parent answers "No, edit" on the fall grade-advance
