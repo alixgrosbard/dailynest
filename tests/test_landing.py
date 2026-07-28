@@ -100,11 +100,15 @@ class TestLandingV3Flag:
         # New pricing bullets
         assert 'Nothing slips' in body
         assert 'One missed camp deposit' in body
-        # Texting card rewrite: answers from the family's own plan, texts you first.
+        # Texting card: it captures what you send and nudges you the night
+        # before. It does NOT answer questions -- sms_inbound.REPLY_QUESTION
+        # is "I can't answer questions quite yet". These asserts used to pin
+        # the Q&A claim in place; they now guard against it coming back.
         # "Snap the flyer" (a competitor lift) must be gone everywhere.
-        assert 'soccer practice this weekend' in body
         assert 'texts you first' in body
-        assert 'answers from your family' in body
+        assert 'lands on the right kid' in body
+        assert 'soccer practice this weekend' not in body
+        assert 'answers from your family' not in body
         assert 'answers what you ask' not in body
         assert 'Snap the flyer' not in body
         # De-Sense pass: none of the echoed competitor phrasings survive in v3.
