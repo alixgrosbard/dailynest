@@ -1,13 +1,16 @@
-"""Founder-directed digest cleanup (2026-07-28): strip copy that teaches
-controls the fleet-wide new layout no longer renders, strip the "we'll learn
-from it" language, de-duplicate the footer settings link, and enforce the
-ONE-ASK rule (a single digest renders at most one onboarding callout).
+"""Founder-directed digest cleanup (2026-07-28): ZERO growth/education cards in
+the digest, strip copy that teaches controls the new layout no longer renders,
+strip the "we'll learn from it" language, and de-duplicate the footer settings
+link.
 
 Backstory: a brand-new customer's first digest showed ZERO content items then
 THREE stacked onboarding cards, and every control those cards named (Edit,
 Dismiss, Who's got it?) had already been cut from the new-layout rows — the
-copy taught three buttons that no longer exist. These tests lock the fix so it
-can't silently regress.
+copy taught three buttons that no longer exist. The founder's rule: the digest
+is the product and its job is proof; growth asks belong in the drip sequence,
+not inside the digest. So every promo/education callout was deleted. The only
+survivor is a single diagnostic SENTENCE (no card, no CTA) that explains why a
+digest is light when no kids are registered. These tests lock that.
 """
 import os
 import sys
@@ -66,9 +69,8 @@ def _full_html(variant='new', db=None):
 
 
 # ---------------------------------------------------------------------------
-# ONE-ASK RULE — at most one onboarding callout per digest, even when several
-# are eligible. The brand-new account below qualifies for BOTH add-kids and
-# share-the-load; exactly one card (the higher-priority add-kids) must render.
+# ZERO-PROMO-CARD RULE — the digest renders no growth/education callout, even
+# for the brand-new account below that used to qualify for all of them at once.
 # ---------------------------------------------------------------------------
 class TestNoPromoCards:
     """Founder decision 2026-07-28: the digest carries ZERO growth/education
@@ -97,26 +99,34 @@ class TestNoPromoCards:
         assert 'Share the load' not in html
         assert 'Add a recipient' not in html
 
-    def test_diagnostic_sentence_has_no_card_or_pill_button(self):
-        """The one permitted survivor states WHY the digest is light. It must
-        read as body copy: no bordered card, no pill CTA."""
+    def test_diagnostic_sentence_present_and_is_plain_body_copy(self):
+        """The one permitted survivor states WHY the digest is light (no kids
+        registered, empty digest). It renders as body copy \u2014 no pill CTA, no
+        settings/dismiss link \u2014 and the digest carries no CTA pill at all on
+        this empty shape."""
         db = _BrandNewStubDB()
         html = _full_html('new', db)
-        if 'no kids are set up yet' in html:
-            # It is a sentence, not a card: no pill button, no card border.
-            assert 'border-radius:100px' not in html
-            assert 'Add your kids \u2192' not in html
+        assert 'no kids are set up yet' in html
+        # A sentence, not a card: no pill button, no CTA links.
+        assert 'border-radius:100px' not in html   # pill-button radius
+        assert 'Add your kids \u2192' not in html
+        assert '/settings/children' not in html
+        assert '/digest/nudge/kids/dismiss' not in html
+
+    def test_no_diagnostic_sentence_when_kids_registered(self):
+        class _HasKidStubDB(_BrandNewStubDB):
+            def get_user_children(self, *a, **k):
+                return [{'name': 'Nolan'}]
+        html = _full_html('new', _HasKidStubDB())
+        assert 'no kids are set up yet' not in html
 
 
 # ---------------------------------------------------------------------------
 # STALE-CONTROL GUARD — the new-layout digest must never name a PER-ROW control
 # its rows don't render. This is the founder-facing regression that started the
 # whole cleanup: rows dropped Edit / Dismiss / "Who's got it?" but the copy
-# still taught them. (The add-kids nudge card carries its own working "Dismiss"
-# link that dismisses the CARD — that's a live affordance, not a stale row
-# control, so these guards run on a household WITH a kid where the nudge card
-# doesn't render and the only Edit/Dismiss/Who's-got-it that could appear would
-# be a per-row one.)
+# still taught them. With the promo cards now deleted, no card-level Dismiss
+# link exists either, so the guard is unambiguous fleet-wide.
 # ---------------------------------------------------------------------------
 class _KidContentDB(_BrandNewStubDB):
     def get_user_children(self, *a, **k):

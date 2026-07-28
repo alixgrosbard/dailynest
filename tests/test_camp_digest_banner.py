@@ -1,8 +1,10 @@
-"""Top-of-digest 'add your camps' banner + its auto-hide / dismiss / tracking.
+"""The camp-nudge dismiss route + token still round-trip after the digest
+callout cards were deleted.
 
-Mirrors the existing zero-kids 'add your kids' nudge. Shows when a household
-HAS kids but NO camp logged; vanishes the moment any kid gets a camp (self-serve
-or a reply you enter) or the parent dismisses it (snoozed 14 days).
+The 'add your camps' top-of-digest CALLOUT (_v2_render_camp_top_callout) was
+DELETED 2026-07-28 with the rest of the growth/education callout family — zero
+growth cards in the digest (founder). The signed dismiss route/token are kept
+as harmless plumbing (fail-closed on a bad token), so those tests remain.
 """
 from datetime import datetime
 
@@ -15,34 +17,6 @@ def _sender(temp_db, uid):
     s.user_id = uid
     s.base_url = "https://dailynest.io"
     return s
-
-
-class TestCampBannerGating:
-    def test_retired_returns_empty_even_when_kids_no_camp(self, temp_db):
-        # RETIRED 2026-06-26 (founder: remove the top tip/nudge banners). The
-        # camp top callout is now always empty, even for the kids-but-no-camp
-        # case it used to target. To restore, remove the early return in
-        # _v2_render_camp_top_callout.
-        uid = temp_db.create_user("cb@x.com", "g-cb", "CB")
-        temp_db.add_child(uid, "Jack")  # a kid, no camp
-        assert _sender(temp_db, uid)._v2_render_camp_top_callout() == ''
-
-    def test_hidden_when_no_kids(self, temp_db):
-        # The zero-kids 'add your kids' nudge owns that case; camp nudge stays quiet.
-        uid = temp_db.create_user("cb2@x.com", "g-cb2", "CB2")
-        assert _sender(temp_db, uid)._v2_render_camp_top_callout() == ""
-
-    def test_hidden_when_a_kid_already_has_a_camp(self, temp_db):
-        uid = temp_db.create_user("cb3@x.com", "g-cb3", "CB3")
-        temp_db.add_child(uid, "Addie",
-                          programs=[{"name": "Camp Vega", "type": "sleepaway"}])
-        assert _sender(temp_db, uid)._v2_render_camp_top_callout() == ""
-
-    def test_hidden_when_recently_dismissed(self, temp_db):
-        uid = temp_db.create_user("cb4@x.com", "g-cb4", "CB4")
-        temp_db.add_child(uid, "Bo")
-        temp_db.update_user(uid, camp_nudge_dismissed_at=datetime.now().isoformat())
-        assert _sender(temp_db, uid)._v2_render_camp_top_callout() == ""
 
 
 class TestCampNudgeDismissRoute:

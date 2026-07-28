@@ -19377,14 +19377,11 @@ class DigestSender:
         _tw_row_sink = []
 
         # Share the load callout used to be appended here (inside the
-        # operational sections list). As of May 13 it moved to a
-        # TIPS block at the very top of the body — assembled alongside
-        # the onboarding "Make DailyNest smarter" banner under a
-        # shared TIPS section header. See tips_block_html assembly
-        # later in this function (near the onboarding_tip_html block).
-        # Intentionally left as a comment, not deleted, so a future
-        # search for "share-load" inside the On Deck section lands
-        # here and the move is traceable.
+        # operational sections list), then moved to a top-of-body TIPS
+        # block. As of 2026-07-28 the whole growth/education callout family
+        # (share-load, add-kids, camps, the Edit/Dismiss tip) was DELETED
+        # from the digest — zero growth cards in the digest (founder). No
+        # callout renders here or anywhere in the digest anymore.
 
         # On Deck top strip — only renders when at least one of today's
         # items is already assigned. Self-suppresses when there are no

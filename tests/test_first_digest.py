@@ -133,31 +133,38 @@ def _sender(db, uid):
     )
 
 
-class TestZeroKidsCallout:
-    def test_renders_when_no_kids(self, temp_db):
-        uid = temp_db.create_user("nokids@example.com", "g-nk", "NoKids")
-        html = _sender(temp_db, uid)._v2_render_add_kids_top_callout()
-        assert "Add your kids" in html
-        assert "/settings/children" in html
-        assert "/digest/nudge/kids/dismiss" in html  # dismiss link present
+class TestZeroKidsDiagnosticLine:
+    """The zero-kids "add your kids" CALLOUT CARD was DELETED 2026-07-28 (zero
+    growth cards in the digest). The signal survives only as a single plain
+    diagnostic sentence — no card, no CTA button, no eyebrow, no dismiss link —
+    and only when the digest is otherwise empty AND no kids are registered.
+    """
+    _EMPTY = {'events': [], 'action_items': [], 'items_to_bring': [],
+              'schedule_changes': [], 'coming_up': []}
 
-    def test_empty_when_kids_exist(self, temp_db):
+    def test_diagnostic_line_when_no_kids_and_empty(self, temp_db):
+        uid = temp_db.create_user("nokids@example.com", "g-nk", "NoKids")
+        html = _sender(temp_db, uid)._generate_html_v2(dict(self._EMPTY), 0)
+        assert 'no kids are set up yet' in html
+        # The old CARD is gone: no CTA button, no settings link, no dismiss link.
+        assert '/settings/children' not in html
+        assert '/digest/nudge/kids/dismiss' not in html
+        assert 'Add your kids' not in html
+
+    def test_no_diagnostic_line_when_kids_exist(self, temp_db):
         uid = temp_db.create_user("haskids@example.com", "g-hk", "HasKids")
         temp_db.add_child(uid, "Nolan")
-        assert _sender(temp_db, uid)._v2_render_add_kids_top_callout() == ''
+        html = _sender(temp_db, uid)._generate_html_v2(dict(self._EMPTY), 0)
+        assert 'no kids are set up yet' not in html
+        assert 'Add your kids' not in html
 
-    def test_empty_when_recently_dismissed(self, temp_db):
-        from datetime import datetime
-        uid = temp_db.create_user("snooze@example.com", "g-sn", "Snooze")
-        temp_db.update_user(uid, kids_nudge_dismissed_at=datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'))
-        assert _sender(temp_db, uid)._v2_render_add_kids_top_callout() == ''
-
-    def test_reappears_after_14_days(self, temp_db):
-        from datetime import datetime, timedelta
-        uid = temp_db.create_user("old@example.com", "g-old", "Old")
-        old = (datetime.utcnow() - timedelta(days=20)).strftime('%Y-%m-%d %H:%M:%S')
-        temp_db.update_user(uid, kids_nudge_dismissed_at=old)
-        assert "Add your kids" in _sender(temp_db, uid)._v2_render_add_kids_top_callout()
+    def test_no_growth_card_even_when_no_kids(self, temp_db):
+        # The card and all its affordances are gone regardless of digest state.
+        uid = temp_db.create_user("nc@example.com", "g-nc", "NC")
+        html = _sender(temp_db, uid)._generate_html_v2(dict(self._EMPTY), 0)
+        assert 'Share the load' not in html
+        assert '/settings/recipients' not in html
+        assert 'Add a recipient' not in html
 
 
 class TestNudgeDismissTokenAndRoute:
