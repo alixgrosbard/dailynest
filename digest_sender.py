@@ -4532,6 +4532,28 @@ class DigestSender:
             print(f"[subject-voice] candidate build skipped "
                   f"(non-fatal): {_cand_err}")
             return []
+        # General-school items render in their own block and are NOT tracked as
+        # op rows, so without this they are invisible to the subject. See the
+        # partition call site for the founder anchor.
+        try:
+            for g in (getattr(self, '_v2_general_school_items', None) or []):
+                if not isinstance(g, dict):
+                    continue
+                out.append({
+                    'kind': 'event' if (g.get('title')
+                                        and not g.get('task')) else 'action',
+                    'text': (g.get('title') or g.get('task')
+                             or g.get('change') or ''),
+                    'child_name': (g.get('child')
+                                   or g.get('child_name') or ''),
+                    'date': (g.get('date') or g.get('deadline')
+                             or g.get('start_time') or ''),
+                    'item_type': (g.get('event_type') or g.get('item_type')
+                                  or ''),
+                })
+        except Exception as _gsc_e:
+            print(f"[subject-voice] general-school candidates skipped "
+                  f"(non-fatal): {_gsc_e}")
         # A weekday word that contradicts the date printed beside it is wrong
         # in the subject line for the same reason it is wrong in the body
         # (joshgold, 2026-07-25: "Tuesday" on a July 29 item, in BOTH). The
@@ -19335,6 +19357,7 @@ class DigestSender:
                 # rest of the digest already treats them. v3's Today bucket re-reads
                 # today_actions/today_events below, so reassigning them here flows
                 # through; today_rows_html (legacy fallback) is re-rendered too.
+                self._v2_general_school_items = []
                 _gs_ta, _gs_te, _gs_ra, _gs_tw, _gs_cu, _gs_items = \
                     self._v2_partition_general_school(
                         today_actions, today_events,
@@ -19343,6 +19366,16 @@ class DigestSender:
                     _gs_items, row_sink=_gs_row_sink)
                 if _gs_block:
                     general_school_html = _gs_block
+                    # SUBJECT CANDIDACY (founder 2026-07-28: "the subject line
+                    # should be flagging the thing that is today"). Her digest
+                    # led with "Tomorrow: ... Magic Show" while a TODAY item --
+                    # the Fieldston bake sale, bring brownies -- sat in this
+                    # block. Partitioning pulls these out of the lists the
+                    # subject composer draws from, so a today-dated
+                    # general-school item could never win the subject no matter
+                    # how imminent it was. They ARE rendered, so they are
+                    # legitimate candidates; today-ness must beat section.
+                    self._v2_general_school_items = list(_gs_items or [])
                     today_actions, today_events = _gs_ta, _gs_te
                     rest_actions, rest_this_week, coming_up_capped = _gs_ra, _gs_tw, _gs_cu
                     today_rows_html = self._v2_render_sorted_rows(today_actions, today_events)
