@@ -174,7 +174,52 @@ must report it as its own bucket, never fold it into "healthy".
 2. Render connector re-auth (blocks log access + the staging service, #247).
 3. The unverifiable-date pile (§6) — deferred by the founder until sized.
 
-**APPROVED, IN FLIGHT:**
+**LATE-EVENING ADDENDUM — READ THIS BEFORE ITEM 4.**
+
+After this document was first written, building the cleanup uncovered a LIVE
+wrong-date generator and item 4 was BLOCKED. Sequence:
+
+- The cleanup was to reuse `claude_parser._title_date_contradiction`
+  (shipped this morning as 533ca35, gated `TEXT_DATE_AUTHORITY`, **default
+  ON**, applied at parse time to events, action_items, schedule_changes and
+  items_to_bring at claude_parser.py:4272).
+- The executor ran the brief's own fixture through it BEFORE building, and
+  it returned a wrong date. `"…Scene into Song (July 6-10)"` → **June 10**.
+  `"Book fair Oct 12-16"` → **December 16**. `"Session 2 (August 3-7)"` →
+  **March 7**. Cause: `_MD_NUM_RE` accepts `-` as a separator and is tried
+  BEFORE the month-name matcher, so the `6-10` tail of "July 6-10" matches
+  as month 6 / day 10 and returns before "July" is ever read.
+- Then a second, worse class: a hyphenated number pair with NO month name.
+  A scan of 889 real stored titles found 38 such titles and **zero were
+  dates** — they are ages, grades and clock times. Read as month/day they
+  fabricate a date from a CHILD'S AGE: `"All-Sports Summer Camp ends (Ages
+  6-13)"` → June 13; `"Week 6 Session End (Grades 4-6)"` → April 6.
+
+MITIGATION IN PLACE: the founder set `TEXT_DATE_AUTHORITY=0` in Render on
+2026-07-28 evening. **That env var is what is protecting production. Do not
+remove it until the fix below is pushed AND she greenlights.** Note it is
+NOT in the /admin/flags registry, so you cannot read its state there (R10) —
+ask her or infer from behavior.
+
+FIX BUILT, LOCAL, **UNPUSHED** (4 commits: 5d1afbe, b69f6b5, 5e227e8,
+d1eace4; full suite 6952 passed):
+- a month name now beats a range tail in `resolve_reference`;
+- `_title_date_contradiction` ABSTAINS on month-name ranges and on bare
+  hyphenated pairs with no month name;
+- year-bearing forms ("06-20-2026", "10-14-26") and slash/dot forms still
+  correct — two boundary bugs in the first cut were caught by an
+  independently written test file, `tests/test_title_date_age_ranges.py`;
+- a caution comment on `resolve_reference` recording that it now returns the
+  range START, and the evidence bar a future live caller must clear.
+Accepted cost, deliberate: a title writing Oct 14 as a bare "10-14" with no
+month named is no longer correctable.
+
+FIRST DECISION FOR THE FOUNDER: push those 4 commits, then remove
+`TEXT_DATE_AUTHORITY=0` so the correction that genuinely works (the pajama
+anchor) comes back without the range/age defect. Item 4 stays blocked until
+that lands. Task #271 has the full detail.
+
+**APPROVED BUT BLOCKED ON THE ADDENDUM ABOVE:**
 4. **Title-date correction (#269).** Founder approved 2026-07-28. 19 rows
    across 9 accounts have a stored date contradicting a date in their own
    title (laurajill.altman 7, jessanfang 3, beckykatzdavis 4, joshgold 2,
