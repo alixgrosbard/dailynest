@@ -8,7 +8,7 @@ This is the whole customer email flow, rewritten. Read it top to bottom. Nothing
 
 ## 1. What's wrong today, in plain English
 
-The emails we send after someone signs up were written for a version of DailyNest that no longer exists. Three of the five teach buttons we removed (the old Edit, Who's got it, and Dismiss controls). One pointed people at a mailbox that wasn't real. The two-week email lands on the same day the card gets charged $240 and never once mentions the charge, which is the fastest way to earn a chargeback. And then the whole thing just stops. After day 14, a paying customer never hears from us again. If Google quietly drops the connection and her digests stop arriving, we don't tell her. She assumes it's broken, and she cancels. That last one is almost certainly costing us customers right now, silently.
+The emails we send after someone signs up were written for a version of DailyNest that no longer exists. Two of the five teach buttons we removed (between them, the old Edit, Who's got it, and Dismiss controls). One pointed people at a mailbox that wasn't real. The two-week email lands on the same day the card gets charged $240 and never once mentions the charge, which is the fastest way to earn a chargeback. And then the whole thing just stops. After day 14, a paying customer never hears from us again. If Google quietly drops the connection and her digests stop arriving, we don't tell her. She assumes it's broken, and she cancels. That last one is almost certainly costing us customers right now, silently.
 
 So here's the change. We pause the old sequence (already done, tonight). We rebuild it around the only two weeks that decide anything, the free trial. We go quiet for happy paying customers, because the digest itself is the relationship and another email is the opposite of what we sell. And we build the money-protection emails that don't exist yet: the reconnect notice, the renewal heads-up, the failed-payment recovery, and the cancel-save. Fewer emails, each one earning its place.
 
@@ -58,7 +58,11 @@ Every moment a customer could be in, what we send, when, and who gets it. Read t
 | T3 | Day-7 check-in | Prove | Day 7 | Same as T1 | Anyone below the signal threshold sees the no-numbers version, never a padded one |
 | T4 | Share with a co-parent | Prove | Day 10 | T1 audience with **zero** recipients added | Anyone who already added a recipient (they get T4-alt) |
 | T4-alt | You already shared it | Prove | Day 10 | T1 audience who **has** a recipient | Everyone else |
-| T5 | Trial ending + first charge | Protect | 2 days before charge (day 12) | Everyone on a live trial who hasn't cancelled | Already-cancelled, grandfathered |
+| T5 | Trial ending + first charge | Protect | 2 days before the REAL charge date, computed per user (see note) | Everyone on a live trial who hasn't cancelled | Already-cancelled, grandfathered |
+
+> **Trial length is not always 14 days. Do not hardcode a day number.**
+> `billing.py:200` sets `trial_days = 30` for the `mothersday_2026` and `demo_funnel` cohorts, and 14 for everyone else. A fixed day-12 send would fire 18 days early for those two cohorts and would name the wrong charge date.
+> T5 must fire relative to the actual charge date (`subscription.trial_end`, or the stored `users.trial_ends_at`), not a day offset. This is not hypothetical: until 2026-07-16 this same assumption charged demo-funnel signups on day 14 of a promised 30-day trial.
 
 ### Onboarding didn't finish: rescue, not nurture
 
@@ -181,7 +185,7 @@ Fires day 7. `{digests}`, `{emails}`, `{items}` resolve to real counts. **Show t
 > - {emails} emails read
 > - {items} things pulled out and put in front of you
 >
-> Every time you fix something we got wrong, the next one gets sharper.
+> Correct anything we get wrong and the fix sticks.
 >
 > If a digest ever looks off, just reply. It comes straight to me.
 >
@@ -193,7 +197,7 @@ Fires day 7. `{digests}`, `{emails}`, `{items}` resolve to real counts. **Show t
 >
 > DailyNest has been quietly reading your school inbox so you don't have to. It pulls the dates, the forms, and the things that need a reply into one place, out of the pile of everything else.
 >
-> It gets sharper every time you correct it. And if a digest ever looks off, just reply. It comes straight to me.
+> Correct anything we get wrong and the fix sticks. And if a digest ever looks off, just reply. It comes straight to me.
 >
 > Alix
 
@@ -270,9 +274,10 @@ Fires day 12 (2 days before charge). `{renewal_date}` resolves to the charge dat
 
 Already sending. Signed in with Google, never finished setup. One send, 24h after sign-in.
 
-**Subject:** You started signing up yesterday but didn't finish
-**Preview:** Your first digest is waiting.
+**Subject (live, verified):** Your DailyNest setup is two minutes away
 
+> *The body below is a paraphrase for reading purposes. The live copy is in `email_service.py:552` and is NOT changed by this document.*
+>
 > You connected your Gmail yesterday but didn't finish setting up. Your first digest is waiting on that last step.
 >
 > It takes about a minute. Tell us your kids' names and when you want the digest, and it starts arriving.
@@ -285,9 +290,10 @@ Already sending. Signed in with Google, never finished setup. One send, 24h afte
 
 Already sending. Finished setup, never added a card. One send, 24h after onboarding.
 
-**Subject:** You started signing up yesterday but didn't finish
-**Preview:** Your first digest is waiting.
+**Subject (live, verified):** Your DailyNest setup is one card-entry away
 
+> *The body below is a paraphrase for reading purposes. The live copy is in `email_service.py:518` and is NOT changed by this document.*
+>
 > You're all set up. The last step is adding a card to start your free trial. You won't be charged for 14 days, and you can cancel any time before then.
 >
 > Add a card and your first digest goes out today.
@@ -346,8 +352,12 @@ When Google drops the connection, the digests just stop and today nobody tells h
 
 Fires within the hour of the connection dropping, once per episode. `{first_name}` resolves to the display name, or "there."
 
-**Subject:** DailyNest needs you to reconnect
+**Subject (live, verified, ships as-is):** Your DailyNest digest is paused. One click brings it back.
 **Preview:** Google dropped the connection. One tap fixes it.
+
+> **Nothing below needs writing or building.** This email already exists in `email_service.py:730`, branded and tested. The body shown here is a paraphrase of it. Decision 1 is a switch, not a build, so it can go live today with no code change at all.
+>
+> An earlier draft of this document proposed a different subject, "DailyNest needs you to reconnect." I dropped it in favour of the live one. The shipped line leads with what happened to *her* and the fact that it's one click; the alternative leads with what *we* need from her, which is the wrong way round for a customer who has been sitting in unexplained silence.
 
 > Hi {first_name},
 >
