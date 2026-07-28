@@ -112,6 +112,14 @@ class TestNoPromoCards:
         assert 'Add your kids \u2192' not in html
         assert '/settings/children' not in html
         assert '/digest/nudge/kids/dismiss' not in html
+        # And not wrapped in a bordered card: the diagnostic sentence renders
+        # as a bare <p>, so the markup immediately around it carries no card
+        # border / border-radius styling.
+        _i = html.index('no kids are set up yet')
+        _around = html[max(0, _i - 400):_i + 200]
+        assert 'border:' not in _around
+        assert 'border-radius' not in _around
+        assert '<p ' in _around  # it's a paragraph, not a <div> card
 
     def test_no_diagnostic_sentence_when_kids_registered(self):
         class _HasKidStubDB(_BrandNewStubDB):
