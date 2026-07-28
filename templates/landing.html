@@ -2,12 +2,12 @@
 
 {% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}The kid inbox, handled. You do nothing. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
-{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, sorted by kid, with the deadlines pulled out.{% elif preview_r2 %}DailyNest reads every kid email in both parents' inboxes and sends one daily briefing. You do nothing. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
+{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads every kid email in both parents' inboxes and sends one daily briefing. You do nothing. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
 {% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The kid inbox, handled. You do nothing.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
-{% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, sorted by kid, with the deadlines pulled out.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
+{% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
 {% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 {% block og_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 {% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, the kid inbox handled, you do nothing{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
@@ -552,7 +552,7 @@
         <p class="lede">Permission slips. Field trips. Spirit days. Snack signups. DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.</p>
         {% elif hero_variant == 'back-to-school' %}
         <h1>The first week of school. <em>Already handled.</em></h1>
-        <p class="lede">Supply lists, forms, pickup changes, first-day logistics. Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, sorted by kid, with the deadlines pulled out.</p>
+        <p class="lede">Supply lists, forms, pickup changes, first-day logistics. Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.</p>
         {%- elif landing_v3 %}
         {%- if headline_variant == 'remember' %}
         <h1>You don't have to be <em>the family's memory.</em></h1>
@@ -756,7 +756,7 @@
         <div class="lp-how-step">
             <div class="num">02</div>
             <h3>We read &amp; sort</h3>
-            <p>{% if preview_r2 %}Camp deadlines, school forms, the half day nobody told you about. Sorted by kid, sorted by what's urgent.{% else %}Camp deadlines, school forms, schedule changes. Sorted by kid, sorted by what's urgent.{% endif %}</p>
+            <p>{% if preview_r2 %}Camp deadlines, school forms, the half day nobody told you about. Read for you, ordered by what's urgent.{% else %}Camp deadlines, school forms, schedule changes. Read for you, ordered by what's urgent.{% endif %}</p>
         </div>
         <div class="lp-how-step">
             <div class="num">03</div>
@@ -1230,7 +1230,7 @@
         </ul>
         {%- else %}
         <ul>
-            <li>Daily briefing, sorted by kid</li>
+            <li>Daily briefing, read for you</li>
             <li>Week Ahead preview</li>
             <li>Per-kid timeline</li>
             <li>Assign events and tasks to share the load</li>

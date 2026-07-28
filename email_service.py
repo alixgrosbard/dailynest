@@ -527,12 +527,12 @@ def send_abandoned_billing_email(to_email: str, user_name: str):
     body_paragraph = (
         "You're a card-entry away. Add a payment method and you'll get your "
         "first digest at the time you chose. School emails, soccer "
-        "practice updates, schedule changes, all sorted by kid in one quick read."
+        "practice updates, schedule changes, all pulled into one quick read."
     )
     body_text = (
         "You're a card-entry away. Add a payment method and you'll get your "
         "first digest at the time you chose. School emails, soccer practice "
-        "updates, schedule changes, all sorted by kid in one quick read."
+        "updates, schedule changes, all pulled into one quick read."
     )
     finish_url = 'https://dailynest.io/billing/setup-required'
 
@@ -565,13 +565,13 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
     body_paragraph = (
         "Two minutes from here. Pick a time you'd like your digest, add a "
         "card for your free trial, and you're done. School emails, "
-        "soccer practice updates, schedule changes, all sorted by kid in one "
+        "soccer practice updates, schedule changes, all pulled into one "
         "quick read."
     )
     body_text = (
         "Two minutes from here. Pick a time you'd like your digest, add a "
         "card for your free trial, and you're done. School emails, soccer "
-        "practice updates, schedule changes, all sorted by kid in one quick "
+        "practice updates, schedule changes, all pulled into one quick "
         "read."
     )
     finish_url = 'https://dailynest.io'
