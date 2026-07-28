@@ -211,6 +211,14 @@ _MD_NUM_RE = re.compile(
     r'\b(?P<m>\d{1,2})[/.\-](?P<d>\d{1,2})(?:[/.\-](?P<y>\d{2,4}))?\b')
 # iso: 2026-06-20
 _ISO_RE = re.compile(r'\b(?P<y>\d{4})-(?P<m>\d{1,2})-(?P<d>\d{1,2})\b')
+# A DAY RANGE anchored on a month name: "July 6-10", "March 3 - 7",
+# "Jul 6th-10th", "June 25 - August 14", en/em dashes included. A range is a
+# span, not a date. Callers that must land on ONE day use names_a_date_range
+# to abstain rather than invent an endpoint.
+_DATE_RANGE_RE = re.compile(
+    rf'\b(?:{_MONTH_ALT})\.?\s+\d{{1,2}}{_ORDINAL}\s*[-–—]\s*'
+    rf'(?:(?:{_MONTH_ALT})\.?\s+)?\d{{1,2}}{_ORDINAL}\b',
+    re.IGNORECASE)
 # "next Friday" / "this Monday" / bare "Friday"
 _WEEKDAY_RE = re.compile(
     rf'\b(?P<qual>next|this|coming)?\s*(?P<wd>{_WD_ALT})\b', re.IGNORECASE)
@@ -258,6 +266,17 @@ def _next_weekday(anchor, target_wd, qualifier):
     return result
 
 
+def names_a_date_range(text) -> bool:
+    """True when `text` names a day RANGE off a month name ("July 6-10",
+    "June 25 - August 14", "Jul 6th-10th"). A range is a span, not a date: a
+    caller that has to land on ONE day cannot do it from this without guessing.
+    Pure; never raises."""
+    try:
+        return bool(text) and bool(_DATE_RANGE_RE.search(text))
+    except Exception:
+        return False
+
+
 def resolve_reference(text, anchor_iso):
     """Deterministically resolve the FIRST date reference in `text` against the
     anchor. Returns (resolved_date_or_None, cue_tag). Pure; ladder order matches
@@ -281,6 +300,7 @@ def resolve_reference(text, anchor_iso):
         except ValueError:
             pass
     m = _MD_NUM_RE.search(t)
+    num_hit = None
     if m:
         mo, dy = int(m.group('m')), int(m.group('d'))
         yr = m.group('y')
@@ -290,13 +310,24 @@ def resolve_reference(text, anchor_iso):
                 if y < 100:
                     y += 2000
                 try:
-                    return date(y, mo, dy), 'md_num'
+                    num_hit = (date(y, mo, dy), 'md_num')
                 except ValueError:
                     pass
             else:
                 cand = _year_for(anchor, mo, dy)
                 if cand:
-                    return cand, 'md_num'
+                    num_hit = (cand, 'md_num')
+    # A HYPHENATED pair carrying no year ("6-10") is as likely the tail of a day
+    # range as it is a date. When the same string also names a month, the month
+    # name is the better evidence: "July 6-10" is July, not June, and
+    # "Book fair Oct 12-16" is October, not December. Defer to the month-name
+    # pass for that one shape only -- a slash/dot date, or one carrying its own
+    # year, still wins outright, and if no month-name date turns up we come back
+    # and take the numeric hit unchanged.
+    defer_to_month_name = (
+        num_hit is not None and not m.group('y') and '-' in m.group(0))
+    if num_hit is not None and not defer_to_month_name:
+        return num_hit
     m = _MD_NAME_RE.search(t)
     if m:
         mon = (m.group('mon') or m.group('mon2') or '').lower()
@@ -306,6 +337,10 @@ def resolve_reference(text, anchor_iso):
             cand = _year_for(anchor, mo, int(day))
             if cand:
                 return cand, 'md_name'
+    # Deferred above but no month-name date turned up: the hyphenated pair was
+    # a date after all ("Field trip on 10-14"). Take it unchanged.
+    if num_hit is not None:
+        return num_hit
 
     # 2. Weekday word -> next occurrence (this/next handled).
     m = _WEEKDAY_RE.search(t)

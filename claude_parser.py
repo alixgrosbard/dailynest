@@ -308,6 +308,14 @@ def _title_date_contradiction(title, assigned_iso):
             return (None, '')
         import date_resolver as _dr
         anchor = (assigned_iso or '')[:10]
+        # A day RANGE is a span, not a date. "Register for Conservatory: Scene
+        # into Song (July 6-10)" names four days and no single one of them, so
+        # any day we picked would be a claim the title never makes. The standing
+        # founder rule is that a wrong date is worse than an unverified one, so
+        # we abstain and leave the row exactly as stored. Taking the range START
+        # may be defensible later; it needs its own evidence first.
+        if _dr.names_a_date_range(title):
+            return (None, '')
         resolved, cue = _dr.resolve_reference(title, anchor)
         # Explicit calendar classes ONLY. A weekday or a relative phrase does
         # not out-rank an assigned date; an explicit month/day does.
