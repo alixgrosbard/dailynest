@@ -23,7 +23,7 @@ R2_STRINGS = [
     'Lauren, mom of 2',
     'even if only one of you ever signs up',
     'Reminder: early pick up tomorrow for Ethan',
-    'Got it. Will add these dates to your Digest.',
+    'Got it. Added:',
     'It texts you first.',
     'You text it anything.',
     'Text with DailyNest',
@@ -94,7 +94,12 @@ class TestHomepageR2:
     def test_homepage_texting_demo(self, client, app):
         body = client.get('/').get_data(as_text=True)
         assert 'Reminder: early pick up tomorrow for Ethan' in body
-        assert 'Got it. Will add these dates to your Digest.' in body
+        # Flyer mock replaced with a typed reminder. The reply must keep
+        # matching sms_inbound.REPLY_ADDED; see
+        # test_no_false_capability_claims.py for the binding assertion.
+        assert 'Got it. Added:' in body
+        assert 'Text on the go' in body
+        assert 'Snap the flyer' not in body
         assert 'It texts you first.' in body
         assert 'You text it anything.' in body
         assert 'No app to download' in body

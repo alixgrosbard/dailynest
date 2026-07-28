@@ -91,6 +91,36 @@ class TestNoDeadControlInstructions(unittest.TestCase):
         self.assertNotIn("Who's got it", seg)
 
 
+class TestLandingSmsMockMatchesRealBehaviour(unittest.TestCase):
+    """The homepage texting mock shows a conversation. It has to be one the
+    product would actually have, or it is a screenshot of a promise we break."""
+
+    def setUp(self):
+        with open(os.path.join(TEMPLATES, 'landing.html'), encoding='utf-8') as f:
+            self.html = f.read()
+
+    def test_the_user_message_is_not_classified_as_a_question(self):
+        """A question would get the "can't answer questions yet" refusal, not
+        the "Got it. Added" reply the mock shows."""
+        import sms_inbound
+        m = re.search(r'lp-txt-bubble lp-txt-out">([^<]+)</div>\s*'
+                      r'<div class="lp-txt-bubble lp-txt-in">', self.html)
+        self.assertIsNotNone(m, 'outgoing/incoming mock bubble pair not found')
+        typed = m.group(1).replace('&#39;', "'").replace('&rsquo;', "'")
+        self.assertFalse(sms_inbound._looks_like_question(typed),
+                         f'mock shows "{typed}" getting a capture reply, but the '
+                         f'classifier routes it to REPLY_QUESTION')
+
+    def test_the_reply_bubble_matches_the_real_reply_template(self):
+        import sms_inbound
+        prefix = sms_inbound.REPLY_ADDED.split('{')[0]  # "Got it. Added: "
+        self.assertIn(prefix, self.html,
+                      'mock reply drifted from sms_inbound.REPLY_ADDED')
+
+    def test_competitor_phrasing_stays_gone(self):
+        self.assertNotIn('Snap the flyer', self.html)
+
+
 class TestSmsExamplesActuallyFire(unittest.TestCase):
     """A promised text that no qualifier matches is a promise we silently break."""
 

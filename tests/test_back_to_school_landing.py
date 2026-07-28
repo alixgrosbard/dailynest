@@ -79,7 +79,7 @@ class TestBackToSchoolR2Layout:
         monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
         body = client.get("/back-to-school").get_data(as_text=True)
         assert "Reminder: early pick up tomorrow for Ethan" in body
-        assert "Got it. Will add these dates to your Digest." in body
+        assert "Got it. Added:" in body  # typed-reminder mock, 2026-07-28
         assert "Claude, built by Anthropic" in body
         assert "Read-only by design" in body
         assert "<h3>Text it to us" not in body  # old third capture card dropped
