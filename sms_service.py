@@ -37,10 +37,18 @@ QUIET_END_HOUR = 8      # up to 07:59; 08:00 is allowed
 # Sent once when a user opts in via the web form (CTIA best practice:
 # confirm the opt-in on the phone itself, with program name, frequency
 # disclosure, rates, HELP/STOP). Kept to one segment.
+# Aligned with the onboarding copy 2026-07-28. Two things were wrong with
+# the original: it still promised "Most nights, nothing" (founder killed
+# that 2026-07-14 — school-year volume will grow, don't promise scarcity),
+# and it only taught the OUTBOUND half even though texting reminders in has
+# been live for weeks. Teaches both directions by example, with photos
+# named as beta so a miss reads as expected rather than broken. Two
+# segments is fine for a one-time welcome; nightly texts stay one.
 OPT_IN_CONFIRMATION_BODY = (
-    "DailyNest: You're in. We'll text the night before when tomorrow "
-    "needs something. Most nights, nothing. Msg & data rates may apply. "
-    "Reply STOP to opt out.")
+    "DailyNest: You're in. We'll text you the night before your kid needs "
+    "something. You can text us back too: try \"return library books "
+    "Friday\" and it lands in your digest. Photos of flyers are in beta. "
+    "Msg & data rates may apply. Reply STOP to opt out.")
 
 
 # ---------------------------------------------------------------------------

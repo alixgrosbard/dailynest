@@ -204,6 +204,25 @@ never invite texting-in before the parser is live). Copy revised
 case) — teach BOTH halves by concrete example. Two segments is fine for
 a one-time welcome; the one-segment discipline is for nightly texts:
 
+SHIPPED 2026-07-28: the live welcome text had drifted from both staged
+variants — it still promised "Most nights, nothing" (killed 2026-07-14)
+and taught only the outbound half although texting reminders in had been
+live for weeks. Now aligned with the onboarding copy, splitting the two
+inbound behaviors by confidence (typed reminders live, photos named as
+beta so a miss reads as expected):
+
+`DailyNest: You're in. We'll text you the night before your kid needs
+something. You can text us back too: try "return library books Friday"
+and it lands in your digest. Photos of flyers are in beta. Msg & data
+rates may apply. Reply STOP to opt out.`
+(249 chars = 2 segments; acceptable for a one-time welcome.)
+
+Matching onboarding block copy (docs, section 6.3):
+`We'll text you the night before your kid needs something, like a jersey
+for theme day or a form due at drop-off. You can text us back too: type
+"return library books Friday" and it lands in your digest. Sending
+photos of flyers is in beta, so it's still learning.`
+
 Locked 2026-07-14 (Alix). "Most nights, nothing" is OUT permanently —
 her call: once school starts there will be more nights with texts, so
 don't promise scarcity. Two staged variants; each ships with its phase

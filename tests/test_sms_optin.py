@@ -185,7 +185,14 @@ def test_new_optin_sends_confirmation(app, temp_db, monkeypatch):
     assert len(sent) == 1
     assert sent[0]['to'] == '+12053907434'
     assert sent[0]['body'] == sms_service.OPT_IN_CONFIRMATION_BODY
-    assert len(sent[0]['body']) <= 160
+    # Two segments is acceptable for the ONE-TIME welcome (it teaches
+    # both directions by example); nightly texts stay one segment.
+    assert len(sent[0]['body']) <= 320
+    # Founder killed the scarcity promise 2026-07-14.
+    assert 'Most nights, nothing' not in sent[0]['body']
+    # Teaches BOTH directions, and names photos as beta.
+    assert 'text us back' in sent[0]['body']
+    assert 'beta' in sent[0]['body']
     # Immediate response to the user's own action bypasses quiet hours.
     assert sent[0]['force'] is True
 
