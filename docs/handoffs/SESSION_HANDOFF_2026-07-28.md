@@ -223,6 +223,55 @@ produced genuinely valuable findings and also at least one confident falsehood
 each. Treat their output as leads, not conclusions. Every claim in this document
 was re-derived directly from code or from the live site.
 
+## Ship-blockers before the first bell, found by querying the log, not by memory
+
+These came out of the Notion Production Log, not out of anyone's head. Alix
+should not be the index of open work. Query the log at the start of every
+session: `Needs verification = YES` or `Status = Verifying` or `Status =
+Insight` against data source `1d889967-162c-40b5-9aec-e5140265dda3`. Insight
+rows are the dangerous ones, because they record a known problem with no fix
+attached.
+
+**A. The fall-check email cannot send itself, and school starts in six days.**
+`/admin/fall-check-email` in `web_server.py:20418` is admin-trigger-only.
+Verified: `grep fall_check scheduler.py drip_scheduler.py render.yaml cron_*.py`
+returns nothing. Nothing fires it. It is the email that asks each parent to
+confirm their kid's grade and school for the fall, and its own docstring says
+the founder fires it BEFORE the Aug-18 grade-advance batch. If nobody clicks it,
+every family's grades go stale and the grade-mismatch filter starts hiding real
+items from real kids in September. This is the single highest-value unclicked
+button in the product. It mutates nothing, so it is safe to fire.
+
+**B. The reconnect email is built, branded, and switched off, so token death is
+silent churn.** `reauth_rescue_enabled()` in `email_service.py:619` reads
+`REAUTH_RESCUE_ENABLED` and defaults to OFF. The pause and resume logic is
+unconditional and correct, only the notification is gated. So when a customer's
+Google token dies, their digests stop and they are told nothing. They conclude
+the product broke and leave. The email exists. It is one Render env var.
+
+**C. The accuracy number exists and it is bad.** The 2026-07-28 log entry "Meg
+September baseline" records **56 percent recall, 37 percent precision**, with
+catch-all labels dominating. Against the stated goal of the most accurate
+parenting tool on the market, that is the real starting line. Any session that
+reports progress without moving this number is reporting motion, not progress.
+
+**D. We cannot currently trust our own date measurements.** The log entry "Dates
+with no provenance" records that `date_authority` is NULL on nearly every item,
+so a `WRONG_DATE = 0` result is not evidence of correctness, it is evidence of
+absent instrumentation. Fix the measurement before trusting any date accuracy
+claim.
+
+**E. The meta-pattern, logged 2026-07-28: "the right fixes are built, tested,
+and left switched off."** There are roughly 110 dark flags in this codebase and
+only about two are flip-ready. Building another dark fix is usually not
+progress. Before writing new code, check whether the fix already exists behind
+a flag and what is actually blocking the flip.
+
+**F. Founder-action items that have been sitting.** Three likely orphaned Stripe
+subscriptions found 2026-07-17, Deepshikha-class, predating the fix, still
+flagged as needing founder action. And the Google OAuth verification check.
+Neither can be done by a session.
+
 ## Open items, in priority order
 
 **1. The drip email rewrite. Waiting on Alix's decision, not on work.**
@@ -303,8 +352,14 @@ origin/main` so you know what is actually deployed before you claim anything.
 Run the suite with `python3 -m pytest tests/ -q`, which takes about three
 minutes and should report 6,904 passing.
 
-Then clear the two things that are cheap and owed: the three Notion Production
-Log entries, and the two questions for Alix (the drip rewrite decision and her
+Then query the Notion Production Log for every row where `Needs verification`
+is YES or `Status` is `Verifying` or `Insight`, against data source
+`1d889967-162c-40b5-9aec-e5140265dda3`. Do this EVERY session. The
+ship-blockers section above was built that way and it surfaced four things
+no one was tracking. Never make Alix remember open items for you.
+
+Then clear what is cheap and owed: the three Notion Production Log entries
+for today, and the two questions for Alix (the drip rewrite decision and her
 truncated sentence).
 
 Then get onto the mission. The open items listed above are surface work and
