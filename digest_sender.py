@@ -5542,8 +5542,11 @@ class DigestSender:
     # docs/handoffs/DESIGN_REFRESH_BRIEF.md.
 
     def _is_new_variant(self) -> bool:
-        """True only for the 'new' A/B render. Prod + old return False, so
-        every new-variant branch is a strict no-op for the shipping digest."""
+        """True for the 'new' A/B render, which is the SHIPPING digest for every
+        user since the 2026-07-15 fleet flip (DIGEST_NEW_LAYOUT). Prod + old
+        return False and now only ship under the rollback flag — so a
+        new-variant branch is NOT a no-op for real sends; it IS the production
+        path. Treat every `if self._is_new_variant():` branch as customer-facing."""
         return getattr(self, '_render_variant', 'prod') == 'new'
 
     def _v2_did_it_pill(self, action_id: str) -> str:

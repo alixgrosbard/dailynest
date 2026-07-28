@@ -16,6 +16,8 @@ import os
 import sys
 from datetime import datetime, timedelta
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('SECRET_KEY', 'test')
 
@@ -133,8 +135,20 @@ class TestNoPromoCards:
 # STALE-CONTROL GUARD — the new-layout digest must never name a PER-ROW control
 # its rows don't render. This is the founder-facing regression that started the
 # whole cleanup: rows dropped Edit / Dismiss / "Who's got it?" but the copy
-# still taught them. With the promo cards now deleted, no card-level Dismiss
-# link exists either, so the guard is unambiguous fleet-wide.
+# still taught them.
+#
+# Scope, precisely (a folded row DOES still leak, so don't over-claim):
+#   - "Who's got it?" is genuinely gone in the new variant — the row rebuilds
+#     affordances_html and never reaches the old assignment block.
+#   - The PARENT row's Edit / Dismiss are gone — the new variant rebuilds its
+#     affordance line as + Calendar / Hide / See email.
+#   - But a FOLDED sub-line still renders Edit · Dismiss: _v2_subline_affordances
+#     (digest_sender.py:10212) has NO _is_new_variant() gate and fires whenever
+#     _fix_it_enabled is true (every user). _v2_sublines_html (:10742) is called
+#     unconditionally for any non-compressed row. So the fold path leaks the
+#     deleted vocabulary in production today. The behaviour fix is held for
+#     founder greenlight (task #264, lands with the drip rewrite); the xfail
+#     below covers the fold path so it flips green the moment #264 ships.
 # ---------------------------------------------------------------------------
 class _KidContentDB(_BrandNewStubDB):
     def get_user_children(self, *a, **k):
@@ -152,6 +166,28 @@ def _kid_content_shape():
         'items_to_bring': [], 'schedule_changes': [], 'coming_up': []}
 
 
+def _folded_kid_content_shape():
+    """A dated to-do that carries FOLDED sub-lines. This is the path the plain
+    _kid_content_shape() never exercised. The sub-line member dict MUST sit
+    under the 'action' key — _v2_sublines_html reads s.get('action'), so a
+    subline shaped {'text':..., '_action_id':...} renders no links and would
+    make the guard falsely pass."""
+    return {
+        'events': [], 'items_to_bring': [], 'schedule_changes': [], 'coming_up': [],
+        'action_items': [{
+            'task': 'Sign the field-trip form',
+            'deadline': (datetime.now() + timedelta(days=3)).strftime('%Y-%m-%d'),
+            'child': 'Jack', '_action_id': 'a1', 'gmail_id': 'g2',
+            '_sublines': [
+                {'text': 'Return the signed slip to the front office',
+                 'action': {'_action_id': 'a2'}},
+                {'text': 'Pay the $12 bus fee',
+                 'action': {'_action_id': 'a3'}},
+            ],
+        }],
+    }
+
+
 class TestNewVariantNamesNoDeletedControls:
     def test_no_deleted_row_controls_quiet_digest(self):
         # Quiet, kid registered -> no nudge card -> no legitimate Dismiss link.
@@ -164,11 +200,32 @@ class TestNewVariantNamesNoDeletedControls:
         assert '>Dismiss<' not in html
 
     def test_no_deleted_row_controls_with_content(self):
-        # Populated digest: real event + to-do rows. The new-layout rows render
-        # only + Calendar / Hide / See email — never Edit / Dismiss / Who's-got-it.
+        # Populated digest, PARENT rows only (no fold). The new-layout parent
+        # row renders + Calendar / Hide / See email — never Edit / Dismiss.
         html = _sender('new', _KidContentDB())._generate_html_v2(_kid_content_shape(), 5)
         assert "Who's got it" not in html
         assert "Who’s got it" not in html
+        assert '>Edit<' not in html
+        assert '>Dismiss<' not in html
+
+    def test_whos_got_it_gone_even_on_folded_rows(self):
+        # "Who's got it?" is genuinely gone in the new variant regardless of
+        # folding — the assignment block is never reached. (Edit/Dismiss on the
+        # fold is a separate, still-open leak; see the xfail below.)
+        html = _sender('new', _KidContentDB())._generate_html_v2(
+            _folded_kid_content_shape(), 5)
+        assert "Who's got it" not in html
+        assert "Who’s got it" not in html
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "Known leak, held for founder greenlight (task #264): folded sub-lines "
+        "still render Edit · Dismiss in the new variant because "
+        "_v2_subline_affordances has no _is_new_variant() gate. This test flips "
+        "to a real pass the moment the behaviour fix lands; strict=True forces a "
+        "failure (xpass) if someone fixes it without removing this marker."))
+    def test_folded_row_leaks_deleted_controls_until_264(self):
+        html = _sender('new', _KidContentDB())._generate_html_v2(
+            _folded_kid_content_shape(), 5)
         assert '>Edit<' not in html
         assert '>Dismiss<' not in html
 
