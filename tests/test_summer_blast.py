@@ -109,6 +109,9 @@ class TestSummerBlastProcessor:
 
     def test_disabled_by_default_sends_nothing(self, temp_db, monkeypatch):
         monkeypatch.delenv("SUMMER_CAMP_BLAST_ENABLED", raising=False)
+        # Without this, the CRM pause (default ON) makes the assertion pass
+        # vacuously and this stops testing the blast flag at all.
+        monkeypatch.setenv("CRM_EMAILS_PAUSED", "0")
         self._onboarded(temp_db, "a@x.com", "g-a", "America/New_York")
         from drip_scheduler import process_summer_camp_blast
         sent = []
@@ -119,6 +122,10 @@ class TestSummerBlastProcessor:
 
     def test_sends_only_to_users_at_local_10am(self, temp_db, monkeypatch):
         monkeypatch.setenv("SUMMER_CAMP_BLAST_ENABLED", "1")
+        # These tests exercise blast MECHANICS, not the 2026-07-28 CRM
+        # pause (which defaults ON and would short-circuit them). Opt out
+        # explicitly; tests/test_crm_email_pause.py covers the paused path.
+        monkeypatch.setenv("CRM_EMAILS_PAUSED", "0")
         ny = self._onboarded(temp_db, "ny@x.com", "g-ny", "America/New_York")
         la = self._onboarded(temp_db, "la@x.com", "g-la", "America/Los_Angeles")
         from drip_scheduler import process_summer_camp_blast
@@ -130,6 +137,10 @@ class TestSummerBlastProcessor:
 
     def test_marks_sent_so_a_later_tick_skips(self, temp_db, monkeypatch):
         monkeypatch.setenv("SUMMER_CAMP_BLAST_ENABLED", "1")
+        # These tests exercise blast MECHANICS, not the 2026-07-28 CRM
+        # pause (which defaults ON and would short-circuit them). Opt out
+        # explicitly; tests/test_crm_email_pause.py covers the paused path.
+        monkeypatch.setenv("CRM_EMAILS_PAUSED", "0")
         ny = self._onboarded(temp_db, "ny2@x.com", "g-ny2", "America/New_York")
         from drip_scheduler import process_summer_camp_blast
         sent = []
@@ -141,6 +152,10 @@ class TestSummerBlastProcessor:
 
     def test_send_failure_does_not_mark_sent(self, temp_db, monkeypatch):
         monkeypatch.setenv("SUMMER_CAMP_BLAST_ENABLED", "1")
+        # These tests exercise blast MECHANICS, not the 2026-07-28 CRM
+        # pause (which defaults ON and would short-circuit them). Opt out
+        # explicitly; tests/test_crm_email_pause.py covers the paused path.
+        monkeypatch.setenv("CRM_EMAILS_PAUSED", "0")
         ny = self._onboarded(temp_db, "ny3@x.com", "g-ny3", "America/New_York")
         from drip_scheduler import process_summer_camp_blast
 

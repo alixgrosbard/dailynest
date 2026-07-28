@@ -3,6 +3,7 @@ Drip email scheduler for DailyNest trial nurture sequence.
 Handles scheduling, querying, and sending drip emails based on user signup dates.
 """
 
+import os
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 
@@ -10,6 +11,43 @@ from database import Database
 from drip_emails import get_drip_email, DRIP_SCHEDULE
 from token_manager import TokenManager
 from gmail_client import GmailClient
+
+
+# ---------------------------------------------------------------------------
+# CRM PAUSE (founder directive 2026-07-28): "pause all customer emails outside
+# of onboarding" while the whole lifecycle flow is redesigned.
+#
+# DEFAULT IS PAUSED. This is a code-level pause, not a dark flag — the sequence
+# currently teaches digest controls that no longer exist (Edit / "Who's got
+# it?" / Dismiss), points customers at a dead forward-in mailbox, and can bill
+# a low-signal inbox against a "0 emails scanned" receipt. It should not run
+# again until the redesign is approved.
+#
+# WHAT THIS PAUSES: the 5-email nurture sequence (drips 1/8/9/7/4) and the
+# seasonal summer-camp blast.
+# WHAT IT DELIBERATELY DOES NOT PAUSE: the daily digest (the product itself),
+# the two onboarding rescue emails (abandoned-billing, incomplete-onboarding),
+# the reauth/reconnect notice (the customer's inbox is genuinely broken and
+# staying silent leaves the product dead), forward-in confirmations and
+# household invites (both user-initiated), and the pre-signup demo funnel.
+#
+# TO RESUME: set CRM_EMAILS_PAUSED=0 in the Render web-service env. Read at
+# call time, so no redeploy is needed.
+#
+# RESUME CAVEAT: a paused drip is skipped WITHOUT being marked sent, so the
+# row stays due. That preserves the option to resume, but it means flipping
+# the flag back on would fire every overdue drip at once. Expire or reschedule
+# the backlog before resuming. See docs/CRM_REDESIGN_2026-07.md.
+# ---------------------------------------------------------------------------
+def crm_emails_paused() -> bool:
+    """True when the lifecycle/CRM email sequence is paused. Defaults to
+    PAUSED; only an explicit off-value resumes sending. Fail-safe: any error
+    reading the env keeps us paused rather than accidentally emailing."""
+    try:
+        v = (os.environ.get('CRM_EMAILS_PAUSED') or '').strip().lower()
+        return v not in ('0', 'false', 'no', 'off')
+    except Exception:
+        return True
 
 
 def schedule_drip_emails(user_id: str, signup_date: datetime = None, db: Database = None):
@@ -41,6 +79,14 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
     Pulls real stats from the database and sends via the user's Gmail API credentials.
     Returns True on success, False on failure.
     """
+    # CRM PAUSE — guarded here (not only in the processor) so that ANY caller,
+    # including a bulk admin path, is covered. Deliberately does NOT mark the
+    # drip sent: the row stays due so the pause is reversible.
+    if crm_emails_paused():
+        print(f"[Drip] CRM emails paused (CRM_EMAILS_PAUSED) — "
+              f"skipping drip {drip_number} for user {user_id}, not marked sent")
+        return False
+
     db = db or Database()
 
     user = db.get_user(user_id)
@@ -141,6 +187,12 @@ def process_pending_drips(db: Database = None):
     """
     Check for and send all pending drip emails. Called periodically by the scheduler.
     """
+    # CRM PAUSE — return before touching the DB so a paused deploy does no work
+    # and leaves every pending row untouched. send_drip guards independently.
+    if crm_emails_paused():
+        print("[Drip] CRM emails paused (CRM_EMAILS_PAUSED) — processor is a no-op")
+        return
+
     db = db or Database()
     pending = get_pending_drips(db=db)
 
@@ -283,6 +335,10 @@ def process_summer_camp_blast(db: Database = None, now_utc=None, sender=None):
     now_utc / sender are injectable for tests; production defaults hit the wall
     clock and the real Resend send.
     """
+    # CRM PAUSE — a seasonal marketing blast is squarely inside the paused set.
+    if crm_emails_paused():
+        return {'sent': 0, 'skipped_disabled': True, 'skipped_crm_paused': True}
+
     if not _summer_camp_blast_enabled():
         return {'sent': 0, 'skipped_disabled': True}
 
