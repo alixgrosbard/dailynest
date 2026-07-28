@@ -321,6 +321,17 @@ def resolve_reference(text, anchor_iso):
 
     cue_tag names the class that fired ('md_name' / 'md_num' / 'iso' / 'weekday'
     / 'relative' / 'bare_ordinal' / '') for inspectability + tests.
+
+    CAUTION for future callers — RANGES. Since the 2026-07-28 precedence fix
+    this function returns the START of a date range: "Book fair Oct 12-16"
+    resolves to Oct 12, "July 6-10" to Jul 6. That is a reasonable reading and
+    NOTHING on a live path consumes it today (the title-date corrector abstains
+    on ranges via names_a_date_range, and the three admission points are
+    shadow-only). But start-of-range is a CLAIM the source text does not make.
+    Before wiring a live caller that lands on one day of a range, clear the
+    evidence bar: show on real customer data that the start is the date a
+    parent needs. The standing rule is that a wrong date is worse than an
+    unverified one. See tests/test_title_date_ranges.py.
     """
     anchor = date_provenance.parse_dt(anchor_iso)
     if anchor is None:
