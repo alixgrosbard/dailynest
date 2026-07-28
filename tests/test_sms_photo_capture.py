@@ -912,3 +912,95 @@ def test_user_submitted_prompt_demands_every_dated_item():
     assert 'INCLUDE' in header
     p.user_submitted = False
     assert 'EXTRACT EVERY DATED ITEM' not in p._role_header()
+
+
+# ===========================================================================
+# UNDO — the escape hatch that makes "add everything" safe rather than
+# presumptuous (founder 2026-07-28). Chosen over asking her to multi-select
+# in a text: no numbered list to hold in her head, and no dead end if she
+# never replies.
+# ===========================================================================
+
+def test_long_list_reply_offers_undo():
+    parsed = {'events': [
+        {'title': 'Visiting Day', 'date': '2026-08-09'},
+        {'title': 'Color War', 'date': '2026-08-11'},
+        {'title': 'Last Day of Camp', 'date': '2026-08-14'}],
+        'action_items': [{'task': 'Return the medication form',
+                          'deadline': '2026-08-03'}],
+        'schedule_changes': [], 'items_to_bring': []}
+    body = sms_inbound._added_reply(parsed, 'America/New_York')
+    assert 'Reply UNDO to remove them.' in body
+    assert len(body) <= 160
+
+
+def test_undo_removes_the_last_batch(temp_db):
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [], 'schedule_changes': [],
+                          'action_items': [
+                              {'task': 'Bring cupcakes',
+                               'deadline': '2026-07-27'},
+                              {'task': 'Bring brownies',
+                               'deadline': '2026-07-28'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='cupcakes Monday and brownies Tuesday',
+                message_sid='SMundo1'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='UNDO', message_sid='SMundo2'), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'undone'
+    assert 'removed 2 things' in sink.bodies[0]
+    # Recoverable HIDE, not a delete — provenance survives.
+    with temp_db._connection() as conn:
+        rows = conn.execute(
+            "SELECT hidden_reason FROM action_items WHERE user_id = ?",
+            (uid,)).fetchall()
+    assert len(rows) == 2
+    assert all(r[0] == 'user_undo' for r in rows)
+
+
+def test_undo_with_nothing_to_remove_is_graceful(temp_db):
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='undo'), temp_db, send_sms=sink)
+    assert result['status'] == 'undo_nothing'
+    assert 'Nothing to undo' in sink.bodies[0]
+
+
+def test_undo_is_strict_about_what_counts(temp_db):
+    """'undo the cupcakes one' must NOT nuke the batch — it flows through
+    as a fresh message."""
+    assert sms_inbound._is_undo('UNDO') is True
+    assert sms_inbound._is_undo('undo that.') is True
+    assert sms_inbound._is_undo('nevermind') is True
+    assert sms_inbound._is_undo('undo the cupcakes one') is False
+    assert sms_inbound._is_undo('can you undo that please') is False
+
+
+def test_undo_only_touches_the_latest_source(temp_db):
+    """A batch from an EARLIER message stays put."""
+    uid = _opted_in_user(temp_db)
+    first = _FakeParser({'events': [], 'schedule_changes': [],
+                         'action_items': [{'task': 'Old item',
+                                           'deadline': '2026-07-01'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='old item July 1', message_sid='SMold'), temp_db,
+        parser_factory=lambda u, d: first, send_sms=_SmsSink())
+    second = _FakeParser({'events': [], 'schedule_changes': [],
+                          'action_items': [{'task': 'New item',
+                                            'deadline': '2026-07-02'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='new item July 2', message_sid='SMnew'), temp_db,
+        parser_factory=lambda u, d: second, send_sms=_SmsSink())
+    sms_inbound.process_inbound_sms(
+        _params(body='undo', message_sid='SMu'), temp_db,
+        send_sms=_SmsSink())
+    with temp_db._connection() as conn:
+        rows = dict(conn.execute(
+            "SELECT task, hidden_reason FROM action_items WHERE user_id = ?",
+            (uid,)).fetchall())
+    assert rows['Old item'] is None
+    assert rows['New item'] == 'user_undo'

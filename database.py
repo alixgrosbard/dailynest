@@ -14880,6 +14880,33 @@ class Database:
             return 0
         return n
 
+    def undo_sms_source(self, user_id: str, source_email_id: str) -> int:
+        """Remove every row minted from ONE inbound message (the UNDO
+        escape hatch, founder 2026-07-28).
+
+        Uses the same recoverable HIDE the digest uses for filtered items
+        rather than a hard delete, with reason 'user_undo' — so an
+        accidental UNDO is recoverable and the provenance trail survives.
+        Scoped to a single source_email_id so it can never reach anything
+        she did not just send. Returns rows affected."""
+        if not (user_id and source_email_id):
+            return 0
+        n = 0
+        try:
+            with self._connection() as conn:
+                for table in ('pending_events', 'action_items'):
+                    cur = conn.execute(
+                        f"UPDATE {table} SET hidden_at = CURRENT_TIMESTAMP, "
+                        f"hidden_reason = 'user_undo' "
+                        f"WHERE user_id = ? AND source_email_id = ? "
+                        f"AND hidden_at IS NULL",
+                        (user_id, source_email_id))
+                    n += cur.rowcount or 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] undo failed (non-fatal): {e}")
+            return 0
+        return n
+
     # ============ RIGHT-MOMENT SMS (SMS PRD Phase 1) ============
 
     def get_sms_optin_users(self) -> List[Dict]:

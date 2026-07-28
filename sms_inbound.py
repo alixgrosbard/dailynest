@@ -648,6 +648,15 @@ _ITEM_BUCKETS = (
 )
 
 
+def _is_undo(text: str) -> bool:
+    """A bare UNDO (or the obvious synonyms). Deliberately strict: only a
+    one-or-two-word message counts, so "undo the cupcakes one" flows
+    through as a fresh message rather than nuking the batch."""
+    raw = (text or '').strip().lower().strip('.!,')
+    return raw in ('undo', 'undo that', 'nevermind', 'never mind',
+                   'cancel that', 'remove them', 'remove it', 'delete them')
+
+
 def _match_kid_reply(text: str, kids: list):
     """Is this whole message just one of her kids' first names? Tolerates
     "Jack", "jack.", "it's Jack", "for Jack"."""
@@ -666,14 +675,22 @@ def _latest_sms_source(db, owner_uid):
     the message the 'Which kid?' question was about."""
     try:
         with db._connection() as conn:
+            # created_at has ONE-SECOND resolution, so two texts in the
+            # same second tie and the sort picks arbitrarily — a test
+            # caught UNDO reversing the OLDER batch (2026-07-28). rowid is
+            # monotonic per table, so it breaks the tie by true insert
+            # order. Both this and the kid-attribution reply depend on
+            # getting "latest" right.
             row = conn.execute(
                 "SELECT source_email_id FROM ("
-                "  SELECT source_email_id, created_at FROM action_items"
+                "  SELECT source_email_id, created_at, rowid AS rid"
+                "    FROM action_items"
                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
                 "  UNION ALL"
-                "  SELECT source_email_id, created_at FROM pending_events"
+                "  SELECT source_email_id, created_at, rowid AS rid"
+                "    FROM pending_events"
                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
-                ") ORDER BY created_at DESC LIMIT 1",
+                ") ORDER BY created_at DESC, rid DESC LIMIT 1",
                 (owner_uid, owner_uid)).fetchone()
         return row[0] if row else None
     except Exception:
@@ -958,8 +975,10 @@ def _added_reply(parsed: dict, tz_name: str = None) -> str:
                        f"{_friendly_date(d, tz_name)}").strip()
         if soonest:
             return (f"Got it, added {n} things. First up: {soonest}. "
-                    f"They're all in your digest.")
-        return f"Got it, added {n} things. They're all in your digest."
+                    f"They're all in your digest. Reply UNDO to remove "
+                    f"them.")
+        return (f"Got it, added {n} things. They're all in your digest. "
+                f"Reply UNDO to remove them.")
     listing = _name_all(parsed, tz_name)
     if not listing:
         return REPLY_ADDED.format(title='that')
@@ -1126,6 +1145,26 @@ def _process_inbound_sms(params: dict, db, *,
     if _is_yes(body_text):
         return _handle_yes(db, user, owner_uid, message_sid, sms_id,
                            send_sms, log, result)
+
+    # ---- UNDO reverses the last batch ----------------------------------------
+    # The escape hatch that makes "add everything" safe instead of
+    # presumptuous (founder 2026-07-28). One word, no list to parse,
+    # scoped to the most recent inbound message. Recoverable hide, not a
+    # delete.
+    if _is_undo(body_text):
+        _src = _latest_sms_source(db, owner_uid)
+        _n = db.undo_sms_source(owner_uid, _src) if _src else 0
+        if _n:
+            _reply(send_sms, user,
+                   f"Done, removed {_n} thing{'' if _n == 1 else 's'} "
+                   f"from your digest.", log, result)
+            result['status'] = 'undone'
+        else:
+            _reply(send_sms, user,
+                   "Nothing to undo right now.", log, result)
+            result['status'] = 'undo_nothing'
+        _mark_processed(db, owner_uid, sms_id, 'Undo', user.get('phone'))
+        return result
 
     # ---- A BARE KID NAME answers "Which kid?" --------------------------------
     # The items are already committed, so this only refines attribution
