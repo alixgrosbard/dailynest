@@ -817,6 +817,47 @@ class GmailClient:
         for part in payload.get('parts', []) or []:
             self._collect_ics_parts(part, out)
 
+    def _html_to_text(self, html_body: str) -> str:
+        """Convert an email's HTML part to plain text for the parser.
+
+        body_width=0 disables html2text's default 78-char line wrap, which
+        shreds week-grid calendar tables: a single "Tuesday | September 9 |
+        Back-to-School Night..." row wraps mid-cell so the date lands lines
+        away from its event text, and the parser then either drops the date
+        or mis-dates the event. pad_tables keeps each row a coherent
+        pipe-delimited line so day/date/event stay associated.
+
+        pad_tables has a crash bug (#270): html2text's pad_tables_in_text →
+        reformat_table reads lines[0] of an empty table buffer and raises
+        IndexError on some nested-table layouts — the standard
+        Mailchimp/Constant Contact skeleton. Verified against both the
+        pinned 2024.2.26 and current releases. Nothing above this call
+        catches non-HttpError, so before this fallback ONE such email
+        aborted the user's whole scan run and 500'd /admin/email-body.
+        Degrade instead: retry without pad_tables (loses row alignment for
+        that email only), and as a last resort strip tags with BeautifulSoup
+        so the text still reaches the parser.
+        """
+        def _converter(pad_tables: bool) -> 'html2text.HTML2Text':
+            h = html2text.HTML2Text()
+            h.ignore_links = False
+            h.ignore_images = True
+            h.body_width = 0
+            h.pad_tables = pad_tables
+            return h
+
+        try:
+            return _converter(True).handle(html_body)
+        except Exception as e:
+            print(f"[extract-body] html2text pad_tables crashed "
+                  f"({type(e).__name__}: {e}); retrying without pad_tables")
+        try:
+            return _converter(False).handle(html_body)
+        except Exception as e:
+            print(f"[extract-body] html2text crashed without pad_tables too "
+                  f"({type(e).__name__}: {e}); falling back to tag strip")
+            return BeautifulSoup(html_body, 'html.parser').get_text(' ')
+
     def _extract_body(self, payload: Dict) -> str:
         """Extract and clean the email body text.
 
@@ -846,20 +887,7 @@ class GmailClient:
                 plain_text = base64.urlsafe_b64decode(data).decode('utf-8', 'replace')
             elif mime_type == 'text/html' and data and not html_text:
                 html_body = base64.urlsafe_b64decode(data).decode('utf-8', 'replace')
-                # Convert HTML to plain text
-                h = html2text.HTML2Text()
-                h.ignore_links = False
-                h.ignore_images = True
-                # body_width=0 disables html2text's default 78-char line
-                # wrap, which shreds week-grid calendar tables: a single
-                # "Tuesday | September 9 | Back-to-School Night..." row wraps
-                # mid-cell so the date lands lines away from its event text,
-                # and the parser then either drops the date or mis-dates the
-                # event. pad_tables keeps each row a coherent pipe-delimited
-                # line so day/date/event stay associated.
-                h.body_width = 0
-                h.pad_tables = True
-                html_text = h.handle(html_body)
+                html_text = self._html_to_text(html_body)
             elif 'parts' in part:
                 # Nested multipart — recurse and treat the result as an
                 # html-grade candidate (it already chose its own richer part).

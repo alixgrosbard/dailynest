@@ -162,3 +162,65 @@ def test_non_table_email_not_reflowed_onto_one_line():
     assert 'Picture Day is September 11' in body
     # No pipe-delimited table artifacts leaked into prose output.
     assert '|---' not in body
+
+
+# --- Nested-table crash resilience (#270) ------------------------------------
+#
+# html2text's pad_tables reformatter raises IndexError (reformat_table reads
+# lines[0] of an empty table buffer) on some nested-table layouts — the
+# standard Mailchimp/Constant Contact email skeleton. Verified on the pinned
+# 2024.2.26 and current releases. Before the fallback in _html_to_text, one
+# such email aborted the user's ENTIRE scan run (only HttpError is caught
+# above _extract_body) and 500'd /admin/email-body. The fix degrades: retry
+# without pad_tables, then a BeautifulSoup tag strip — never raise.
+
+# Minimal nested-table shape that triggers the IndexError in pad_tables.
+NESTED_TABLE_HTML = ("<html><body>"
+                     "<table><tr><td>"
+                     "<table><tr><td>Curriculum Night is September 16 at 6 PM"
+                     "</td><td>Room 204</td></tr></table>"
+                     "</td><td>Bring your questions</td></tr></table>"
+                     "</body></html>")
+
+
+def test_nested_table_email_does_not_raise():
+    """The crash class: extraction must survive a nested-table layout and
+    still deliver the email's text to the parser."""
+    body = _client()._extract_body(_multipart(None, NESTED_TABLE_HTML))
+    assert 'September 16' in body
+    assert 'Room 204' in body
+    assert 'Bring your questions' in body
+
+
+def test_nested_table_inside_larger_newsletter_keeps_all_content():
+    """A realistic bulk-mail shell: prose + a nested-table calendar. The
+    whole email's content must survive, not just the table."""
+    html = ("<html><body><p>Dear families, here is this week's schedule.</p>"
+            + NESTED_TABLE_HTML.replace('<html><body>', '').replace('</body></html>', '')
+            + "<p>Reminder: Picture Day forms are due Friday, September 19.</p>"
+            "</body></html>")
+    body = _client()._extract_body(_multipart(None, html))
+    assert 'Dear families' in body
+    assert 'September 16' in body
+    assert 'September 19' in body
+
+
+def test_html_to_text_last_resort_strips_tags():
+    """If html2text fails even without pad_tables, the tag-strip fallback
+    still returns the text rather than raising."""
+    client = _client()
+
+    class _AlwaysBroken:
+        def __init__(self, *a, **k):
+            raise RuntimeError('simulated html2text failure')
+
+    mod = _real_gmail_client()
+    orig = mod.html2text.HTML2Text
+    mod.html2text.HTML2Text = _AlwaysBroken
+    try:
+        out = client._html_to_text('<p>Spirit Day is <b>October 3</b>.</p>')
+    finally:
+        mod.html2text.HTML2Text = orig
+    assert 'Spirit Day' in out
+    assert 'October 3' in out
+    assert '<b>' not in out
