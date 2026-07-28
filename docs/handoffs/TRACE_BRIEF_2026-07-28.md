@@ -72,7 +72,23 @@ strip it").
    boundary. If they CONTINUE to now → the guard has a scope/path gap even
    for new parses; find where `strip_guessed_dates` is called and which
    mint path skipped it.
-3. Quantify the stale pool: how many stored, future-dated, visible items
+3. SECOND ANCHOR (founder-added): user `allisonrothbart@gmail.com`, the
+   August camp cluster from the Jul-27 spot-check. Three sibling items from
+   the same Hampton Country Day Camp stream: an **Aug 13** item telling
+   Chloe and Daniel to pack pajamas for a dress-up day the item itself says
+   is "Friday July 10th" (17 days in the PAST — mistakes-ledger M7's
+   anchor; the title-date fix `533ca35` claims to catch exactly this
+   shape, so verify whether this row predates it or escapes it), an
+   **Aug 15** "First Day of Hampton Country Day Camp", and an **Aug 21**
+   "Last Day of Camp". For each: pull the stored row, record
+   `created_at` + `date_authority`, and answer whether the stored date is
+   grounded in the source email (same predicate as anchor 1). The ledger
+   M7 note says August "first day of camp" items whose titles name no date
+   "still get arbitrary dates" — this cluster is the live test of that
+   claim. (The Aug 21 item also has NO kid name while its siblings say
+   Chloe · Daniel — note it, but that belongs to trace C's report, not
+   this one.)
+4. Quantify the stale pool: how many stored, future-dated, visible items
    fleet-wide carry a date the grounding predicate would strip? (The
    provenance endpoint checks 14 days; widen via its `days` param if
    supported, and report the 18 "unfetchable source" skips as their own
