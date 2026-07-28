@@ -407,11 +407,11 @@ def handle_oauth_callback(callback_args: dict) -> dict:
             f"landing={landing_path or 'unknown'})"
         )
         from datetime import timedelta as _td
-        # Cohort-aware trial length. Mother's Day + demo-funnel cohorts
-        # = 30 days, default 14. Stripe enforces the actual trial via
-        # subscription_data['trial_period_days'] (see
-        # billing.create_checkout_session); this column is for UI.
-        trial_days = 30 if cohort in ('mothersday_2026', 'demo_funnel') else 14
+        from billing import trial_days_for_cohort
+        # Cohort-aware trial length via the single source of truth. Stripe
+        # enforces the actual trial via subscription_data['trial_period_days']
+        # (see billing.create_checkout_session); this column is for UI.
+        trial_days = trial_days_for_cohort(cohort)
         trial_end = datetime.now() + _td(days=trial_days)
         db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
         print(f"[Auth] Set trial end date ({trial_days} days)")

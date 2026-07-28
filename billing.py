@@ -35,6 +35,24 @@ stripe.api_key = STRIPE_SECRET_KEY
 RETENTION_COUPON_ID = 'dailynest-retention-free-year'
 RETENTION_COUPON_MONTHLY_ID = 'dailynest-retention-free-year-monthly'
 
+# Cohorts that get an extended 30-day free trial. Everyone else gets 14.
+# The demo_funnel emails and the Mother's Day landing both promise 30 days,
+# so those cohorts must be granted 30 everywhere the number appears.
+EXTENDED_TRIAL_COHORTS = ('mothersday_2026', 'demo_funnel')
+
+
+def trial_days_for_cohort(cohort) -> int:
+    """Single source of truth for trial length.
+
+    Every place that states or grants a trial length must call this so the
+    number can never drift between the Stripe grant (billing), the
+    trial_ends_at column (auth), and the copy a customer reads (onboarding
+    screen). Until 2026-07-16 the demo_funnel cohort was granted 14 days
+    against a promised 30 because the conditional was copied by hand and one
+    copy fell behind; this helper exists so that class of bug cannot recur.
+    """
+    return 30 if cohort in EXTENDED_TRIAL_COHORTS else 14
+
 
 def ensure_retention_coupon(cadence: str = 'annual') -> str:
     """Return the retention coupon id for this billing cadence, creating it in
@@ -191,13 +209,10 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     Returns the checkout URL to redirect the user to.
     """
     price_id = _resolve_price_id(plan, cadence)
-    # Cohort-aware trial length. Must match auth.py's trial_ends_at grant
-    # (auth.py:~414): both promo cohorts get 30 days; default 14. The
-    # demo_funnel emails promise "30 days free," and until 2026-07-16 this
-    # line only honored mothersday_2026, so demo-funnel signups were
-    # charged on day 14 of a promised 30-day trial (found in the Meta ads
-    # post-mortem; see docs/september/BTS_MASTER_PLAN_2026.md).
-    trial_days = 30 if cohort in ('mothersday_2026', 'demo_funnel') else 14
+    # Cohort-aware trial length. Shared with auth.py's trial_ends_at grant
+    # and the onboarding screen copy via trial_days_for_cohort() so the
+    # number can never drift between the grant, the column, and the copy.
+    trial_days = trial_days_for_cohort(cohort)
     session = stripe.checkout.Session.create(
         mode='subscription',
         line_items=[{

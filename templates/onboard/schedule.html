@@ -107,14 +107,14 @@
 
         <div style="background: #F0F5FF; border: 1px solid #D6E0F5; border-radius: 12px; padding: 14px 16px; margin-top: 20px;">
             <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: payment setup</div>
-            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>14-day free trial</strong>. You won't be charged until day 15, and you can cancel anytime from Settings.</p>
+            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>{{ trial_days }}-day free trial</strong>. You won't be charged until day {{ charge_day }}, and you can cancel anytime from Settings.</p>
         </div>
 
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px;">
             <a href="{{ url_for('onboard_recipients') }}" class="btn btn-secondary">Back</a>
             <button type="submit" class="btn btn-primary">Start my free trial →</button>
         </div>
-        <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">$0 until day 15, cancel anytime.</p>
+        <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">$0 until day {{ charge_day }}, cancel anytime.</p>
     </form>
 </div>
 

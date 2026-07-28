@@ -2924,7 +2924,15 @@ def onboard_schedule():
             return redirect(url_for('billing_setup_required'))
 
     user = db.get_user(user_id)
-    return render_template('onboard/schedule.html', user=user)
+    # Cohort-aware trial length so the payment-setup copy on this screen can
+    # never contradict the actual Stripe grant (billing.create_checkout_session
+    # reads the same signup_cohort). demo_funnel / mothersday_2026 = 30 days.
+    from billing import trial_days_for_cohort
+    trial_days = trial_days_for_cohort(session.get('signup_cohort'))
+    return render_template(
+        'onboard/schedule.html', user=user,
+        trial_days=trial_days, charge_day=trial_days + 1,
+    )
 
 
 # ============ SCAN PREVIEW ROUTES ============

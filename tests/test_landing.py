@@ -162,13 +162,73 @@ class TestLandingV3Flag:
 
     def test_funnel_button_copy_updated(self, client, app):
         """The onboarding schedule step's button is NOT flag-gated (it ships
-        in the base template). 'Continue to payment' is gone; the trial CTA and
-        the $0-until-day-15 reassurance are present."""
-        from jinja2 import Environment, FileSystemLoader
+        in the base template). 'Continue to payment' is gone; the trial CTA
+        is present. The day count is now cohort-driven (see
+        TestOnboardingTrialCopy) so it must NOT be hardcoded in the source."""
         src = open('templates/onboard/schedule.html').read()
         assert 'Continue to payment' not in src
         assert 'Start my free trial' in src
-        assert '$0 until day 15' in src
+        # The old hardcoded "14-day" / "day 15" literals must be gone — the
+        # number now comes from trial_days_for_cohort so it can't contradict
+        # the Stripe grant for 30-day cohorts.
+        assert '14-day free trial' not in src
+        assert 'day 15' not in src
+        assert '{{ trial_days }}' in src
+        assert '{{ charge_day }}' in src
+
+
+class TestTrialDaysForCohort:
+    """billing.trial_days_for_cohort is the single source of truth shared by
+    the Stripe grant (billing.create_checkout_session), the trial_ends_at
+    column (auth), and the onboarding screen copy. All three must agree, so
+    all three call this."""
+
+    def test_default_cohort_is_14(self):
+        from billing import trial_days_for_cohort
+        assert trial_days_for_cohort(None) == 14
+        assert trial_days_for_cohort('') == 14
+        assert trial_days_for_cohort('organic') == 14
+
+    def test_extended_cohorts_are_30(self):
+        from billing import trial_days_for_cohort
+        assert trial_days_for_cohort('demo_funnel') == 30
+        assert trial_days_for_cohort('mothersday_2026') == 30
+
+
+class TestOnboardingTrialCopy:
+    """The payment-setup copy on the final onboarding screen must state the
+    real trial length for the customer's cohort. A demo_funnel lead promised
+    '30 days free' must not read a 14-day claim here (the bug this fixes)."""
+
+    def _render(self, app, cohort):
+        from flask import render_template
+        from billing import trial_days_for_cohort
+        with app.test_request_context('/'):
+            td = trial_days_for_cohort(cohort)
+            return render_template(
+                'onboard/schedule.html',
+                user={'email': 'p@example.com', 'display_name': 'P'},
+                trial_days=td, charge_day=td + 1,
+            )
+
+    def test_default_cohort_renders_14_and_day_15(self, app):
+        html = self._render(app, None)
+        assert '14-day free trial' in html
+        assert 'until day 15' in html
+        assert '$0 until day 15' in html
+        assert '30-day' not in html
+
+    def test_demo_funnel_renders_30_and_day_31(self, app):
+        html = self._render(app, 'demo_funnel')
+        assert '30-day free trial' in html
+        assert 'until day 31' in html
+        assert '$0 until day 31' in html
+        assert '14-day' not in html
+
+    def test_mothersday_renders_30_and_day_31(self, app):
+        html = self._render(app, 'mothersday_2026')
+        assert '30-day free trial' in html
+        assert 'until day 31' in html
 
 
 class TestRememberHeadlineVariant:
