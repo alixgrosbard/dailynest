@@ -79,6 +79,17 @@ R9 — FOUNDER GREENLIGHT is required for: any flag flip, any deletion, any
 parser-prompt change, any customer-facing send, any schema change. No
 exceptions, including "it's obviously right."
 
+R10 — FLAG TRUTH COMES ONLY FROM PRODUCTION. Assert a flag's state ONLY
+from `/admin/flags?key=...` (the running instance's own registry) or from
+observed production behavior. A local `os.environ` check or a code default
+proves NOTHING — Render's env vars do not exist on the local machine. This
+rule exists because a full session built a false "everything is switched
+off" narrative from local checks while production had 30 of 51 registry
+flags ON, and the founder caught it, not the process. Corollary: a defect
+that coexists with its live fix is a COVERAGE finding (stale rows, narrow
+scope, uncovered path), not a rollout finding. If a flag is not in the
+registry, say "unknown in production" — absence is not OFF.
+
 ## Founder decisions currently in force (check code against these)
 
 - Blank beats a guessed label. An item whose kid cannot be determined
@@ -105,10 +116,12 @@ exceptions, including "it's obviously right."
    digest); the hub's stub test disagreed but stubs have been wrong twice.
    Run a REAL render (R2) of Becky + one holiday-shaped case, report which
    claim is true. Nothing in attribution moves until this is settled.
-2. **Camp flag deletions** (task #268, #261) — delete the five dead camp
-   flags + helpers + parked tests per the audit. This PAYS the moratorium
-   ledger. Preserve the failure taxonomy as comments/fixtures in the live
-   2k test file, not as tests guarding dead code.
+2. **HALTED — camp flag deletions** (task #268, #261) — the deletion list
+   was approved against a false premise: production's /admin/flags shows
+   CAMP_EXTRACTION_FALLBACK (and the fan-out trio) LIVE, not dark. Deleting
+   live behavior is a product change, not a cleanup. Re-derive the list
+   from the prod registry, then re-ask the founder. Task #268 carries the
+   corrected state.
 3. **"Family" prompt contradiction** (task #266) — the parser prompt says
    the right rule once and the wrong instruction six times. Deletion of
    contradictions, not a new rule. Sim-visible; measure before/after.
