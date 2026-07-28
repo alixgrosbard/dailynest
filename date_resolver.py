@@ -277,6 +277,43 @@ def names_a_date_range(text) -> bool:
         return False
 
 
+# A hyphenated number pair with NO month name anywhere in the string. In real
+# customer titles this is essentially never a date: a scan of 889 stored titles
+# on 2026-07-28 found 38 of these and ZERO were dates — they are ages, grades
+# and clock times ("Ages 7-14", "Grades 4-6", "Check-in 8:45-9:00am").
+# Reading them as month/day is not a near-miss, it is a fabricated date derived
+# from a child's age: "All-Sports Camp ends (Ages 6-13)" resolved to June 13.
+# The trailing guard matters: a pair that carries its OWN YEAR ("06-20-2026",
+# "10-14-26") is a real date, not an age range, so it must not match here.
+_BARE_HYPHEN_PAIR_RE = re.compile(
+    r'(?<!\d)(?<!\d[-–])\d{1,2}\s*[-–]\s*\d{1,2}(?!\s*[-–/.]\s*\d)(?!\d)')
+# Reuses the module's single month vocabulary (_MONTH_ALT) — no second list.
+_MONTH_NAME_ANYWHERE_RE = re.compile(r'\b(?:' + _MONTH_ALT + r')\b', re.I)
+
+
+def bare_hyphen_pair_without_month(text) -> bool:
+    """True when `text` contains a hyphenated number pair and NO month name.
+
+    Callers that CORRECT a date should abstain on these. The cost is real and
+    deliberate: a title writing Oct 14 as a bare "10-14", with no month named,
+    is no longer correctable. That trade was made on evidence (0 of 38 real
+    occurrences were dates, 4 of 6 sampled would have been re-dated off an age
+    range) and on the standing rule that a wrong date is worse than an
+    uncorrected one. Slash and dot forms ("10/14", "10.14") and anything
+    carrying its own year are NOT affected.
+
+    Deliberately NOT consulted by resolve_reference: this is a correction-time
+    policy, so the shadow admission points and the QUOTE_STRIP date probe keep
+    their existing behavior byte-for-byte. Pure; never raises."""
+    try:
+        t = text or ''
+        if not t or _MONTH_NAME_ANYWHERE_RE.search(t):
+            return False
+        return bool(_BARE_HYPHEN_PAIR_RE.search(t))
+    except Exception:
+        return False
+
+
 def resolve_reference(text, anchor_iso):
     """Deterministically resolve the FIRST date reference in `text` against the
     anchor. Returns (resolved_date_or_None, cue_tag). Pure; ladder order matches

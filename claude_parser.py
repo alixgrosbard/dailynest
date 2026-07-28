@@ -316,6 +316,16 @@ def _title_date_contradiction(title, assigned_iso):
         # may be defensible later; it needs its own evidence first.
         if _dr.names_a_date_range(title):
             return (None, '')
+        # A hyphenated number pair with NO month name is almost never a date in
+        # a real title. Evidence (2026-07-28, 889 stored customer titles): 38
+        # such titles, ZERO were dates — all ages, grades, or clock times. Read
+        # as month/day they produce a date derived from a child's AGE: "All-
+        # Sports Summer Camp ends (Ages 6-13)" resolved to June 13, "Week 6
+        # Session End (Grades 4-6)" to April 6. Cost of abstaining, accepted
+        # deliberately: a title writing Oct 14 as a bare "10-14" is no longer
+        # correctable. Slash/dot forms and year-bearing dates are unaffected.
+        if _dr.bare_hyphen_pair_without_month(title):
+            return (None, '')
         resolved, cue = _dr.resolve_reference(title, anchor)
         # Explicit calendar classes ONLY. A weekday or a relative phrase does
         # not out-rank an assigned date; an explicit month/day does.

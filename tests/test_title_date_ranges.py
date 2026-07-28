@@ -166,3 +166,64 @@ class TestAbstainIsFailOpen:
         assert C('July 6-10', 'not-a-date') == (None, '')
         assert C(None, '2026-08-01') == (None, '')
         assert C('', '') == (None, '')
+
+
+class TestBareHyphenPairIsNotADate:
+    """A hyphenated number pair with NO month name is almost never a date in a
+    real customer title.
+
+    EVIDENCE (2026-07-28, scan of 889 stored titles across 9 accounts): 38
+    titles contain a bare hyphenated pair and ZERO of them are dates. They are
+    ages, grades and clock times. Read as month/day they produce a date derived
+    from a CHILD'S AGE — "All-Sports Summer Camp ends (Ages 6-13)" resolved to
+    June 13, and "Week 6 Session End (Grades 4-6)" to April 6.
+
+    THE COST, accepted deliberately: a title writing Oct 14 as a bare "10-14",
+    with no month named, is no longer correctable. Slash/dot forms ("10/14")
+    and year-bearing dates are unaffected. If you are here because you want
+    that case back, you need evidence that bare hyphen DATES occur in real
+    titles often enough to outweigh re-dating items off age ranges.
+
+    Scope note: the abstain lives in the CORRECTOR, not in resolve_reference,
+    so the shadow admission points and the QUOTE_STRIP date probe are
+    unchanged (see test_hyphen_date_without_a_month_name_is_untouched).
+    """
+
+    # The real titles, verbatim from customer data.
+    def test_age_range_does_not_become_a_date(self):
+        assert C('Downtown Wolves Basketball Summer Camp ends (Ages 7-14)',
+                 '2026-08-01') == (None, '')
+
+    def test_age_range_six_to_thirteen_is_not_june_13(self):
+        assert C('All-Sports Summer Camp ends (Ages 6-13)',
+                 '2026-08-01') == (None, '')
+
+    def test_grade_range_is_not_april_6(self):
+        assert C("9 Up's Week 6 Session End (Grades 4-6)",
+                 '2026-08-01') == (None, '')
+
+    def test_age_range_with_a_clock_range_abstains(self):
+        assert C('Nike Tennis Camp - Recreational (Ages 6-14, 9am-12pm)',
+                 '2026-08-01') == (None, '')
+
+    def test_clock_time_range_abstains(self):
+        assert C('Recreational Camp Check-in (daily, 8:45-9:00am)',
+                 '2026-08-01') == (None, '')
+
+    def test_control_pair_that_cannot_be_a_month_already_abstained(self):
+        # 15 is not a month, so this abstained before the fix too. Present so a
+        # regression that breaks the OTHER cases doesn't hide behind this one.
+        assert C('Metro United Academy Camp ends (Ages 15-17)',
+                 '2026-08-01') == (None, '')
+
+    # Guardrails: the abstain must be narrow.
+    def test_slash_date_still_corrects(self):
+        assert C('Field trip on 10/14', '2026-08-01')[0] == '2026-10-14'
+
+    def test_month_name_beside_a_number_pair_still_corrects(self):
+        # A month name is present, so this is not the bare-pair class.
+        assert C('Half day Nov 5 (grades 4-6)', '2026-08-01')[0] == '2026-11-05'
+
+    def test_founder_pajama_anchor_still_corrects(self):
+        assert C('Plan and pack pajamas for camper for Friday July 10th',
+                 '2026-08-13')[0] == '2026-07-10'
