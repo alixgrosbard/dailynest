@@ -186,9 +186,11 @@ def test_confident_dated_multi_item_reply_shape(temp_db):
     assert result['status'] == 'added'
     # Founder 2026-07-27: NAME every item with its own date. "Plus 2 more"
     # hid what they were and implied a wrong total.
+    # Chronological, and on a tie the TO-DO leads (it's the thing she must
+    # do). Rewrite 2026-07-28.
     assert sink.bodies == [
-        'Got it. Added: Field Day Fri Aug 14, Picture Day Sat Aug 15, '
-        'Sign the slip Fri Aug 14.']
+        'Got it. Added: Sign the slip Fri Aug 14, Field Day Fri Aug 14, '
+        'Picture Day Sat Aug 15.']
     assert 'Picture Day' in sink.bodies[0]
     assert 'Sign the slip' in sink.bodies[0]
     assert 'Plus' not in sink.bodies[0]

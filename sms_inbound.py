@@ -803,6 +803,87 @@ def _collapse_cross_bucket_dupes(parsed: dict) -> int:
     return len(drop)
 
 
+_PARENTHETICAL_RE = re.compile(r'\s*\([^)]*\)')
+# A trailing " - Some Proper Noun" is the parser appending the venue for the
+# DIGEST's benefit ("Last Day of Camp - Riverside Day Camp"). In a text it
+# is noise: she just sent us the thing, she knows which camp.
+# A dash is a strong signal the parser appended a venue, so 1+ capitalized
+# words suffice. A PREPOSITION is weak — "Back to School Night" is an event
+# NAME, not a venue — so require 3+ capitalized words there ("to Riverside
+# Day Camp"). Caught by test_confident_dated_photo_commits_single, which
+# turned into "Got it. Added: Back Fri Aug 14."
+_TRAILING_VENUE_RE = re.compile(
+    r"\s*(?:[-\u2013\u2014]\s*(?:[A-Z][\w'&.]*\s*){1,5}"
+    r"|\b(?:to|at|from)\b\s*(?:[A-Z][\w'&.]*\s*){3,5})$")
+
+
+def _sms_phrase(title: str, shared_tail: str = '', max_words: int = 9) -> str:
+    """Turn a digest display title into a phrase fit for a sentence.
+
+    First-principles rewrite 2026-07-28 (founder: "everything before asking
+    which kid is still very low quality"). We used to paste the digest
+    title in and cut it with an ellipsis, producing "Return completed
+    medication form to... Mon Aug 3". A text message is a SENTENCE, so we
+    shorten by removing what is redundant — parentheticals, the venue the
+    parser appended, and any context shared with the other items — and if
+    it is still long we cut at a CLAUSE boundary. Never emits "...".
+    """
+    t = _PARENTHETICAL_RE.sub('', title or '').strip()
+    t = _TRAILING_VENUE_RE.sub('', t).strip(' ,;-')
+    if shared_tail:
+        low, tail_low = t.lower(), shared_tail.lower()
+        if low.endswith(tail_low):
+            t = t[:len(t) - len(shared_tail)].strip(' ,;-')
+    words = t.split()
+    if len(words) > max_words:
+        # Prefer cutting at a clause boundary inside the budget.
+        head = ' '.join(words[:max_words])
+        for sep in (',', ' to ', ' for ', ' at ', ' with '):
+            idx = head.rfind(sep)
+            if idx > len(head) // 2:
+                head = head[:idx]
+                break
+        t = head.strip(' ,;-')
+    # Shortening can strand a preposition ("Return the medication form
+    # to"). Drop it rather than let the date read as its object.
+    t = re.sub(r'\s+\b(to|for|at|with|from|in|on|by)\b\s*$', '', t,
+               flags=re.IGNORECASE).strip(' ,;-')
+    return t
+
+
+def _shared_tail(titles: list, min_words: int = 2) -> str:
+    """The trailing phrase every title shares ("for Ethical Culture bake
+    sale"). Said ONCE in the sentence instead of repeated per item."""
+    cleaned = [_PARENTHETICAL_RE.sub('', t or '').strip().split()
+               for t in titles if (t or '').strip()]
+    if len(cleaned) < 2:
+        return ''
+    tail = []
+    while True:
+        i = len(tail) + 1
+        if any(len(w) < i + 1 for w in cleaned):
+            break
+        candidate = cleaned[0][-i]
+        if any(w[-i].lower() != candidate.lower() for w in cleaned):
+            break
+        tail.insert(0, candidate)
+    phrase = ' '.join(tail) if len(tail) >= min_words else ''
+    # Only factor out a tail that reads as a PHRASE when appended once
+    # ("for Ethical Culture bake sale"). A bare noun ("Riverside Day
+    # Camp") would dangle at the end of the sentence, so leave it in place
+    # and let _sms_phrase drop it per item instead.
+    if phrase and not re.match(r'^(for|at|to|with|from|in|on)\b', phrase,
+                               re.IGNORECASE):
+        return ''
+    return phrase
+
+
+def _sortable_date(value: str) -> str:
+    """Sort key: real dates ascend; undated items sort last."""
+    v = (value or '').strip()
+    return v[:10] if v else '9999-99-99'
+
+
 def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
     """Name EVERY item with its own date: "Bring cupcakes Mon Jul 27, Bring
     brownies Tue Jul 28".
@@ -812,12 +893,9 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
     Just name them." Naming them also makes a missing date VISIBLE (an item
     with no date shows bare), which is how "Monday wasn't resolved" surfaced
     at all. Only past `limit` do we fall back to counting the tail."""
-    named = []
-    for key, text_fields, date_field in (
-            ('events', ('title', 'event', 'name'), 'date'),
-            ('schedule_changes', ('change', 'title'), 'date'),
-            ('action_items', ('task', 'title'), 'deadline'),
-            ('items_to_bring', ('item', 'title'), 'deadline')):
+    # 1. Collect (sort_key, raw_title, label, connector) for every item.
+    rows = []
+    for key, text_fields, date_field in _ITEM_BUCKETS:
         for it in (parsed.get(key) or []):
             if not isinstance(it, dict):
                 continue
@@ -835,14 +913,28 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
             if new_time and new_time not in label:
                 label = f"{label}, {new_time}" if label else new_time
             clean_title, connector = _strip_trailing_when(title)
-            joiner = f" {connector}" if (connector and label) else ''
-            named.append(
-                f"{_fit_title(clean_title)}{joiner} {label}".strip())
-    if not named:
+            rows.append((_sortable_date(d), clean_title, label, connector))
+    if not rows:
         return ''
+
+    # 2. CHRONOLOGICAL. Listing Aug 14 before Aug 3 is why the dates read
+    #    as random (founder 2026-07-28); undated items sort last.
+    rows.sort(key=lambda r: r[0])
+
+    # 3. Say shared context ONCE instead of in every item.
+    tail = _shared_tail([r[1] for r in rows])
+    named = []
+    for _sk, title, label, connector in rows:
+        phrase = _sms_phrase(title, shared_tail=tail)
+        joiner = f" {connector}" if (connector and label) else ''
+        named.append(f"{phrase}{joiner} {label}".strip())
+
     if len(named) <= limit:
-        return ', '.join(named)
-    return ', '.join(named[:limit]) + f", plus {len(named) - limit} more"
+        listing = ', '.join(named)
+    else:
+        listing = (', '.join(named[:limit])
+                   + f", plus {len(named) - limit} more")
+    return f"{listing} {tail}".strip() if tail else listing
 
 
 def _added_reply(parsed: dict, tz_name: str = None) -> str:

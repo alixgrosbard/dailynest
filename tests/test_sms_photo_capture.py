@@ -794,3 +794,77 @@ def test_no_question_when_the_parser_already_named_a_kid(temp_db):
         _params(body='field trip form for Jack Wednesday'), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert 'Which kid' not in sink.bodies[0]
+
+
+# ===========================================================================
+# First-principles reply rewrite (founder 2026-07-28: "everything before
+# asking which kid is still very low quality. The ... and picking those 2
+# random dates"). A text is a SENTENCE, not truncated database rows.
+# ===========================================================================
+
+def test_reply_is_chronological():
+    """Aug 14 before Aug 3 is why the dates read as random."""
+    parsed = {'events': [{'title': 'Last Day of Camp', 'date': '2026-08-14'}],
+              'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [{'task': 'Return the medication form',
+                                'deadline': '2026-08-03'}]}
+    out = sms_inbound._name_all(parsed, 'America/New_York')
+    assert out.index('Aug 3') < out.index('Aug 14')
+
+
+def test_reply_never_contains_an_ellipsis():
+    parsed = {'events': [], 'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [{
+                  'task': 'Return completed medication form to Riverside '
+                          'Day Camp (required for overnight attendance)',
+                  'deadline': '2026-08-03'}]}
+    out = sms_inbound._name_all(parsed, 'America/New_York')
+    assert '...' not in out
+    assert '…' not in out
+    assert out == 'Return completed medication form Mon Aug 3'
+
+
+def test_appended_venue_is_dropped_but_event_names_survive():
+    """'Last Day of Camp - Riverside Day Camp' repeats the camp she just
+    sent us. But 'Back to School Night' is a NAME, not a venue."""
+    assert sms_inbound._sms_phrase(
+        'Last Day of Camp - Riverside Day Camp') == 'Last Day of Camp'
+    assert sms_inbound._sms_phrase(
+        'Back to School Night') == 'Back to School Night'
+    assert sms_inbound._sms_phrase(
+        'Sign up for Before School Music') == 'Sign up for Before School Music'
+
+
+def test_shared_context_is_said_once():
+    parsed = {'events': [], 'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [
+                  {'task': 'Bring cupcakes for Ethical Culture bake sale',
+                   'deadline': '2026-07-27'},
+                  {'task': 'Bring brownies for Ethical Culture bake sale',
+                   'deadline': '2026-07-28'}]}
+    out = sms_inbound._name_all(parsed, 'America/New_York')
+    assert out.count('Ethical Culture bake sale') == 1
+    assert out == ('Bring cupcakes Mon Jul 27, Bring brownies Tue Jul 28 '
+                   'for Ethical Culture bake sale')
+
+
+def test_bare_noun_context_is_not_appended_as_a_dangling_tail():
+    """'Riverside Day Camp' can't be tacked on the end of a sentence, and
+    stripping it must not leave a dangling 'to'."""
+    parsed = {'events': [], 'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [
+                  {'task': 'Return the form to Riverside Day Camp',
+                   'deadline': '2026-08-03'},
+                  {'task': 'Pack the trunk for Riverside Day Camp',
+                   'deadline': '2026-08-04'}]}
+    out = sms_inbound._name_all(parsed, 'America/New_York')
+    assert not out.rstrip('.').endswith('to')
+    assert not out.rstrip('.').endswith('for')
+
+
+def test_undated_items_sort_last():
+    parsed = {'events': [{'title': 'Field trip', 'date': '2026-08-14'}],
+              'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [{'task': 'Buy a red folder', 'deadline': ''}]}
+    out = sms_inbound._name_all(parsed, 'America/New_York')
+    assert out.index('Field trip') < out.index('Buy a red folder')
