@@ -14851,6 +14851,35 @@ class Database:
             print(f"[sms] clear opt-in failed (non-fatal): {e}")
             return False
 
+    def attribute_sms_items_to_kid(self, user_id: str, source_email_id: str,
+                                   kid_name: str) -> int:
+        """Set child_name on the kid-less rows minted from ONE inbound SMS.
+
+        Backs the optional "Which kid? Reply Jack or Lucie." tag-on: the
+        items are already committed, so this only refines attribution and
+        never creates or deletes anything. Scoped to one source message so
+        a stray name can't re-label unrelated rows. Returns rows updated.
+        """
+        if not (user_id and source_email_id and (kid_name or '').strip()):
+            return 0
+        kid = kid_name.strip()
+        n = 0
+        try:
+            with self._connection() as conn:
+                for table in ('pending_events', 'action_items'):
+                    cur = conn.execute(
+                        f"UPDATE {table} SET child_name = ? "
+                        f"WHERE user_id = ? AND source_email_id = ? "
+                        f"AND (child_name IS NULL OR child_name = '' "
+                        f"     OR lower(child_name) IN "
+                        f"        ('family','unknown','both'))",
+                        (kid, user_id, source_email_id))
+                    n += cur.rowcount or 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] kid attribution failed (non-fatal): {e}")
+            return 0
+        return n
+
     # ============ RIGHT-MOMENT SMS (SMS PRD Phase 1) ============
 
     def get_sms_optin_users(self) -> List[Dict]:

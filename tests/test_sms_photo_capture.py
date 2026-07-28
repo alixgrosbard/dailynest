@@ -682,3 +682,115 @@ def test_moved_to_reads_unambiguously():
     out = sms_inbound._name_all(parsed)
     assert out == 'Soccer practice moved to Thu Jul 30, 5:30pm'
     assert 'usual day' not in out
+
+
+# ===========================================================================
+# "Which kid?" (founder 2026-07-28). Unlike the confirm-ask we removed, this
+# buys information we cannot derive — and it never blocks: the item is
+# already committed when the question is appended.
+# ===========================================================================
+
+def _kids(temp_db, uid, *names):
+    for n in names:
+        temp_db.add_child(user_id=uid, name=n)
+
+
+def test_single_kid_household_autofills_instead_of_asking(temp_db):
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Mia')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-07-29',
+         'child': ''}]})
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='remind me to send in the field trip form Wednesday'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink)
+    assert 'Which kid' not in sink.bodies[0]
+    with temp_db._connection() as conn:
+        kid = conn.execute(
+            "SELECT child_name FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert kid == 'Mia'
+
+
+def test_two_kid_household_asks_after_committing(temp_db):
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-07-29',
+         'child': ''}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='remind me to send in the field trip form Wednesday'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'          # committed, not blocked
+    body = sink.bodies[0]
+    assert 'Got it. Added:' in body
+    assert 'Which kid? Reply Jack or Lucie.' in body
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 1, 'the item must already be saved'
+
+
+def test_replying_with_a_kid_name_attributes_it(temp_db):
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-07-29',
+         'child': ''}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='field trip form Wednesday', message_sid='SMkid1'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Jack', message_sid='SMkid2'), temp_db, send_sms=sink)
+    assert result['status'] == 'kid_attributed'
+    assert "that's Jack" in sink.bodies[0]
+    with temp_db._connection() as conn:
+        kid = conn.execute(
+            "SELECT child_name FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert kid == 'Jack'
+
+
+def test_ignoring_the_kid_question_costs_nothing(temp_db):
+    """It never blocks: the item stays saved, just without a kid."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-07-29',
+         'child': ''}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='field trip form Wednesday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT task, child_name FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()
+    assert row[0] == 'Send in the field trip form'
+    assert not row[1]
+
+
+def test_a_non_kid_word_is_not_treated_as_attribution(temp_db):
+    _opted_in_user(temp_db)
+    assert sms_inbound._match_kid_reply('Jack', ['Jack', 'Lucie']) == 'Jack'
+    assert sms_inbound._match_kid_reply("it's Lucie", ['Jack', 'Lucie']) \
+        == 'Lucie'
+    assert sms_inbound._match_kid_reply('Monday', ['Jack', 'Lucie']) is None
+    assert sms_inbound._match_kid_reply(
+        'remind me to call Jack the plumber', ['Jack']) is None
+
+
+def test_no_question_when_the_parser_already_named_a_kid(temp_db):
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-07-29',
+         'child': 'Jack'}]})
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='field trip form for Jack Wednesday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert 'Which kid' not in sink.bodies[0]

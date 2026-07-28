@@ -648,6 +648,98 @@ _ITEM_BUCKETS = (
 )
 
 
+def _match_kid_reply(text: str, kids: list):
+    """Is this whole message just one of her kids' first names? Tolerates
+    "Jack", "jack.", "it's Jack", "for Jack"."""
+    raw = (text or '').strip().lower().strip('.!,')
+    raw = re.sub(r"^(it'?s|its|for|that'?s|thats)\s+", '', raw).strip()
+    if not raw or len(raw.split()) > 2:
+        return None
+    for k in kids or []:
+        if raw == k.lower():
+            return k
+    return None
+
+
+def _latest_sms_source(db, owner_uid):
+    """source_email_id of the most recent SMS-minted item for this user —
+    the message the 'Which kid?' question was about."""
+    try:
+        with db._connection() as conn:
+            row = conn.execute(
+                "SELECT source_email_id FROM ("
+                "  SELECT source_email_id, created_at FROM action_items"
+                "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
+                "  UNION ALL"
+                "  SELECT source_email_id, created_at FROM pending_events"
+                "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
+                ") ORDER BY created_at DESC LIMIT 1",
+                (owner_uid, owner_uid)).fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
+def _kid_names(db, owner_uid) -> list:
+    """Registered first names for this household, in roster order."""
+    try:
+        out = []
+        for c in (db.get_user_children(owner_uid) or []):
+            n = ((c.get('name') or '').split() or [''])[0].strip()
+            if n:
+                out.append(n)
+        return out
+    except Exception:
+        return []
+
+
+_UNKNOWN_KIDS = ('', 'family', 'unknown', 'both', 'n/a', 'none')
+
+
+def _items_missing_kid(parsed: dict) -> list:
+    """Items with no resolved kid. 'Family'/'Unknown' count as missing —
+    they are the parser's way of saying it could not tell."""
+    out = []
+    for key, _fields, _date in _ITEM_BUCKETS:
+        for it in (parsed.get(key) or []):
+            if isinstance(it, dict) and (
+                    it.get('child') or '').strip().lower() in _UNKNOWN_KIDS:
+                out.append(it)
+    return out
+
+
+def _autofill_single_kid(db, owner_uid, parsed: dict) -> int:
+    """One kid in the household means 'which kid' has an obvious answer —
+    assign it rather than asking or rendering pill-less (founder
+    2026-07-28). Returns how many items were filled."""
+    kids = _kid_names(db, owner_uid)
+    if len(kids) != 1:
+        return 0
+    missing = _items_missing_kid(parsed)
+    for it in missing:
+        it['child'] = kids[0]
+    return len(missing)
+
+
+def _kid_question(db, owner_uid, parsed: dict) -> str:
+    """Optional tag-on asking which kid an item belongs to.
+
+    Founder 2026-07-28: unlike the confirm-ask we removed ("of course I
+    want it in my digest"), this one buys real information we cannot
+    derive — it drives the kid pill, routing, and the per-kid timeline.
+    It NEVER blocks: the item is already committed when this is appended,
+    so ignoring it costs nothing. Only asked when the household has 2+
+    kids and something actually lacks one."""
+    kids = _kid_names(db, owner_uid)
+    if len(kids) < 2 or not _items_missing_kid(parsed):
+        return ''
+    if len(kids) == 2:
+        choices = f"{kids[0]} or {kids[1]}"
+    else:
+        choices = ', '.join(kids[:-1]) + f", or {kids[-1]}"
+    return f" Which kid? Reply {choices}."
+
+
 def _collapse_cross_bucket_dupes(parsed: dict) -> int:
     """Drop items that restate another item in a different bucket.
 
@@ -921,6 +1013,25 @@ def _process_inbound_sms(params: dict, db, *,
         return _handle_yes(db, user, owner_uid, message_sid, sms_id,
                            send_sms, log, result)
 
+    # ---- A BARE KID NAME answers "Which kid?" --------------------------------
+    # The items are already committed, so this only refines attribution
+    # (founder 2026-07-28). Scoped to the most recent SMS-sourced rows, and
+    # only when the word IS one of her kids' names — anything else falls
+    # through as a fresh message.
+    _kid_reply = _match_kid_reply(body_text, _kid_names(db, owner_uid))
+    if _kid_reply and not (params.get('NumMedia') or '0').strip('0 '):
+        _last_src = _latest_sms_source(db, owner_uid)
+        if _last_src:
+            _n = db.attribute_sms_items_to_kid(owner_uid, _last_src,
+                                               _kid_reply)
+            if _n:
+                _reply(send_sms, user, f"Got it, that's {_kid_reply}.",
+                       log, result)
+                _mark_processed(db, owner_uid, sms_id, 'Kid reply',
+                                user.get('phone'))
+                result['status'] = 'kid_attributed'
+                return result
+
     # ---- A DATE-SHAPED REPLY answers our date question -----------------------
     # Only when something is actually parked AND the message carries no media
     # (a photo is always fresh content, never an answer). Anything that isn't
@@ -1009,6 +1120,10 @@ def _process_inbound_sms(params: dict, db, *,
         _dropped = _collapse_cross_bucket_dupes(parsed)
         if _dropped and log:
             log(f"collapsed {_dropped} cross-bucket duplicate item(s)")
+        # One kid in the household: 'which kid' has an obvious answer.
+        _filled = _autofill_single_kid(db, owner_uid, parsed)
+        if _filled and log:
+            log(f"auto-attributed {_filled} item(s) to the only kid")
     except Exception as e:
         # Fail-open: nothing was parked, so an ask would dead-end at YES.
         # Say we couldn't read it and invite a retry instead.
@@ -1222,7 +1337,10 @@ def _process_inbound_sms(params: dict, db, *,
                    f"{'those' if _count_items(held) > 1 else 'that'} too.",
                    log, result)
         else:
-            _reply(send_sms, user, _added_reply(grounded, _tz), log, result)
+            _reply(send_sms, user,
+                   _added_reply(grounded, _tz)
+                   + _kid_question(db, owner_uid, grounded),
+                   log, result)
         result['status'] = 'added'
     else:
         # Grounded date but nothing persisted: it already exists in the
