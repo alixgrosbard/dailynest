@@ -123,7 +123,14 @@
         <div class="login-headline">Connect your Gmail to get started</div>
 
         <div class="login-permissions">
-            <p>We'll ask for read-only access to your Gmail (to find school and kid emails) and access to your Google Calendar (to add events you approve). We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
+            {# 2026-07-29: this used to also claim we ask for Google Calendar
+               access. We do not. auth.py SCOPES is gmail.readonly plus
+               userinfo.email and userinfo.profile, and nothing else. Asking
+               for more than we take, on the last page before she decides to
+               hand over her inbox, is the most expensive possible place to
+               overstate a permission. If a Calendar scope is ever added, this
+               sentence changes in the same commit. #}
+            <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
             <div class="privacy-note">We never store your email content. We scan, extract what matters, and discard the rest.</div>
         </div>
 
