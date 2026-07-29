@@ -10201,33 +10201,25 @@ def _unsub_holder_small(text: str) -> str:
             f"font-size:14px;line-height:1.6;\">{text}</p>")
 
 
-def _unsub_holder_option(action: str, heading: str, blurb: str,
-                         button: str, query: str) -> str:
-    """One choice block: heading, plain description, one POST button.
+_UNSUB_HOLDER_BTN = (
+    "font-family:'Nunito',sans-serif;font-size:15px;font-weight:700;"
+    "color:#FFFFFF;background:#4A7AE5;border:0;border-radius:999px;"
+    "padding:13px 26px;cursor:pointer;")
 
-    Each option is its own form posting back to the SAME tokenized URL, so no
-    session and no JavaScript are involved (the reader is almost certainly
-    logged out in whatever browser the mail app opened)."""
+
+def _unsub_holder_button(action: str, label: str, query: str,
+                         extra_fields: str = '') -> str:
+    """One choice: its own form POSTing back to the SAME tokenized URL.
+
+    No session and no JavaScript (the reader is almost certainly logged out in
+    whatever browser their mail app opened). The HMAC token in the URL is the
+    authorization, exactly as on /unsubscribe/recipient."""
     return (
-        "<div style=\"border-top:1px solid #E4DCD0;padding:20px 0 4px;\">"
-        "<div style=\"font-family:'Nunito',sans-serif;font-size:16px;"
-        f"font-weight:800;color:#1A1A1F;\">{heading}</div>"
-        "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
-        f"font-size:14px;line-height:1.6;margin:6px 0 14px;\">{blurb}</p>"
-        f"<form method=\"post\" action=\"{query}\" style=\"margin:0;\">"
+        f"<form method=\"post\" action=\"{query}\" style=\"margin:0 0 12px;\">"
         f"<input type=\"hidden\" name=\"action\" value=\"{action}\">"
-        "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
-        "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
-        "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
-        f"{button}</button></form></div>"
-    )
-
-
-def _unsub_holder_billing_note(base: str) -> str:
-    return _unsub_holder_small(
-        "Stopping emails doesn't cancel a paid subscription. If you want to "
-        f"cancel, do that in <a href=\"{base}/settings\" "
-        "style=\"color:#4A7AE5;\">Settings</a> so you're not billed again."
+        f"{extra_fields}"
+        f"<button type=\"submit\" style=\"{_UNSUB_HOLDER_BTN}\">"
+        f"{label}</button></form>"
     )
 
 
@@ -10240,16 +10232,40 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     on GET, so a spam filter could silently opt a customer out. Same
     discipline as /unsubscribe/recipient.
 
-    POST applies exactly ONE action, named in the form body:
-      stop_digest    -> users.is_active = 0 (what actually stops the digest)
-      pause          -> users.pause_until = today + 14d on the household state
-                        owner (the existing vacation-pause mechanism)
-      announcements  -> mark_user_unsubscribed (today's behavior)
+    Two choices, per the founder's 2026-07-29 revision (the earlier
+    three-option version was rejected: "announcement emails" is internal
+    jargon to a parent, and that category is paused anyway via
+    CRM_EMAILS_PAUSED). POST applies exactly ONE action, named in the form:
+
+      stop_digest   -> users.is_active = 0 (what actually stops the digest),
+                       then a result page inviting them to finish CANCELLING
+                       the account at the EXISTING /account/delete-flow.
+      pause_menu    -> renders the how-long page. Writes NOTHING.
+      pause_1week   -> users.pause_until = today + 7d
+      pause_2weeks  -> users.pause_until = today + 14d
+      pause_until   -> users.pause_until = the date they picked (floored to
+                       tomorrow, capped 60 days out, same rules as
+                       /settings/pause/set)
+
+    All four pause writes go to the household state owner, through the
+    existing vacation-pause mechanism (db.set_pause_until). Nothing parallel
+    was invented.
+
+    Stopping the digest is deliberately TWO STAGES. Stage 1 (this POST) honors
+    their ask instantly with no login, because that is the thing they actually
+    asked for and making them sign in first is what broke last time. Stage 2 is
+    the account cancellation, and it keeps its login wall on purpose: an
+    emailed link is forwardable, so cancelling a paid account from one with no
+    authentication would let anyone with a copy of the digest close someone
+    else's account. We say that in plain words on the page. We do NOT cancel
+    Stripe here and do NOT duplicate the deletion flow — that flow already
+    captures a reason and makes the real free-year retention offer.
 
     A BARE POST with no form body is Gmail/Apple RFC 8058 one-click. It stops
     the DIGEST when the URL carries &a=digest (which only the digest's
     List-Unsubscribe header sets) and otherwise keeps today's
-    announcement-only behavior, so announcement blasts are unaffected.
+    announcement-only behavior, so announcement blasts are unaffected. It
+    never cancels an account.
 
     Never touches billing, never cancels a Stripe subscription, never deletes
     anything. Every action is reversible.
@@ -10291,44 +10307,103 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
     email = html.escape((user.get('email') or '').strip())
 
-    # ---- POST with a named action: the write. ----
+    today = _dt.now().date()
+    earliest = today + _td(days=1)
+    latest = today + _td(days=60)
+
+    def _paused_page(resume_date):
+        """Shared result page for all three pause actions."""
+        owner_uid = _resolve_state_owner_uid(db, user) or user_id
+        db.set_pause_until(owner_uid, resume_date.strftime('%Y-%m-%d'))
+        print(f"[unsubscribe] paused u={user_id} (owner={owner_uid}) "
+              f"until {resume_date}")
+        return _unsub_holder_page(
+            _unsub_holder_h1(f"Paused until {resume_date.strftime('%b %-d')}")
+            + _unsub_holder_p(
+                "Nothing will arrive until then. Your digests start again on "
+                "their own, so there's nothing else for you to do.")
+            + _unsub_holder_small("Your subscription is unchanged."))
+
+    def _pause_menu(error: str = ''):
+        """How-long page. Writes NOTHING."""
+        d7 = (today + _td(days=7)).strftime('%b %-d')
+        d14 = (today + _td(days=14)).strftime('%b %-d')
+        date_field = (
+            "<label style=\"font-family:'Nunito',sans-serif;font-size:14px;"
+            "color:#6B6660;display:block;margin-bottom:8px;\">"
+            "Or pick the day they should start again</label>"
+            f"<input type=\"date\" name=\"until\" required "
+            f"min=\"{earliest.strftime('%Y-%m-%d')}\" "
+            f"max=\"{latest.strftime('%Y-%m-%d')}\" "
+            "style=\"font-family:'Nunito',sans-serif;font-size:15px;"
+            "padding:11px 14px;border:1px solid #E4DCD0;border-radius:10px;"
+            "margin-bottom:12px;display:block;width:100%;"
+            "box-sizing:border-box;\">")
+        return _unsub_holder_page(
+            _unsub_holder_h1("How long?")
+            + _unsub_holder_p(
+                "Pick when your digests should start again. Nothing arrives "
+                "until then.")
+            + (_unsub_holder_small(error) if error else '')
+            + _unsub_holder_button('pause_1week', f"1 week (until {d7})",
+                                   query)
+            + _unsub_holder_button('pause_2weeks', f"2 weeks (until {d14})",
+                                   query)
+            + "<div style=\"border-top:1px solid #E4DCD0;padding-top:18px;"
+              "margin-top:18px;\">"
+            + _unsub_holder_button('pause_until', "Pause until this date",
+                                   query, extra_fields=date_field)
+            + "</div>"
+            + _unsub_holder_small(
+                "Didn't mean to click? Close this page. Nothing changes "
+                "until you pick one."))
+
+    # ---- POST with a named action. ----
     if request.method == 'POST':
         try:
             if action == 'stop_digest':
+                # STAGE 1: honor the ask immediately, no login. Reversible,
+                # nothing deleted, billing untouched.
                 db.update_user(user_id, is_active=0)
                 print(f"[unsubscribe] stop_digest u={user_id}")
                 return _unsub_holder_page(
-                    _unsub_holder_h1("Your daily digest is off")
+                    _unsub_holder_h1("Your daily digests have stopped")
                     + _unsub_holder_p(
-                        f"We've stopped the daily email for {email}. Nothing "
-                        "was deleted and your account is still here, so you "
-                        "can turn it back on any time. Just reply to any "
-                        "DailyNest email and we'll switch it on.")
-                    + _unsub_holder_billing_note(base))
-            if action == 'pause':
-                resume = (_dt.now().date() + _td(days=14))
-                owner_uid = _resolve_state_owner_uid(db, user) or user_id
-                db.set_pause_until(owner_uid, resume.strftime('%Y-%m-%d'))
-                label = resume.strftime('%b %-d')
-                print(f"[unsubscribe] paused u={user_id} until {resume}")
-                return _unsub_holder_page(
-                    _unsub_holder_h1(f"Paused until {label}")
+                        f"You won't get another one at {email}.")
                     + _unsub_holder_p(
-                        "Nothing will arrive until then. It starts again on "
-                        "its own, so there's nothing else for you to do.")
+                        "Your account isn't cancelled yet, so a paid "
+                        "subscription would still renew. To close it for "
+                        "good, finish up here: "
+                        f"<a href=\"{base}/account/delete-flow\" "
+                        "style=\"color:#4A7AE5;font-weight:700;\">"
+                        "Cancel my account</a>.")
                     + _unsub_holder_small(
-                        "Your subscription is unchanged."))
-            if action == 'announcements':
-                db.mark_user_unsubscribed(user_id)
-                print(f"[unsubscribe] announcements-off u={user_id}")
-                return _unsub_holder_page(
-                    _unsub_holder_h1("You're unsubscribed")
-                    + _unsub_holder_p(
-                        "You won't get announcement emails from DailyNest "
-                        "anymore. Your daily digest keeps arriving.")
+                        "That step asks you to sign in. It's how we make sure "
+                        "nobody else can cancel your account from a forwarded "
+                        "email.")
                     + _unsub_holder_small(
-                        "Meant to stop the daily digest instead? Reply to any "
-                        "DailyNest email and we'll take care of it."))
+                        "Changed your mind? Reply to any DailyNest email and "
+                        "we'll turn the digests back on."))
+            if action == 'pause_menu':
+                return _pause_menu()          # no write
+            if action == 'pause_1week':
+                return _paused_page(today + _td(days=7))
+            if action == 'pause_2weeks':
+                return _paused_page(today + _td(days=14))
+            if action == 'pause_until':
+                raw = (request.form.get('until') or '').strip()[:10]
+                try:
+                    picked = _dt.strptime(raw, '%Y-%m-%d').date()
+                except ValueError:
+                    return _pause_menu("Pick a date first.")
+                # Same rules as /settings/pause/set: at least tomorrow (a
+                # same-day resume pauses nothing), at most 60 days out.
+                if picked < earliest or picked > latest:
+                    return _pause_menu(
+                        f"Pick a day between "
+                        f"{earliest.strftime('%b %-d')} and "
+                        f"{latest.strftime('%b %-d')}.")
+                return _paused_page(picked)
         except Exception as e:
             print(f"[unsubscribe] action {action!r} failed u={user_id}: {e}")
             return _unsub_holder_page(
@@ -10339,34 +10414,15 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # Unknown action: fall through to the choice page. No write.
 
     # ---- GET (and unknown POST action): the choice page. No write. ----
-    resume_label = (_dt.now().date() + _td(days=14)).strftime('%b %-d')
     body = (
-        _unsub_holder_h1("What would you like to stop?")
-        + _unsub_holder_p(
-            f"This applies to the DailyNest account for {email}. Pick one and "
-            "we'll take care of it.")
-        + _unsub_holder_option(
-            'stop_digest', "Stop my daily digest",
-            "No more daily emails. Your account and everything in it stay "
-            "exactly as they are, so you can turn it back on whenever you "
-            "want.",
-            "Stop the daily digest", query)
-        + _unsub_holder_option(
-            'pause', "Pause for two weeks",
-            f"Good for a trip. Nothing arrives until {resume_label}, then it "
-            "starts again on its own.",
-            f"Pause until {resume_label}", query)
-        + _unsub_holder_option(
-            'announcements', "Just stop announcement emails",
-            "The occasional update from us about DailyNest. Your daily "
-            "digest keeps arriving.",
-            "Stop announcements", query)
-        + "<div style=\"border-top:1px solid #E4DCD0;padding-top:18px;\">"
-        + _unsub_holder_billing_note(base)
+        _unsub_holder_h1("What would you like to do?")
+        + _unsub_holder_p(f"This is the DailyNest account for {email}.")
+        + _unsub_holder_button(
+            'stop_digest', "Stop daily digests and cancel my account", query)
+        + _unsub_holder_button('pause_menu', "Pause digests", query)
         + _unsub_holder_small(
-            "Didn't mean to click? Just close this page. Nothing changes "
-            "until you pick one.")
-        + "</div>"
+            "Didn't mean to click? Close this page. Nothing changes until "
+            "you pick one.")
     )
     return _unsub_holder_page(body)
 
