@@ -55,6 +55,9 @@ from database import (
     grade_label_for,
     _row_signals,
 )
+# The entitlement predicate is dialect-parameterized in ONE place so the
+# SQLite and Postgres backends can't drift on "who is entitled".
+from entitlement import entitled_sql as _entitled_sql
 
 import psycopg2
 import psycopg2.extras
@@ -9797,6 +9800,51 @@ class PostgresDatabase:
                 (datetime.now().isoformat(), user_id)
             )
 
+    def is_user_entitled(self, user_id: str) -> bool:
+        """Postgres twin of Database.is_user_entitled. Same predicate (from
+        entitlement.entitled_sql), same fail-OPEN contract: unknown user or
+        any error returns True."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"SELECT CASE WHEN {_entitled_sql('users', 'postgres')} "
+                    f"THEN 1 ELSE 0 END FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+            if row is None:
+                return True          # no such user — not ours to gate
+            return bool(row[0])
+        except Exception as e:                       # noqa: BLE001 — fail-open
+            print(f"[DB] is_user_entitled failed for {user_id} "
+                  f"(treating as entitled): {e}")
+            return True
+
+    def is_household_entitled(self, household_id: str) -> bool:
+        """Postgres twin of Database.is_household_entitled. Same predicate,
+        same widest-of-three-signals logic, same fail-OPEN contract."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT CASE WHEN (
+                              h.stripe_subscription_id IS NOT NULL
+                              OR EXISTS (SELECT 1 FROM users u
+                                          WHERE u.household_id = h.id
+                                            AND (u.is_active IS NULL OR u.is_active = 1)
+                                            AND {_entitled_sql('u', 'postgres')})
+                        ) THEN 1 ELSE 0 END
+                        FROM households h WHERE h.id = %s""",
+                    (household_id,))
+                row = cursor.fetchone()
+            if row is None:
+                return True          # no such household — not ours to gate
+            return bool(row[0])
+        except Exception as e:                       # noqa: BLE001 — fail-open
+            print(f"[DB] is_household_entitled failed for {household_id} "
+                  f"(treating as entitled): {e}")
+            return True
+
     def disengaged_winback_segment(self, days_back: int = 21,
                                     exclude_emails=None) -> Dict:
         """READ-ONLY win-back segment. §2.4 catalog: datetime('now',
@@ -9834,12 +9882,7 @@ class PostgresDatabase:
                          GROUP BY user_id
                        ) d ON d.user_id = u.id
                        WHERE u.is_active = 1
-                         AND (
-                              u.stripe_subscription_id IS NOT NULL
-                              OR u.grandfathered = 1
-                              OR (u.trial_ends_at IS NOT NULL
-                                  AND u.trial_ends_at > (NOW() AT TIME ZONE 'UTC'))
-                         )""",
+                         AND {_entitled_sql('u', 'postgres')}""",
                 )
                 rows = [dict(r) for r in cursor.fetchall()]
         except Exception as e:

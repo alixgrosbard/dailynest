@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Dict, Optional
 
+from entitlement import entitled_sql as _entitled_sql
+
 
 def _extract_payment_amount(task: str):
     """Return the normalized dollar amount in a payment task as a float
@@ -7746,11 +7748,15 @@ class Database:
           - users.is_active = 1            (Stripe cancel webhook deactivates
                                             the household, so this excludes
                                             cancelled accounts)
-          - paying / not trial-expired:    a real subscription OR grandfathered
-                                            OR still inside the free trial:
-              stripe_subscription_id IS NOT NULL
-              OR grandfathered = 1
-              OR (trial_ends_at IS NOT NULL AND trial_ends_at > now)
+          - paying / not trial-expired:    entitlement.entitled_sql() — a real
+                                            subscription OR grandfathered OR
+                                            still inside the free trial. That
+                                            predicate USED to be a SQL literal
+                                            here; it was extracted to
+                                            entitlement.py 2026-07-29 so the
+                                            send-path gate (scheduler.py) uses
+                                            the SAME definition instead of a
+                                            second, drifting copy.
           - email NOT IN exclude_emails    (the test cohort: radar_preview
                                             PREVIEW_ALLOWLIST + founder, passed
                                             in by the caller)
@@ -7793,12 +7799,7 @@ class Database:
                          GROUP BY user_id
                        ) d ON d.user_id = u.id
                        WHERE u.is_active = 1
-                         AND (
-                              u.stripe_subscription_id IS NOT NULL
-                              OR u.grandfathered = 1
-                              OR (u.trial_ends_at IS NOT NULL
-                                  AND u.trial_ends_at > datetime('now'))
-                         )""",
+                         AND {_entitled_sql('u', 'sqlite')}""",
                 )
                 rows = [dict(r) for r in cur.fetchall()]
         except Exception as e:
@@ -10950,6 +10951,70 @@ class Database:
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[DB] has_digest_job_since failed: {e}")
             return None
+
+    def is_user_entitled(self, user_id: str) -> bool:
+        """True iff this user is entitled to service: a live subscription OR
+        grandfathered OR still inside the free trial.
+
+        Uses the SAME predicate as disengaged_winback_segment via
+        entitlement.entitled_sql() — one definition, two callers, so the
+        send-path gate can never drift from the billing-segment definition
+        (that drift is exactly how the 2026-07-29 "trial-expired accounts
+        still receiving digests" bug happened).
+
+        Fail-OPEN by design: an unknown user_id or any error returns True.
+        The caller (scheduler send gate) must never go dark on a paying
+        customer because a read failed.
+        """
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    f"SELECT CASE WHEN {_entitled_sql('users', 'sqlite')} "
+                    f"THEN 1 ELSE 0 END FROM users WHERE id = ?",
+                    (user_id,)).fetchone()
+            if row is None:
+                return True          # no such user — not ours to gate
+            return bool(row[0])
+        except Exception as e:                       # noqa: BLE001 — fail-open
+            print(f"[DB] is_user_entitled failed for {user_id} "
+                  f"(treating as entitled): {e}")
+            return True
+
+    def is_household_entitled(self, household_id: str) -> bool:
+        """True iff ANY active member of this household is entitled, or the
+        household row itself carries a Stripe subscription.
+
+        The household is the billing unit (see CLAUDE.md "Household model"):
+        a paired household's subscription can live on either member's users
+        row, and `backfill_households` mirrors a member's sub onto
+        households.stripe_subscription_id. Checking only the primary could
+        take a PAYING household dark, so this check is deliberately the
+        widest of the three signals — it can only ever produce FEWER skips.
+
+        Member entitlement uses the same entitlement.entitled_sql() predicate
+        as is_user_entitled and the win-back segment.
+
+        Fail-OPEN: unknown household or any error returns True.
+        """
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    f"""SELECT CASE WHEN (
+                              h.stripe_subscription_id IS NOT NULL
+                              OR EXISTS (SELECT 1 FROM users u
+                                          WHERE u.household_id = h.id
+                                            AND (u.is_active IS NULL OR u.is_active = 1)
+                                            AND {_entitled_sql('u', 'sqlite')})
+                        ) THEN 1 ELSE 0 END
+                        FROM households h WHERE h.id = ?""",
+                    (household_id,)).fetchone()
+            if row is None:
+                return True          # no such household — not ours to gate
+            return bool(row[0])
+        except Exception as e:                       # noqa: BLE001 — fail-open
+            print(f"[DB] is_household_entitled failed for {household_id} "
+                  f"(treating as entitled): {e}")
+            return True
 
     def has_quality_event_since(self, user_id: str, kind: str,
                                 since_utc_iso: str):

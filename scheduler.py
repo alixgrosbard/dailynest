@@ -234,13 +234,22 @@ class MultiUserScheduler:
                         and not _dsg.is_exempt(primary.get('email'))):
                     continue
 
-                # Only explicit cancellations skip catch-up. Trial-expired,
-                # past-due, and never-finished-Stripe-Checkout users still
-                # get their digest — we'd rather over-send than gate value
-                # on payment state during early growth.
+                # Explicit cancellations always skip catch-up. Trial-expired,
+                # past-due, and never-finished-Stripe-Checkout users used to
+                # get their digest regardless; that is now governed by the
+                # entitlement gate immediately below (default OFF, so this
+                # comment still describes production until the flag is on).
                 from billing import get_subscription_status
                 billing = get_subscription_status(primary_uid)
                 if billing.get('status', '') == 'canceled':
+                    continue
+
+                # ENTITLEMENT GATE (default OFF). Same gate as the scheduled
+                # path — catch-up must not be a back door that re-sends to an
+                # unentitled household the cron just skipped. The skip record
+                # is deduped to one row per household per local day, so the
+                # 30-minute catch-up loop doesn't spam telemetry.
+                if self._skip_for_entitlement(household, primary_uid):
                     continue
 
                 # RE-AUTH RESCUE: don't catch up a user paused for dead Google
@@ -330,6 +339,57 @@ class MultiUserScheduler:
                 print(f"[Scheduler] Catch-up failed for household {hh_id}: {e}")
                 import traceback
                 traceback.print_exc()
+
+    # ----------------------------------------------------------------- #
+    # ENTITLEMENT GATE                                                   #
+    # ----------------------------------------------------------------- #
+
+    def _skip_for_entitlement(self, household: dict, primary_uid: str) -> bool:
+        """True iff this household's scheduled send should be skipped because
+        the HOUSEHOLD is not entitled (no live subscription on any active
+        member or on the household row, nobody grandfathered, trial over)
+        AND ENTITLEMENT_ENFORCEMENT_ENABLED is on.
+
+        Shipped dark (2026-07-29). Flag OFF -> always False, i.e. today's
+        behavior byte-identical. Flag ON -> the send is skipped and ONE
+        digest_quality_events row per household per local day records why, so
+        the skip is never silent. Fully fail-open: any error returns False
+        (send it). Never deactivates, never emails, never mutates the user.
+
+        The predicate itself is entitlement.entitled_sql(), shared with
+        Database.disengaged_winback_segment — one definition, no drift. It is
+        evaluated at HOUSEHOLD level (any entitled active member keeps the
+        send) because a paired household's subscription can sit on either
+        member's row.
+        """
+        try:
+            import entitlement
+            if not entitlement.should_skip_send(
+                    self.db, primary_uid, household_id=household.get('id')):
+                return False
+        except Exception as e:                    # noqa: BLE001 — fail-open
+            print(f"[Scheduler] entitlement gate error for household "
+                  f"{household.get('id')} (sending anyway): {e}")
+            return False
+
+        email = ''
+        try:
+            email = (self.db.get_user(primary_uid) or {}).get('email') or ''
+        except Exception:                         # noqa: BLE001 — fail-soft
+            pass
+        try:
+            entitlement.record_skip(
+                self.db, primary_uid,
+                household_id=household.get('id'),
+                timezone_str=household.get('timezone'),
+                user_email=email,
+            )
+        except Exception as e:                    # noqa: BLE001 — fail-soft
+            print(f"[Scheduler] entitlement skip-record failed: {e}")
+        print(f"[Scheduler] Skipping household {household.get('id')} "
+              f"({email or primary_uid}): not entitled (no live subscription, "
+              f"not grandfathered, trial ended)")
+        return True
 
     # ----------------------------------------------------------------- #
     # HOUSEHOLD SCHEDULING                                               #
@@ -469,13 +529,23 @@ class MultiUserScheduler:
                 print(f"[Scheduler] Household {household_id} has no primary, skipping")
                 return
 
-            # Only explicit cancellations skip the digest. Trial-expired
-            # and past-due users still receive it — we'd rather over-send
-            # than gate value on payment state during early growth.
+            # Explicit cancellations always skip the digest. Trial-expired
+            # and past-due used to send regardless; that is now governed by
+            # the entitlement gate immediately below (default OFF, so this
+            # comment still describes production until the flag is flipped).
             from billing import get_subscription_status
             billing = get_subscription_status(primary_uid)
             if billing.get('status', '') == 'canceled':
                 print(f"[Scheduler] Skipping household {household_id}: subscription canceled")
+                return
+
+            # ENTITLEMENT GATE (default OFF, ENTITLEMENT_ENFORCEMENT_ENABLED).
+            # The comment above used to end "...Trial-expired and past-due
+            # users still receive it" — that stance is what kept 14 expired
+            # trials receiving digests for 30+ days. With the flag on, an
+            # unentitled household is skipped here, recorded, and left
+            # otherwise untouched.
+            if self._skip_for_entitlement(household, primary_uid):
                 return
 
             # RE-AUTH RESCUE: a user paused for re-auth (dead Google tokens) is

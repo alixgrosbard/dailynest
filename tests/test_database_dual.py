@@ -5101,6 +5101,38 @@ def test_disengaged_winback_segment_excludes_inactive_and_non_paying(db):
     assert db.get_user(user_id)['email'] not in emails
 
 
+def test_is_user_entitled_matrix(db):
+    """Both backends must agree on "entitled" — they build the predicate from
+    the same entitlement.entitled_sql() template, only the clock expression
+    differs. (2026-07-29 entitlement send gate.)"""
+    from datetime import datetime as _dt, timedelta as _td
+
+    paying = _make_user(db)
+    db.update_user_billing(paying, stripe_subscription_id='sub_dual')
+    assert db.is_user_entitled(paying) is True
+
+    gf = _make_user(db)
+    db.update_user(gf, grandfathered=1)
+    assert db.is_user_entitled(gf) is True
+
+    in_trial = _make_user(db)
+    db.update_user(in_trial,
+                   trial_ends_at=(_dt.now() + _td(days=5)).isoformat(' '))
+    assert db.is_user_entitled(in_trial) is True
+
+    expired = _make_user(db)
+    db.update_user(expired,
+                   trial_ends_at=(_dt.now() - _td(days=30)).isoformat(' '))
+    assert db.is_user_entitled(expired) is False
+
+    no_trial = _make_user(db)   # NULL trial_ends_at, no sub, not grandfathered
+    assert db.is_user_entitled(no_trial) is False
+
+
+def test_is_user_entitled_unknown_user_fails_open(db):
+    assert db.is_user_entitled('no-such-user-id') is True
+
+
 def test_get_digest_content(db):
     user_id = _make_user(db)
     db.log_digest(5, 3, "<html>hi</html>", user_id=user_id)

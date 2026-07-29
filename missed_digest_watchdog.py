@@ -38,6 +38,12 @@ Deliberate scope choices:
   with reason 'reauth_required': they are exactly the silently-dark class
   this watchdog exists for. Dedup caps the noise at one alert per household
   per day.
+- Entitlement-skipped households are NOT alerted (skip reason
+  'not_entitled'). When ENTITLEMENT_ENFORCEMENT_ENABLED is on, the scheduler
+  deliberately skips unentitled households, so a missing success row is the
+  intended state, not an outage. With the flag OFF this check is a no-op, so
+  a genuinely missed digest for an unentitled household still alerts exactly
+  as it does today.
 """
 
 import os
@@ -121,6 +127,28 @@ def _billing_canceled(primary_uid: str) -> bool:
         return False
 
 
+def _entitlement_skipped(db, primary_uid: str, household_id=None) -> bool:
+    """True iff the scheduler DELIBERATELY skipped this household's send for
+    entitlement (ENTITLEMENT_ENFORCEMENT_ENABLED on + primary not entitled).
+
+    Added 2026-07-29 alongside the entitlement send gate. Without it, every
+    unentitled household would look like a missed digest the moment the flag
+    flips and this watchdog would alert on all of them daily — the watchdog
+    would be reporting the fix as an outage.
+
+    Re-evaluates the SAME predicate the scheduler used rather than reading
+    the scheduler's telemetry marker, so it stays correct even if the marker
+    write failed. Fail-open (False) so a check error KEEPS the alert."""
+    try:
+        import entitlement
+        return entitlement.should_skip_send(db, primary_uid,
+                                            household_id=household_id)
+    except Exception as e:                        # noqa: BLE001 — fail-open
+        print(f"[missed-digest] entitlement check failed "
+              f"(treating as entitled): {e}")
+        return False
+
+
 def _check_household(db, household: dict, now_utc: datetime):
     """Evaluate one household. Returns a dict: either {'_skip': reason} or a
     would-alert record. Raises nothing on the happy path; the caller wraps
@@ -192,6 +220,8 @@ def _check_household(db, household: dict, now_utc: datetime):
         pass
     if _billing_canceled(primary_uid):
         return {'_skip': 'billing_canceled'}
+    if _entitlement_skipped(db, primary_uid, household_id=hh_id):
+        return {'_skip': 'not_entitled'}
 
     reason = 'no_success_job_today'
     try:

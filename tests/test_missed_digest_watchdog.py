@@ -42,9 +42,20 @@ def _utc_str(dt: datetime) -> str:
 def _mk_household(db, email, digest_time='07:00', tz='America/New_York',
                   freq='daily', days='everyday', onboarded=True):
     """Create a user (auto-creates their solo household) and shape the
-    household row's schedule fields."""
+    household row's schedule fields.
+
+    The user is stamped as IN-TRIAL (trial_ends_at 30 days out) because
+    that's what auth.py does for every real signup, and because these tests
+    are all about households that SHOULD have received a digest. Without it
+    the fixture describes an unentitled account, which the entitlement send
+    gate (entitlement.py, 2026-07-29) deliberately skips — the watchdog then
+    correctly abstains and every assertion here would be testing the wrong
+    thing whenever ENTITLEMENT_ENFORCEMENT_ENABLED is on."""
     uid = db.create_user(email, 'g-' + email, 'Test Parent')
     conn = sqlite3.connect(str(db.db_path))
+    conn.execute(
+        "UPDATE users SET trial_ends_at = ? WHERE id = ?",
+        ((datetime.now() + timedelta(days=30)).isoformat(), uid))
     if onboarded:
         conn.execute("UPDATE users SET onboarding_complete = 1 WHERE id = ?", (uid,))
     hh_id = conn.execute(
