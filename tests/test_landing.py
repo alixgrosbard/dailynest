@@ -97,8 +97,12 @@ class TestLandingV3Flag:
         assert '"Wait, you read my email?"' not in body
         # Share-the-load rewrite removed the "Who's got it?" claim
         assert "Who's got it?" not in body
-        # New pricing bullets
-        assert 'Nothing slips' in body
+        # New pricing bullets. The bullet used to open "Nothing slips:", a
+        # completeness claim removed fleet-wide 2026-07-29 (founder-approved,
+        # customer-journey audit item 7) against measured recall as low as 56%.
+        # Inverted rather than retargeted: this now fails if the claim returns.
+        assert 'permission slips, camp deadlines, picture day' in body.lower()
+        assert 'Nothing slips' not in body
         assert 'One missed camp deposit' in body
         # Texting card: it captures what you send and nudges you the night
         # before. It does NOT answer questions -- sms_inbound.REPLY_QUESTION

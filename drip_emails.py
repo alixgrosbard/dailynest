@@ -618,15 +618,12 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
     )
 
     affordances = [
-        {'label': 'Edit', 'desc': 'When we tag the wrong kid or wrong date. '
-         'DailyNest gets smarter every time you tap it.'},
-        {'label': "Who's got it?", 'desc': 'Hand the item to a co-parent, '
-         'sitter, or grandparent. Once it\'s assigned, everyone knows who\'s '
-         'covering pickup.'},
+        {'label': 'See email', 'desc': 'Opens the original school email, '
+         'for the full context or to reply to the teacher.'},
         {'label': '+ Calendar', 'desc': 'One tap, the event goes to Google '
          'Calendar. No copying, no typing.'},
-        {'label': 'Dismiss', 'desc': 'Not relevant? Tap it. DailyNest learns '
-         'what to keep out of your digest next time.'},
+        {'label': 'Hide', 'desc': 'Not relevant? Tap it and it comes '
+         'out of your digest.'},
     ]
 
     settings_items = [
@@ -749,15 +746,12 @@ def _drip_10(greeting: str = '') -> dict:
     )
 
     affordances = [
-        {'label': 'Edit', 'desc': 'When we tag the wrong kid or wrong date. '
-         'DailyNest gets smarter every time you tap it.'},
-        {'label': "Who's got it?", 'desc': 'Hand the item to a co-parent, '
-         'sitter, or grandparent. Once it\'s assigned, everyone knows who\'s '
-         'covering pickup.'},
+        {'label': 'See email', 'desc': 'Opens the original school email, '
+         'for the full context or to reply to the teacher.'},
         {'label': '+ Calendar', 'desc': 'One tap, the event goes to Google '
          'Calendar. No copying, no typing.'},
-        {'label': 'Dismiss', 'desc': 'Not relevant? Tap it. DailyNest learns '
-         'what to keep out of your digest next time.'},
+        {'label': 'Hide', 'desc': 'Not relevant? Tap it and it comes '
+         'out of your digest.'},
     ]
 
     settings_items = [

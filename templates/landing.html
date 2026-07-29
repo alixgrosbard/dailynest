@@ -7,13 +7,13 @@
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
 {% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The kid inbox, handled. You do nothing.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
-{% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
+{% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 {% block og_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 {% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, the kid inbox handled, you do nothing{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
 
 {% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The kid inbox, handled. You do nothing.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
-{% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, organized by child.{% endif %}{% endblock %}
+{% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block twitter_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 
 {% block extra_head %}{% if preview_noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}{% if preview_r2 %}<style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% endblock %}
@@ -87,6 +87,57 @@
     }
 
     /* HERO PHONE — live structure with brand alignments */
+    /* HERO DIGEST MOCK (design system: "Digest Phone Mockup - Fall.html",
+       imported 2026-07-29). Ported onto the site's brand vars instead of the
+       design project's tokens.css. Two deliberate departures from the source,
+       one deliberate departure from the source, for the hero specifically:
+       only "+ Calendar" is shown. The source's Hide and See email are real
+       product controls and belong in the full mockup, but twelve small grey
+       links read as static once the phone is scaled into a hero.
+       The "You're on top of it" sign-off is kept because it IS the live
+       new-variant digest sign-off (digest_sender.py `footer_signoff_html`),
+       so the mock matches what actually ships. */
+    .dnd-screen { background: var(--cream); display: flex; flex-direction: column; }
+    .dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
+                  justify-content: space-between; font-size: 10px; font-weight: 700;
+                  color: var(--ink); flex-shrink: 0; }
+    .dnd-status-r { font-size: 9px; color: var(--text-dim); }
+    .dnd-mailbar { display: flex; justify-content: space-between; align-items: center;
+                   padding: 3px 12px 5px; border-bottom: 1px solid var(--line);
+                   flex-shrink: 0; }
+    .dnd-back { font-size: 10px; color: var(--blue); font-weight: 600; }
+    .dnd-email { flex: 1; overflow: hidden; padding: 9px 16px 16px; }
+    .dnd-brand img { height: 14px; display: block; margin-bottom: 6px; }
+    .dnd-headline { font-family: 'Fraunces', Georgia, serif; font-size: 16px; font-weight: 400;
+                    line-height: 1.1; letter-spacing: -0.3px; color: var(--coral);
+                    margin: 0 0 5px; }
+    .dnd-headline em { color: var(--blue); font-style: italic; }
+    .dnd-divider { display: flex; gap: 6px; margin: 8px 0 0; }
+    .dnd-divider i { width: 4px; height: 5px; border-radius: 50%; background: var(--line); display: block; }
+    .dnd-divider i:nth-child(2) { background: var(--coral); }
+    .dnd-eyebrow { font-size: 9px; font-weight: 800; letter-spacing: 1.6px;
+                   text-transform: uppercase; color: var(--coral); margin: 11px 0 0; }
+    .dnd-item { padding: 7px 0; border-bottom: 1px solid var(--line); }
+    .dnd-item:last-of-type { border-bottom: 0; }
+    .dnd-item-top { display: flex; align-items: center; justify-content: space-between;
+                    gap: 8px; margin-bottom: 2px; }
+    .dnd-date { font-size: 10px; font-weight: 800; letter-spacing: 1.3px;
+                text-transform: uppercase; color: var(--ink); }
+    .dnd-kid { display: inline-flex; align-items: center; padding: 1px 8px;
+               border-radius: 999px; font-size: 9px; font-weight: 700; line-height: 1.6;
+               white-space: nowrap; flex: none; }
+    .dnd-kid-a { background: #E6F1ED; color: #2D6A4F; }
+    .dnd-kid-b { background: var(--coral-soft); color: var(--coral-deep); }
+    .dnd-title { font-family: 'Fraunces', Georgia, serif; font-size: 13px; font-weight: 400;
+                 color: var(--ink); line-height: 1.25; margin: 0; }
+    .dnd-time { font-size: 0.82em; color: var(--text-mute); white-space: nowrap; }
+    .dnd-meta { font-size: 10px; font-weight: 500; color: var(--text-mute);
+                line-height: 1.4; margin: 2px 0 0; }
+    .dnd-acts { margin-top: 2px; }
+    .dnd-cal { font-size: 11px; font-weight: 700; color: var(--blue); }
+    .dnd-foot { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line);
+                font-size: 10px; color: var(--text-mute); line-height: 1.6; }
+
     .lp-phone-wrap { display: flex; justify-content: center; }
     .lp-phone { width: 280px; background: #111; border-radius: 36px; padding: 7px;
                 box-shadow: 0 30px 60px -20px rgba(42,32,20,0.35), 0 8px 24px rgba(42,32,20,0.12); }
@@ -161,6 +212,57 @@
     }
     .lp-testi-single footer {
         font-family: Nunito, sans-serif; font-size: 13px; color: var(--text-mute); font-weight: 600;
+    }
+
+    /* TEXTING MOCKS (design system: "DailyNest Text Message Mockups.html",
+       imported 2026-07-29). Ported onto the site's brand vars rather than the
+       design project's tokens.css so there's one source of colour truth. The
+       reply bubble text is bound to sms_inbound.REPLY_ADDED by
+       tests/test_no_false_capability_claims.py — if that constant changes, this
+       mock has to change with it. */
+    .dnx-stage { display: flex; justify-content: center; align-items: flex-start;
+                 gap: 56px; flex-wrap: wrap; }
+    .dnx-col { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+    .dnx-cap { font-size: 11px; font-weight: 800; letter-spacing: 2.2px;
+               text-transform: uppercase; color: var(--text-mute); }
+    .dnx-ph { width: 300px; height: 570px; background: #1A1A1F; border-radius: 40px;
+              padding: 10px; position: relative;
+              box-shadow: 0 24px 60px rgba(28,22,14,.22), 0 4px 12px rgba(28,22,14,.08); }
+    .dnx-notch { position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+                 width: 82px; height: 22px; background: #1A1A1F; border-radius: 13px; z-index: 3; }
+    .dnx-scr { width: 100%; height: 100%; background: var(--paper); border-radius: 31px;
+               overflow: hidden; display: flex; flex-direction: column; }
+    .dnx-status { height: 36px; padding: 0 24px 8px; display: flex; align-items: flex-end;
+                  justify-content: space-between; font-size: 11px; font-weight: 700;
+                  color: var(--ink); flex-shrink: 0; }
+    .dnx-status-r { font-size: 10px; color: var(--text-dim); }
+    .dnx-hdr { padding: 4px 14px 10px; border-bottom: 1px solid var(--line);
+               display: flex; flex-direction: column; align-items: center; gap: 4px;
+               flex-shrink: 0; }
+    .dnx-ava { width: 42px; height: 42px; border-radius: 50%; background: var(--paper);
+               border: 1px solid var(--line); display: flex; align-items: center;
+               justify-content: center; }
+    .dnx-ava img { width: 26px; height: 26px; display: block; }
+    .dnx-name { font-size: 12px; font-weight: 700; color: var(--ink); }
+    .dnx-thread { flex: 1; padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 4px; }
+    .dnx-stamp { text-align: center; font-size: 10px; color: var(--text-mute);
+                 font-weight: 600; margin: 2px 0 10px; }
+    .dnx-stamp b { color: var(--ink); font-weight: 700; }
+    .dnx-bub { max-width: 82%; padding: 8px 13px; font-size: 14px; line-height: 1.35; }
+    .dnx-in { align-self: flex-start; background: var(--cream-deep); color: var(--ink);
+              border-radius: 17px 17px 17px 5px; }
+    .dnx-out { align-self: flex-end; background: var(--blue); color: #fff;
+               border-radius: 17px 17px 5px 17px; }
+    .dnx-bub + .dnx-bub { margin-top: 6px; }
+    .dnx-read { align-self: flex-end; font-size: 10px; color: var(--text-mute);
+                font-weight: 600; margin: 3px 4px 0; }
+    .dnx-compose { flex-shrink: 0; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+    .dnx-fld { display: block; height: 30px; line-height: 30px; padding: 0 12px;
+               border: 1px solid var(--line); border-radius: 15px; font-size: 13px;
+               color: var(--text-mute); }
+    @media (max-width: 720px) {
+        .dnx-stage { gap: 36px; }
+        .dnx-ph { width: 268px; height: 520px; }
     }
 
     /* TEXTING DEMO (preview) — CSS-only iMessage-style chat mocks */
@@ -588,103 +690,65 @@
 
     <div class="lp-phone-wrap">
         <div class="lp-phone">
-            <div class="lp-screen">
-                <div class="lp-statusbar">
-                    <span>9:41</span>
-                    <span class="lp-notch"></span>
-                    <span style="font-size:10px">•••</span>
+            <div class="lp-screen dnd-screen">
+                <div class="dnd-status">
+                    <span>7:00</span>
+                    <span class="dnd-status-r">100%</span>
                 </div>
-                <div class="lp-mailhead">
-                    <div class="lp-mailhead-row">
-                        <span>‹ Inbox</span>
-                        <span class="lp-mailhead-date">Tue · May 5</span>
-                        <span style="width:12px"></span>
-                    </div>
+                <div class="dnd-mailbar">
+                    <span class="dnd-back">&lsaquo; Inbox</span>
+                    <span></span>
                 </div>
-                <div class="lp-mailbody">
-                    <div class="lp-bluebar"></div>
-                    <div class="lp-mail-logo">
-                        <img src="/static/logo-new.svg" alt="">
-                        <span class="wordmark"><span class="blue">Daily</span><span class="coral">Nest</span></span>
-                    </div>
-                    <div class="lp-card-intro">
-                        <div class="date">Sunday, April 19</div>
-                        <div class="body">Hi Sarah! Busy week ahead. Ethan has a dentist appointment Monday morning and Lily's speech therapy was moved to Tuesday. Don't forget to sign the field trip permission slip. School is closed next Monday for Professional Development.</div>
+                <div class="dnd-email">
+                    <div class="dnd-brand"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></div>
+                    <h2 class="dnd-headline">This week <em>ahead, Sarah.</em></h2>
+                    <div class="dnd-divider"><i></i><i></i><i></i></div>
+
+                    <p class="dnd-eyebrow">Today</p>
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <p class="dnd-title">School health forms due</p>
+                            <span class="dnd-kid dnd-kid-a">Ethan</span>
+                        </div>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                     </div>
 
-                    <div class="lp-section-label">Upcoming Events</div>
-                    <div class="lp-card-list">
-                        <div class="lp-card-row">
-                            <div class="meta">
-                                <span class="lp-pill medical">MEDICAL</span>
-                                <div class="lp-row-title">Ethan, Dentist, Dr. Patel</div>
-                                <div class="lp-row-sub">Mon · 8:30 AM</div>
-                            </div>
-                            <span class="lp-addcal">+ Cal</span>
+                    <p class="dnd-eyebrow">Tomorrow</p>
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <p class="dnd-title">Fall ballet class starts <span class="dnd-time">&middot; 3:15 pm</span></p>
+                            <span class="dnd-kid dnd-kid-b">Lily</span>
                         </div>
-                        <div class="lp-card-row">
-                            <div class="meta">
-                                <span class="lp-pill medical">MEDICAL</span>
-                                <div class="lp-row-title">Lily, Speech therapy</div>
-                                <div class="lp-row-sub">Tue · 3:15 PM</div>
-                            </div>
-                            <span class="lp-addcal">+ Cal</span>
-                        </div>
-                        <div class="lp-card-row">
-                            <div class="meta">
-                                <span class="lp-pill school">SCHOOL</span>
-                                <div class="lp-row-title">3rd grade field trip, Aquarium</div>
-                                <div class="lp-row-sub">Thu · 9 AM</div>
-                            </div>
-                            <span class="lp-addcal">+ Cal</span>
-                        </div>
-                        <div class="lp-card-row">
-                            <div class="meta">
-                                <span class="lp-pill social">SOCIAL</span>
-                                <div class="lp-row-title">Maya's birthday party</div>
-                                <div class="lp-row-sub">Sat · 2 PM</div>
-                            </div>
-                            <span class="lp-addcal">+ Cal</span>
-                        </div>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                     </div>
 
-                    <div class="lp-section-label">To Do List</div>
-                    <div class="lp-card-list todos">
-                        <div class="lp-todo-row">
-                            <div class="lp-checkbox"></div>
-                            <div>
-                                <div class="lp-row-title">Sign field trip permission slip</div>
-                                <div class="lp-row-sub">Due Wed · Ethan</div>
-                            </div>
+                    <p class="dnd-eyebrow">Next week</p>
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <span class="dnd-date">Thu, Sep 3</span>
+                            <span class="dnd-kid dnd-kid-b">Lily</span>
                         </div>
-                        <div class="lp-todo-row">
-                            <div class="lp-checkbox"></div>
-                            <div>
-                                <div class="lp-row-title">Pack swim gear for PE</div>
-                                <div class="lp-row-sub">Thu · Lily</div>
-                            </div>
-                        </div>
-                        <div class="lp-todo-row">
-                            <div class="lp-checkbox"></div>
-                            <div>
-                                <div class="lp-row-title">Arrange Monday childcare, school closed</div>
-                                <div class="lp-row-sub">Next Mon · Both</div>
-                            </div>
-                        </div>
-                        <div class="lp-todo-row">
-                            <div class="lp-checkbox"></div>
-                            <div>
-                                <div class="lp-row-title">Bring nut-free snack</div>
-                                <div class="lp-row-sub">Fri · Lily</div>
-                            </div>
-                        </div>
+                        <p class="dnd-title">Pre-K Phase Begins</p>
+                        <p class="dnd-meta">Pick up at 11:30 am</p>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                     </div>
+
+                    <div class="dnd-item">
+                        <div class="dnd-item-top">
+                            <span class="dnd-date">Sat, Sep 5</span>
+                            <span class="dnd-kid dnd-kid-a">Ethan</span>
+                        </div>
+                        <p class="dnd-title">Soccer practice <span class="dnd-time">&middot; 11:00 am</span></p>
+                        <p class="dnd-meta">Time changed, was 9:00 am</p>
+                        <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                    </div>
+
+                    <div class="dnd-foot">You're on top of it. Enjoy your day.</div>
                 </div>
                 <div class="lp-fade"></div>
             </div>
         </div>
     </div>
-</section>
 
 {% if hero_variant == 'back-to-school' %}
 <!-- BACK-TO-SCHOOL PROOF POINTS -->
@@ -793,7 +857,7 @@
                 </svg>
             </div>
             <h3>Upload the packet</h3>
-            <p>{% if preview_r2 %}The 9-page camp PDF, the flyer on the door. Upload it once and every date lands.{% else %}The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and every date lands in your briefing.{% endif %}</p>
+            <p>{% if preview_r2 %}The 9-page camp PDF, the flyer on the door. Upload it once and we pull the dates out.{% else %}The 9-page camp PDF, the school-year calendar, a photo of the flyer on the door. Upload it once and we pull the dates into your briefing.{% endif %}</p>
         </div>
         {%- if not preview_r2 %}
         <div class="lp-capture-card">
@@ -1059,34 +1123,53 @@
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">It texts you first. <em>You text it anything.</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, it texts you first. No app to download, it's just a text.</p>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. <em>You text us on the go.</em></h2>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">We'll text you the most important reminders, the night before they matter. And when something comes up while you're out, text it to us and it lands in your digest. No app to download, it's just a text.</p>
     </div>
-    <div class="lp-txt-row">
-        <div class="lp-txt-mock">
-            <div class="lp-txt-label">8:00 PM, the night before</div>
-            <div class="lp-txt-thread">
-                <div class="lp-txt-contact">
-                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
-                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
-                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
+    <div class="dnx-stage">
+
+        <div class="dnx-col">
+            <div class="dnx-cap">8:00 PM, the night before</div>
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>8:00</span><span class="dnx-status-r">86%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>8:00 PM</b></div>
+                        <div class="dnx-bub dnx-in">Reminder: early pick up tomorrow for Ethan. School lets out at 1:30 pm.</div>
+                        <div class="dnx-bub dnx-out">on it &#128077;</div>
+                        <div class="dnx-read">Delivered</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
                 </div>
-                <div class="lp-txt-bubble lp-txt-in">Reminder: early pick up tomorrow for Ethan</div>
-                <div class="lp-txt-bubble lp-txt-out">on it &#128077;</div>
             </div>
         </div>
-        <div class="lp-txt-mock">
-            <div class="lp-txt-label">Text on the go</div>
-            <div class="lp-txt-thread">
-                <div class="lp-txt-contact">
-                    <div class="lp-txt-avatar"><img src="/static/logo-new.svg" alt=""></div>
-                    <div class="lp-txt-contact-name">DailyNest &rsaquo;</div>
-                    <div class="lp-txt-contact-sub">Text Message &middot; SMS</div>
+
+        <div class="dnx-col">
+            <div class="dnx-cap">Text on the go</div>
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>4:12</span><span class="dnx-status-r">64%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>4:12 PM</b></div>
+                        <div class="dnx-bub dnx-out">Remind me that Ethan's library books are due Friday</div>
+                        <div class="dnx-bub dnx-in">Got it. Added: Ethan's library books due Friday.</div>
+                        <div class="dnx-read">Delivered</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
                 </div>
-                <div class="lp-txt-bubble lp-txt-out">Remind me that Ethan's library books are due Friday</div>
-                <div class="lp-txt-bubble lp-txt-in">Got it. Added: Ethan's library books due Friday.</div>
             </div>
         </div>
+
     </div>
 </section>
 {%- endset -%}
@@ -1182,7 +1265,7 @@
     {%- if landing_v3 %}
     <h2 class="lp-section-h2">One membership. <em>Everything covered.</em></h2>
     {%- else %}
-    <h2 class="lp-section-h2">One plan. <em>Nothing missed.</em></h2>
+    <h2 class="lp-section-h2">One plan. <em>Both parents.</em></h2>
     {%- endif %}
     {% endif %}
 
@@ -1201,7 +1284,7 @@
             <span class="lp-price" id="lp-price-amount">$20</span>
             <span class="lp-per" id="lp-price-per">/month</span>
         </div>
-        <div class="lp-cadence" id="lp-price-cadence">$240 billed once a year. Save 17% vs. paying monthly.</div>
+        <div class="lp-cadence" id="lp-price-cadence">when billed annually. Save 17% vs. paying monthly.</div>
         {%- if landing_v3 %}
         <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
         {%- endif %}
@@ -1214,7 +1297,7 @@
             {% else %}
             <li>Read it with your coffee, share it with whoever helps run your week</li>
             {% endif %}
-            <li>Nothing slips: permission slips, camp deadlines, picture day, early dismissals</li>
+            <li>Permission slips, camp deadlines, picture day, early dismissals</li>
             <li>See exactly what we found and what we hid, and undo anything</li>
             <li>Every kid, every school, sorted so you read it in 90 seconds</li>
             <li>One-tap add to your calendar</li>
@@ -1346,11 +1429,11 @@
     var state = {tier: 'individual', cadence: 'annual'};
 
     function priceFor(tier, cadence) {
-        if (tier === 'household' && cadence === 'annual')  return {amt: '$25', cad: '$300 billed once a year. Save 11% vs. paying monthly.'};
+        if (tier === 'household' && cadence === 'annual')  return {amt: '$25', cad: 'when billed annually. Save 11% vs. paying monthly.'};
         if (tier === 'household' && cadence === 'monthly') return {amt: '$28', cad: 'Billed monthly. Cancel anytime.'};
         if (tier === 'individual' && cadence === 'monthly') return {amt: '$24', cad: 'Billed monthly. Cancel anytime.'};
         // default: individual annual
-        return {amt: '$20', cad: '$240 billed once a year. Save 17% vs. paying monthly.'};
+        return {amt: '$20', cad: 'when billed annually. Save 17% vs. paying monthly.'};
     }
 
     function renderPrice() {

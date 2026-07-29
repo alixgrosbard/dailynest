@@ -103,8 +103,12 @@ class TestLandingSmsMockMatchesRealBehaviour(unittest.TestCase):
         """A question would get the "can't answer questions yet" refusal, not
         the "Got it. Added" reply the mock shows."""
         import sms_inbound
-        m = re.search(r'lp-txt-bubble lp-txt-out">([^<]+)</div>\s*'
-                      r'<div class="lp-txt-bubble lp-txt-in">', self.html)
+        # Matches both the original hand-built mock (lp-txt-bubble lp-txt-out)
+        # and the design-system mock imported 2026-07-29 (dnx-bub dnx-out).
+        # Keep BOTH alternatives: the assertion below is the real guard, and a
+        # markup rename must not be able to silently switch it off.
+        m = re.search(r'(?:lp-txt-bubble lp-txt-out|dnx-bub dnx-out)">([^<]+)</div>\s*'
+                      r'<div class="(?:lp-txt-bubble lp-txt-in|dnx-bub dnx-in)">', self.html)
         self.assertIsNotNone(m, 'outgoing/incoming mock bubble pair not found')
         typed = m.group(1).replace('&#39;', "'").replace('&rsquo;', "'")
         self.assertFalse(sms_inbound._looks_like_question(typed),

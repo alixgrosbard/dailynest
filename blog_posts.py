@@ -174,7 +174,7 @@ BLOG_POSTS = [
 
 <p>But if you're like most parents I know, you've tried two or three of these approaches, half-maintained them for a while, and eventually fallen back to just scrolling through your inbox and hoping you don't miss anything. That's not a character flaw. It's a sign that the problem is harder than any single manual system can solve.</p>
 
-<p>The automated digest approach is the only one that doesn't require ongoing effort from you. Set it up, let it scan, and read one email a day. That's why DailyNest built its entire product around that model. It connects to Gmail, uses AI to identify and extract the important stuff, and delivers it in a morning briefing organized by child.</p>
+<p>The automated digest approach is the only one that doesn't require ongoing effort from you. Set it up, let it scan, and read one email a day. That's why DailyNest built its entire product around that model. It connects to Gmail, uses AI to identify and extract the important stuff, and delivers it in a morning briefing.</p>
 
 <p>Whatever approach you pick, the goal is the same: stop spending mental energy sorting through noise and start spending it on the things that actually matter. Like remembering to buy the poster board for the science fair. Which is due Thursday. (Check your email.)</p>
 """

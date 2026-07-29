@@ -89,7 +89,7 @@ class TestBackToSchoolR2Layout:
         monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
         body = client.get("/back-to-school").get_data(as_text=True)
         order = ['One step for you', 'However it arrives', 'CASA VERIFIED',
-                 'It texts you first.', 'Two parents,', 'One membership.']
+                 'We text you first.', 'Two parents,', 'One membership.']
         positions = [body.find(s) for s in order]
         for s, p in zip(order, positions):
             assert p != -1, f"missing on /back-to-school: {s!r}"

@@ -24,8 +24,8 @@ R2_STRINGS = [
     'even if only one of you ever signs up',
     'Reminder: early pick up tomorrow for Ethan',
     'Got it. Added:',
-    'It texts you first.',
-    'You text it anything.',
+    'We text you first.',
+    'You text us on the go.',
     'Text with DailyNest',
 ]
 
@@ -36,7 +36,7 @@ R2_SECTION_ORDER = [
     'One step for you',      # How it works
     'However it arrives',    # Capture cards
     'CASA VERIFIED',         # Security block (now above pricing)
-    'It texts you first.',   # Texting demo
+    'We text you first.',   # Texting demo
     'Two parents,',          # Share the load
     'One membership.',       # Pricing
     'A few <em>questions.',  # FAQ
@@ -71,7 +71,7 @@ class TestHomepageR2:
 
     def test_homepage_texting_sits_above_pricing(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert body.find('It texts you first.') < body.find('One membership.')
+        assert body.find('We text you first.') < body.find('One membership.')
 
     def test_homepage_is_not_noindex(self, client, app):
         # The live homepage must stay indexable; noindex is /preview-only.
@@ -100,8 +100,8 @@ class TestHomepageR2:
         assert 'Got it. Added:' in body
         assert 'Text on the go' in body
         assert 'Snap the flyer' not in body
-        assert 'It texts you first.' in body
-        assert 'You text it anything.' in body
+        assert 'We text you first.' in body
+        assert 'You text us on the go.' in body
         assert 'No app to download' in body
 
     def test_homepage_pricing_wedge(self, client, app):
@@ -248,7 +248,7 @@ class TestRememberR2Layout:
         assert 'Claude, built by Anthropic' in body
         assert '<h3>Text it to us' not in body
         order = ['One step for you', 'However it arrives', 'CASA VERIFIED',
-                 'It texts you first.', 'Two parents,', 'One membership.']
+                 'We text you first.', 'Two parents,', 'One membership.']
         positions = [body.find(s) for s in order]
         assert -1 not in positions and positions == sorted(positions)
 

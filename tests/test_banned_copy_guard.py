@@ -23,17 +23,33 @@ ROOT = os.path.join(os.path.dirname(__file__), '..')
 
 # Customer-facing surfaces: marketing pages, send templates, brand kit, and the
 # two live rescue emails assembled in email_service.py.
+# WIDENED 2026-07-29 (customer-journey audit item 8). The old list was seven
+# files and missed about.html, faq.html and for_parents.html -- the three pages
+# where "organized by child" was actually live. The phrase list only checked
+# "sorted by", so the synonym walked straight past it, including in the
+# landing page's og/twitter share description.
 _SURFACES = [
     'templates/landing.html',
+    'templates/about.html',
+    'templates/faq.html',
+    'templates/for_parents.html',
     'templates/mothers_day.html',
     'templates/mothers_day_v2.html',
     'templates/emails/waitlist-confirmation.html',
     'templates/emails/waitlist-confirmation.txt',
     'static/brand/index.html',
     'templates/onboard/schedule.html',
+    'templates/sample_digest.html',
+    'templates/texting_signup.html',
 ]
 
-_BANNED_PHRASES = ['sorted by kid', 'sorted by child']
+# Founder 2026-07-29: "just take out any reference to sorted or organized by
+# child. It doesn't matter. just remove all references." Both verbs, both
+# nouns.
+_BANNED_PHRASES = [
+    'sorted by kid', 'sorted by child',
+    'organized by kid', 'organized by child',
+]
 
 
 def _read(rel):

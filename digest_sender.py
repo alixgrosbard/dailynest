@@ -1408,52 +1408,45 @@ EMOJI = {
 }
 
 # Rotating closers
+# COMPLETENESS CLAIMS REMOVED 2026-07-29 (founder-approved, audit item 7).
+# This v1 list is only reached when _generate_html_v2 raises and the renderer
+# falls back -- but a fallback still ships to a real parent, and these lines
+# asserted that nothing had been missed against measured recall as low as 56%.
+# Removed: "Nothing missed...", "All caught up...", "That's everything...",
+# "All clear...", "Everything's covered...", "Zero loose ends...",
+# "Everything handled...", "Checked, sorted, done...", "Nothing falling through
+# the cracks...", "Covered on all fronts...", "Nothing slipped. Nothing will.",
+# "All wrapped up...". The survivors below are warm without claiming coverage.
+# Same edit applied to CLOSERS_EVENING; see DAILY_DIGEST_CLOSERS for the same
+# call made on the live v2 path.
 CLOSERS_MORNING = [
-    "Nothing missed. You're doing great.",
-    "All caught up. You make it look easy.",
-    "That's everything. Go crush the day.",
-    "All clear. You're already ahead.",
     "Done before coffee cools. You're a great parent.",
-    "Everything's covered. Now go be present.",
-    "All sorted. The day is yours.",
-    "Zero loose ends. Not on your watch.",
-    "Everything handled. Kids are lucky to have you.",
-    "Checked, sorted, done. You're that parent.",
+    "The day is yours.",
     "Your family is in good hands. Yours.",
-    "Nothing falling through the cracks. As usual.",
-    "All set. Go make today count.",
-    "Covered on all fronts. Way to go.",
-    "Nothing slipped. Nothing will.",
-    "All wrapped up. You're doing better than you think.",
+    "Go make today count.",
+    "You're doing better than you think.",
     "You're on top of it. Have a great day.",
 ]
 
 CLOSERS_EVENING = [
-    "Nothing missed. You're doing great.",
+    # Same 2026-07-29 scrub as CLOSERS_MORNING above: every line asserting
+    # coverage removed ("Nothing missed", "All caught up", "That's everything",
+    # "All clear", "Everything's covered", "Zero loose ends", "Everything
+    # handled", "Nothing falling through the cracks", "Everything accounted
+    # for", "No loose threads", "You didn't miss a thing", "Covered on all
+    # fronts", "Checked, sorted, done", "All wrapped up", "Nothing left to do").
     "You're on top of it. Go enjoy your evening.",
-    "All caught up. You make it look easy.",
     "Inbox handled. The rest of the night is yours.",
-    "That's everything. You're crushing it.",
-    "All clear. Go be present.",
     "Done for today. You're a great parent.",
-    "Everything's covered. Breathe easy tonight.",
-    "Nailed it. Tomorrow can wait.",
-    "All sorted. The couch is calling.",
-    "Zero loose ends. You've earned the downtime.",
-    "Everything handled. Kids are lucky to have you.",
+    "Tomorrow can wait.",
+    "The couch is calling.",
     "That's a wrap. Nicely done.",
-    "All good here. Go make some memories.",
-    "Nothing falling through the cracks. Not on your watch.",
-    "All squared away. Pour yourself something nice.",
-    "Nothing left to do but relax.",
-    "Checked, sorted, done. You're that parent.",
+    "Go make some memories.",
+    "Pour yourself something nice.",
     "Your family is in good hands. Yours.",
-    "Everything accounted for. Enjoy the quiet.",
-    "No loose threads. Sleep well tonight.",
-    "All set. Tomorrow's a fresh start.",
-    "You didn't miss a thing. As usual.",
-    "Covered on all fronts. Way to go.",
-    "All wrapped up. You're doing better than you think.",
+    "Sleep well tonight.",
+    "Tomorrow's a fresh start.",
+    "You're doing better than you think.",
     "End of briefing. Beginning of downtime.",
 ]
 
