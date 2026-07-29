@@ -14711,6 +14711,62 @@ class Database:
             print(f"[finding-fingerprint] history read skipped: {e}")
             return {}
 
+    def record_finding_repaired(self, fingerprint: str, note: str = None,
+                                user_email: str = None) -> bool:
+        """Mark a fingerprinted QA finding REPAIRED (repair-queue loop closure,
+        2026-07-29). The spot-check reported nightly but nothing recorded that
+        a flagged item was actually fixed, so the worklist could only grow and
+        a lapsed repair habit was invisible. A repair event closes the loop:
+        the finding leaves the open queue, and a LATER re-occurrence (a
+        qa_findings row newer than the repair) re-opens it automatically —
+        so a repair that didn't stick cannot stay silently 'done'. Lives in
+        digest_quality_events (kind='finding_repaired'); no new table."""
+        fp = (fingerprint or '').strip()
+        if not fp:
+            return False
+        try:
+            import json as _json
+            detail = _json.dumps({
+                'fp': fp,
+                'note': (note or '')[:500],
+            }, default=str, separators=(',', ':'))[:2000]
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (?, 'finding_repaired', ?, 'info')",
+                    (user_email, detail))
+                conn.commit()
+            return True
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[qa-repair] repair record skipped: {e}")
+            return False
+
+    def get_finding_repairs(self, lookback_days: int = 45) -> Dict:
+        """{fingerprint: latest repaired_at ('YYYY-MM-DD HH:MM:SS')} within the
+        lookback window. Read-only; fail-soft to {}."""
+        try:
+            import json as _json
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT detail, created_at "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'finding_repaired' "
+                    "AND created_at >= datetime('now', ?)",
+                    (f'-{int(lookback_days)} days',)).fetchall()
+            out = {}
+            for detail, created_at in rows:
+                try:
+                    fp = ((_json.loads(detail) or {}).get('fp') or '').strip()
+                except (ValueError, TypeError):
+                    continue
+                if fp and (fp not in out or str(created_at) > out[fp]):
+                    out[fp] = str(created_at)
+            return out
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[qa-repair] repairs read skipped: {e}")
+            return {}
+
     def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:
         """Return positive 'this got worked on' signals per user in the window,
         for the morning report's [FIXED since] disposition. A fix signal is a
