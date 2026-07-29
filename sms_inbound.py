@@ -58,7 +58,6 @@ MAX_MEDIA_BYTES = 5 * 1024 * 1024
 # exclamation points; founder tone note 2026-07-19: "a bit more playful,
 # less robotic, but still concise and to the point") ------------------------
 REPLY_ADDED = "Got it. Added: {title}."                  # single item
-REPLY_ADDED_PLUS = "Got it. Added: {title}. Plus {n} more."  # multiple
 REPLY_CONFIRM = "Got it. Want this in your Digest? Reply YES."
 # Date-clarification asks (founder call 2026-07-25: we have her attention in
 # a live thread, so ask for the date instead of silently parking it undated).
@@ -946,11 +945,14 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
         joiner = f" {connector}" if (connector and label) else ''
         named.append(f"{phrase}{joiner} {label}".strip())
 
-    if len(named) <= limit:
-        listing = ', '.join(named)
-    else:
-        listing = (', '.join(named[:limit])
-                   + f", plus {len(named) - limit} more")
+    # "plus N more" is BANNED in every surface (founder 2026-07-28).
+    # Callers with >3 items use the count shape in _added_reply; this
+    # overflow only guards pathological payloads, and it degrades to the
+    # same approved shape rather than the banned phrase.
+    if len(named) > limit:
+        return (f"{len(named)} things, starting with "
+                f"{named[0]}. They're all in your digest")
+    listing = ', '.join(named)
     return f"{listing} {tail}".strip() if tail else listing
 
 
@@ -1434,8 +1436,6 @@ def _process_inbound_sms(params: dict, db, *,
                     f"{_fit_title(t)} "
                     f"{_friendly_date(d, user.get('timezone'))}"
                     for t, d in _dated[:3])
-                if len(_dated) > 3:
-                    listing += f", plus {len(_dated) - 3} more"
                 _reply(send_sms, user, REPLY_MULTI_GUESS.format(
                     n=len(_dated), listing=listing), log, result)
             else:

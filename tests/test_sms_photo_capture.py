@@ -1054,3 +1054,17 @@ def test_undo_only_touches_the_latest_source(temp_db):
             (uid,)).fetchall())
     assert rows['Old item'] is None
     assert rows['New item'] == 'user_undo'
+
+
+def test_banned_phrase_cannot_be_emitted_even_on_pathological_payloads():
+    """'plus N more' is banned in EVERY surface (founder 2026-07-28). The
+    _name_all overflow was the last live emitter; it now degrades to the
+    approved count shape."""
+    parsed = {'events': [{'title': f'Event {n}', 'date': f'2026-08-{n+1:02d}'}
+                         for n in range(12)],
+              'schedule_changes': [], 'items_to_bring': [],
+              'action_items': []}
+    out = sms_inbound._name_all(parsed, 'America/New_York')
+    assert 'plus' not in out.lower()
+    assert '12 things' in out
+    assert not hasattr(sms_inbound, 'REPLY_ADDED_PLUS')
