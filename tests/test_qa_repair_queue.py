@@ -101,13 +101,18 @@ def test_queue_line_is_none_for_fake_dbs():
 
 
 def test_report_renders_repair_line_in_both_branches():
-    # All-clear branch.
+    stats = {'open_count': 2, 'oldest_days': 3,
+             'oldest_since': '2026-07-20', 'repeat_count': 0,
+             'lookback_days': 14}
+    # All-clear branch: technical detail line present in the detail section,
+    # plain-English mention present in the headline.
     _, body = build_qa_report('2026-07-29', [], [], 0,
                               {'input_tokens': 0, 'output_tokens': 0},
-                              repair_line='Repair queue: 2 open (oldest '
-                                          'first seen 2026-07-20).')
-    assert 'Repair queue: 2 open' in body
-    # Default (repair_line=None) stays byte-compatible: no queue text at all.
+                              repair_stats=stats)
+    assert 'Repair queue: 2 open (oldest first seen 2026-07-20)' in body
+    assert '2 repairs are still waiting' in body
+    # Default (repair_stats=None) stays byte-compatible: no queue text at all.
     _, body2 = build_qa_report('2026-07-29', [], [], 0,
                                {'input_tokens': 0, 'output_tokens': 0})
     assert 'Repair queue' not in body2
+    assert 'repairs are still waiting' not in body2

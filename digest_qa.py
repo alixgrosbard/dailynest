@@ -34,6 +34,11 @@ NEW_SIGNUP_DAYS = 14
 # the staleness itself is the finding.
 MAX_DIGEST_AGE_HOURS = 36
 
+# A repair sitting in the queue this many days or more escalates into the
+# EMAIL SUBJECT itself, not just a body line — a lapsed repair habit (like
+# the ~2026-07-22 one) must be impossible to miss by skimming subjects.
+OVERDUE_REPAIR_DAYS = 7
+
 # Sonnet 4.6 pricing (per million tokens) for the cost line.
 _PRICE_IN_PER_M = 3.0
 _PRICE_OUT_PER_M = 15.0
@@ -239,11 +244,13 @@ def build_repair_queue(db, lookback_days=14):
     return out
 
 
-def repair_queue_line(db, lookback_days=14):
-    """One-line queue summary for the nightly email, so a lapsed repair habit
-    is visible to the founder every morning. None when the DB can't say (fake
-    DBs, read failure) — the email renders without the line, never wrongly
-    claims 'empty'."""
+def repair_queue_stats(db, lookback_days=14):
+    """Structured repair-queue snapshot: {open_count, oldest_days,
+    oldest_since, repeat_count, lookback_days}, or None when the DB can't say
+    (fake QA-test DBs, read failure). Feeds BOTH the plain-English headline
+    and the subject-line overdue escalation (OVERDUE_REPAIR_DAYS) — a single
+    source of truth so the two never disagree about how bad the queue is.
+    open_count=0 has oldest_days=None (nothing to be old)."""
     if not hasattr(db, 'get_finding_repairs'):
         return None
     try:
@@ -251,15 +258,62 @@ def repair_queue_line(db, lookback_days=14):
     except Exception:                                # noqa: BLE001 — fail-soft
         return None
     if not queue:
-        return ("Repair queue: empty - everything flagged in the last "
-                f"{int(lookback_days)} days is repaired.")
-    oldest = queue[0]['first_seen'][:10]
+        return {'open_count': 0, 'oldest_days': None, 'oldest_since': None,
+                'repeat_count': 0, 'lookback_days': int(lookback_days)}
+    oldest_since = queue[0]['first_seen'][:10]
+    oldest_days = None
+    try:
+        from datetime import datetime as _dt
+        oldest_dt = _dt.strptime(queue[0]['first_seen'][:19],
+                                 '%Y-%m-%d %H:%M:%S')
+        oldest_days = max((_dt.utcnow() - oldest_dt).days, 0)
+    except Exception:                                # noqa: BLE001
+        oldest_days = None
     repeat = sum(1 for g in queue if g['nights'] >= 3)
-    bits = f"Repair queue: {len(queue)} open (oldest first seen {oldest}"
-    if repeat:
-        bits += f"; {repeat} seen 3+ nights"
+    return {'open_count': len(queue), 'oldest_days': oldest_days,
+            'oldest_since': oldest_since, 'repeat_count': repeat,
+            'lookback_days': int(lookback_days)}
+
+
+def _format_repair_technical_line(stats):
+    """The detail-section repair line, formatted from repair_queue_stats().
+    None input -> None output (nothing rendered)."""
+    if not stats:
+        return None
+    if not stats.get('open_count'):
+        return ("Repair queue: empty - everything flagged in the last "
+                f"{stats.get('lookback_days', 14)} days is repaired.")
+    bits = (f"Repair queue: {stats['open_count']} open (oldest first seen "
+            f"{stats.get('oldest_since') or '?'}")
+    if stats.get('repeat_count'):
+        bits += f"; {stats['repeat_count']} seen 3+ nights"
     bits += "). Full list + mark-repaired: /admin/qa/findings"
     return bits
+
+
+def repair_queue_line(db, lookback_days=14):
+    """One-line queue summary for the nightly email's detail section. None
+    when the DB can't say (fake DBs, read failure) — never wrongly claims
+    'empty'. Thin wrapper over repair_queue_stats for direct callers."""
+    return _format_repair_technical_line(
+        repair_queue_stats(db, lookback_days=lookback_days))
+
+
+def _plain_repair_sentence(stats):
+    """One ELI5 sentence for the headline: how many repairs are waiting and,
+    if any are old, how long the oldest has waited. None input -> None (the
+    headline omits repair status entirely rather than guessing)."""
+    if not stats:
+        return None
+    if not stats.get('open_count'):
+        return "No repairs waiting."
+    oc = stats['open_count']
+    verb = "is" if oc == 1 else "are"
+    sentence = f"{oc} repair{'s' if oc != 1 else ''} {verb} still waiting."
+    if stats.get('oldest_days') is not None:
+        d = stats['oldest_days']
+        sentence += f" The oldest has waited {d} day{'s' if d != 1 else ''}."
+    return sentence
 
 
 def digest_health_section(db, today_iso=None):
@@ -330,7 +384,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
                     stale_users=None, gate_stats=None,
                     recall_summary=None, detected_camps_summary=None,
-                    health_section='', repair_line=None):
+                    health_section='', repair_stats=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -346,15 +400,26 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                  stopped getting digests" is itself the finding.
     gate_stats:  yesterday's pre-send safety-gate outcomes
                  ({sent, alerted, held, released} from db.gate_day_stats),
-                 rendered as the "Quality pass rate" topline right under the
-                 header. None (fake DBs, stats read failed) -> no topline.
+                 rendered as the "Quality pass rate" topline in the detail
+                 section. None (fake DBs, stats read failed) -> no topline.
+    repair_stats: dict from repair_queue_stats(), or None. Drives BOTH the
+                 plain-English headline's repair sentence and the subject-
+                 line overdue escalation (OVERDUE_REPAIR_DAYS) — single
+                 source so the two never disagree.
 
-    Built for a busy, non-technical reader: NEW findings first, known second,
-    camp coverage in its own block, severity-ordered, volume-capped, with a
-    one-line plain intro that says these are things to hand to an engineer.
+    ELI5 REWRITE (2026-07-29): the founder asked whether this email is as
+    clear as the digest itself claims to be for parents. It wasn't — it led
+    with engineer vocabulary ("Quality pass rate", "held (strict)") and a
+    bare admin URL. Every email now OPENS with a 2-5 sentence plain-English
+    paragraph a non-technical reader gets in one skim: what we checked, what
+    we found, what's still waiting. Everything else (topline, repair detail
+    line, health section, severity-ordered finding lists, camp coverage) is
+    unchanged and follows below as the "for whoever's fixing this" detail —
+    same content, same order, just no longer first.
     """
     n_read = len(reviewed or [])
     stale = list(stale_users or [])
+    n_with = sum(1 for r in (reviewed or []) if r.get("findings"))
 
     # Per-user sent-date stamps for finding lines ("(digest of Jun 10)").
     date_by_user = {}
@@ -415,20 +480,37 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     else:
         subject = f"Digest spot-check: needs a look ({n_read} read)"
 
+    # A repair sitting open OVERDUE_REPAIR_DAYS+ escalates into the subject
+    # ITSELF, leading (not trailing, since clients truncate the end) — a
+    # lapsed repair habit must be visible even to someone who only skims
+    # subject lines. Applies to both body branches below.
+    if (repair_stats and repair_stats.get('open_count')
+            and repair_stats.get('oldest_days') is not None
+            and repair_stats['oldest_days'] >= OVERDUE_REPAIR_DAYS):
+        subject = (f"[{repair_stats['open_count']} repairs overdue, "
+                   f"{repair_stats['oldest_days']}d] " + subject)
+
     # --- Body ---
     cost = _estimate_cost(token_usage)
     footer = f"Checked by AI. Cost today: about ${cost:.2f}."
 
     topline = quality_topline(gate_stats)
+    repair_line = _format_repair_technical_line(repair_stats)
 
     if (not has_findings and not reg_failing and not stale
             and not recall_alert and not detected_alert):
+        plain = (f"We checked {n_read} digest{'s' if n_read != 1 else ''} "
+                 "last night. Everything looked right.")
+        repair_sentence = _plain_repair_sentence(repair_stats)
+        if repair_sentence and repair_sentence != "No repairs waiting.":
+            plain += " " + repair_sentence
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
+            + [plain, ""]
             + ([topline, ""] if topline else [])
             + ([repair_line, ""] if repair_line else [])
             + ([health_section, ""] if health_section else [])
-            + [f"Read {n_read} digests. All looked clean today.", "", footer])
+            + [footer])
         return subject, body
 
     # Build the recall line once; rendered near the top so a busy reader sees it.
@@ -443,14 +525,38 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                         "with no mail")
         recall_line = "Recall: " + ", ".join(bits) + "."
 
+    # --- Plain-English headline: 2-5 short sentences, the whole picture in
+    # one skim, before ANY technical vocabulary. ---
+    plain = [f"We checked {n_read} digest{'s' if n_read != 1 else ''} last "
+             "night."]
+    if n_with:
+        plain.append(f"{max(n_read - n_with, 0)} looked right, {n_with} had "
+                     "something worth a look.")
+    else:
+        plain.append("Everything looked right.")
+    if novel:
+        plain.append(f"We found {len(novel)} new problem"
+                     f"{'s' if len(novel) != 1 else ''}.")
+    if stale:
+        stale_verb = "hasn't" if len(stale) == 1 else "haven't"
+        plain.append(f"{len(stale)} account{'s' if len(stale) != 1 else ''} "
+                     f"{stale_verb} gotten a digest recently.")
+    if reg_failing:
+        verb = "is" if reg_failing == 1 else "are"
+        plain.append(f"{reg_failing} system check"
+                     f"{'s' if reg_failing != 1 else ''} {verb} failing.")
+    repair_sentence = _plain_repair_sentence(repair_stats)
+    if repair_sentence:
+        plain.append(repair_sentence)
+
     lines = [f"Digest spot-check - {date_str}", ""]
+    lines += [" ".join(plain), ""]
     if topline:
         lines += [topline, ""]
     if repair_line:
         lines += [repair_line, ""]
     if health_section:
         lines += [health_section, ""]
-    n_with = sum(1 for r in (reviewed or []) if r.get("findings"))
     lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''} - all sent "
                  f"within the last {MAX_DIGEST_AGE_HOURS} hours. "
                  f"{n_with} had something worth a look.")
@@ -937,9 +1043,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     except Exception:
         health = ''
     try:
-        repair = repair_queue_line(db)
+        repair_stats = repair_queue_stats(db)
     except Exception:
-        repair = None
+        repair_stats = None
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
@@ -948,7 +1054,7 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     recall_summary=recall_summary,
                                     detected_camps_summary=detected_camps_summary,
                                     health_section=health,
-                                    repair_line=repair)
+                                    repair_stats=repair_stats)
 
     # --- Persist EVERY finding (Fix 1, 2026-07-07) ---
     # The email caps DISPLAY at _SECTION_CAP; the durable worklist keeps them
