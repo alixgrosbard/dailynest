@@ -420,6 +420,15 @@ parent place it. The SAME item tagged to exactly one of three enrolled children 
 when the email names no child is WRONG_KID. The bare "Health form due" with a \
 blank kid is OK on attribution but gets an "UNPLACEABLE:" note in its detail.
 
+TRUNCATED BODY rule: some emails are labelled "Body (TRUNCATED: ...)" — the \
+middle of the original email was removed before the assistant read it, and you \
+are seeing exactly what the assistant saw. Grade ONLY the text shown; never \
+infer missed items from the removed span. If your findings for a truncated \
+email would otherwise be all-OK (including the "correctly empty" case), you \
+MUST still note the truncation: begin that OK finding's `detail` with \
+"TRUNCATED BODY:" so no truncated email is scored clean without the caveat on \
+record.
+
 Return ONLY valid JSON, no prose, in this exact shape:
 {"emails": [
   {"email_index": <int, 1-based within this batch>,
@@ -461,7 +470,12 @@ def _default_grade_batch(entries, model, client=None, temperature=_UNSET,
                          roster=''):
     """AI grader for one batch of graded-email entries. Injectable so tests
     pass a fake. `entries` is a list of dicts:
-        {'subject','sender','body','extracted': {'events':[...],'actions':[...]}}
+        {'subject','sender','body','truncated',
+         'extracted': {'events':[...],'actions':[...]}}
+    where `body` is the POST-COMPACTION text the parser consumed (T3 parity —
+    built via ClaudeParser.prepare_email_body_for_prompt at entry-construction
+    time) and `truncated` says whether that text was middle-truncated to fit
+    the parser's cap.
     `roster` is a compact rendered household roster (child name / school /
     grade), inserted ONCE below the system rules so the grader can judge
     roster-supported attribution inference. Returns the parsed JSON dict
@@ -487,13 +501,24 @@ def _default_grade_batch(entries, model, client=None, temperature=_UNSET,
 
     lines = []
     for i, e in enumerate(entries, 1):
-        body = (e.get('body') or '')[:6000]
+        # T3 text parity (2026-07-29): entries carry the POST-COMPACTION body
+        # text the parser consumed (ClaudeParser.prepare_email_body_for_prompt,
+        # applied at entry-construction time in run_september_sim) — no
+        # additional slicing here. The old head-only body[:6000] made the
+        # grader name fewer ideal items (recall inflated) and mis-grade
+        # parser-recovered late events as EXTRA_ITEM.
+        body = e.get('body') or ''
+        body_label = 'Body'
+        if e.get('truncated'):
+            body_label = ('Body (TRUNCATED: the middle of this email was cut '
+                          'before extraction; the assistant saw exactly this '
+                          'text — see the TRUNCATED BODY rule)')
         extracted = json.dumps(e.get('extracted') or {}, ensure_ascii=False)
         lines.append(
             f"=== EMAIL {i} ===\n"
             f"Subject: {e.get('subject') or ''}\n"
             f"Sender: {e.get('sender') or ''}\n"
-            f"Body:\n{body}\n\n"
+            f"{body_label}:\n{body}\n\n"
             f"ASSISTANT EXTRACTED: {extracted}\n"
         )
     roster_block = ""
@@ -871,11 +896,20 @@ def run_september_sim(user_id, start_date, end_date,
     grade_entries = []
     for em in kid_emails:
         gid = em.get('id')
+        # T3 grader/parser text parity (2026-07-29): the grader judges EXACTLY
+        # the post-compaction, post-truncation text the parser's main prompt
+        # carried for this email — same helper, same instance, same caps. Both
+        # lengths are logged so every report shows how much text the
+        # measurement actually covered.
+        graded_body, body_truncated = parser.prepare_email_body_for_prompt(em)
         grade_entries.append({
             'id': gid,
             'subject': em.get('subject'),
             'sender': em.get('sender'),
-            'body': em.get('body'),
+            'body': graded_body,
+            'truncated': body_truncated,
+            'body_chars_raw': len(em.get('body') or ''),
+            'body_chars_graded': len(graded_body),
             'extracted': _extracted_for_email(events, actions, gid),
         })
 
@@ -903,12 +937,25 @@ def run_september_sim(user_id, start_date, end_date,
                 'subject': entry['subject'],
                 'sender': entry['sender'],
                 'extracted': entry['extracted'],
+                # T3 parity provenance: was the graded text middle-truncated,
+                # and how many chars did the grader/parser text vs the raw
+                # body carry. Deterministic (set from the entry, not the
+                # grader's output) so the flag is trustworthy even if the
+                # grader forgets its TRUNCATED BODY note.
+                'truncated': bool(entry.get('truncated')),
+                'body_chars_raw': entry.get('body_chars_raw'),
+                'body_chars_graded': entry.get('body_chars_graded'),
                 'ideal_events': row.get('ideal_events') or [],
                 'ideal_tasks': row.get('ideal_tasks') or [],
                 'findings': row.get('findings') or [],
             })
 
     summary = _aggregate(graded_emails, scanner_verdicts)
+    # T3 parity visibility: how many graded emails were judged on
+    # middle-truncated text. Per-email detail (truncated + both char counts)
+    # travels on each graded_emails row; this is the skimmer's number.
+    summary['graded_bodies_truncated'] = sum(
+        1 for g in graded_emails if g.get('truncated'))
 
     # --- CAPTURE AUDIT: grade a sample of what we THREW AWAY ---------------
     # Without this, a scanner that drops every school email scores a perfect
@@ -920,15 +967,26 @@ def run_september_sim(user_id, start_date, end_date,
         sample_ids = _stride_sample(sorted(dropped_ids), CAPTURE_AUDIT_SAMPLE)
         if sample_ids:
             sample_full = fetch_full(scanner, sample_ids) or []
-            entries = [{
-                'id': em.get('id'),
-                'subject': em.get('subject'),
-                'sender': em.get('sender'),
-                'body': em.get('body'),
-                # Nothing was extracted -- that is the whole point. The grader
-                # scores what SHOULD have been found in an email we discarded.
-                'extracted': {'events': [], 'action_items': []},
-            } for em in sample_full]
+            entries = []
+            for em in sample_full:
+                # Same T3 parity treatment as the main grade pass: these
+                # emails were DROPPED, so "what the parser consumed" means
+                # "what it WOULD have consumed had the scanner kept them" —
+                # same compaction, same caps, same truncated flag.
+                _ca_body, _ca_trunc = parser.prepare_email_body_for_prompt(em)
+                entries.append({
+                    'id': em.get('id'),
+                    'subject': em.get('subject'),
+                    'sender': em.get('sender'),
+                    'body': _ca_body,
+                    'truncated': _ca_trunc,
+                    'body_chars_raw': len(em.get('body') or ''),
+                    'body_chars_graded': len(_ca_body),
+                    # Nothing was extracted -- that is the whole point. The
+                    # grader scores what SHOULD have been found in an email we
+                    # discarded.
+                    'extracted': {'events': [], 'action_items': []},
+                })
 
             missed = []
             for i in range(0, len(entries), GRADE_BATCH_SIZE):

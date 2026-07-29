@@ -7056,6 +7056,47 @@ Return ONLY the JSON object, no other text."""
             return ''
         return "PARENT PERSONALIZATION:\n" + "\n".join(parts) + "\n"
 
+    def prepare_email_body_for_prompt(self, email: Dict):
+        """The EXACT body text the main extraction prompt carries for one
+        email dict, plus whether it was truncated to fit.
+
+        Single source of truth for compaction + truncation, shared by
+        _format_emails_for_prompt (the parser's main pass) AND
+        sim_september's grader path (T3 grader/parser text parity,
+        2026-07-29): the sim grader must judge EXACTLY the text the parser
+        consumed, or recall inflates (grader names fewer ideal items from a
+        head-only slice) and parser-recovered late events get mis-graded
+        EXTRA_ITEM. Do not fork this logic — extend it here.
+
+        Returns (body_text, truncated: bool).
+
+        Smart truncation — if the body is way too long, prefer the END
+        of the newsletter (where reminder bullets live) over the front
+        (which is usually a salutation + lengthy intro paragraph).
+        Camp guide bodies: keep whole up to the higher camp cap so the
+        mid-document theme-day + packing lists aren't cut. The exhaustive
+        newsletter pass also chunks the full body, but this guarantees the
+        MAIN pass sees the whole guide even if that pass doesn't fire.
+        High-cap (no middle cut) for linked camp guides AND for any body
+        carrying attachment-extracted text — a long PDF/DOCX/XLSX schedule
+        loses mid-document dates under the 12k cap otherwise (finding #12).
+        """
+        body = email.get('body', email.get('snippet', 'No content'))
+        body = self._compact_body(body)
+        _is_camp_aug = ('--- LINKED CAMP CONTENT' in body
+                        or _has_attachment_text(body))
+        _cap = getattr(self, 'max_camp_body_length', 30000) if _is_camp_aug else self.max_body_length
+        truncated = len(body) > _cap
+        if truncated:
+            head_budget = int(_cap * 0.4)
+            tail_budget = _cap - head_budget - 64  # leave room for marker
+            body = (
+                body[:head_budget]
+                + "\n... [middle truncated; tail preserved] ...\n"
+                + body[-tail_budget:]
+            )
+        return body, truncated
+
     def _format_emails_for_prompt(self, emails: List[Dict]) -> str:
         """Format emails for the Claude prompt, truncating long bodies.
 
@@ -7063,32 +7104,13 @@ Return ONLY the JSON object, no other text."""
         actual content (newsletter bullets, dates) instead of long tracking
         URLs, repeated whitespace, and html2text artifacts. School
         newsletters that previously got bottom-truncated now usually fit.
+        Body text comes from prepare_email_body_for_prompt — the shared
+        compaction/truncation helper the sim grader also reads, so the two
+        can never drift (T3 text parity).
         """
         formatted = []
         for i, email in enumerate(emails, 1):
-            body = email.get('body', email.get('snippet', 'No content'))
-            body = self._compact_body(body)
-            # Smart truncation — if the body is way too long, prefer the END
-            # of the newsletter (where reminder bullets live) over the front
-            # (which is usually a salutation + lengthy intro paragraph).
-            # Camp guide bodies: keep whole up to the higher camp cap so the
-            # mid-document theme-day + packing lists aren't cut. The exhaustive
-            # newsletter pass also chunks the full body, but this guarantees the
-            # MAIN pass sees the whole guide even if that pass doesn't fire.
-            # High-cap (no middle cut) for linked camp guides AND for any body
-            # carrying attachment-extracted text — a long PDF/DOCX/XLSX schedule
-            # loses mid-document dates under the 12k cap otherwise (finding #12).
-            _is_camp_aug = ('--- LINKED CAMP CONTENT' in body
-                            or _has_attachment_text(body))
-            _cap = getattr(self, 'max_camp_body_length', 30000) if _is_camp_aug else self.max_body_length
-            if len(body) > _cap:
-                head_budget = int(_cap * 0.4)
-                tail_budget = _cap - head_budget - 64  # leave room for marker
-                body = (
-                    body[:head_budget]
-                    + "\n... [middle truncated; tail preserved] ...\n"
-                    + body[-tail_budget:]
-                )
+            body, _truncated = self.prepare_email_body_for_prompt(email)
 
             sent_date = email.get('date', 'Unknown')
             sent_iso = self._email_date_to_iso(sent_date)
