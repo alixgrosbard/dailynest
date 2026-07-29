@@ -1,0 +1,728 @@
+"""September content-class audit harness — brief B8 (2026-07-29).
+
+Given a user's real Sept-2025 corpus (same read-only shadow replay machinery
+as sim_september.py), this:
+
+  1. TAGS every in-window email with the founder's five September classes
+     (AI classifier pass over subject/sender/snippet — cheap, batched):
+       welcome_back      — welcome-back / teacher-assignment / classroom /
+                           supply-list beginning-of-school mail
+       phase_in          — staggered starts, half-days by group, multi-day
+                           ramp calendars
+       closure           — school closures, no-school days, early dismissals,
+                           PD days, religious holidays
+       activity_signup   — activity registration/sign-up + season starts
+       first_session     — announces the first class/session/day of a program
+  2. Replays the CAPTURED emails through today's scanner+parser (write-free,
+     shadow DB) keeping ALL parser output keys — including schedule_changes
+     and kid_profile_signals, which sim_september discards.
+  3. Runs a DEMAND pass (AI, full body) on tagged+captured emails: what does
+     this email's class concretely demand (teacher names, ramp dates, closure
+     dates, deadline/start/slot triple, first-session phrase)?
+  4. Scores each (email, class) DETERMINISTICALLY against the extraction:
+     FAILED_CAPTURE / EXTRACTED_FULL / EXTRACTED_PARTIAL / EXTRACTED_NONE /
+     NO_DEMANDS, and rolls up a per-class scorecard with real email receipts.
+
+MEASUREMENT ONLY (moratorium-clean): no scanner tier, no filter, no render
+change, nothing customer-facing. Same safety contract as sim_september —
+shadow DB, read-only Gmail, sends nothing, state-tables digest verified.
+
+All AI + Gmail seams are injectable so tests run fully offline.
+"""
+
+import json
+import os
+import re
+import tempfile
+import uuid
+from datetime import datetime, timezone
+
+# The five September classes (founder checklist, B8). Order = report order.
+SEPTEMBER_CLASSES = (
+    'welcome_back', 'phase_in', 'closure', 'activity_signup', 'first_session',
+)
+
+# Per-(email, class) verdicts the deterministic scorer emits.
+CLASS_VERDICTS = (
+    'FAILED_CAPTURE',    # tagged with the class but the scanner dropped it
+    'EXTRACTED_FULL',    # everything the class demands was extracted
+    'EXTRACTED_PARTIAL', # some of it
+    'EXTRACTED_NONE',    # captured, but none of the class's demands extracted
+    'NO_DEMANDS',        # tagged, but the demand pass found nothing concrete
+                         # (tagger false positive or purely narrative mail)
+    'DEMAND_FAILED',     # demand AI batch failed — unmeasured, NOT a zero
+)
+
+# Mirror of the kid_profile_signals persist gate in main.py (:4009 / :4591):
+# signals with these child values are silently DISCARDED by the write loop.
+# The welcome_back scorer uses this to distinguish "teacher extracted and
+# would write" from "teacher extracted but the write gate drops it" — the
+# pre-audit's GAP 1a, measured.
+_PROFILE_WRITE_SKIP = frozenset({'family', 'unknown', 'both', ''})
+
+TAG_BATCH_SIZE = 20
+DEMAND_BATCH_SIZE = 8
+
+# Caps mirror sim_september's reasoning (single web worker, AI budget).
+MAX_EMAILS_PER_RUN = 200
+MAX_EMAILS_HARD_CEILING = 1000
+
+_WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+             'saturday', 'sunday')
+
+
+# ----------------------------------------------------------------------------
+# AI pass 1 — class tagging (subject/sender/snippet; cheap + batched)
+# ----------------------------------------------------------------------------
+
+_TAG_SYSTEM = """You tag school/activity emails with September content \
+classes. For each email below (subject, sender, snippet only) return which of \
+these classes apply (zero or more):
+
+- welcome_back: beginning-of-school welcome mail — "welcome back", teacher \
+assignment ("her teacher is X", "meet your teacher"), classroom/room \
+assignment, school supply lists.
+- phase_in: staggered-start / phase-in schedules — half-days by group or age, \
+multi-day ramp calendars for the first week(s) of school or a new program.
+- closure: a school closure, no-school day, early dismissal, delayed opening, \
+professional development day, or religious holiday the school closes for.
+- activity_signup: activity/league/lesson registration or sign-up (deadline \
+to register) OR a season/program start announcement ("baseball starts Sep \
+14", "ballet starts Oct 6, Mondays 3:30pm").
+- first_session: announces the FIRST class/session/day/practice of a specific \
+program (first day of school counts).
+
+Tag ONLY when the email plausibly carries the class. Marketing from retailers \
+gets NO tags (a store's "back to school sale" is not welcome_back). An email \
+can carry several classes. When unsure from the snippet alone, INCLUDE the \
+tag (a later full-body pass verifies; missing a tag here silently exempts the \
+email from audit).
+
+Return ONLY valid JSON:
+{"emails": [{"email_index": <1-based int>, "classes": ["closure", ...]}]}
+Use an empty list for untagged emails.
+"""
+
+
+def _default_tag_batch(entries, model, client=None):
+    """Tag one batch of {'subject','sender','snippet'} dicts. Injectable."""
+    import anthropic
+    if client is None:
+        client = anthropic.Anthropic(timeout=120.0)
+    lines = []
+    for i, e in enumerate(entries, 1):
+        lines.append(
+            f"=== EMAIL {i} ===\n"
+            f"Subject: {e.get('subject') or ''}\n"
+            f"Sender: {e.get('sender') or ''}\n"
+            f"Snippet: {(e.get('snippet') or '')[:300]}\n"
+        )
+    prompt = _TAG_SYSTEM + "\n\n" + "\n".join(lines)
+    response = client.messages.create(
+        model=model, max_tokens=2000,
+        messages=[{"role": "user", "content": prompt}])
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='september_class_audit_tagger',
+                    model=model)
+    except Exception:
+        pass
+    return json.loads(_strip_fences(response.content[0].text))
+
+
+# ----------------------------------------------------------------------------
+# AI pass 2 — per-class demands (full body; tagged + captured emails only)
+# ----------------------------------------------------------------------------
+
+_DEMAND_SYSTEM = """You read school/activity emails and list the CONCRETE \
+FACTS a parent-assistant must extract for each. For each email below return:
+
+- teacher_names: teacher/homeroom names ASSIGNED to a child in this email \
+(e.g. "her teacher is Ms. Chen", "your child is in Mrs. Shugar's class", or a \
+signature identifying the class teacher). [] if none.
+- kid_named_in_body: true if a child is referred to BY NAME in subject or \
+body (not "your child"/"your student").
+- phase_in_dates: every date of a staggered-start / phase-in / ramp schedule \
+(YYYY-MM-DD). [] if the email has no phase-in schedule.
+- closure_dates: every no-school / closure / early-dismissal / PD-day / \
+holiday-closing date (YYYY-MM-DD). [] if none.
+- signup_deadline: registration/sign-up deadline date (YYYY-MM-DD) or null.
+- season_start_date: the start date of a program/season/league (YYYY-MM-DD) \
+or null.
+- recurring_slot: the recurring weekly slot as written ("Mondays 3:30pm", \
+"Tuesdays and Thursdays 4-5") or null.
+- first_session_date: the date of an explicitly-announced FIRST \
+class/session/day (YYYY-MM-DD) or null.
+
+Dates: resolve month/day against the email's own send date (given per email); \
+if a date is genuinely unresolvable, omit it. Do not invent facts.
+
+Return ONLY valid JSON:
+{"emails": [{"email_index": <1-based int>, "teacher_names": [],
+"kid_named_in_body": false, "phase_in_dates": [], "closure_dates": [],
+"signup_deadline": null, "season_start_date": null, "recurring_slot": null,
+"first_session_date": null}]}
+"""
+
+_BODY_HEAD = 6000
+
+
+def _default_demand_batch(entries, model, client=None):
+    """Demand pass for one batch of {'subject','sender','body','date'} dicts.
+    Injectable."""
+    import anthropic
+    if client is None:
+        client = anthropic.Anthropic(timeout=120.0)
+    lines = []
+    for i, e in enumerate(entries, 1):
+        lines.append(
+            f"=== EMAIL {i} ===\n"
+            f"Sent: {e.get('date') or 'unknown'}\n"
+            f"Subject: {e.get('subject') or ''}\n"
+            f"Sender: {e.get('sender') or ''}\n"
+            f"Body:\n{(e.get('body') or '')[:_BODY_HEAD]}\n"
+        )
+    prompt = _DEMAND_SYSTEM + "\n\n" + "\n".join(lines)
+    response = client.messages.create(
+        model=model, max_tokens=3000,
+        messages=[{"role": "user", "content": prompt}])
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='september_class_audit_demands',
+                    model=model)
+    except Exception:
+        pass
+    return json.loads(_strip_fences(response.content[0].text))
+
+
+def _strip_fences(text):
+    """Strip a ```json fence if present (same idiom as sim_september)."""
+    text = (text or '').strip()
+    if text.startswith('```'):
+        parts = text.split('\n')
+        end_idx = -1
+        for i, ln in enumerate(parts[1:], 1):
+            if ln.strip() == '```':
+                end_idx = i
+                break
+        text = ('\n'.join(parts[1:end_idx]) if end_idx > 0
+                else '\n'.join(parts[1:]))
+    return text
+
+
+# ----------------------------------------------------------------------------
+# Deterministic per-class scoring (pure — fully unit-testable)
+# ----------------------------------------------------------------------------
+
+def _norm_date(s):
+    """First 10 chars of a date-ish string, or ''."""
+    return (str(s or '').strip())[:10]
+
+
+def _surname_match(demanded, extracted):
+    """True when an extracted teacher string shares a name token (len>=3,
+    honorifics excluded) with a demanded teacher name. 'Ms. Chen' matches
+    'Chen', 'Mrs. Sarah Shugar' matches 'Shugar'."""
+    honorifics = {'ms', 'mrs', 'mr', 'miss', 'dr', 'ms.', 'mrs.', 'mr.',
+                  'dr.', 'teacher'}
+    def toks(s):
+        return {t.strip('.,').lower() for t in str(s or '').split()
+                if len(t.strip('.,')) >= 3
+                and t.strip('.,').lower() not in honorifics}
+    return bool(toks(demanded) & toks(extracted))
+
+
+def _item_dates(items, *fields):
+    """Set of normalized dates found on `fields` across items."""
+    out = set()
+    for it in items:
+        for f in fields:
+            d = _norm_date(it.get(f))
+            if d:
+                out.add(d)
+    return out
+
+
+def _all_text(extracted):
+    """One lowercase blob of every text field the parser emitted for an
+    email — used for the recurring-slot weekday check."""
+    parts = []
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring'):
+        for it in extracted.get(key) or []:
+            for f in ('title', 'task', 'change', 'item', 'description',
+                      'notes', 'new_time'):
+                v = it.get(f)
+                if v:
+                    parts.append(str(v))
+    return ' '.join(parts).lower()
+
+
+def score_email_class(cls, demands, extracted, captured):
+    """Score ONE email against ONE tagged class. Pure function.
+
+    demands: the demand-pass dict for this email (may be None if the demand
+             batch failed).
+    extracted: {'events': [...], 'action_items': [...],
+                'schedule_changes': [...], 'items_to_bring': [...],
+                'kid_profile_signals': [...]} — parser output for THIS email.
+    captured: whether the scanner kept the email.
+
+    Returns {'verdict': <CLASS_VERDICTS>, 'detail': {...}}.
+    """
+    if not captured:
+        return {'verdict': 'FAILED_CAPTURE', 'detail': {}}
+    if demands is None:
+        return {'verdict': 'DEMAND_FAILED', 'detail': {}}
+
+    events = extracted.get('events') or []
+    actions = extracted.get('action_items') or []
+    changes = extracted.get('schedule_changes') or []
+    signals = extracted.get('kid_profile_signals') or []
+
+    if cls == 'welcome_back':
+        teachers = [t for t in (demands.get('teacher_names') or []) if t]
+        if not teachers:
+            return {'verdict': 'NO_DEMANDS', 'detail': {}}
+        matched = [s for s in signals
+                   if (s.get('teacher') or '').strip()
+                   and any(_surname_match(t, s.get('teacher'))
+                           for t in teachers)]
+        # Mirror the main.py persist gate: would this signal actually WRITE?
+        writable = [s for s in matched
+                    if (s.get('child') or '').strip().lower()
+                    not in _PROFILE_WRITE_SKIP]
+        detail = {
+            'teachers_demanded': teachers,
+            'teacher_signal_extracted': bool(matched),
+            'teacher_signal_would_write': bool(writable),
+            'kid_named_in_body': bool(demands.get('kid_named_in_body')),
+        }
+        if writable:
+            return {'verdict': 'EXTRACTED_FULL', 'detail': detail}
+        if matched:
+            # Extracted, but the write gate discards it (GAP 1a receipt).
+            detail['write_gate_blocked'] = True
+            return {'verdict': 'EXTRACTED_PARTIAL', 'detail': detail}
+        return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
+
+    if cls == 'phase_in':
+        dates = sorted({_norm_date(d) for d in
+                        (demands.get('phase_in_dates') or []) if d})
+        if len(dates) < 2:
+            return {'verdict': 'NO_DEMANDS', 'detail': {}}
+        have = _item_dates(events, 'date') | _item_dates(changes, 'date')
+        covered = [d for d in dates if d in have]
+        missing = [d for d in dates if d not in have]
+        detail = {'dates_demanded': dates, 'dates_covered': covered,
+                  'dates_missing': missing}
+        if not missing:
+            return {'verdict': 'EXTRACTED_FULL', 'detail': detail}
+        if covered:
+            return {'verdict': 'EXTRACTED_PARTIAL', 'detail': detail}
+        return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
+
+    if cls == 'closure':
+        dates = sorted({_norm_date(d) for d in
+                        (demands.get('closure_dates') or []) if d})
+        if not dates:
+            return {'verdict': 'NO_DEMANDS', 'detail': {}}
+        as_change = _item_dates(changes, 'date')
+        as_event = _item_dates(events, 'date')
+        sc = [d for d in dates if d in as_change]
+        ev_only = [d for d in dates if d not in as_change and d in as_event]
+        missing = [d for d in dates
+                   if d not in as_change and d not in as_event]
+        detail = {'dates_demanded': dates,
+                  'as_schedule_change': sc,       # renders red-flag block
+                  'as_event_only': ev_only,       # renders generic (GAP 3a)
+                  'dates_missing': missing}
+        if sc and not ev_only and not missing:
+            return {'verdict': 'EXTRACTED_FULL', 'detail': detail}
+        if sc or ev_only:
+            return {'verdict': 'EXTRACTED_PARTIAL', 'detail': detail}
+        return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
+
+    if cls == 'activity_signup':
+        deadline = _norm_date(demands.get('signup_deadline')) or None
+        start = _norm_date(demands.get('season_start_date')) or None
+        slot = (demands.get('recurring_slot') or '').strip() or None
+        demanded = {'deadline': bool(deadline), 'start': bool(start),
+                    'slot': bool(slot)}
+        if not any(demanded.values()):
+            return {'verdict': 'NO_DEMANDS', 'detail': {}}
+        got = {}
+        if deadline:
+            got['deadline'] = deadline in _item_dates(actions, 'deadline')
+        if start:
+            got['start'] = start in _item_dates(events, 'date')
+        if slot:
+            slot_l = slot.lower()
+            wd = next((w for w in _WEEKDAYS if w in slot_l), None)
+            blob = _all_text(extracted)
+            got['slot'] = bool(wd and wd in blob)
+        detail = {'demanded': demanded, 'extracted': got,
+                  'recurring_slot_text': slot}
+        if got and all(got.values()):
+            return {'verdict': 'EXTRACTED_FULL', 'detail': detail}
+        if any(got.values()):
+            return {'verdict': 'EXTRACTED_PARTIAL', 'detail': detail}
+        return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
+
+    if cls == 'first_session':
+        fs_date = _norm_date(demands.get('first_session_date')) or None
+        if not fs_date:
+            return {'verdict': 'NO_DEMANDS', 'detail': {}}
+        marked = [e for e in events
+                  if 'first' in (e.get('title') or '').lower()
+                  or (e.get('memory_type') or '').strip().lower()
+                  == 'milestone']
+        date_hit = fs_date in _item_dates(events, 'date')
+        marked_on_date = any(_norm_date(e.get('date')) == fs_date
+                             for e in marked)
+        detail = {'first_session_date': fs_date,
+                  'event_on_date': date_hit,
+                  'marked_as_first': marked_on_date}
+        if marked_on_date:
+            return {'verdict': 'EXTRACTED_FULL', 'detail': detail}
+        if date_hit:
+            # The event exists but nothing marks it as a FIRST (GAP 5a).
+            return {'verdict': 'EXTRACTED_PARTIAL', 'detail': detail}
+        return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
+
+    raise ValueError(f'unknown class {cls!r}')
+
+
+def build_scorecard(email_rows):
+    """Roll per-email rows into the per-class scorecard.
+
+    email_rows: [{'id','subject','sender','classes',
+                  'results': {cls: {'verdict','detail'}}}]
+    Returns {cls: {counts..., 'examples': {...}}} plus a 'totals' entry.
+    """
+    card = {}
+    for cls in SEPTEMBER_CLASSES:
+        counts = {v: 0 for v in CLASS_VERDICTS}
+        examples = {'FAILED_CAPTURE': [], 'EXTRACTED_PARTIAL': [],
+                    'EXTRACTED_NONE': []}
+        tagged = 0
+        for row in email_rows:
+            res = (row.get('results') or {}).get(cls)
+            if not res:
+                continue
+            tagged += 1
+            v = res.get('verdict')
+            if v in counts:
+                counts[v] += 1
+            if v in examples and len(examples[v]) < 10:
+                examples[v].append({
+                    'id': row.get('id'), 'subject': row.get('subject'),
+                    'sender': row.get('sender'),
+                    'detail': res.get('detail'),
+                })
+        measurable = tagged - counts['NO_DEMANDS'] - counts['DEMAND_FAILED']
+        full = counts['EXTRACTED_FULL']
+        card[cls] = {
+            'tagged': tagged,
+            'measurable': measurable,
+            'counts': counts,
+            'full_rate': (round(full / measurable, 4) if measurable else None),
+            'examples': examples,
+        }
+    card['totals'] = {
+        'emails_tagged_any_class': sum(
+            1 for r in email_rows if r.get('results')),
+    }
+    return card
+
+
+# ----------------------------------------------------------------------------
+# Source-id stamping (extends main._stamp_source_ids to kid_profile_signals)
+# ----------------------------------------------------------------------------
+
+def _stamp_ids_all(batch_result, batch):
+    """Stamp gmail_id on every output key we score, including
+    kid_profile_signals (which main._stamp_source_ids does not cover)."""
+    from main import _stamp_source_ids
+    _stamp_source_ids(batch_result, batch)  # events/actions/changes/brings
+    for item in (batch_result.get('kid_profile_signals') or []):
+        num = item.get('source_email_num')
+        try:
+            num = int(num)
+        except (TypeError, ValueError):
+            num = None
+        src = None
+        if num and 1 <= num <= len(batch):
+            src = batch[num - 1]
+        elif len(batch) == 1:
+            src = batch[0]
+        if not src and batch:
+            src = batch[0]
+        item['gmail_id'] = (src or {}).get('id', '')
+
+
+def _extracted_for_email(parsed, gmail_id):
+    """All parser output rows stamped with this gmail_id, keyed by kind."""
+    out = {}
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring', 'kid_profile_signals'):
+        out[key] = [it for it in (parsed.get(key) or [])
+                    if it.get('gmail_id') == gmail_id]
+    return out
+
+
+# ----------------------------------------------------------------------------
+# The run — mirrors sim_september's shadow replay, keeps all output keys
+# ----------------------------------------------------------------------------
+
+def run_class_audit(user_id, start_date, end_date,
+                    real_db=None,
+                    fetch_metadata=None,
+                    fetch_full=None,
+                    classify_fn=None,
+                    parse_fn=None,
+                    tag_batch=None,
+                    demand_batch=None,
+                    max_emails=MAX_EMAILS_PER_RUN,
+                    shadow_dir=None):
+    """Tag + replay + demand + score one user's [start, end) window.
+
+    Seams mirror sim_september.run_september_sim; tag_batch/demand_batch are
+    the two audit-specific AI seams (entries, model) -> parsed JSON dict.
+    Read-only: shadow DB, no sends, state-tables digest verified.
+    """
+    from database import Database
+    from smart_scanner import SmartScanner
+    from claude_parser import ClaudeParser
+    from main import load_config
+    import sim_september as sim
+
+    config = load_config()
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+    # Cheap-model seam for the tag/demand passes. Defaults to the parser
+    # model (proven callable on this deployment); config.claude.
+    # class_audit_model overrides when a cheaper family is wanted.
+    audit_model = (config.get('claude', {}).get('class_audit_model')
+                   or model)
+
+    if real_db is None:
+        real_db = Database()
+    real_db_path = str(real_db.db_path)
+    state_before = sim._state_tables_digest(real_db_path)
+
+    max_emails = max(1, min(int(max_emails or MAX_EMAILS_PER_RUN),
+                            MAX_EMAILS_HARD_CEILING))
+
+    if shadow_dir is None:
+        shadow_dir = tempfile.mkdtemp(prefix='classaudit_shadow_')
+    shadow_path = os.path.join(shadow_dir, f'shadow_{uuid.uuid4().hex}.db')
+    shadow_db, shadow_user_id = sim._seed_shadow_db(
+        real_db, user_id, shadow_path)
+
+    need_real_client = (fetch_metadata is None or fetch_full is None)
+    if need_real_client:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        creds = get_user_credentials(user_id)
+        if not creds:
+            raise ValueError(
+                f'No OAuth credentials for user {user_id} (re-auth needed)')
+        gmail_client = _build_gmail_client_from_creds(creds)
+    else:
+        class _StubClient:
+            service = None
+        gmail_client = _StubClient()
+
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=shadow_user_id, db=shadow_db)
+    query = sim.build_window_query(start_date, end_date,
+                                   scanner._build_scan_query)
+
+    if fetch_metadata is None:
+        def fetch_metadata(q, cap):
+            return sim._live_fetch_metadata(scanner, q, cap)
+    meta = fetch_metadata(query, max_emails) or []
+    meta = scanner._exclude_own_emails(meta)
+    total_in_window = len(meta)
+    window_truncated = total_in_window >= max_emails
+    meta = meta[:max_emails]
+
+    # --- scanner verdicts (same write-free seam as the sim) ---------------
+    if classify_fn is None:
+        def classify_fn(sc, metadata):
+            auto, remaining = sc._keyword_pre_filter(metadata)
+            v = dict(getattr(sc, '_capture_verdicts', None) or {})
+            ai = sc._classify_emails(remaining) if remaining else []
+            return list(auto), list(ai), v
+    auto_ids, ai_ids, _verdicts = classify_fn(scanner, meta)
+    captured_ids = sorted(set(list(auto_ids) + list(ai_ids)))
+    captured_set = set(captured_ids)
+
+    # --- AI pass 1: tag EVERY in-window email -----------------------------
+    if tag_batch is None:
+        def tag_batch(entries, mdl):
+            return _default_tag_batch(entries, mdl)
+    tags_by_id = {}
+    tag_failures = 0
+    for i in range(0, len(meta), TAG_BATCH_SIZE):
+        chunk = meta[i:i + TAG_BATCH_SIZE]
+        try:
+            res = tag_batch([{'subject': m.get('subject'),
+                              'sender': m.get('sender'),
+                              'snippet': m.get('snippet')} for m in chunk],
+                            audit_model) or {}
+        except Exception as e:
+            print(f'[class-audit] tag batch {i // TAG_BATCH_SIZE} '
+                  f'failed: {e}')
+            tag_failures += 1
+            continue
+        rows = {}
+        for row in (res.get('emails') or []):
+            try:
+                rows[int(row.get('email_index'))] = row
+            except (TypeError, ValueError):
+                continue
+        for j, m in enumerate(chunk, 1):
+            classes = [c for c in ((rows.get(j) or {}).get('classes') or [])
+                       if c in SEPTEMBER_CLASSES]
+            if classes:
+                tags_by_id[m.get('id')] = classes
+
+    tagged_meta = [m for m in meta if m.get('id') in tags_by_id]
+
+    # --- fetch + parse the CAPTURED emails, keeping ALL output keys -------
+    if fetch_full is None:
+        def fetch_full(sc, ids):
+            return sc._fetch_full_emails(ids)
+    kid_emails = fetch_full(scanner, captured_ids) or []
+    kid_emails = sorted(kid_emails, key=lambda em: em.get('id') or '')
+
+    known_children = [c for c in shadow_db.get_user_children(shadow_user_id)
+                      if c.get('name')]
+    prefs = shadow_db.get_user_priorities(shadow_user_id) or {}
+    real_user = real_db.get_user(user_id) or {}
+    user_name = ((real_user.get('display_name') or '').split()[0]
+                 if real_user.get('display_name') else None)
+    parser = ClaudeParser(
+        model=model, user_name=user_name,
+        priorities=prefs.get('priorities'),
+        watch_keywords=prefs.get('watch_keywords'),
+        skip_topics=prefs.get('skip_topics'),
+        known_children=known_children,
+        user_id=shadow_user_id, db=shadow_db,
+        timezone=(real_user.get('timezone') or 'America/New_York'),
+    )
+    if parse_fn is None:
+        def parse_fn(p, chunk):
+            return p._parse_batch(chunk) or {}
+    bsize = getattr(parser, 'batch_size', 10) or 10
+    parsed = {k: [] for k in ('events', 'action_items', 'schedule_changes',
+                              'items_to_bring', 'kid_profile_signals')}
+    for i in range(0, len(kid_emails), bsize):
+        chunk = kid_emails[i:i + bsize]
+        # Replay clock (same as sim_september): anchor the parser's TODAY to
+        # the batch's newest send date so 2025 relative dates resolve in-era.
+        batch_dates = [parser._email_date_to_iso(e.get('date', ''))
+                       for e in chunk]
+        batch_dates = [d for d in batch_dates if d]
+        parser.as_of_date = max(batch_dates) if batch_dates else None
+        try:
+            b = parse_fn(parser, chunk) or {}
+        except Exception as e:
+            print(f'[class-audit] parse batch {i // bsize} failed: {e}')
+            continue
+        _stamp_ids_all(b, chunk)
+        for k in parsed:
+            parsed[k].extend(b.get(k) or [])
+
+    # --- AI pass 2: demands for tagged + captured emails ------------------
+    if demand_batch is None:
+        def demand_batch(entries, mdl):
+            return _default_demand_batch(entries, mdl)
+    full_by_id = {em.get('id'): em for em in kid_emails}
+    demand_targets = [m for m in tagged_meta
+                      if m.get('id') in captured_set
+                      and m.get('id') in full_by_id]
+    demands_by_id = {}
+    demand_failures = 0
+    for i in range(0, len(demand_targets), DEMAND_BATCH_SIZE):
+        chunk = demand_targets[i:i + DEMAND_BATCH_SIZE]
+        entries = []
+        for m in chunk:
+            em = full_by_id[m.get('id')]
+            entries.append({'subject': em.get('subject'),
+                            'sender': em.get('sender'),
+                            'body': em.get('body'),
+                            'date': em.get('date')})
+        try:
+            res = demand_batch(entries, audit_model) or {}
+        except Exception as e:
+            print(f'[class-audit] demand batch {i // DEMAND_BATCH_SIZE} '
+                  f'failed: {e}')
+            demand_failures += 1
+            continue
+        rows = {}
+        for row in (res.get('emails') or []):
+            try:
+                rows[int(row.get('email_index'))] = row
+            except (TypeError, ValueError):
+                continue
+        for j, m in enumerate(chunk, 1):
+            demands_by_id[m.get('id')] = rows.get(j)  # may be None
+
+    # --- deterministic scoring --------------------------------------------
+    email_rows = []
+    for m in tagged_meta:
+        gid = m.get('id')
+        captured = gid in captured_set
+        extracted = _extracted_for_email(parsed, gid) if captured else {}
+        demands = demands_by_id.get(gid) if captured else None
+        results = {}
+        for cls in tags_by_id.get(gid) or []:
+            results[cls] = score_email_class(cls, demands, extracted,
+                                             captured)
+        email_rows.append({
+            'id': gid, 'subject': m.get('subject'),
+            'sender': m.get('sender'),
+            'captured': captured,
+            'classes': tags_by_id.get(gid) or [],
+            'results': results,
+        })
+
+    scorecard = build_scorecard(email_rows)
+
+    state_after = sim._state_tables_digest(real_db_path)
+    state_untouched = bool(state_before) and state_before == state_after
+
+    return {
+        'user_id': user_id,
+        'window': {'start': start_date, 'end_exclusive': end_date},
+        'model': model,
+        'audit_model': audit_model,
+        'generated_at': datetime.now(timezone.utc).isoformat(),
+        'window_truncated': window_truncated,
+        'counts': {
+            'in_window': total_in_window,
+            'considered': len(meta),
+            'captured': len(captured_ids),
+            'tagged': len(tagged_meta),
+            'tag_batch_failures': tag_failures,
+            'demand_batch_failures': demand_failures,
+            'extracted_events': len(parsed['events']),
+            'extracted_actions': len(parsed['action_items']),
+            'extracted_schedule_changes': len(parsed['schedule_changes']),
+            'extracted_kid_profile_signals':
+                len(parsed['kid_profile_signals']),
+            'max_emails_cap': max_emails,
+        },
+        # A failed tag/demand batch means UNMEASURED emails, never zeros.
+        'audit_status': ('degraded' if (tag_failures or demand_failures)
+                         else 'ok'),
+        'scorecard': scorecard,
+        'emails': email_rows,
+        'safety': {
+            'real_db_path': real_db_path,
+            'state_untouched': state_untouched,
+            'shadow_db_path': shadow_path,
+        },
+    }

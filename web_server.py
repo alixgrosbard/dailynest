@@ -6235,6 +6235,147 @@ def admin_september_sim():
     }, 202
 
 
+def _run_class_audit_job(user_id, start_date, end_date, max_emails,
+                         result_path):
+    """Daemon-thread body for the September class audit (brief B8). Never
+    raises out of the thread — a failure writes an error result so the
+    poller sees it."""
+    import json as _json
+    import september_class_audit as sca
+    payload = {'status': 'running', 'user_id': user_id,
+               'start': start_date, 'end': end_date}
+    try:
+        result = sca.run_class_audit(
+            user_id=user_id, start_date=start_date, end_date=end_date,
+            max_emails=max_emails)
+        payload = {'status': 'done', 'result': result}
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        payload = {'status': 'error', 'user_id': user_id,
+                   'error': f'{type(e).__name__}: {e}'}
+    try:
+        tmp = result_path + '.tmp'
+        with open(tmp, 'w') as f:
+            _json.dump(payload, f)
+        os.replace(tmp, result_path)  # atomic publish
+    except Exception as e:
+        print(f"[class-audit] failed to write result {result_path}: {e}")
+
+
+@app.route('/admin/september-class-audit')
+def admin_september_class_audit():
+    """September content-class audit (brief B8): tag a user's real Sept
+    corpus with the founder's five classes (welcome-back/teacher, phase-in,
+    closures, activity signups, first sessions), replay it through today's
+    pipeline in READ-ONLY shadow mode, and score what each class demands vs
+    what was extracted. Measurement only — no writes, no sends.
+
+      Trigger (202 + daemon thread, result written to disk):
+        /admin/september-class-audit?key=...&user=EMAIL
+            &start=2025-08-15&end=2025-10-01[&max=500]
+
+      Poll newest result (scorecard + counts by default):
+        /admin/september-class-audit?key=...&status=1
+      Full per-email detail:
+        /admin/september-class-audit?key=...&status=1&full=1
+
+    Window is inclusive of start, EXCLUSIVE of end. Runs happen under the
+    off-hours protocol (quiet window, never deploy during a run — R5).
+    """
+    import json as _json
+    import glob
+    from datetime import timezone
+    import sim_september
+    import september_class_audit as sca
+
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    results_dir = _sim_results_dir()
+
+    # --- poll mode --------------------------------------------------------
+    if request.args.get('status'):
+        files = sorted(
+            glob.glob(os.path.join(results_dir, 'classaudit_*.json')),
+            key=os.path.getmtime, reverse=True)
+        if not files:
+            return {'status': 'none',
+                    'message': 'no class-audit runs found'}, 200
+        try:
+            with open(files[0]) as f:
+                payload = _json.load(f)
+        except Exception as e:
+            return {'error': f'could not read newest result: {e}'}, 500
+        full = request.args.get('full') in ('1', 'true', 'yes', 'on')
+        if payload.get('status') == 'done' and not full:
+            r = payload.get('result') or {}
+            return {
+                'status': 'done',
+                'user_id': r.get('user_id'),
+                'window': r.get('window'),
+                'audit_status': r.get('audit_status'),
+                'counts': r.get('counts'),
+                'scorecard': r.get('scorecard'),
+                'safety': r.get('safety'),
+                'result_file': os.path.basename(files[0]),
+            }, 200
+        return payload, 200
+
+    # --- trigger mode -----------------------------------------------------
+    user_email = (request.args.get('user') or '').strip().lower()
+    start_date = (request.args.get('start') or '').strip()
+    end_date = (request.args.get('end') or '').strip()
+    if not user_email:
+        return {'error': 'missing &user=<email> (required)'}, 400
+    if not start_date or not end_date:
+        return {'error': 'missing &start=YYYY-MM-DD and &end=YYYY-MM-DD'}, 400
+    try:
+        sim_september.build_window_query(
+            start_date, end_date, lambda ts: f'after:{ts}')
+    except Exception as e:
+        return {'error': f'bad date window: {e}'}, 400
+
+    db = Database()
+    user = db.get_user_by_email(user_email)
+    if not user:
+        return {'error': f'no user with email {user_email}'}, 404
+
+    try:
+        max_emails = int(request.args.get('max', sca.MAX_EMAILS_PER_RUN))
+    except (TypeError, ValueError):
+        max_emails = sca.MAX_EMAILS_PER_RUN
+    max_emails = max(1, min(max_emails, sca.MAX_EMAILS_HARD_CEILING))
+
+    ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
+    result_path = os.path.join(
+        results_dir, f"classaudit_{ts}_{user['id'][:8]}.json")
+    try:
+        with open(result_path, 'w') as f:
+            _json.dump({'status': 'running', 'user_id': user['id'],
+                        'start': start_date, 'end': end_date}, f)
+    except Exception as e:
+        return {'error': f'could not seed result file: {e}'}, 500
+
+    threading.Thread(
+        target=_run_class_audit_job,
+        args=(user['id'], start_date, end_date, max_emails, result_path),
+        daemon=True, name='september-class-audit',
+    ).start()
+
+    return {
+        'status': 'accepted',
+        'user': user_email,
+        'window': {'start': start_date, 'end_exclusive': end_date},
+        'max_emails': max_emails,
+        'result_file': os.path.basename(result_path),
+        'poll': ('/admin/september-class-audit?key=...&status=1'
+                 '  (add &full=1 for per-email detail)'),
+    }, 202
+
+
 @app.route('/admin/winback/segment')
 def admin_winback_segment():
     """READ-ONLY. The disengaged win-back segment so the founder can see who
