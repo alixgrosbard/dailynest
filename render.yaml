@@ -240,7 +240,12 @@ services:
   - type: cron
     name: dailynest-digest-qa
     runtime: python
-    schedule: "45 23 * * *"
+    # 07:30 UTC = 03:30 ET: the quiet window between the evening sends
+    # (7/8 PM local, mostly ET) and the 7 AM local morning sends. Founder
+    # directive 2026-07-29: until eval moves off the web worker, grading
+    # runs ONLY in the gaps between digest send times. Was 23:45 UTC
+    # (19:45 ET) — inside the evening send window.
+    schedule: "30 7 * * *"
     buildCommand: pip install requests
     startCommand: python cron_digest_qa.py
     envVars:
