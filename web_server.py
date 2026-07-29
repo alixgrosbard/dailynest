@@ -10163,9 +10163,217 @@ def health():
     return checks, status_code
 
 
+def _unsub_holder_page(body: str) -> str:
+    """Brand shell for the account-holder unsubscribe pages. Same cream card
+    the legacy /unsubscribe page and /unsubscribe/recipient already use."""
+    return (
+        "<!doctype html><html><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>DailyNest</title></head>"
+        "<body style=\"background:#FDF8F3;margin:0;padding:48px 20px;\">"
+        "<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;"
+        "border:1px solid #E4DCD0;border-radius:16px;padding:32px;\">"
+        f"{body}</div></body></html>"
+    )
+
+
+_UNSUB_HOLDER_BAD_LINK = (
+    "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+    "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
+    "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
+    "It may have expired or been copied incorrectly. You can manage "
+    "your emails by replying to any DailyNest message and we'll help.</p>"
+)
+
+
+def _unsub_holder_h1(text: str) -> str:
+    return ("<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            f"color:#E8726A;font-size:28px;margin:0 0 14px;\">{text}</h1>")
+
+
+def _unsub_holder_p(text: str) -> str:
+    return ("<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+            f"font-size:16px;line-height:1.6;\">{text}</p>")
+
+
+def _unsub_holder_small(text: str) -> str:
+    return ("<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+            f"font-size:14px;line-height:1.6;\">{text}</p>")
+
+
+def _unsub_holder_option(action: str, heading: str, blurb: str,
+                         button: str, query: str) -> str:
+    """One choice block: heading, plain description, one POST button.
+
+    Each option is its own form posting back to the SAME tokenized URL, so no
+    session and no JavaScript are involved (the reader is almost certainly
+    logged out in whatever browser the mail app opened)."""
+    return (
+        "<div style=\"border-top:1px solid #E4DCD0;padding:20px 0 4px;\">"
+        "<div style=\"font-family:'Nunito',sans-serif;font-size:16px;"
+        f"font-weight:800;color:#1A1A1F;\">{heading}</div>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+        f"font-size:14px;line-height:1.6;margin:6px 0 14px;\">{blurb}</p>"
+        f"<form method=\"post\" action=\"{query}\" style=\"margin:0;\">"
+        f"<input type=\"hidden\" name=\"action\" value=\"{action}\">"
+        "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+        "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+        "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+        f"{button}</button></form></div>"
+    )
+
+
+def _unsub_holder_billing_note(base: str) -> str:
+    return _unsub_holder_small(
+        "Stopping emails doesn't cancel a paid subscription. If you want to "
+        f"cancel, do that in <a href=\"{base}/settings\" "
+        "style=\"color:#4A7AE5;\">Settings</a> so you're not billed again."
+    )
+
+
+def _unsubscribe_holder_v2(user_id: str, valid: bool):
+    """HOLDER_UNSUBSCRIBE_FIX path for /unsubscribe. See the flag docstring in
+    email_service.holder_unsubscribe_fix_enabled for why this exists.
+
+    GET IS SAFE — it never mutates. Corporate mail scanners and link-preview
+    bots prefetch every URL in an email with a GET; the legacy behavior wrote
+    on GET, so a spam filter could silently opt a customer out. Same
+    discipline as /unsubscribe/recipient.
+
+    POST applies exactly ONE action, named in the form body:
+      stop_digest    -> users.is_active = 0 (what actually stops the digest)
+      pause          -> users.pause_until = today + 14d on the household state
+                        owner (the existing vacation-pause mechanism)
+      announcements  -> mark_user_unsubscribed (today's behavior)
+
+    A BARE POST with no form body is Gmail/Apple RFC 8058 one-click. It stops
+    the DIGEST when the URL carries &a=digest (which only the digest's
+    List-Unsubscribe header sets) and otherwise keeps today's
+    announcement-only behavior, so announcement blasts are unaffected.
+
+    Never touches billing, never cancels a Stripe subscription, never deletes
+    anything. Every action is reversible.
+    """
+    from datetime import datetime as _dt, timedelta as _td
+    base = (request.host_url or 'https://dailynest.io/').rstrip('/')
+    query = html.escape(request.full_path, quote=True)
+    action = (request.form.get('action') or '').strip()
+
+    # ---- RFC 8058 one-click: bare POST, no form body, wants a bare 2xx. ----
+    if request.method == 'POST' and not action:
+        if not valid:
+            return ('', 400)
+        # &a=digest is set ONLY by the digest's List-Unsubscribe header. A
+        # reader pressing Gmail's native Unsubscribe on a DAILY email means
+        # "stop this daily email", so that is what it does. Without the
+        # marker (announcement blasts) the legacy announcement opt-out
+        # stands, so nothing about those sends changes.
+        try:
+            if (request.args.get('a') or '').strip().lower() == 'digest':
+                Database().update_user(user_id, is_active=0)
+                print(f"[unsubscribe] one-click stopped digest u={user_id}")
+            else:
+                Database().mark_user_unsubscribed(user_id)
+                print(f"[unsubscribe] one-click announcements-off u={user_id}")
+        except Exception as e:
+            print(f"[unsubscribe] one-click failed u={user_id}: {e}")
+            return ('', 500)
+        return ('', 200)
+
+    if not valid:
+        return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
+
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        # Validly signed but the row is gone (hard-deleted account). Nothing
+        # to turn off; don't render a page addressed to nobody.
+        return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
+    email = html.escape((user.get('email') or '').strip())
+
+    # ---- POST with a named action: the write. ----
+    if request.method == 'POST':
+        try:
+            if action == 'stop_digest':
+                db.update_user(user_id, is_active=0)
+                print(f"[unsubscribe] stop_digest u={user_id}")
+                return _unsub_holder_page(
+                    _unsub_holder_h1("Your daily digest is off")
+                    + _unsub_holder_p(
+                        f"We've stopped the daily email for {email}. Nothing "
+                        "was deleted and your account is still here, so you "
+                        "can turn it back on any time. Just reply to any "
+                        "DailyNest email and we'll switch it on.")
+                    + _unsub_holder_billing_note(base))
+            if action == 'pause':
+                resume = (_dt.now().date() + _td(days=14))
+                owner_uid = _resolve_state_owner_uid(db, user) or user_id
+                db.set_pause_until(owner_uid, resume.strftime('%Y-%m-%d'))
+                label = resume.strftime('%b %-d')
+                print(f"[unsubscribe] paused u={user_id} until {resume}")
+                return _unsub_holder_page(
+                    _unsub_holder_h1(f"Paused until {label}")
+                    + _unsub_holder_p(
+                        "Nothing will arrive until then. It starts again on "
+                        "its own, so there's nothing else for you to do.")
+                    + _unsub_holder_small(
+                        "Your subscription is unchanged."))
+            if action == 'announcements':
+                db.mark_user_unsubscribed(user_id)
+                print(f"[unsubscribe] announcements-off u={user_id}")
+                return _unsub_holder_page(
+                    _unsub_holder_h1("You're unsubscribed")
+                    + _unsub_holder_p(
+                        "You won't get announcement emails from DailyNest "
+                        "anymore. Your daily digest keeps arriving.")
+                    + _unsub_holder_small(
+                        "Meant to stop the daily digest instead? Reply to any "
+                        "DailyNest email and we'll take care of it."))
+        except Exception as e:
+            print(f"[unsubscribe] action {action!r} failed u={user_id}: {e}")
+            return _unsub_holder_page(
+                _unsub_holder_h1("We couldn't do that")
+                + _unsub_holder_p(
+                    "Something went wrong on our end. Reply to any DailyNest "
+                    "email and we'll make the change for you."))
+        # Unknown action: fall through to the choice page. No write.
+
+    # ---- GET (and unknown POST action): the choice page. No write. ----
+    resume_label = (_dt.now().date() + _td(days=14)).strftime('%b %-d')
+    body = (
+        _unsub_holder_h1("What would you like to stop?")
+        + _unsub_holder_p(
+            f"This applies to the DailyNest account for {email}. Pick one and "
+            "we'll take care of it.")
+        + _unsub_holder_option(
+            'stop_digest', "Stop my daily digest",
+            "No more daily emails. Your account and everything in it stay "
+            "exactly as they are, so you can turn it back on whenever you "
+            "want.",
+            "Stop the daily digest", query)
+        + _unsub_holder_option(
+            'pause', "Pause for two weeks",
+            f"Good for a trip. Nothing arrives until {resume_label}, then it "
+            "starts again on its own.",
+            f"Pause until {resume_label}", query)
+        + _unsub_holder_option(
+            'announcements', "Just stop announcement emails",
+            "The occasional update from us about DailyNest. Your daily "
+            "digest keeps arriving.",
+            "Stop announcements", query)
+        + "<div style=\"border-top:1px solid #E4DCD0;padding-top:18px;\">"
+        + _unsub_holder_billing_note(base)
+        + _unsub_holder_small(
+            "Didn't mean to click? Just close this page. Nothing changes "
+            "until you pick one.")
+        + "</div>"
+    )
+    return _unsub_holder_page(body)
+
+
 @app.route('/unsubscribe', methods=['GET', 'POST'])
 def unsubscribe():
-    """One-click marketing/announcement unsubscribe.
+    """Account-holder unsubscribe.
 
     Tokenized per user (email_service.signed_unsubscribe_url) so a leaked link
     can't opt out a different account. Honors Gmail's RFC 8058 one-click flow:
@@ -10173,13 +10381,26 @@ def unsubscribe():
     must return a 2xx. A human clicking the footer link hits the same route
     via GET and sees a confirmation page.
 
-    This opt-out governs announcement blasts ONLY. The paid daily digest is
-    unaffected — its send path never consults email_unsubscribed_at.
+    Two behaviors live here, switched by HOLDER_UNSUBSCRIBE_FIX:
+
+    FLAG ON -> _unsubscribe_holder_v2 below. GET is safe (no write) and
+    renders a choice page: stop the daily digest, pause two weeks, or just
+    stop announcements. POST applies the chosen one.
+
+    FLAG OFF (default, the code below) -> today's behavior, unchanged byte for
+    byte. This opt-out governs announcement blasts ONLY; the paid daily digest
+    is unaffected, because its send path never consults email_unsubscribed_at.
+    That is the second half of the 2026-07-29 complaint: a parent who wanted
+    the DIGEST stopped could not stop it here.
     """
-    from email_service import verify_unsubscribe_token
+    from email_service import (verify_unsubscribe_token,
+                               holder_unsubscribe_fix_enabled)
     user_id = (request.args.get('u') or '').strip()
     token = (request.args.get('t') or '').strip()
     valid = bool(user_id) and verify_unsubscribe_token(user_id, token)
+
+    if holder_unsubscribe_fix_enabled():
+        return _unsubscribe_holder_v2(user_id, valid)
 
     if valid:
         try:

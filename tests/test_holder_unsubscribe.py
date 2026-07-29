@@ -1,0 +1,614 @@
+"""The ACCOUNT HOLDER's unsubscribe: make the button work, and make it honest.
+
+Backstory: a paying customer (2026-07-29) clicked Unsubscribe in his digest,
+nothing happened, and he had to email the founder to get his digest stopped.
+Two defects, both confirmed from the bytes of a real delivered digest:
+
+  1. The v2 footer renders a BARE `{base}/unsubscribe` with no ?u=&t=. The
+     route requires both, so valid=False and every holder who clicks it gets
+     "This link didn't work".
+  2. Even tokenized, /unsubscribe governs ANNOUNCEMENT blasts only. Its own
+     copy says "Your daily digest keeps arriving as usual". So the thing he
+     actually wanted stopped could not be stopped.
+
+These tests pin the fix end to end: the RENDERED footer carries a verifying
+token, GET never writes, each POST action does exactly its own thing, RFC 8058
+one-click keeps working and stops the DIGEST, billing is never touched, and
+with the flag off every byte is what ships today.
+
+Everything new is behind HOLDER_UNSUBSCRIBE_FIX (default OFF).
+"""
+
+import pytest
+
+
+# ---------------------------------------------------------------- helpers ---
+
+def _capture_sends(monkeypatch):
+    """Monkeypatch the Resend wrapper and collect every outbound send.
+
+    digest_sender imports send_email from email_service INSIDE the send loop,
+    so patching the module attribute intercepts the canonical path.
+    """
+    import email_service
+    sent = []
+
+    def _fake_send(to, subject, html_body, text_body=None, extra_headers=None,
+                   from_email=None, from_name=None, idempotency_key=None):
+        sent.append({
+            'to': to, 'subject': subject, 'html': html_body,
+            'text': text_body, 'headers': extra_headers or {},
+            'idempotency_key': idempotency_key,
+        })
+        return {'id': f'msg-{len(sent)}'}
+
+    monkeypatch.setattr(email_service, 'send_email', _fake_send)
+    return sent
+
+
+def _parsed():
+    return {
+        'summary': 'Two events and one action item this week.',
+        'events': [{
+            'title': 'Spring Concert', 'date': '2026-08-15', 'child': 'Jack',
+            'location': 'School Auditorium', 'all_day': False,
+            'source_subject': 'Spring Concert Reminder',
+        }],
+        'action_items': [{
+            'task': 'Sign permission slip', 'child': 'Jack',
+            'deadline': '2026-08-10', 'urgency': 'high',
+            'source_subject': 'Field Trip Permission',
+        }],
+        'schedule_changes': [],
+        'items_to_bring': [],
+    }
+
+
+def _run_digest(db, uid, to_emails, monkeypatch, flag_on):
+    """Drive the CANONICAL send path (DigestSender.generate_and_send) and
+    return the captured per-recipient sends. Not /admin/render-digest."""
+    from digest_sender import DigestSender
+    monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1' if flag_on else '')
+    sent = _capture_sends(monkeypatch)
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=db, user_id=uid)
+    sender.generate_and_send(to_emails, _parsed(), 3)
+    return sent
+
+
+def _by_addr(sent, addr):
+    for s in sent:
+        if s['to'] == addr:
+            return s
+    raise AssertionError(f'no send captured for {addr}: {[s["to"] for s in sent]}')
+
+
+_BARE_FOOTER_ANCHOR = ('<a href="https://dailynest.io/unsubscribe" '
+                       'style="color:#8a8a94;text-decoration:none;">'
+                       'Unsubscribe</a>')
+
+# Every column that could cost the customer money or lose their plan. None of
+# them may be written by any unsubscribe action.
+_BILLING_COLUMNS = ('stripe_customer_id', 'stripe_subscription_id',
+                    'subscription_status', 'billing_tier', 'trial_ends_at')
+
+
+def _billing_snapshot(db, uid):
+    row = db.get_user(uid) or {}
+    return {c: row.get(c) for c in _BILLING_COLUMNS}
+
+
+# ------------------------------------------------------------------ token ---
+
+class TestHolderTokenIdentity:
+
+    def test_token_round_trips(self, temp_db):
+        from email_service import (signed_unsubscribe_url,
+                                   verify_unsubscribe_token)
+        uid = temp_db.create_user('holder@x.com', 'g-1', 'Holder')
+        other = temp_db.create_user('other@x.com', 'g-2', 'Other')
+        url = signed_unsubscribe_url(uid)
+        assert url.startswith('https://dailynest.io/unsubscribe?u=')
+        tok = url.split('&t=')[1]
+        assert verify_unsubscribe_token(uid, tok) is True
+        # A leaked link can't opt out a different account.
+        assert verify_unsubscribe_token(other, tok) is False
+
+    @pytest.mark.parametrize('bad', [
+        '', 'deadbeef', 'x' * 32, '0123456789abcdef0123456789abcdef',
+    ])
+    def test_tampered_token_rejected(self, temp_db, bad):
+        from email_service import verify_unsubscribe_token
+        uid = temp_db.create_user('holder2@x.com', 'g-3', 'Holder')
+        assert verify_unsubscribe_token(uid, bad) is False
+
+    def test_secret_rotation_invalidates_old_tokens(self, temp_db,
+                                                    monkeypatch):
+        from email_service import (signed_unsubscribe_url,
+                                   verify_unsubscribe_token)
+        uid = temp_db.create_user('holder3@x.com', 'g-4', 'Holder')
+        monkeypatch.setenv('SECRET_KEY', 'secret-one')
+        tok = signed_unsubscribe_url(uid).split('&t=')[1]
+        assert verify_unsubscribe_token(uid, tok) is True
+        monkeypatch.setenv('SECRET_KEY', 'secret-two')
+        assert verify_unsubscribe_token(uid, tok) is False
+
+
+# ------------------------------------------------------------ the flag ------
+
+class TestFlagDefault:
+
+    def test_flag_defaults_off(self, monkeypatch):
+        from email_service import holder_unsubscribe_fix_enabled
+        monkeypatch.delenv('HOLDER_UNSUBSCRIBE_FIX', raising=False)
+        assert holder_unsubscribe_fix_enabled() is False
+
+    @pytest.mark.parametrize('val,expected', [
+        ('1', True), ('true', True), ('YES', True), ('on', True),
+        ('0', False), ('false', False), ('', False), ('maybe', False),
+    ])
+    def test_flag_parsing(self, monkeypatch, val, expected):
+        from email_service import holder_unsubscribe_fix_enabled
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', val)
+        assert holder_unsubscribe_fix_enabled() is expected
+
+
+# --------------------------------------------------------- rendered digest ---
+
+class TestRenderedDigestFooter:
+    """Rendered BYTES off the canonical send path, not parser dicts."""
+
+    def test_flag_off_is_byte_identical_to_today(self, temp_db, monkeypatch):
+        uid = temp_db.create_user('holder@example.com', 'g-h', 'Holder Parent')
+        sent = _run_digest(temp_db, uid, ['holder@example.com'],
+                           monkeypatch, flag_on=False)
+        holder = _by_addr(sent, 'holder@example.com')
+        # Today's (defective) state: the bare untokenized anchor.
+        assert _BARE_FOOTER_ANCHOR in holder['html']
+        assert '/unsubscribe?u=' not in holder['html']
+        assert 'Manage or stop these emails' not in (holder['text'] or '')
+        assert holder['headers']['List-Unsubscribe'] == \
+            '<https://dailynest.io/settings>'
+
+    def test_untokenized_link_regression_footer_carries_a_real_token(
+            self, temp_db, monkeypatch):
+        """THE defect. With the fix on, the rendered footer link must carry a
+        token that actually verifies, not a bare /unsubscribe."""
+        from email_service import verify_unsubscribe_token
+        uid = temp_db.create_user('holder@example.com', 'g-h2', 'Holder')
+        sent = _run_digest(temp_db, uid, ['holder@example.com'],
+                           monkeypatch, flag_on=True)
+        html = _by_addr(sent, 'holder@example.com')['html']
+        assert _BARE_FOOTER_ANCHOR not in html
+        assert f'/unsubscribe?u={uid}&t=' in html
+        tok = html.split(f'/unsubscribe?u={uid}&t=')[1].split('"')[0]
+        assert verify_unsubscribe_token(uid, tok) is True
+        # Label is unchanged; only the destination is fixed.
+        assert '>Unsubscribe</a>' in html
+
+    def test_text_part_gets_a_working_link_too(self, temp_db, monkeypatch):
+        from email_service import verify_unsubscribe_token
+        uid = temp_db.create_user('holder@example.com', 'g-h3', 'Holder')
+        sent = _run_digest(temp_db, uid, ['holder@example.com'],
+                           monkeypatch, flag_on=True)
+        text = _by_addr(sent, 'holder@example.com')['text'] or ''
+        assert f'/unsubscribe?u={uid}&t=' in text
+        tok = text.split(f'/unsubscribe?u={uid}&t=')[1].strip().split()[0]
+        assert verify_unsubscribe_token(uid, tok) is True
+
+    def test_list_unsubscribe_header_points_at_the_working_url(
+            self, temp_db, monkeypatch):
+        uid = temp_db.create_user('holder@example.com', 'g-h4', 'Holder')
+        sent = _run_digest(temp_db, uid, ['holder@example.com'],
+                           monkeypatch, flag_on=True)
+        hdr = _by_addr(sent, 'holder@example.com')['headers']
+        assert f'/unsubscribe?u={uid}&t=' in hdr['List-Unsubscribe']
+        # &a=digest is what makes native one-click stop the DIGEST.
+        assert hdr['List-Unsubscribe'].endswith('&a=digest>')
+        assert hdr['List-Unsubscribe-Post'] == 'List-Unsubscribe=One-Click'
+
+    def test_recipient_copy_never_gets_the_holder_token(self, temp_db,
+                                                        monkeypatch):
+        """A co-parent must never receive a link keyed to the holder's
+        user_id; that would let them stop the holder's digest."""
+        uid = temp_db.create_user('holder@example.com', 'g-h5', 'Holder')
+        temp_db.add_recipient(uid, 'coparent@example.com', 'Ricky')
+        sent = _run_digest(temp_db, uid,
+                           ['holder@example.com', 'coparent@example.com'],
+                           monkeypatch, flag_on=True)
+        recip = _by_addr(sent, 'coparent@example.com')
+        assert f'u={uid}' not in recip['html']
+        assert f'u={uid}' not in (recip['text'] or '')
+        assert f'u={uid}' not in recip['headers']['List-Unsubscribe']
+
+    def test_holder_who_is_also_a_recipient_row_still_gets_the_holder_link(
+            self, temp_db, monkeypatch):
+        uid = temp_db.create_user('holder@example.com', 'g-h6', 'Holder')
+        temp_db.add_recipient(uid, 'holder@example.com', 'Holder')
+        sent = _run_digest(temp_db, uid, ['holder@example.com'],
+                           monkeypatch, flag_on=True)
+        html = _by_addr(sent, 'holder@example.com')['html']
+        assert f'/unsubscribe?u={uid}&t=' in html
+        assert '/unsubscribe/recipient' not in html
+
+    def test_footer_swap_fails_open_on_unknown_footer_shape(self):
+        from digest_sender import apply_holder_unsubscribe_footer
+        html, text = apply_holder_unsubscribe_footer(
+            '<p>a digest with no footer anchor</p>', 'plain text',
+            'https://dailynest.io', 'https://dailynest.io/unsubscribe?u=1&t=2')
+        assert html == '<p>a digest with no footer anchor</p>'
+
+    def test_footer_swap_no_url_is_a_noop(self):
+        from digest_sender import apply_holder_unsubscribe_footer
+        assert apply_holder_unsubscribe_footer(
+            '<p>x</p>', 'y', 'https://dailynest.io', '') == ('<p>x</p>', 'y')
+
+    def test_footer_swap_never_raises_on_junk_input(self):
+        from digest_sender import apply_holder_unsubscribe_footer
+        for bad_html, bad_text in ((None, None), (b'bytes', 12), ({}, [])):
+            html, text = apply_holder_unsubscribe_footer(
+                bad_html, bad_text, 'https://dailynest.io',
+                'https://dailynest.io/unsubscribe?u=1&t=2')
+            assert html == bad_html
+
+
+# ------------------------------------------------------------ GET is safe ---
+
+class TestGetNeverMutates:
+
+    def _url(self, uid):
+        from email_service import signed_unsubscribe_url
+        return signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
+
+    def test_get_writes_nothing(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('get@example.com', 'g-g1', 'Get')
+        before = temp_db.get_user(uid)
+        with app.test_request_context(self._url(uid), method='GET'):
+            page = unsubscribe()
+        after = temp_db.get_user(uid)
+        assert after['is_active'] == before['is_active'] == 1
+        assert after.get('email_unsubscribed_at') is None
+        assert temp_db.get_pause_until(uid) is None
+        assert 'What would you like to stop?' in page
+
+    def test_get_offers_all_three_choices_and_the_billing_line(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('get2@example.com', 'g-g2', 'Get')
+        with app.test_request_context(self._url(uid), method='GET'):
+            page = unsubscribe()
+        assert 'value="stop_digest"' in page
+        assert 'value="pause"' in page
+        assert 'value="announcements"' in page
+        assert "doesn't cancel a paid subscription" in page
+        assert '/settings' in page
+        # No dark patterns, no em-dashes in the customer-facing copy.
+        assert 'are you sure' not in page.lower()
+        assert '—' not in page and '&mdash;' not in page
+
+    def test_invalid_token_get_shows_bad_link_and_writes_nothing(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('bad@example.com', 'g-g3', 'Bad')
+        with app.test_request_context(f'/unsubscribe?u={uid}&t=nope',
+                                      method='GET'):
+            page = unsubscribe()
+        assert "This link didn't work" in page
+        assert temp_db.get_user(uid)['is_active'] == 1
+        assert temp_db.get_user(uid).get('email_unsubscribed_at') is None
+
+    def test_empty_token_rejected(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        with app.test_request_context('/unsubscribe', method='GET'):
+            assert "This link didn't work" in unsubscribe()
+
+    def test_valid_token_for_a_deleted_account_shows_bad_link(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from email_service import signed_unsubscribe_url
+        from web_server import unsubscribe
+        url = signed_unsubscribe_url('ghost-user-id').replace(
+            'https://dailynest.io', '')
+        with app.test_request_context(url, method='GET'):
+            assert "This link didn't work" in unsubscribe()
+
+
+# -------------------------------------------------------------- the writes ---
+
+class TestPostActions:
+    """Each action does exactly its own thing and nothing else."""
+
+    def _ctx(self, uid):
+        from email_service import signed_unsubscribe_url
+        return signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
+
+    def _post(self, app, uid, action):
+        from web_server import unsubscribe
+        with app.test_request_context(self._ctx(uid), method='POST',
+                                      data={'action': action}):
+            return unsubscribe()
+
+    def test_stop_digest_sets_is_active_zero_only(self, app, temp_db,
+                                                  monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('stop@example.com', 'g-p1', 'Stop')
+        billing_before = _billing_snapshot(temp_db, uid)
+        page = self._post(app, uid, 'stop_digest')
+        row = temp_db.get_user(uid)
+        assert row['is_active'] == 0
+        # and NOTHING else
+        assert row.get('email_unsubscribed_at') is None
+        assert temp_db.get_pause_until(uid) is None
+        assert _billing_snapshot(temp_db, uid) == billing_before
+        assert 'Your daily digest is off' in page
+
+    def test_pause_sets_pause_until_only(self, app, temp_db, monkeypatch):
+        from datetime import datetime, timedelta
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('pause@example.com', 'g-p2', 'Pause')
+        billing_before = _billing_snapshot(temp_db, uid)
+        page = self._post(app, uid, 'pause')
+        row = temp_db.get_user(uid)
+        expected = (datetime.now().date() + timedelta(days=14)).strftime(
+            '%Y-%m-%d')
+        assert temp_db.get_pause_until(uid) == expected
+        assert temp_db.is_paused(uid) is True
+        # and NOTHING else
+        assert row['is_active'] == 1
+        assert row.get('email_unsubscribed_at') is None
+        assert _billing_snapshot(temp_db, uid) == billing_before
+        assert 'Paused until' in page
+
+    def test_announcements_sets_unsubscribed_only(self, app, temp_db,
+                                                  monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('ann@example.com', 'g-p3', 'Ann')
+        billing_before = _billing_snapshot(temp_db, uid)
+        page = self._post(app, uid, 'announcements')
+        row = temp_db.get_user(uid)
+        assert row.get('email_unsubscribed_at') is not None
+        # and NOTHING else
+        assert row['is_active'] == 1
+        assert temp_db.get_pause_until(uid) is None
+        assert _billing_snapshot(temp_db, uid) == billing_before
+        assert "You're unsubscribed" in page
+
+    def test_unknown_action_writes_nothing(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('unk@example.com', 'g-p4', 'Unk')
+        page = self._post(app, uid, 'delete_everything')
+        row = temp_db.get_user(uid)
+        assert row['is_active'] == 1
+        assert row.get('email_unsubscribed_at') is None
+        assert temp_db.get_pause_until(uid) is None
+        assert 'What would you like to stop?' in page
+
+    def test_invalid_token_post_writes_nothing(self, app, temp_db,
+                                               monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('badpost@example.com', 'g-p5', 'Bad')
+        with app.test_request_context(f'/unsubscribe?u={uid}&t=nope',
+                                      method='POST',
+                                      data={'action': 'stop_digest'}):
+            page = unsubscribe()
+        assert "This link didn't work" in page
+        assert temp_db.get_user(uid)['is_active'] == 1
+
+    def test_stop_digest_is_idempotent(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('twice@example.com', 'g-p6', 'Twice')
+        self._post(app, uid, 'stop_digest')
+        self._post(app, uid, 'stop_digest')
+        assert temp_db.get_user(uid)['is_active'] == 0
+
+    def test_partner_pause_lands_on_the_household_state_owner(
+            self, app, temp_db, monkeypatch):
+        """Pause is a household concept; a partner pressing it must set
+        pause_until on the primary, the row the scheduler reads."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        primary = temp_db.create_user('primary@example.com', 'g-hh1', 'P')
+        partner = temp_db.create_user('partner@example.com', 'g-hh2', 'Q')
+        hh_id = temp_db.get_user(primary).get('household_id')
+        assert hh_id
+        temp_db.update_user(partner, household_id=hh_id, role='partner')
+        self._post(app, partner, 'pause')
+        assert temp_db.get_pause_until(primary) is not None
+        assert temp_db.get_pause_until(partner) is None
+
+
+# ------------------------------------------------------ RFC 8058 one-click ---
+
+class TestOneClick:
+    """Gmail's native Unsubscribe button: bare POST, no form body, wants 2xx.
+
+    PINNED DECISION: on a DAILY digest, that press stops the DIGEST. The
+    marker lives in the URL (&a=digest) because a bare one-click POST has no
+    body to carry intent, and only the digest's List-Unsubscribe header sets
+    it. Announcement blasts keep today's announcement-only behavior.
+    """
+
+    def _url(self, uid, suffix=''):
+        from email_service import signed_unsubscribe_url
+        return signed_unsubscribe_url(uid).replace(
+            'https://dailynest.io', '') + suffix
+
+    def test_one_click_from_a_digest_stops_the_digest(self, app, temp_db,
+                                                      monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('oc1@example.com', 'g-o1', 'OC')
+        billing_before = _billing_snapshot(temp_db, uid)
+        with app.test_request_context(self._url(uid, '&a=digest'),
+                                      method='POST'):
+            body, status = unsubscribe()
+        assert (body, status) == ('', 200)
+        row = temp_db.get_user(uid)
+        assert row['is_active'] == 0
+        assert row.get('email_unsubscribed_at') is None
+        assert _billing_snapshot(temp_db, uid) == billing_before
+
+    def test_one_click_without_the_marker_keeps_announcement_semantics(
+            self, app, temp_db, monkeypatch):
+        """An announcement blast's one-click must not stop the paid digest."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('oc2@example.com', 'g-o2', 'OC')
+        with app.test_request_context(self._url(uid), method='POST'):
+            body, status = unsubscribe()
+        assert (body, status) == ('', 200)
+        row = temp_db.get_user(uid)
+        assert row['is_active'] == 1
+        assert row.get('email_unsubscribed_at') is not None
+
+    def test_one_click_with_bad_token_is_400_and_writes_nothing(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('oc3@example.com', 'g-o3', 'OC')
+        with app.test_request_context(f'/unsubscribe?u={uid}&t=nope&a=digest',
+                                      method='POST'):
+            body, status = unsubscribe()
+        assert (body, status) == ('', 400)
+        assert temp_db.get_user(uid)['is_active'] == 1
+
+    def test_one_click_is_idempotent(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('oc4@example.com', 'g-o4', 'OC')
+        for _ in range(2):
+            with app.test_request_context(self._url(uid, '&a=digest'),
+                                          method='POST'):
+                body, status = unsubscribe()
+            assert status == 200
+        assert temp_db.get_user(uid)['is_active'] == 0
+
+
+# ------------------------------------------------------------- flag OFF -----
+
+class TestFlagOffIsTodaysBehavior:
+
+    def test_get_still_mutates_announcements_with_flag_off(self, app, temp_db,
+                                                           monkeypatch):
+        """Today's behavior, warts and all. Rollback must restore it."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        from email_service import signed_unsubscribe_url
+        from web_server import unsubscribe
+        uid = temp_db.create_user('off1@example.com', 'g-f1', 'Off')
+        url = signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
+        with app.test_request_context(url, method='GET'):
+            page = unsubscribe()
+        assert "You're unsubscribed" in page
+        assert 'Your daily digest keeps arriving as usual' in page
+        assert temp_db.get_user(uid).get('email_unsubscribed_at') is not None
+        assert temp_db.get_user(uid)['is_active'] == 1
+
+    def test_flag_off_never_even_calls_the_footer_swap(self, temp_db,
+                                                       monkeypatch):
+        """Structural proof that flag OFF leaves the rendered bytes untouched:
+        booby-trap the swap so it explodes if the send path reaches it."""
+        import digest_sender
+
+        def _boom(*a, **k):
+            raise AssertionError('footer swap ran with the flag OFF')
+
+        monkeypatch.setattr(digest_sender, 'apply_holder_unsubscribe_footer',
+                            _boom)
+        uid = temp_db.create_user('off3@example.com', 'g-f3', 'Off')
+        sent = _run_digest(temp_db, uid, ['off3@example.com'],
+                           monkeypatch, flag_on=False)
+        assert _BARE_FOOTER_ANCHOR in _by_addr(sent, 'off3@example.com')['html']
+
+    def test_one_click_with_flag_off_never_stops_a_digest(self, app, temp_db,
+                                                          monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        from email_service import signed_unsubscribe_url
+        from web_server import unsubscribe
+        uid = temp_db.create_user('off2@example.com', 'g-f2', 'Off')
+        url = signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
+        with app.test_request_context(url + '&a=digest', method='POST'):
+            body, status = unsubscribe()
+        assert (body, status) == ('', 200)
+        assert temp_db.get_user(uid)['is_active'] == 1
+
+
+# ----------------------------------------------------- the loop, end to end ---
+
+class TestClickLoopStopsTheDigest:
+
+    def test_click_then_next_run_skips_the_user(self, app, temp_db,
+                                                monkeypatch):
+        """ACCEPTANCE ARTIFACT. Rendered bytes -> real Flask route -> the
+        scheduler's own run function refusing to send."""
+        from email_service import verify_unsubscribe_token
+        from web_server import unsubscribe
+
+        uid = temp_db.create_user('richard@example.com', 'g-loop', 'Richard')
+
+        # 1. Canonical send. The holder's footer link is real.
+        sent = _run_digest(temp_db, uid, ['richard@example.com'],
+                           monkeypatch, flag_on=True)
+        html = _by_addr(sent, 'richard@example.com')['html']
+        link = ('https://dailynest.io/unsubscribe?u=' +
+                html.split('/unsubscribe?u=')[1].split('"')[0])
+        assert verify_unsubscribe_token(uid, link.split('&t=')[1]) is True
+
+        # 2. He clicks it. GET writes nothing.
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        path = link.replace('https://dailynest.io', '')
+        with app.test_request_context(path, method='GET'):
+            page = unsubscribe()
+        assert 'Stop my daily digest' in page
+        assert temp_db.get_user(uid)['is_active'] == 1
+
+        # 3. He picks "Stop the daily digest". POST writes.
+        with app.test_request_context(path, method='POST',
+                                      data={'action': 'stop_digest'}):
+            unsubscribe()
+        assert temp_db.get_user(uid)['is_active'] == 0
+
+        # 4. The next scheduled run skips him: run_digest_for_household builds
+        #    its member list from fetch_active_users_for_household, which
+        #    filters is_active.
+        hh_id = temp_db.get_user(uid).get('household_id')
+        assert hh_id
+        assert temp_db.fetch_active_users_for_household(hh_id) == []
+
+        import main
+        monkeypatch.setattr(main, 'Database', lambda *a, **k: temp_db)
+        sent_after = _capture_sends(monkeypatch)
+        assert main.run_digest_for_household(hh_id) is None
+        assert sent_after == []
+
+    def test_stopping_the_digest_never_cancels_billing(self, app, temp_db,
+                                                       monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from email_service import signed_unsubscribe_url
+        from web_server import unsubscribe
+        uid = temp_db.create_user('paying@example.com', 'g-bill', 'Paying')
+        temp_db.update_user_billing(uid, stripe_customer_id='cus_123',
+                                    stripe_subscription_id='sub_123')
+        url = signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
+        for action in ('stop_digest', 'pause', 'announcements'):
+            with app.test_request_context(url, method='POST',
+                                          data={'action': action}):
+                unsubscribe()
+        row = temp_db.get_user(uid)
+        assert row['stripe_customer_id'] == 'cus_123'
+        assert row['stripe_subscription_id'] == 'sub_123'
+
+    def test_update_user_structurally_cannot_write_billing(self, temp_db):
+        """Belt and braces on the above: the only write the stop-digest path
+        makes is db.update_user, whose allowlist has no billing field in it,
+        so a future typo can't reach Stripe state either."""
+        import inspect
+        from database import Database
+        src = inspect.getsource(Database.update_user)
+        for col in ('stripe_customer_id', 'stripe_subscription_id',
+                    'subscription_status'):
+            assert col not in src

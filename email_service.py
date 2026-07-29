@@ -47,6 +47,39 @@ def verify_unsubscribe_token(user_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def holder_unsubscribe_fix_enabled() -> bool:
+    """HOLDER_UNSUBSCRIBE_FIX (default OFF). Gates the ACCOUNT HOLDER's
+    unsubscribe path end to end.
+
+    Two defects ship today, both confirmed from the bytes of a real delivered
+    digest (2026-07-29, rjbrummer@gmail.com had to email the founder because
+    the button did nothing):
+
+      1. The v2 digest footer renders a BARE `{base}/unsubscribe` with no
+         ?u=&t=, and the route requires both, so every account holder who
+         clicks it gets "This link didn't work".
+      2. Even tokenized, /unsubscribe only governs ANNOUNCEMENT blasts. Its
+         own copy says "Your daily digest keeps arriving as usual". A parent
+         who wants the DIGEST to stop has no way to stop it.
+
+    ON: the holder's footer link carries their signed token, the holder's
+    List-Unsubscribe header points at the same working URL, and the
+    /unsubscribe page becomes a GET-safe choice page (stop the digest / pause
+    two weeks / announcements only) whose POST applies exactly one action.
+
+    OFF (default): every rendered byte, every header, and every route branch
+    is exactly what ships today, including today's GET-mutates behavior for
+    announcement-email links. Rollback is unsetting this one var.
+
+    Read at call time so a Render env flip takes effect on the next digest and
+    the next request, no redeploy. Same idiom as RECIPIENT_UNSUBSCRIBE_ENABLED.
+    Deliberately SEPARATE from that flag: the recipient path shipped first and
+    must be able to stay on while this one is rolled back.
+    """
+    v = (os.environ.get('HOLDER_UNSUBSCRIBE_FIX') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def recipient_unsubscribe_enabled() -> bool:
     """RECIPIENT_UNSUBSCRIBE_ENABLED (default OFF). Gates the VISIBLE in-body
     "Unsubscribe" footer link in a digest RECIPIENT's copy.

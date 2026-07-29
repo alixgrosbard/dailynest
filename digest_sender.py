@@ -1162,6 +1162,56 @@ def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
         return html, text
 
 
+def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
+                                    unsub_url: str):
+    """Tokenize the in-body Unsubscribe footer in the ACCOUNT HOLDER's copy.
+
+    Today the v2 footer renders a BARE `{base_url}/unsubscribe` with no
+    ?u=&t=. web_server.unsubscribe requires both, so valid=False and every
+    account holder who clicks the visible Unsubscribe gets "This link didn't
+    work" (confirmed 2026-07-29 from the bytes of a real delivered digest,
+    after a paying customer had to email the founder to get his digest
+    stopped). This swaps in the holder's own signed link, which resolves to
+    the choice page that can actually stop the digest.
+
+    Called ONLY for the address that IS the account holder (the user_id this
+    DigestSender was built with), and only when HOLDER_UNSUBSCRIBE_FIX is on.
+    A co-parent's copy goes through apply_recipient_unsubscribe_footer
+    instead, so the two never cross: a recipient must never receive a link
+    keyed to the holder's user_id. Returns (html, text).
+
+    Fully fail-open: any error, empty input, or an unrecognized footer shape
+    returns the inputs UNCHANGED. A missed swap leaves today's broken link,
+    which is bad but survivable; it must never break a send.
+    """
+    if not unsub_url:
+        return html, text
+    try:
+        base = (base_url or 'https://dailynest.io').rstrip('/')
+        out_html = html
+        if isinstance(out_html, str) and out_html:
+            # v2 footer (every live digest): the quiet standalone line. Only
+            # the href changes; the label stays "Unsubscribe" so the reader's
+            # expectation is unchanged and the destination page does the
+            # explaining.
+            out_html = out_html.replace(
+                f'<a href="{base}/unsubscribe" '
+                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
+                f'<a href="{unsub_url}" '
+                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
+            )
+        out_text = text
+        if isinstance(out_text, str) and out_text:
+            # The text part carries no unsubscribe line at all today.
+            out_text = out_text + (
+                f"\n\nManage or stop these emails: {unsub_url}\n"
+            )
+        return out_html, out_text
+    except Exception as e:
+        print(f"[digest] holder unsub footer skipped (non-fatal): {e}")
+        return html, text
+
+
 def verify_fix_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
     """Counterpart for /fix-item/<kind>/<id>."""
     if not all([user_id, item_kind, item_id, token]):
@@ -2853,6 +2903,40 @@ class DigestSender:
                                 apply_recipient_unsubscribe_footer(
                                     html_to_send, text_to_send,
                                     self.base_url, _ru))
+                elif _is_holder:
+                    # ---- ACCOUNT HOLDER's own copy (HOLDER_UNSUBSCRIBE_FIX).
+                    # Their footer link ships UNTOKENIZED today, so clicking
+                    # the visible Unsubscribe lands on "This link didn't work"
+                    # (2026-07-29 complaint). Swap in their signed link and
+                    # point the List-Unsubscribe header at the same place.
+                    #
+                    # Scoped strictly to the address that equals this sender's
+                    # own user, so a household partner or any other address on
+                    # to_emails can never receive a link keyed to someone
+                    # else's user_id. A partner's copy is unchanged (they still
+                    # have a login and Settings); see the report for that gap.
+                    from email_service import (
+                        signed_unsubscribe_url,
+                        holder_unsubscribe_fix_enabled,
+                    )
+                    if holder_unsubscribe_fix_enabled():
+                        _hu = signed_unsubscribe_url(self.user_id,
+                                                     self.base_url)
+                        if _hu:
+                            # &a=digest is read ONLY by a bare RFC 8058
+                            # one-click POST, where there is no form body to
+                            # carry intent. It tells the route that this press
+                            # came from a DIGEST, so it stops the digest rather
+                            # than the announcement blasts. Announcement emails
+                            # never carry it, so their one-click semantics are
+                            # untouched. Unsigned on purpose: the worst a
+                            # forger can do with their OWN token is pause their
+                            # OWN digest, which is reversible.
+                            _unsub_target = _hu + '&a=digest'
+                            html_to_send, text_to_send = (
+                                apply_holder_unsubscribe_footer(
+                                    html_to_send, text_to_send,
+                                    self.base_url, _hu))
             except Exception as _unsub_err:
                 print(f"[digest] recipient unsub-url skipped (non-fatal): "
                       f"{_unsub_err}")
