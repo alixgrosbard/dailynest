@@ -1940,6 +1940,54 @@ def _schedule_change_truncation_guard_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _closure_schedule_change_routing_enabled() -> bool:
+    """CLOSURE_SCHEDULE_CHANGE_ROUTING — DEFAULT OFF. Same env var, same one
+    switch, as the parser's rule 7c (claude_parser.
+    _closure_schedule_change_routing_enabled): when closures start landing in
+    `schedule_changes` instead of `events`, a closure more than 2 days out would
+    otherwise render NOWHERE. The red-flag box drops it (near-term gate,
+    2026-06-28) and the coming_up loop below skips every stored
+    memory_type='schedule_change' row so it can't double-render against that box.
+
+    ON: a stored schedule_change the box will NOT carry (more than 2 days out)
+    renders as an ordinary row instead of being dropped — which is what the
+    near-term gate's own comment already promises ("the far-future ones still
+    render as ordinary rows"). Near-term rows keep going to the box only, so
+    nothing double-renders. Read at call time. OFF = byte-identical to today.
+    """
+    v = (os.environ.get('CLOSURE_SCHEDULE_CHANGE_ROUTING') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# NO-SCHOOL phrasing. High precision on purpose: every alternation states that
+# school is NOT in session, so a spirit day / picture day / field trip can't
+# match. Used ONLY under CLOSURE_SCHEDULE_CHANGE_ROUTING, and only to decide
+# that an EVENT row restates a closure schedule_change on the SAME date.
+_CLOSURE_TEXT_RE = re.compile(
+    r"\bno\s+school\b"
+    r"|\bschool\s+(?:is\s+|will\s+be\s+)?clos(?:ed|ing|ure)\b"
+    r"|\bschool\s+holiday\b"
+    r"|\b(?:campus|building)\s+clos(?:ed|ure)\b"
+    r"|\bno\s+class(?:es)?\b"
+    r"|\bnot\s+in\s+session\b"
+    r"|\bprofessional\s+development\b"
+    r"|\bpd\s+day\b"
+    r"|\bstaff\s+development\b"
+    r"|\bteacher\s+work\s*day\b"
+    r"|\bconference\s+day\b",
+    re.IGNORECASE,
+)
+
+
+def _is_closure_text(text: str) -> bool:
+    """True when the text says school is not in session. Fail-safe: any error
+    returns False (no dedup, both rows ship)."""
+    try:
+        return bool(_CLOSURE_TEXT_RE.search(text or ''))
+    except Exception:
+        return False
+
+
 # Words that are Capitalized in prose but are NOT proper-noun content: calendar
 # words + articles. A multi-word run made only of these is not gated.
 _GROUNDING_COMMON_WORDS = frozenset({
@@ -12627,6 +12675,27 @@ class DigestSender:
         # row in the digest, so distinct changes are never hidden.
         schedule_changes = self._v2_dedup_schedule_changes(schedule_changes)
 
+        # CLOSURE_SCHEDULE_CHANGE_ROUTING (default OFF): apply the near-term box
+        # gate HERE instead of only at the end of this function. Every dedup pass
+        # below suppresses an EVENT row that restates a schedule_change — which is
+        # right when the box will carry that change, and a silent loss when it
+        # won't. A no-school day three weeks out is dropped by the gate AND its
+        # row is deduped away: invisible. Gating first means the passes below see
+        # only changes the box actually renders, which is exactly what the gate's
+        # own comment promises ("the far-future ones still render as ordinary
+        # rows"). The end-of-function gate then re-runs as a no-op.
+        _sc_box_keys = set()
+        if _closure_schedule_change_routing_enabled():
+            schedule_changes = self._v2_near_term_schedule_changes(schedule_changes)
+            try:
+                _sc_box_keys = {
+                    ((s.get('date') or '')[:10],
+                     self._v2_normalize_text(s.get('change') or s.get('title') or ''))
+                    for s in schedule_changes
+                }
+            except Exception as _bk_e:
+                print(f"[v2 SC] box-key index skipped (non-fatal): {_bk_e}")
+
         all_events = list(parsed_data.get('events', []) or [])
 
         # Cross-array dedup: drop any event whose (date, normalized
@@ -12654,27 +12723,46 @@ class DigestSender:
             def _word_set(text):
                 return set(self._v2_normalize_text(text or '').split()) - STOP
 
-            sc_index = []  # list of (date_iso, word_set)
+            # CLOSURE_SCHEDULE_CHANGE_ROUTING partner (default OFF): a closure
+            # twin escapes the word-overlap test above because "No school"
+            # normalizes to the single token {no} ('school' is a STOP word), and
+            # a 1-token side can never clear `shorter < 2`. So the exact rows
+            # rule 7c routes to schedule_changes would ALSO render as a Coming Up
+            # event whenever another pass (the exhaustive newsletter pass mints
+            # events only) restates them. Same-date + both sides closure-shaped
+            # is the match. Render-time dedup only — nothing is deleted or
+            # hidden, and the schedule_change still ships.
+            _closure_route = _closure_schedule_change_routing_enabled()
+
+            sc_index = []  # list of (date_iso, word_set, is_closure)
             for sc in schedule_changes:
                 d = (sc.get('date') or '')[:10]
                 if not d:
                     continue
                 ws = _word_set(sc.get('change') or sc.get('title') or '')
-                if ws:
-                    sc_index.append((d, ws))
+                sc_closure = bool(_closure_route and (
+                    (sc.get('type') or '').strip().lower() == 'closure'
+                    or _is_closure_text(sc.get('change') or sc.get('title') or '')))
+                if ws or sc_closure:
+                    sc_index.append((d, ws, sc_closure))
 
             if sc_index:
                 kept = []
                 for ev in all_events:
                     ev_date = (ev.get('date') or '')[:10]
                     ev_words = _word_set(ev.get('title') or '')
-                    if not ev_date or not ev_words:
+                    ev_closure = bool(_closure_route
+                                      and _is_closure_text(ev.get('title') or ''))
+                    if not ev_date or not (ev_words or ev_closure):
                         kept.append(ev)
                         continue
                     is_dup = False
-                    for sc_date, sc_words in sc_index:
+                    for sc_date, sc_words, sc_closure in sc_index:
                         if sc_date != ev_date:
                             continue
+                        if sc_closure and ev_closure:
+                            is_dup = True
+                            break
                         shorter = min(len(ev_words), len(sc_words))
                         if shorter < 2:
                             continue
@@ -12774,7 +12862,46 @@ class DigestSender:
             # block at the top of the digest. Skip them here so they
             # don't double-render in the regular event list.
             if (cu.get('memory_type') or '') == 'schedule_change':
-                continue
+                # CLOSURE_SCHEDULE_CHANGE_ROUTING (default OFF, read at call
+                # time, fail-safe-to-today's-behavior). Skipping EVERY stored
+                # change is safe only while closures live in `events` too. Once
+                # rule 7c routes a no-school day here, this line is where it
+                # disappears: the box is fed from TODAY'S parse and carries only
+                # the next 2 days, so a closure extracted three weeks ago renders
+                # nowhere on the far-future days AND nowhere on the day itself.
+                # With the flag on, skip only what the box is ALREADY showing;
+                # put a near-term change the box missed INTO the box, and render
+                # anything further out as an ordinary row.
+                if not _closure_schedule_change_routing_enabled():
+                    continue
+                try:
+                    _sc_d = (cu.get('start_time') or cu.get('date') or '')[:10]
+                    if _sc_d and _sc_d < today_str:
+                        continue
+                    _sc_key = (_sc_d, self._v2_normalize_text(cu.get('title') or ''))
+                    if _sc_key in _sc_box_keys:
+                        continue
+                    _sc_near = (
+                        True if not _sc_d else
+                        (datetime.strptime(_sc_d, '%Y-%m-%d').date()
+                         - self._v2_now_local().date()).days <= 2
+                    )
+                except Exception as _sc_ve:
+                    print(f"[v2 SC visibility] skipped (non-fatal): {_sc_ve}")
+                    continue
+                if _sc_near:
+                    # Belongs in the red-flag block, not the event list.
+                    schedule_changes.append({
+                        'change': cu.get('title') or '',
+                        'date': _sc_d,
+                        'child': cu.get('child_name') or cu.get('child') or 'Family',
+                        'event_id': cu.get('event_id') or '',
+                        'gmail_id': cu.get('source_email_id') or '',
+                        'source_subject': cu.get('source_subject') or '',
+                    })
+                    _sc_box_keys.add(_sc_key)
+                    schedule_changes.sort(key=lambda s: (s.get('date') or ''))
+                    continue
             ev = dict(cu)
             if 'date' not in ev or not ev.get('date'):
                 ev['date'] = cu.get('start_time') or ''
@@ -14205,6 +14332,28 @@ class DigestSender:
                 survivors.add(id(max(g, key=_score)))
         return [e for e in events if id(e) in survivors]
 
+    def _v2_near_term_schedule_changes(self, schedule_changes: list) -> list:
+        """The changes the red-flag box will actually carry: undated ones, or
+        ones within the next 2 days (the 2026-06-28 near-term gate). Same test
+        the box and the end-of-bucket gate apply; lifted into a method so the
+        closure routing can consult it BEFORE the event-row dedup passes run.
+        Fail-open: any error returns the list unchanged."""
+        try:
+            today = self._v2_now_local().date()
+
+            def _near(sc):
+                d = (sc.get('date') or '')[:10]
+                if not d:
+                    return True
+                try:
+                    return (datetime.strptime(d, '%Y-%m-%d').date() - today).days <= 2
+                except Exception:
+                    return True
+            return [s for s in (schedule_changes or []) if _near(s)]
+        except Exception as e:
+            print(f"[v2 SC] near-term split skipped (non-fatal): {e}")
+            return schedule_changes
+
     def _v2_dedup_schedule_changes(self, schedule_changes: list) -> list:
         """Collapse EXACT-duplicate schedule changes, nothing more. Issue #4: a
         digest showed three DOE-bus rows where two were the same change (shared
@@ -15285,6 +15434,17 @@ class DigestSender:
                 # collapsed two kids' parties into one and lost an item.
                 kt_poss = _poss(kt)
                 if ev_poss and kt_poss and ev_poss != kt_poss:
+                    continue
+                # CLOSURE_SCHEDULE_CHANGE_ROUTING (default OFF): consecutive
+                # no-school days are DISTINCT days off, not the hallucinated
+                # neighboring date this rule hunts. "No school" on Sep 23 and
+                # "No school" on Sep 24 share both meaningful words and land
+                # within 3 days, so the rule collapsed a two-day closure into
+                # one — the parent plans childcare for the wrong number of days.
+                if (_closure_schedule_change_routing_enabled()
+                        and date_iso != kd
+                        and _is_closure_text(ev.get('title') or '')
+                        and _is_closure_text(kt)):
                     continue
                 shorter = min(len(words), len(kw))
                 if shorter < 2:

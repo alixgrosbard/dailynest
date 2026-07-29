@@ -857,6 +857,36 @@ def _multi_date_list_extraction_enabled() -> bool:
     return env_flag('MULTI_DATE_LIST_EXTRACTION', default_on=False)
 
 
+def _closure_schedule_change_routing_enabled() -> bool:
+    """Default-OFF flag (CLOSURE_SCHEDULE_CHANGE_ROUTING). One switch, two
+    layers:
+
+      (1) PROMPT: rule 7c routes a NO-SCHOOL day (school closed, no school,
+          observed holiday, professional-development / staff-development /
+          conference day, recess/break day) to `schedule_changes` with
+          type "closure" instead of `events`, one entry PER DATE; and rule 7's
+          own worked example stops calling "Memorial Day, School Closed" an
+          event (that example is why the model routed closures to events).
+      (2) RENDER (digest_sender._v2_bucket_items): a stored schedule_change
+          that the near-term box gate (<= 2 days out) drops still renders as
+          an ordinary row instead of vanishing. Without this half, routing a
+          closure 3 weeks out OFF the events array would make it invisible —
+          the box wouldn't take it and the coming_up loop skips
+          memory_type='schedule_change' rows.
+
+    Anchor (founder Sept-2025 corpus, run 2026-07-29): the closure class scored
+    0% full extraction. One email demanded four no-school dates (09-23, 09-24,
+    10-02, 10-13) and produced NONE as schedule_changes; two other closure
+    emails produced their dates as ordinary events only, so a day with NO
+    SCHOOL rendered like something to attend.
+
+    Read at call time so a Render env flip takes effect on the next parse /
+    next digest with no redeploy. OFF = byte-identical prompt and byte-identical
+    render."""
+    from user_config import env_flag
+    return env_flag('CLOSURE_SCHEDULE_CHANGE_ROUTING', default_on=False)
+
+
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
 # net. The block is emitted ONLY when date_provenance.provenance_enabled(user)
 # is True (see the emit site), so every milestone date this rule captures passes
@@ -1016,6 +1046,82 @@ _MULTI_DATE_LIST_RULE_2M = (
     "   This rule NEVER overrides rule 1: emit a date only when the source states\n"
     "   it. Do not fill gaps or guess additional occurrences beyond the listed\n"
     "   dates."
+)
+
+
+# Rule 7's worked-example tail. The DEFAULT variant is the text that shipped
+# before CLOSURE_SCHEDULE_CHANGE_ROUTING and is what the prompt still carries
+# when the flag is OFF (byte-identical). The CLOSURE variant REPLACES it (it
+# does not argue with it — same spirit as the 2026-07-29 "or Family" deletion:
+# remove the contradiction, don't stack a rule on top of it). The old tail told
+# the model that "Memorial Day, School Closed" is one of SIX EVENTS, which is
+# precisely why closures landed in `events`.
+_RULE_7_EXAMPLE_TAIL_DEFAULT = (
+    "     You MUST extract ALL SIX events as separate items, with the correct date for each.\n"
+    "     Do not skip the field trip just because it's near the end of the list. Do not skip closures.\n"
+    "     If you only return 2 or 3 events from a list of 6 dated bullets, you have failed this rule."
+)
+
+_RULE_7_EXAMPLE_TAIL_CLOSURE = (
+    "     You MUST account for ALL SIX dated bullets, with the correct date for each.\n"
+    "     FIVE of them are events. The one that reads \"Memorial Day, School Closed\" is a\n"
+    "     NO-SCHOOL day: it belongs in \"schedule_changes\" with type \"closure\" (rule 7c),\n"
+    "     NOT in \"events\".\n"
+    "     Do not skip the field trip just because it's near the end of the list. Never drop a\n"
+    "     closure either: route it to schedule_changes.\n"
+    "     If you only return 2 or 3 items from a list of 6 dated bullets, you have failed this rule."
+)
+
+
+# Rule 7c (NO-SCHOOL DAYS ARE SCHEDULE CHANGES). Rides
+# CLOSURE_SCHEDULE_CHANGE_ROUTING. Leading "\n\n" + NO trailing newline so it
+# slots byte-cleanly after rule 7b; empty string leaves the prompt unchanged.
+_CLOSURE_ROUTING_RULE_7C = (
+    "\n\n7c. NO-SCHOOL DAYS ARE SCHEDULE CHANGES, NOT EVENTS.\n"
+    "   A day with NO SCHOOL is not something the family attends. It is a hole in the\n"
+    "   parent's week that they have to cover, which is why it belongs in\n"
+    "   \"schedule_changes\" (type \"closure\") and never in \"events\". An event row says\n"
+    "   \"show up here\"; a closure says \"school is shut, arrange care\".\n"
+    "\n"
+    "   ROUTE TO schedule_changes WITH type=\"closure\" when the email says a day is:\n"
+    "     - \"school closed\" / \"no school\" / \"school will be closed\"\n"
+    "     - \"no classes\" / \"campus closed\" / \"school not in session\"\n"
+    "     - an observed HOLIDAY the email ties to school being closed (Memorial Day,\n"
+    "       Labor Day, Rosh Hashanah, Yom Kippur, Thanksgiving, Winter break,\n"
+    "       Presidents' Day, Juneteenth, Eid, Diwali, Lunar New Year)\n"
+    "     - \"professional development\" / \"PD day\" / \"staff development\" /\n"
+    "       \"faculty in-service\" / \"teacher work day\" / \"staff training day\"\n"
+    "     - \"conference day\" / \"parent-teacher conferences, no school\"\n"
+    "     - \"recess\" / \"fall recess\" / \"mid-winter recess\" / \"spring break\" /\n"
+    "       \"break\" days on which school is not in session\n"
+    "\n"
+    "   ONE ENTRY PER DATE. A calendar or \"important dates\" email listing FOUR\n"
+    "   no-school dates produces FOUR schedule_changes entries, each with its own\n"
+    "   date. Never one entry covering the list, never a \"several closures ahead\"\n"
+    "   summary, never a date range standing in for separate days.\n"
+    "     Example: \"No school: Tuesday September 23, Wednesday September 24,\n"
+    "     Thursday October 2, and Monday October 13\" -> FOUR entries:\n"
+    "       * change=\"No school\", date=Sep 23, type=\"closure\"\n"
+    "       * change=\"No school\", date=Sep 24, type=\"closure\"\n"
+    "       * change=\"No school\", date=Oct 2,  type=\"closure\"\n"
+    "       * change=\"No school\", date=Oct 13, type=\"closure\"\n"
+    "   Put the reason in \"change\" when the email gives one (\"No school: Yom Kippur\",\n"
+    "   \"No school: professional development day\").\n"
+    "\n"
+    "   DO NOT ALSO EMIT AN EVENT for the same closure. One closure = ONE\n"
+    "   schedule_changes entry, the same way rule 2g makes the schedule_changes entry\n"
+    "   the only surface for a cancellation. Two rows for one no-school day is a bug.\n"
+    "\n"
+    "   HALF DAYS / EARLY DISMISSALS / DELAYED OPENINGS are unchanged: they were\n"
+    "   already schedule_changes and keep their own types (\"half_day\",\n"
+    "   \"early_dismissal\", \"delay\"). This rule only adds FULL no-school days to the\n"
+    "   surface they already share.\n"
+    "\n"
+    "   NOT CLOSURES — these stay ORDINARY EVENTS: spirit day, picture day, pajama\n"
+    "   day, crazy hair day, field trips, assemblies, performances, back-to-school\n"
+    "   night, book fair, class parties, bake sales, parent meetings. School is open\n"
+    "   and somebody shows up. Only route a day here when the email says school is\n"
+    "   NOT in session."
 )
 
 
@@ -5750,6 +5856,18 @@ Return ONLY the JSON object. No commentary."""
         if _multi_date_list_extraction_enabled():
             camp_milestone_block = camp_milestone_block + _MULTI_DATE_LIST_RULE_2M
 
+        # Rule 7c (NO-SCHOOL DAYS -> schedule_changes) + the matching repair of
+        # rule 7's own worked example. Both ride CLOSURE_SCHEDULE_CHANGE_ROUTING;
+        # they are one edit, because leaving the example calling a closure an
+        # EVENT while 7c says schedule_change is the contradiction that produced
+        # the 0%-closure corpus score. Flag OFF = byte-identical prompt.
+        if _closure_schedule_change_routing_enabled():
+            rule_7_example_tail = _RULE_7_EXAMPLE_TAIL_CLOSURE
+            closure_rule_7c = _CLOSURE_ROUTING_RULE_7C
+        else:
+            rule_7_example_tail = _RULE_7_EXAMPLE_TAIL_DEFAULT
+            closure_rule_7c = ''
+
         prompt = f"""{self._role_header()}
 
 {personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {self._prompt_today_display()}
@@ -6207,9 +6325,7 @@ STRICT RULES:
          * Monday, May 25 - Memorial Day, School Closed
          * Friday, May 22 - Trip to the Central Park Zoo (Field Trip)
          * Wednesday, June 3 - Last Day of School for Students
-     You MUST extract ALL SIX events as separate items, with the correct date for each.
-     Do not skip the field trip just because it's near the end of the list. Do not skip closures.
-     If you only return 2 or 3 events from a list of 6 dated bullets, you have failed this rule.
+{rule_7_example_tail}{closure_rule_7c}
 
 CHILD ASSIGNMENT (this matters — the parent went out of their way to enter each kid's school and details, so use them):
 {child_rule}
