@@ -53,12 +53,41 @@ CLASS_VERDICTS = (
     'DEMAND_FAILED',     # demand AI batch failed — unmeasured, NOT a zero
 )
 
-# Mirror of the kid_profile_signals persist gate in main.py (:4009 / :4591):
-# signals with these child values are silently DISCARDED by the write loop.
-# The welcome_back scorer uses this to distinguish "teacher extracted and
-# would write" from "teacher extracted but the write gate drops it" — the
-# pre-audit's GAP 1a, measured.
+# Mirror of the kid_profile_signals persist gate in main.py (:4009 / :4598)
+# and claude_parser.parse_emails' merge: signals with these child values are
+# DISCARDED unless the parser can resolve them to exactly one registered kid
+# from an existing deterministic store (attribution_rules.
+# resolve_profile_signal_kid — GAP 1a fix, flag PROFILE_SIGNAL_KID_RESOLUTION_
+# ENABLED). The welcome_back scorer distinguishes "teacher extracted and would
+# write" from "teacher extracted but the write gate drops it".
 _PROFILE_WRITE_SKIP = frozenset({'family', 'unknown', 'both', ''})
+
+
+def _profile_resolution_flag_state():
+    """Whether the GAP 1a resolution is ON for this run (reported in the
+    audit output so a scorecard is never read against the wrong gate)."""
+    try:
+        from attribution_rules import profile_signal_resolution_enabled
+        return bool(profile_signal_resolution_enabled())
+    except Exception:
+        return False
+
+
+def _signal_would_write(sig, resolve_kid=None):
+    """True when this kid_profile_signal would actually reach
+    db.update_kid_profile. Mirrors the live gate exactly: a named kid writes;
+    an unnamed one writes only if `resolve_kid` (the same resolver the parser
+    uses) returns a unique registered kid for its sender."""
+    child = (sig.get('child') or '').strip().lower()
+    if child not in _PROFILE_WRITE_SKIP:
+        return True
+    if resolve_kid is None:
+        return False
+    try:
+        return bool(resolve_kid(sig))
+    except Exception:
+        return False
+
 
 TAG_BATCH_SIZE = 20
 DEMAND_BATCH_SIZE = 8
@@ -258,7 +287,7 @@ def _all_text(extracted):
     return ' '.join(parts).lower()
 
 
-def score_email_class(cls, demands, extracted, captured):
+def score_email_class(cls, demands, extracted, captured, resolve_kid=None):
     """Score ONE email against ONE tagged class. Pure function.
 
     demands: the demand-pass dict for this email (may be None if the demand
@@ -267,6 +296,10 @@ def score_email_class(cls, demands, extracted, captured):
                 'schedule_changes': [...], 'items_to_bring': [...],
                 'kid_profile_signals': [...]} — parser output for THIS email.
     captured: whether the scanner kept the email.
+    resolve_kid: optional callable(signal) -> kid-or-None, the SAME resolver
+                 the parser uses for unknown-kid profile signals. Passed so
+                 teacher_signal_would_write tracks the live write gate
+                 instead of drifting one layer behind it.
 
     Returns {'verdict': <CLASS_VERDICTS>, 'detail': {...}}.
     """
@@ -288,14 +321,16 @@ def score_email_class(cls, demands, extracted, captured):
                    if (s.get('teacher') or '').strip()
                    and any(_surname_match(t, s.get('teacher'))
                            for t in teachers)]
-        # Mirror the main.py persist gate: would this signal actually WRITE?
-        writable = [s for s in matched
+        # Mirror the live persist gate: would this signal actually WRITE?
+        writable = [s for s in matched if _signal_would_write(s, resolve_kid)]
+        resolved = [s for s in writable
                     if (s.get('child') or '').strip().lower()
-                    not in _PROFILE_WRITE_SKIP]
+                    in _PROFILE_WRITE_SKIP]
         detail = {
             'teachers_demanded': teachers,
             'teacher_signal_extracted': bool(matched),
             'teacher_signal_would_write': bool(writable),
+            'teacher_signal_kid_resolved': bool(resolved),
             'kid_named_in_body': bool(demands.get('kid_named_in_body')),
         }
         if writable:
@@ -442,7 +477,9 @@ def build_scorecard(email_rows):
 
 def _stamp_ids_all(batch_result, batch):
     """Stamp gmail_id on every output key we score, including
-    kid_profile_signals (which main._stamp_source_ids does not cover)."""
+    kid_profile_signals (which main._stamp_source_ids does not cover).
+    source_sender rides along because the profile-signal kid resolver keys
+    off it — same field claude_parser.parse_emails stamps in production."""
     from main import _stamp_source_ids
     _stamp_source_ids(batch_result, batch)  # events/actions/changes/brings
     for item in (batch_result.get('kid_profile_signals') or []):
@@ -459,6 +496,7 @@ def _stamp_ids_all(batch_result, batch):
         if not src and batch:
             src = batch[0]
         item['gmail_id'] = (src or {}).get('id', '')
+        item['source_sender'] = (src or {}).get('sender', '')
 
 
 def _extracted_for_email(parsed, gmail_id):
@@ -671,6 +709,19 @@ def run_class_audit(user_id, start_date, end_date,
             demands_by_id[m.get('id')] = rows.get(j)  # may be None
 
     # --- deterministic scoring --------------------------------------------
+    # Same resolver the parser uses for unknown-kid profile signals, reading
+    # the SHADOW db (bindings/learned senders were copied by _seed_shadow_db).
+    # Flag-gated exactly like production, so the audit reports what the live
+    # write gate would actually do today.
+    def _resolve_signal_kid(sig):
+        from attribution_rules import (profile_signal_resolution_enabled,
+                                       resolve_profile_signal_kid_with_db)
+        if not profile_signal_resolution_enabled():
+            return None
+        return resolve_profile_signal_kid_with_db(
+            shadow_db, shadow_user_id, sig.get('source_sender') or '',
+            known_children)[0]
+
     email_rows = []
     for m in tagged_meta:
         gid = m.get('id')
@@ -680,7 +731,8 @@ def run_class_audit(user_id, start_date, end_date,
         results = {}
         for cls in tags_by_id.get(gid) or []:
             results[cls] = score_email_class(cls, demands, extracted,
-                                             captured)
+                                             captured,
+                                             resolve_kid=_resolve_signal_kid)
         email_rows.append({
             'id': gid, 'subject': m.get('subject'),
             'sender': m.get('sender'),
@@ -718,6 +770,10 @@ def run_class_audit(user_id, start_date, end_date,
         # A failed tag/demand batch means UNMEASURED emails, never zeros.
         'audit_status': ('degraded' if (tag_failures or demand_failures)
                          else 'ok'),
+        # Which write gate this run measured (GAP 1a fix is flag-gated).
+        'flags': {
+            'profile_signal_kid_resolution': _profile_resolution_flag_state(),
+        },
         'scorecard': scorecard,
         'emails': email_rows,
         'safety': {

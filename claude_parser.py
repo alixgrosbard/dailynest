@@ -3881,17 +3881,51 @@ class ClaudeParser:
         # Kid profile signals: merge across batches. Last-non-empty wins for
         # scalar fields (school, teacher, grade, classroom). Activities is
         # additive (combined lowercased set).
+        from attribution_rules import (
+            profile_signal_child_is_unresolved as _ar_profile_child_unresolved,
+            profile_signal_resolution_enabled as _ar_profile_resolution_enabled,
+            resolve_profile_signal_kid_with_db as _ar_resolve_profile_kid,
+        )
         merged_signals = {}
         for sig in all_results['kid_profile_signals']:
             kid = (sig.get('child') or '').strip()
-            if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
-                continue
+            resolution_source = 'kid_named'
+            resolution_detail = None
+            if _ar_profile_child_unresolved(kid):
+                # GAP 1a (Sept-2025 corpus): the mail-merged "your child's
+                # teacher is X" email never names the kid, so no-fabrication
+                # leaves child=Unknown and this loop used to drop the fact.
+                # Resolve the kid from deterministic stores we already keep
+                # (see attribution_rules.resolve_profile_signal_kid). Unique
+                # match or abstain -- an abstain drops exactly as before.
+                # Flag-gated + fail-open; DISPLAY attribution is untouched.
+                resolved = rsource = rdetail = None
+                try:
+                    if _ar_profile_resolution_enabled():
+                        resolved, rsource, rdetail = _ar_resolve_profile_kid(
+                            self.db, self.user_id,
+                            sig.get('source_sender') or '',
+                            self.known_children)
+                except Exception as _pse:
+                    print(f"[profile-signal] resolve skipped (non-fatal): {_pse}")
+                    resolved = rsource = rdetail = None
+                if not resolved:
+                    continue
+                kid = resolved
+                resolution_source, resolution_detail = rsource, rdetail
+                print(f"[profile-signal] unknown-kid signal resolved -> "
+                      f"{resolved!r} via {rsource} ({rdetail}) "
+                      f"user={self.user_id}")
             row = merged_signals.setdefault(kid, {
                 'child': kid, 'school': None, 'teacher': None, 'grade': None,
                 'classroom': None, 'activities': [],
                 'source_email_num': sig.get('source_email_num'),
                 'gmail_id': sig.get('gmail_id', ''),
             })
+            # Provenance of the most recent signal feeding this row, so a
+            # wrong write is auditable (and revocable) at the DB level.
+            row['kid_resolution_source'] = resolution_source
+            row['kid_resolution_detail'] = resolution_detail
             for f in ('school', 'teacher', 'grade', 'classroom'):
                 v = (sig.get(f) or '').strip() if isinstance(sig.get(f), str) else None
                 if v:

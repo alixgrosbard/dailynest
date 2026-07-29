@@ -4018,6 +4018,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     classroom=sig.get('classroom'),
                     activities=activities if activities else None,
                     source_email_id=(sig.get('gmail_id') or None),
+                    # HOW this signal's kid was determined. 'kid_named' when
+                    # the email named the kid; a resolution source when the
+                    # parser resolved an unknown-kid signal from an existing
+                    # deterministic store (Sept class audit GAP 1a).
+                    resolution_source=(sig.get('kid_resolution_source') or None),
+                    resolution_detail=(sig.get('kid_resolution_detail') or None),
                 )
                 if pid:
                     profiles_saved += 1
@@ -4607,6 +4613,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     classroom=sig.get('classroom'),
                     activities=activities if activities else None,
                     source_email_id=(sig.get('gmail_id') or None),
+                    # Same provenance forwarding as the live digest path.
+                    resolution_source=(sig.get('kid_resolution_source') or None),
+                    resolution_detail=(sig.get('kid_resolution_detail') or None),
                 )
         except Exception as e:
             print(f"[InitialScan] entity/profile save failed: {e}")

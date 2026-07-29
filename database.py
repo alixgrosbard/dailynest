@@ -1745,6 +1745,25 @@ class Database:
                 "ON kid_profiles(user_id)"
             )
 
+            # kid_profiles provenance (Sept class audit GAP 1a, 2026-07-29):
+            # HOW the kid on the most recent write was determined --
+            # 'kid_named' (the email named the kid) or one of the resolution
+            # sources in attribution_rules.PROFILE_RESOLUTION_SOURCES when the
+            # email did not. last_resolution_detail records what matched
+            # (domain / school), so a wrong binding is auditable + revocable.
+            # Additive + nullable; existing rows keep NULL.
+            for _col in ('last_resolution_source', 'last_resolution_detail'):
+                try:
+                    cursor.execute(f"SELECT {_col} FROM kid_profiles LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE kid_profiles ADD COLUMN {_col} TEXT"
+                        )
+                        print(f"[DB Migration] Added {_col} to kid_profiles")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] kid_profiles.{_col}: {e}")
+
             # 4. class_life_history: persisted per-kid narrative recaps
             # extracted from school newsletters. Powers the Saturday
             # recap (which needs to look back 7 days for class_life
@@ -11630,8 +11649,16 @@ class Database:
                            school: str = None, teacher: str = None,
                            grade: str = None, classroom: str = None,
                            activities: list = None,
-                           source_email_id: str = None) -> str:
+                           source_email_id: str = None,
+                           resolution_source: str = None,
+                           resolution_detail: str = None) -> str:
         """Upsert a kid_profiles row. Latest non-empty signal wins.
+
+        resolution_source/resolution_detail record HOW this write's kid was
+        determined ('kid_named' when the email named the kid; otherwise the
+        attribution_rules resolution source + what matched). Audit-only --
+        nothing reads them to make a decision; they exist so a wrong write is
+        traceable and revocable. Omitted -> the columns are left as-is.
 
         For activities, merges with the existing JSON list (deduped,
         case-insensitive) instead of replacing — kids' activities accrue
@@ -11665,7 +11692,9 @@ class Database:
                 _last = self.update_kid_profile(
                     user_id, _first, school=school, teacher=teacher,
                     grade=grade, classroom=classroom, activities=activities,
-                    source_email_id=source_email_id)
+                    source_email_id=source_email_id,
+                    resolution_source=resolution_source,
+                    resolution_detail=resolution_detail)
             return _last
         # Write-time dedup. Prevents kid_profiles re-fragmentation on
         # every digest run for users where the parser keeps extracting
@@ -11711,6 +11740,11 @@ class Database:
                     updates['current_activities'] = _json.dumps(merged_activities)
                 if source_email_id:
                     updates['last_source_email_id'] = source_email_id
+                if updates and resolution_source:
+                    # Provenance describes the write we're about to make, so
+                    # only stamp it when something actually changes.
+                    updates['last_resolution_source'] = resolution_source
+                    updates['last_resolution_detail'] = resolution_detail
                 if updates:
                     updates['updated_at'] = 'CURRENT_TIMESTAMP_PLACEHOLDER'
                     set_parts = []
@@ -11732,15 +11766,16 @@ class Database:
                 """INSERT INTO kid_profiles
                    (id, user_id, child_name, current_school, current_teacher,
                     current_grade, current_classroom, current_activities,
-                    last_source_email_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    last_source_email_id, last_resolution_source,
+                    last_resolution_detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (new_id, user_id, kid,
                  (school or '').strip() or None,
                  (teacher or '').strip() or None,
                  (grade or '').strip() or None,
                  (classroom or '').strip() or None,
                  _json.dumps(activities or []) if activities else None,
-                 source_email_id),
+                 source_email_id, resolution_source, resolution_detail),
             )
             conn.commit()
             return new_id

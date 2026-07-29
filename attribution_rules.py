@@ -2853,6 +2853,176 @@ def apply_school_routing(items, children):
     return routed
 
 
+# ================= PROFILE-SIGNAL KID RESOLUTION (MEMORY WRITE) =============
+# Anchor (September pre-audit GAP 1a, MEASURED on the founder's real Sept-2025
+# corpus, 2026-07-29): a welcome-back email naming teacher "Sarah Shugar"
+# extracted a kid_profile_signal correctly (teacher_signal_extracted=True) but
+# never wrote it (teacher_signal_would_write=False). The mail-merged body says
+# "your child's teacher", never the kid's name, so the no-fabrication rule
+# correctly emits child="Unknown" -- and both persist loops in main.py skip
+# family/unknown/both. The durable fact ("Ms. Shugar teaches Lucie") was
+# dropped fleet-wide, every September.
+#
+# What this is NOT: it does not touch DISPLAY. The founder's standing decision
+# ("blank beats a wrong claim") stands untouched -- an item whose kid can't be
+# determined still renders with no pill, and nothing here writes a kid onto an
+# event or action item. This resolves the kid for the MEMORY write only, and
+# only from stores we ALREADY keep:
+#
+#   1. sender_kid_bindings, source='correction' -- the parent herself told us
+#      this sender is this kid. (Auto-inferred bindings are deliberately
+#      EXCLUDED, same reasoning as get_user_corrected_bindings: they are
+#      themselves guesses, so they cannot be evidence.)
+#   2. learned_senders 'school:<Name>' for the sender domain -> the ONE
+#      registered kid at that school. Same Tier-1 lookup the parser's school
+#      validator already uses.
+#   3. The kid's registered school name distinctively present in the SENDER
+#      string itself (existing match_school_kid, division-aware).
+#
+# Never invents a name: every kid returned is a registered child of this user.
+# Unique match or abstain -- 0 candidates writes nothing, 2+ candidates writes
+# nothing. No new tier/filter/guard (moratorium): three existing stores read
+# on a write path.
+#
+# Flag: PROFILE_SIGNAL_KID_RESOLUTION_ENABLED (default OFF, read at call time).
+
+PROFILE_SIGNAL_RESOLUTION_ENV = 'PROFILE_SIGNAL_KID_RESOLUTION_ENABLED'
+
+# The child values that mean "the email did not name a kid". Mirrors the
+# persist gate in main.py (:4009 / :4598) and the parser's merge gate.
+PROFILE_SIGNAL_UNRESOLVED_CHILD = frozenset({'', 'family', 'unknown', 'both'})
+
+# Provenance values written to kid_profiles.last_resolution_source.
+PROFILE_RESOLUTION_SOURCES = (
+    'kid_named',                # the email named the kid (pre-existing path)
+    'sender_binding',           # 1. user-corrected sender -> kid binding
+    'learned_school_binding',   # 2. learned domain -> school -> single kid
+    'sender_school_name',       # 3. kid's school named in the sender string
+)
+
+
+def profile_signal_resolution_enabled() -> bool:
+    """Kill switch for profile-signal kid resolution. Read at CALL time so a
+    Render env-var flip takes effect on the next run with no redeploy."""
+    return (os.environ.get(PROFILE_SIGNAL_RESOLUTION_ENV, '') or ''
+            ).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def profile_signal_child_is_unresolved(child) -> bool:
+    """True when a kid_profile_signal's child value does not name a kid."""
+    return (child or '').strip().lower() in PROFILE_SIGNAL_UNRESOLVED_CHILD
+
+
+def resolve_profile_signal_kid(sender, children, corrected_bindings=None,
+                               learned_school=None):
+    """Which registered kid does an unknown-kid profile signal belong to?
+
+    Pure function (no DB, no env). Returns (kid_name, source, detail) on a
+    UNIQUE match, or (None, None, reason) when we abstain. `source` is one of
+    PROFILE_RESOLUTION_SOURCES; `detail` records what matched so a wrong write
+    is auditable and revocable.
+
+    Abstain reasons: no_registered_kids / no_sender / multi_kid_binding /
+    multi_kid_school / multi_kid_school_name / no_match.
+    """
+    registered = {}
+    for c in (children or []):
+        if not isinstance(c, dict):
+            continue
+        n = (c.get('name') or '').strip()
+        if n:
+            registered.setdefault(n.lower(), n)
+    if not registered:
+        return (None, None, 'no_registered_kids')
+    sender = (sender or '').strip()
+    if not sender:
+        return (None, None, 'no_sender')
+
+    try:
+        from sender_utils import extract_domain
+        domain = extract_domain(sender)
+    except Exception:
+        domain = ''
+
+    # 1. User-corrected sender -> kid binding.
+    if domain and corrected_bindings:
+        bound = set()
+        for k in (corrected_bindings.get(domain) or set()):
+            kl = (k or '').strip().lower()
+            if kl in registered:
+                bound.add(registered[kl])
+        if len(bound) == 1:
+            return (next(iter(bound)), 'sender_binding', f'domain={domain}')
+        if len(bound) > 1:
+            return (None, None, 'multi_kid_binding')
+
+    # 2. Learned domain -> school binding, resolved to the kid at that school.
+    target = (learned_school or '').strip().lower()
+    if target:
+        at_school = []
+        for c in (children or []):
+            if not isinstance(c, dict):
+                continue
+            n = (c.get('name') or '').strip()
+            if n and (c.get('school') or '').strip().lower() == target:
+                at_school.append(n)
+        at_school = list(dict.fromkeys(at_school))
+        if len(at_school) == 1:
+            return (at_school[0], 'learned_school_binding',
+                    f'domain={domain} school={learned_school}')
+        if len(at_school) > 1:
+            return (None, None, 'multi_kid_school')
+
+    # 3. The kid's registered school, distinctively named in the SENDER.
+    match = match_school_kid(children, sender=sender)
+    if match:
+        kids = [k.strip() for k in str(match).split(',') if k.strip()]
+        if len(kids) == 1:
+            school = ''
+            for c in (children or []):
+                if isinstance(c, dict) and (c.get('name') or '').strip() == kids[0]:
+                    school = (c.get('school') or '').strip()
+                    break
+            return (kids[0], 'sender_school_name', f'school={school}')
+        if len(kids) > 1:
+            return (None, None, 'multi_kid_school_name')
+
+    return (None, None, 'no_match')
+
+
+def resolve_profile_signal_kid_with_db(db, user_id, sender, children):
+    """DB-backed wrapper around resolve_profile_signal_kid: reads the two
+    stores (corrected bindings, learned domain->school) and delegates.
+
+    Fully fail-open -- any error abstains, which keeps today's behavior
+    (the signal is dropped) and can never raise into the pipeline.
+    """
+    if not (db and user_id):
+        return (None, None, 'no_db')
+    try:
+        try:
+            corrected = db.get_user_corrected_bindings(user_id) or {}
+        except Exception:
+            corrected = {}
+        learned_school = None
+        try:
+            from sender_utils import extract_domain
+            domain = extract_domain(sender or '')
+            if domain:
+                row = db.get_learned_sender(user_id, domain) or {}
+                cls = (row.get('classification') or '')
+                if cls.startswith('school:') and (row.get('confidence') or 0) >= 1:
+                    learned_school = cls[len('school:'):].strip()
+        except Exception:
+            learned_school = None
+        return resolve_profile_signal_kid(
+            sender, children, corrected_bindings=corrected,
+            learned_school=learned_school)
+    except Exception as _e:
+        print(f"[profile-signal] resolution failed (non-fatal): {_e}")
+        return (None, None, 'error')
+
+
 # ---------------------------------------------------------------------------
 # FAMILY-AS-CATCH-ALL (founder, 2026-07-26: "we made a decision to leave the
 # label blank if we weren't sure - I STILL don't see that happening")

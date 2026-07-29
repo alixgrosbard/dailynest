@@ -1031,13 +1031,19 @@ class PostgresDatabase:
                            school: str = None, teacher: str = None,
                            grade: str = None, classroom: str = None,
                            activities: list = None,
-                           source_email_id: str = None) -> str:
+                           source_email_id: str = None,
+                           resolution_source: str = None,
+                           resolution_detail: str = None) -> str:
         """Upsert a kid_profiles row. Latest non-empty signal wins;
         activities MERGE with the existing JSON list (deduped, case-
         insensitive) instead of replacing. Routes child_name through
         _resolve_canonical_kid_name (already translated) so parser
         variants upsert the registered kid's existing profile. Multi-kid
-        comma values recurse per kid — unchanged from database.py."""
+        comma values recurse per kid — unchanged from database.py.
+
+        resolution_source/resolution_detail record HOW this write's kid was
+        determined (audit-only, never read to make a decision) — mirrors the
+        SQLite side, migration 0009."""
         kid = (child_name or '').strip()
         if not kid:
             return ''
@@ -1055,7 +1061,9 @@ class PostgresDatabase:
                 _last = self.update_kid_profile(
                     user_id, _first, school=school, teacher=teacher,
                     grade=grade, classroom=classroom, activities=activities,
-                    source_email_id=source_email_id)
+                    source_email_id=source_email_id,
+                    resolution_source=resolution_source,
+                    resolution_detail=resolution_detail)
             return _last
         canonical = self._resolve_canonical_kid_name(user_id, kid)
         if canonical and canonical != kid:
@@ -1097,6 +1105,9 @@ class PostgresDatabase:
                     updates['current_activities'] = json.dumps(merged_activities)
                 if source_email_id:
                     updates['last_source_email_id'] = source_email_id
+                if updates and resolution_source:
+                    updates['last_resolution_source'] = resolution_source
+                    updates['last_resolution_detail'] = resolution_detail
                 if updates:
                     set_parts = []
                     values = []
@@ -1114,15 +1125,16 @@ class PostgresDatabase:
                 """INSERT INTO kid_profiles
                    (id, user_id, child_name, current_school, current_teacher,
                     current_grade, current_classroom, current_activities,
-                    last_source_email_id)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    last_source_email_id, last_resolution_source,
+                    last_resolution_detail)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (new_id, user_id, kid,
                  (school or '').strip() or None,
                  (teacher or '').strip() or None,
                  (grade or '').strip() or None,
                  (classroom or '').strip() or None,
                  json.dumps(activities or []) if activities else None,
-                 source_email_id),
+                 source_email_id, resolution_source, resolution_detail),
             )
             return new_id
 
