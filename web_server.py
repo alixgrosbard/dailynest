@@ -32204,6 +32204,12 @@ def admin_sms_extraction_bench():
       /admin/sms/extraction-bench?key=...&user=EMAIL
       /admin/sms/extraction-bench?key=...&user=EMAIL&case=camp_newsletter_4_dates
 
+    Add &prompt=dedicated to prove the NEW dedicated user-submitted prompt
+    (SMS_DEDICATED_EXTRACTION_PROMPT, default OFF) BEFORE flipping it on
+    for real traffic — this run forces it on for the bench only, then
+    restores whatever was actually set. &prompt=shared forces the old
+    shared-prompt path for an A/B read; omit for whatever is live now.
+
     Read-only: parses text and compares. Writes nothing, sends nothing.
     Costs a few Claude calls per run.
     """
@@ -32220,8 +32226,11 @@ def admin_sms_extraction_bench():
     user = db.get_user_by_email(email)
     if not user:
         return {'ok': False, 'error': 'no_such_user'}
+    prompt_arg = (request.args.get('prompt') or '').strip().lower()
+    force = {'dedicated': True, 'shared': False}.get(prompt_arg)
     return sms_extraction_bench.run_bench(
-        db, user, only=(request.args.get('case') or '').strip() or None)
+        db, user, only=(request.args.get('case') or '').strip() or None,
+        force_dedicated_prompt=force)
 
 
 @app.route('/admin/sms/debug-last')

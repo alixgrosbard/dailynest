@@ -143,11 +143,24 @@ def _diagnose(expected, raw_dates, final_dates) -> str:
     return 'MIXED: some lost at the model, some at a guard'
 
 
-def run_bench(db, user, only=None, parser_factory=None) -> dict:
+def run_bench(db, user, only=None, parser_factory=None,
+             force_dedicated_prompt=None) -> dict:
     """Parse every case with the REAL user-submitted parser and report
     pass/fail per case. parser_factory is an injectable seam so the unit
-    test can run offline; production passes None and gets the real one."""
+    test can run offline; production passes None and gets the real one.
+
+    force_dedicated_prompt: True/False temporarily overrides the
+    SMS_DEDICATED_EXTRACTION_PROMPT env flag for this run only (restored
+    after), so the bench can prove the new prompt BEFORE flipping it on
+    for real traffic — the whole reason this bench exists. None reads
+    whatever is actually set in the environment."""
     results = []
+    _restore_flag = None
+    if force_dedicated_prompt is not None:
+        import os as _os
+        _restore_flag = _os.environ.get('SMS_DEDICATED_EXTRACTION_PROMPT')
+        _os.environ['SMS_DEDICATED_EXTRACTION_PROMPT'] = (
+            '1' if force_dedicated_prompt else '0')
     for case in CASES:
         if only and case['name'] != only:
             continue
@@ -211,9 +224,17 @@ def run_bench(db, user, only=None, parser_factory=None) -> dict:
                                    raw_dates, got_dates),
         })
 
+    if force_dedicated_prompt is not None:
+        import os as _os
+        if _restore_flag is None:
+            _os.environ.pop('SMS_DEDICATED_EXTRACTION_PROMPT', None)
+        else:
+            _os.environ['SMS_DEDICATED_EXTRACTION_PROMPT'] = _restore_flag
+
     passed = sum(1 for r in results if r.get('passed'))
     return {
         'ok': True,
+        'dedicated_prompt_forced': force_dedicated_prompt,
         'passed': passed,
         'failed': len(results) - passed,
         'verdict': 'PASS' if passed == len(results) else 'FAIL',

@@ -25,6 +25,8 @@ for a user-submitted parser must carry no camp-narrowing block.
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import claude_parser
@@ -162,3 +164,163 @@ def test_the_founders_camp_case_is_frozen_with_all_four_dates():
     # The frozen text really does contain all four.
     for token in ('August 3', 'August 9', 'August 11', 'August 14'):
         assert token in case['text']
+
+
+# ===========================================================================
+# The dedicated user-submitted extraction prompt (fresh-team architecture
+# review, 2026-07-29). Replaces sharing the ~9,500-line inbox-scanning
+# prompt with 14 scattered user_submitted exemptions. This is the fork
+# point: _parse_batch_single now branches to _parse_user_submitted_batch
+# before ever touching the shared prompt-assembly code.
+# ===========================================================================
+
+class _FakeContentBlock:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeResponse:
+    def __init__(self, text, stop_reason='end_turn'):
+        self.content = [_FakeContentBlock(text)]
+        self.stop_reason = stop_reason
+
+
+class _FakeMessages:
+    def __init__(self, text, stop_reason='end_turn'):
+        self._text = text
+        self._stop_reason = stop_reason
+
+    def create(self, **kwargs):
+        return _FakeResponse(self._text, self._stop_reason)
+
+
+class _FakeClient:
+    def __init__(self, text, stop_reason='end_turn'):
+        self.messages = _FakeMessages(text, stop_reason)
+
+
+def _parser_with_fake_response(json_text, stop_reason='end_turn'):
+    p = object.__new__(claude_parser.ClaudeParser)
+    p.user_submitted = True
+    p.client = _FakeClient(json_text, stop_reason)
+    p.model = 'claude-test'
+    p.known_children = [{'name': 'Jack'}, {'name': 'Lucie'}]
+    p.timezone = 'America/New_York'
+    p.as_of_date = '2026-07-28'
+    p.user_id = None
+    return p
+
+
+def test_dedicated_prompt_is_short_and_has_no_curation_language():
+    """The whole point of forking: this prompt must not contain the
+    inbox-scanning prompt's curation instincts (skip casual conversation,
+    require kid-relevance, camp narrowing)."""
+    p = _parser_with_fake_response('{}')
+    prompt = p._build_user_submitted_prompt({'body': 'test content'})
+    assert len(prompt) < 3000, 'the fork should stay small, not regrow'
+    lowered = prompt.lower()
+    for banned in ('skip casual', 'kid-related emails only',
+                  'camp recap', 'narrowing'):
+        assert banned not in lowered
+
+
+def test_fork_point_routes_user_submitted_away_from_the_shared_prompt(
+        monkeypatch):
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '1')
+    p = _parser_with_fake_response(
+        '{"events": [{"title": "Field Day", "date": "2026-08-14"}]}')
+    result = p._parse_batch_single([{'body': 'Field Day is Aug 14'}])
+    assert result['events'] == [{'title': 'Field Day', 'date': '2026-08-14'}]
+
+
+def test_flag_off_keeps_user_submitted_on_the_shared_prompt(monkeypatch):
+    """Default OFF must be a real no-op: user_submitted=True with the
+    flag off still takes the OLD (already-exempted) path, unchanged."""
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '0')
+    p = _parser_with_fake_response('{}')
+    called = {}
+    monkeypatch.setattr(
+        claude_parser.ClaudeParser, '_format_emails_for_prompt',
+        lambda self, emails: called.setdefault('called', True) or 'X')
+    try:
+        p._parse_batch_single([{'body': 'x'}])
+    except Exception:
+        pass
+    assert called.get('called') is True
+
+
+def test_scanned_parser_still_uses_the_shared_prompt(monkeypatch):
+    """user_submitted=False must be completely unaffected — same code
+    path as before this change."""
+    p = _parser_with_fake_response('{}')
+    p.user_submitted = False
+    called = {}
+    monkeypatch.setattr(
+        claude_parser.ClaudeParser, '_format_emails_for_prompt',
+        lambda self, emails: called.setdefault('called', True) or 'X')
+    try:
+        p._parse_batch_single([{'body': 'x'}])
+    except Exception:
+        pass
+    assert called.get('called') is True
+
+
+def test_the_camp_newsletter_yields_all_four_dates_through_the_fork(
+        monkeypatch):
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '1')
+    """The exact regression: the founder's screenshot, run through the
+    NEW dedicated prompt's response-handling path end to end."""
+    camp_json = ('{"events": ['
+                 '{"title": "Visiting Day", "date": "2026-08-09"}, '
+                 '{"title": "Color War", "date": "2026-08-11"}, '
+                 '{"title": "Last Day of Camp", "date": "2026-08-14"}], '
+                 '"action_items": [{"task": "Return the medication form", '
+                 '"deadline": "2026-08-03"}], '
+                 '"schedule_changes": [], "items_to_bring": []}')
+    p = _parser_with_fake_response(camp_json)
+    case = next(c for c in bench.CASES
+                if c['name'] == 'camp_newsletter_4_dates')
+    result = p._parse_batch_single([{'body': case['text']}])
+    got = bench._extracted_dates(result)
+    assert sorted(got) == case['expect_dates']
+
+
+def test_max_tokens_truncation_raises_overflow_not_a_json_crash(monkeypatch):
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '1')
+    p = _parser_with_fake_response('{"events": [', stop_reason='max_tokens')
+    with pytest.raises(claude_parser._BatchOverflow):
+        p._parse_batch_single([{'body': 'x'}])
+
+
+def test_malformed_json_degrades_to_empty_not_a_crash(monkeypatch):
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '1')
+    p = _parser_with_fake_response('not json at all')
+    result = p._parse_batch_single([{'body': 'x'}])
+    assert result == {'events': [], 'action_items': [],
+                      'schedule_changes': [], 'items_to_bring': []}
+
+
+def test_bench_force_flag_restores_the_environment_after(monkeypatch):
+    """The bench must not leave the env flag mutated after a proving run —
+    it borrows it for the run and puts it back exactly as found."""
+    monkeypatch.delenv('SMS_DEDICATED_EXTRACTION_PROMPT', raising=False)
+
+    class _Empty:
+        def parse_emails(self, emails):
+            return {}
+    bench.run_bench({}, {'timezone': 'America/New_York'},
+                    only='bake_sale_two_days',
+                    parser_factory=lambda u, d: _Empty(),
+                    force_dedicated_prompt=True)
+    assert 'SMS_DEDICATED_EXTRACTION_PROMPT' not in os.environ
+
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '0')
+    bench.run_bench({}, {'timezone': 'America/New_York'},
+                    only='bake_sale_two_days',
+                    parser_factory=lambda u, d: _Empty(),
+                    force_dedicated_prompt=True)
+    assert os.environ['SMS_DEDICATED_EXTRACTION_PROMPT'] == '0'
+
+
+def test_dedicated_prompt_defaults_off():
+    assert claude_parser._dedicated_user_submitted_prompt_enabled() is False

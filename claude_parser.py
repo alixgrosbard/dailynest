@@ -818,6 +818,23 @@ def _camp_action_required_extraction_enabled() -> bool:
     return env_flag('CAMP_ACTION_REQUIRED_EXTRACTION', default_on=False)
 
 
+def _dedicated_user_submitted_prompt_enabled() -> bool:
+    """Default-OFF flag (SMS_DEDICATED_EXTRACTION_PROMPT). Fresh-team
+    architecture review, 2026-07-29: user-submitted content (SMS/save@)
+    gets its OWN small extraction prompt instead of sharing the giant
+    inbox-scanning prompt behind scattered exemptions. OFF = the existing
+    shared-prompt-with-exemptions path (today's behavior, byte-identical).
+    ON = the new dedicated prompt in _parse_user_submitted_batch.
+
+    Stays OFF until /admin/sms/extraction-bench confirms the new prompt
+    returns every dated item on the frozen founder screenshots — no real
+    inbound SMS should hit an unproven prompt. I have no local
+    ANTHROPIC_API_KEY, so this can only be proven server-side, on Render,
+    where the key lives; that is what the bench is for."""
+    from user_config import env_flag
+    return env_flag('SMS_DEDICATED_EXTRACTION_PROMPT', default_on=False)
+
+
 def _camp_recap_fold_enabled() -> bool:
     """Default-OFF flag (CAMP_RECAP_FOLD). On = when ONE camp-tier email yields
     >= 4 dated events (post FIX-A filtering), a camp-recap-specific pass folds
@@ -5946,10 +5963,116 @@ Return ONLY the JSON object. No commentary."""
         merged['recap_magazine_headline'] = lh if len(lh) >= len(rh) else rh
         return merged
 
+    def _build_user_submitted_prompt(self, email: Dict) -> str:
+        """The dedicated extraction prompt for content she sent us herself
+        (SMS text/photo, or a forward to save@).
+
+        Fresh-team architecture review, 2026-07-29. The shared ~9,500-line
+        prompt above is built to CURATE an inbox — decide what to skip,
+        require kid-relevance, narrow camp recaps. Every one of those
+        premises is backwards for something a parent deliberately sent:
+        she already curated by sending it. Sharing that prompt meant
+        fighting it with 14 scattered `user_submitted` exemptions, and it
+        cost real trust — a camp newsletter with 4 dated items came back
+        with 2, three separate times, because a curation instinct baked
+        into the big prompt kept winning even after the obvious skip-rules
+        were exempted.
+
+        This prompt has exactly one job: find every event, to-do, and
+        schedule change with a date, and never invent a date that isn't
+        there. Nothing about relevance, nothing about curation.
+        """
+        today_iso = self._prompt_today_iso()
+        today_display = self._prompt_today_display()
+        body = (email.get('body') or email.get('snippet') or '').strip()
+        kids = ', '.join(
+            c.get('name', '') for c in (self.known_children or [])
+            if c.get('name')) or 'unknown — use "Family" when unsure'
+        return f"""TODAY'S DATE: {today_display} ({today_iso})
+
+A parent sent you this herself — a text, a photo of a flyer, or a
+screenshot — because she wants something in it remembered. She already
+decided it matters by sending it. Your only job is to find every event,
+to-do, and schedule change that has (or implies) a date, and return them
+as JSON. Do not decide what is worth keeping — extract everything dated.
+
+Her kids: {kids}
+
+CONTENT:
+{body}
+
+RULES:
+1. Extract EVERY dated item. If the content lists four dates, return four
+   items. Do not fold, summarize, or drop any of them for being routine,
+   informational, or "just" a milestone (a camp Visiting Day, a Color War,
+   a last day of camp are each their own item).
+2. NEVER invent or guess a date. Resolve a bare weekday word ("Monday",
+   "Thursday") to the NEXT occurrence of that weekday strictly after
+   TODAY'S DATE. Resolve "tomorrow" relative to TODAY'S DATE. If there is
+   truly no date and no weekday anywhere for an item, omit its date field
+   rather than guessing — leave it blank.
+3. Give each item a SHORT, TEXT-READY title — the bare thing itself
+   ("Last Day of Camp", "Return the medication form"), not a restated
+   venue or sender name. A text message will say this phrase out loud;
+   it should read like a sentence fragment, not a database row.
+4. Attribute to a kid ONLY when the content clearly names one. Otherwise
+   use "Family". Never use the parent's own name as a child.
+5. A schedule change (a time or day moving) goes in schedule_changes with
+   the NEW day/time; note what it changed FROM in the "change" text only
+   if the content makes it unambiguous.
+
+Return ONLY this JSON shape, no other text:
+{{
+  "events": [{{"title": "...", "date": "YYYY-MM-DD or blank", "child": "...", "all_day": true}}],
+  "action_items": [{{"task": "...", "deadline": "YYYY-MM-DD or blank", "child": "...", "urgency": "high|medium|low"}}],
+  "schedule_changes": [{{"change": "...", "date": "YYYY-MM-DD or blank", "new_time": "HH:MM or blank", "child": "..."}}],
+  "items_to_bring": [{{"item": "...", "date_needed": "YYYY-MM-DD or blank", "child": "..."}}]
+}}"""
+
+    def _parse_user_submitted_batch(self, emails: List[Dict]) -> Dict[str, Any]:
+        """The user-submitted fork point. ALWAYS a single item in practice
+        (SMS and save@ forwards build a one-email batch), so this skips the
+        multi-email batching/dedup machinery entirely — there is nothing to
+        dedupe against within one text."""
+        email = emails[0] if emails else {}
+        prompt = self._build_user_submitted_prompt(email)
+        response = self.client.messages.create(
+            model=self.model, max_tokens=2000,
+            messages=[{"role": "user", "content": prompt}])
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(response, caller='parser_user_submitted',
+                       model=self.model, user_id=getattr(self, 'user_id', None))
+        except Exception:
+            pass
+        response_text = response.content[0].text.strip()
+        if response_text.startswith('```'):
+            lines = response_text.split('\n')
+            end_idx = -1
+            for i, line in enumerate(lines[1:], 1):
+                if line.strip() == '```':
+                    end_idx = i
+                    break
+            response_text = '\n'.join(
+                lines[1:end_idx] if end_idx > 0 else lines[1:])
+        if getattr(response, 'stop_reason', None) == 'max_tokens':
+            raise _BatchOverflow()
+        try:
+            parsed = json.loads(response_text)
+        except json.JSONDecodeError as e:
+            print(f"    [parser] user_submitted JSON parse failed: {e}")
+            parsed = {}
+        return {k: (parsed.get(k) or []) for k in
+                ('events', 'action_items', 'schedule_changes',
+                 'items_to_bring')}
+
     def _parse_batch_single(self, emails: List[Dict]) -> Dict[str, Any]:
         """Parse a single batch of emails in one API call. Raises
         _BatchOverflow when the response hit max_tokens so the orchestrating
         _parse_batch can split-and-retry (finding #8)."""
+        if (getattr(self, 'user_submitted', False)
+                and _dedicated_user_submitted_prompt_enabled()):
+            return self._parse_user_submitted_batch(emails)
         emails_text = self._format_emails_for_prompt(emails)
 
         # Build user-specific personalization section
