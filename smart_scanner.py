@@ -275,6 +275,12 @@ class SmartScanner:
         # as not-kid-related.
         self.user_id = user_id
         self.db = db
+        # Per-scan fetch honesty counters (B4): populated by
+        # _fetch_email_metadata, body_failed updated by _fetch_full_emails.
+        # Callers (e.g. the nightly QA email) read this after scan().
+        # Shape: {'listed', 'fetched', 'metadata_failed', 'body_failed',
+        #         'list_truncated'}
+        self.last_scan_stats = None
 
     def scan(self, hours_back: int = 24,
              prefer_newest: bool = False) -> List[Dict]:
@@ -330,6 +336,23 @@ class SmartScanner:
         # Fetch full content of kid-related emails
         kid_emails = self._fetch_full_emails(all_ids)
         print(f"  Total: {len(kid_emails)} kid-related emails")
+
+        # One per-scan fetch-honesty summary line (B4): the counts behind any
+        # silent loss — listing overran the cap, metadata fetch died, body
+        # fetch died. Mirrors what was written to capture_log above.
+        try:
+            stats = self.last_scan_stats or {}
+            if stats:
+                print(
+                    f"[Scanner] scan stats user={(self.user_id or '')[:8]} "
+                    f"listed={stats.get('listed')} "
+                    f"fetched={stats.get('fetched')} "
+                    f"metadata_failed={stats.get('metadata_failed')} "
+                    f"body_failed={stats.get('body_failed')} "
+                    f"list_truncated={stats.get('list_truncated')}"
+                )
+        except Exception:
+            pass
 
         # Propagate the CAMP-TIER capture signal onto the full email dicts.
         # _keyword_pre_filter stamps `_appears_camp=True` on the METADATA dict for
@@ -2344,7 +2367,8 @@ Return ONLY the JSON, no other text."""
             if not page_token:
                 break
         list_total = len(messages)
-        if list_total > MAX_FETCH:
+        truncated = list_total > MAX_FETCH
+        if truncated:
             more = ' (list may extend further)' if page_token else ''
             print(
                 f"[Scanner] MAX_FETCH TRUNCATION user={(self.user_id or '')[:8]} "
@@ -2361,6 +2385,11 @@ Return ONLY the JSON, no other text."""
         else:
             messages = messages[:MAX_FETCH]
         metadata = []
+        # B4 capture-log honesty: every email that vanishes in this loop used
+        # to die on a bare `continue` — no record anywhere, so the scoreboard
+        # and gap reports were blind to metadata-fetch losses. Collect them
+        # here and write them to capture_log below (fail-soft).
+        metadata_failures = []  # (gmail_id, exception class name)
 
         for msg in messages:
             try:
@@ -2398,7 +2427,49 @@ Return ONLY the JSON, no other text."""
                     'labelIds': message.get('labelIds') or [],
                 })
             except Exception as e:
+                metadata_failures.append(
+                    (msg.get('id'), type(e).__name__))
                 continue
+
+        # Per-scan fetch stats, surfaced for callers (the nightly QA email can
+        # carry them later). listed = what Gmail's listing showed in-window;
+        # fetched = what survived the cap; metadata_failed = losses in the
+        # loop above; body_failed is updated by _fetch_full_emails.
+        self.last_scan_stats = {
+            'listed': list_total,
+            'fetched': len(messages),
+            'metadata_failed': len(metadata_failures),
+            'body_failed': 0,
+            'list_truncated': truncated,
+        }
+
+        # Record the losses in capture_log: one row per metadata-fetch
+        # failure (verdict='metadata_failed', exception class in reason) and
+        # ONE summary row per scan when the listing overran the fetch cap
+        # (verdict='list_truncated', reason='listed=N fetched=M' — never a
+        # row per unfetched id, that would explode volume). Fail-soft: a
+        # capture_log write failure must never affect the scan.
+        try:
+            if _capture_log_enabled() and self.user_id and self.db:
+                import uuid as _uuid
+                rows = [
+                    (str(_uuid.uuid4()), self.user_id, gid, None, None,
+                     'metadata_failed', None, exc_name)
+                    for gid, exc_name in metadata_failures
+                ]
+                if truncated:
+                    rows.append(
+                        (str(_uuid.uuid4()), self.user_id, None, None, None,
+                         'list_truncated', None,
+                         f'listed={list_total} fetched={len(messages)}'))
+                if rows:
+                    self.db.log_captures_batch(rows)
+        except Exception as e:
+            try:
+                print(f"[Scanner] fetch-loss capture_log write failed "
+                      f"(non-fatal): {e}")
+            except Exception:
+                pass
 
         return metadata
 
@@ -2564,16 +2635,49 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
         return kid_related_ids
 
     def _fetch_full_emails(self, email_ids: List[str]) -> List[Dict]:
-        """Fetch full content of specified emails."""
+        """Fetch full content of specified emails.
+
+        B4 capture-log honesty: an email that was CLASSIFIED kid-related but
+        dies here used to vanish on a bare `continue` — a silent loss of a
+        known-wanted email. Each loss now writes a capture_log row
+        (verdict='body_failed', exception class — or 'EmptyResponse' — in
+        reason). Fail-soft: logging must never affect the fetch."""
         emails = []
+        body_failures = []  # (gmail_id, reason)
 
         for email_id in email_ids:
             try:
                 email_data = self.gmail._get_email_details(email_id)
                 if email_data:
                     emails.append(email_data)
+                else:
+                    body_failures.append((email_id, 'EmptyResponse'))
             except Exception as e:
+                body_failures.append((email_id, type(e).__name__))
                 continue
+
+        try:
+            if body_failures and _capture_log_enabled() \
+                    and self.user_id and self.db:
+                import uuid as _uuid
+                self.db.log_captures_batch([
+                    (str(_uuid.uuid4()), self.user_id, gid, None, None,
+                     'body_failed', None, reason)
+                    for gid, reason in body_failures
+                ])
+        except Exception as e:
+            try:
+                print(f"[Scanner] body-fetch capture_log write failed "
+                      f"(non-fatal): {e}")
+            except Exception:
+                pass
+        try:
+            stats = getattr(self, 'last_scan_stats', None)
+            if isinstance(stats, dict):
+                stats['body_failed'] = \
+                    stats.get('body_failed', 0) + len(body_failures)
+        except Exception:
+            pass
 
         return emails
 

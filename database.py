@@ -3000,6 +3000,14 @@ class Database:
             # capture_log — one row per email seen by the scanner, recording
             # whether it was captured or dropped and why.
             # verdict: 'captured' | 'dropped'
+            #   plus fetch-honesty verdicts (B4, 2026-07-29 — same table, no
+            #   schema change): 'metadata_failed' (metadata-fetch loop loss,
+            #   exception class in reason), 'body_failed' (body-fetch loop
+            #   loss of a classified-kid-related email), 'list_truncated'
+            #   (ONE summary row per scan whose listing overran the fetch
+            #   cap; gmail_id NULL, reason='listed=N fetched=M'). The
+            #   drop-review net queries verdict='dropped' only, so these
+            #   never pollute it.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS capture_log (
                     log_id TEXT PRIMARY KEY,
