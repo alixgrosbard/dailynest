@@ -210,7 +210,14 @@ If the admin key is rotated, update it in **all seven** services (web + 6 crons)
 
 ## Notion logging protocol — after every meaningful change
 
-**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Alix has explicitly asked for this to happen automatically — don't wait to be told. Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`).
+**STANDING RULE (founder, 2026-07-28). Two Notion databases, every session, without being asked:**
+
+1. **Production Log — always update it after a change to the product.** Every shipped change gets a row. This is not batched to end-of-session; write the row when the change lands.
+2. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
+
+Neither is optional and neither waits for a prompt. If a change touches the product, both databases are part of shipping it.
+
+**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`).
 
 **What warrants a Production Log entry:**
 - Bug fixes (Type: `Fix shipped`)
@@ -245,7 +252,22 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 - **Blog posts** — data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`
 - **Email drips** — data source `4cb17bc4-08a7-4195-9422-66e2db625b30`
 
-**Roadmap (separate doc, hand-edited):** Alix keeps a free-text DailyNest roadmap inside her Notion workspace. **Do not auto-update the roadmap** — it's editorial and frequently restructured. If a shipped change makes a roadmap item obsolete or unblocks something, flag it to Alix and let her decide whether to update; don't write to it directly.
+## Roadmap protocol — keep the board true
+
+**Supersedes the pre-2026-07-28 rule that said "do not auto-update the roadmap."** That rule is dead. The Roadmap is a real Notion DATABASE (not the free-text doc the old note described), and keeping it current is now part of the work.
+
+- **Database** `4a884b33-897a-4a45-8532-1654d2658198`, data source `collection://b9c83210-b7a4-4ecb-972e-e8d127fd81ec`, titled 🗺️ Roadmap, under the DailyNest page.
+- **Properties:** `Task` (title), `Status` (`Backlog` / `This Week` / `Building` / `Testing in Cowork` / `Shipped` / `Killed`), `Done` (checkbox, `__YES__` / `__NO__`), `Priority` (`P0` / `P1` / `P2`), `Phase` (`Reframe` / `Kid Timeline` / `Year-in-Review` / `Onboarding` / `Launch` / `Infrastructure`), `Effort` (`XS`–`XL`), `Type` (`Feature` / `Copy` / `Design` / `Strategy` / `Bug` / `Test`), `Notes`, `date:Date Started:start`, `date:Date Shipped:start`.
+
+**When we COMPLETE something already on the Roadmap:** set `Done` = `__YES__`, `Status` = `Shipped`, and `date:Date Shipped:start` = today. The founder's "Active (not done)" view filters on `Done`, so leaving the checkbox unticked keeps finished work cluttering her live board. Ticking `Done` is the whole point of the rule; don't stop at `Status`.
+
+**When we NAME a to-do and don't do it now:** create a Roadmap row before the session ends. `Status` = `Backlog` (or `This Week` if it's imminent), a `Priority`, and a `Notes` line saying what's blocking it or what the next concrete step is. Deferred work that exists only in a handoff doc or a session transcript is work Alix has to remember for us, which is the exact failure this rule exists to stop.
+
+**Killed, not silently deleted:** work we decide against gets `Status` = `Killed` plus a `Notes` reason. The row stays so the decision is recoverable.
+
+**Still hers, not ours:** don't restructure the board, rewrite her `Task` titles, re-prioritize existing rows, or reorganize `Phase` groupings. Add rows, tick `Done`, set the ship date, append to `Notes`. Anything beyond that, ask.
+
+**Relationship to the Production Log:** they answer different questions and a shipped change usually needs BOTH. Production Log = what happened to the system and why (the engineering record, one row per change). Roadmap = what we intend to do and what's finished (the founder's planning surface). A fix that closes a roadmap item writes a Production Log row AND ticks the Roadmap row.
 
 **If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
 
@@ -391,7 +413,7 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 - **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
 - **Learned User Patterns (LUP):** `LUP.md` (this folder). The dismiss-learning system, end-to-end. Read first before touching `learned_patterns.py`, `lup_aggregator.py`, or anything LUP-adjacent.
 - **Strategy/positioning docs:** `growth-strategy.md`, `seo-strategy.md`, `social-strategy.md`, `launch-strategy.md`, `ads-strategy.md`. These are flat planning docs, not infrastructure.
-- **Founder's roadmap + credentials + status:** the user's Notion "DailyNest" page (linked in their global CLAUDE.md context).
+- **Founder's roadmap:** the 🗺️ Roadmap Notion database. See "Roadmap protocol" above; it is a database with a `Done` checkbox, not the free-text page an older note here described. Credentials + status live on the user's Notion "DailyNest" page (linked in their global CLAUDE.md context).
 - **Render config:** `render.yaml`.
 - **User preferences (Alix):** `~/.claude/CLAUDE.md` (global; auto-loaded). Key points: speak in plain non-technical language, no placeholder data ever, prefer internal/private MCP integrations, always add proper error handling and logging before fixing.
 
