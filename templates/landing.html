@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}The kid inbox, handled. You do nothing. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}Never miss another school deadline. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
-{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads every kid email in both parents' inboxes and sends one daily briefing. You do nothing. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
+{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 14-day trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
-{% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The kid inbox, handled. You do nothing.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}Never miss another school deadline.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 {% block og_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 {% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, the kid inbox handled, you do nothing{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
 
-{% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The kid inbox, handled. You do nothing.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}Never miss another school deadline.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block twitter_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 
@@ -137,6 +137,28 @@
     .dnd-cal { font-size: 11px; font-weight: 700; color: var(--blue); }
     .dnd-foot { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line);
                 font-size: 10px; color: var(--text-mute); line-height: 1.6; }
+
+    /* Hero CTA pair (2026-07-29): primary signup + a low-risk secondary that
+       does not require a permission grant. Stacks on mobile so both stay
+       full-width thumb targets; sits inline from 700px up. */
+    .lp-cta-pair { display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
+    .lp-cta-secondary { display: inline-flex; align-items: center; justify-content: center;
+                        min-height: 52px; padding: 14px 28px; border-radius: 999px;
+                        border: 1.5px solid var(--line); background: transparent;
+                        font-family: Nunito, sans-serif; font-size: 16px; font-weight: 700;
+                        color: var(--blue-deep, #3565C7); text-decoration: none;
+                        transition: border-color .15s ease, background .15s ease; }
+    .lp-cta-secondary:hover, .lp-cta-secondary:focus-visible {
+        border-color: var(--blue); background: var(--blue-soft, #DCE7FB); }
+    @media (min-width: 700px) {
+        .lp-cta-pair { flex-direction: row; align-items: center; }
+        .lp-cta-pair .lp-cta-btn { flex: 0 0 auto; }
+    }
+
+    .lp-plan-name { font-family: 'Fraunces', Georgia, serif; font-size: 20px;
+                    font-weight: 600; color: var(--ink); margin: 4px 0 4px; }
+    .lp-plan-desc { font-family: Nunito, sans-serif; font-size: 13.5px;
+                    line-height: 1.5; color: var(--text-dim); margin: 0 0 14px; }
 
     .lp-phone-wrap { display: flex; justify-content: center; }
     .lp-phone { width: 280px; background: #111; border-radius: 36px; padding: 7px;
@@ -659,7 +681,11 @@
         {%- if headline_variant == 'remember' %}
         <h1>You don't have to be <em>the family's memory.</em></h1>
         {%- elif preview_r2 %}
-        <h1>The kid inbox, handled. <em>You do nothing.</em></h1>
+        {#- 2026-07-29 founder: "kid inbox" is clever but it is not a
+           category she already has a name for, and comprehension on a
+           phone from an ad has to be near-instant. Explicit beats
+           clever here. #}
+        <h1>Never miss another <em>school deadline.</em></h1>
         {%- else %}
         <h1>Everything for your kids. <em>Finally in one place.</em></h1>
         {%- endif %}
@@ -667,7 +693,7 @@
             moved into the bold kicker below — shorter hero, the eight-word
             differentiator lands right above the button. #}
         {%- if preview_r2 %}
-        <p class="lede">DailyNest reads the school, camp, and activity email in both parents' inboxes, silently, and sends one clear morning briefing to everyone who runs your week.</p>
+        <p class="lede">DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do.</p>
         {%- else %}
         <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week.</p>
         {%- endif %}
@@ -678,13 +704,25 @@
         {%- if landing_v3 %}
         <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No forwarding. Nothing to type in. Ever.{% else %}No new app. No new device. No extra work.{% endif %}</div>
         {%- endif %}
-        <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% else %}Start your 14-day free trial{% endif %}</a>
+        {#- Secondary CTA added 2026-07-29 (founder). Every path off this page
+            used to end at the Google consent screen, so a visitor who was not
+            ready to hand over her inbox had nowhere to go but back to
+            Instagram. The sample digest is the only artifact that answers "is
+            this any good" without a permission grant, and it was linked once,
+            from the footer, ten screens down. Pattern borrowed from
+            /mothers-day, which forks demo-first then "or" to the real trial. #}
+        <div class="lp-cta-pair">
+            <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 14-day trial{% else %}Start your 14-day free trial{% endif %}</a>
+            {%- if preview_r2 %}
+            <a href="{{ url_for('sample_digest') }}" class="lp-cta-secondary">See a real DailyNest briefing</a>
+            {%- endif %}
+        </div>
         <div class="lp-trust">
             <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#8a8a94" stroke-width="1.4" fill="none"/>
                 <path d="M7 10l2 2 4-4" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <span>{% if hero_variant == 'back-to-school' %}Read-only Gmail access. 14-day free trial. Set up in five minutes.{% else %}Read-only Gmail access. Emails are processed, not stored.{% endif %}</span>
+            <span>{% if hero_variant == 'back-to-school' %}Read-only Gmail access. 14-day free trial. Set up in five minutes.{% elif preview_r2 %}No new app. Read-only Gmail access.{% else %}Read-only Gmail access. Emails are processed, not stored.{% endif %}</span>
         </div>
     </div>
 
@@ -830,7 +868,13 @@
         </div>
     </div>
 </section>
-{% if landing_v3 %}
+{#- CAPTURE SECTION ("However it arrives, it lands in the briefing")
+    dropped from the LIVE homepage 2026-07-29 at the founder's direction:
+    "Cut the However it arrives section entirely." Kept for the HOMEPAGE_R2=0
+    rollback page, because the pre-R2 layout's "Text it to us" card lives
+    inside it and the kill switch has to restore a whole page, not a page
+    with a hole in it. Hence `and not preview_r2` rather than deletion. -#}
+{% if landing_v3 and not preview_r2 %}
 <hr class="lp-divider">
 
 <!-- CAPTURE (v3) — promoted directly after How it works -->
@@ -1005,18 +1049,13 @@
             <div class="lp-section-eyebrow">Parents usually ask</div>
             <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A few <em>questions.</em></h2>
         </div>
-        {%- if landing_v3 %}
-        <div class="lp-faq-row">
-            <div>
-                <div class="lp-faq-q">Wait, you read my email?</div>
-                <div class="lp-faq-a">
-                    <p>Only the school and activity senders, never your personal mail. We read a kid email, pull out the date or the to-do, and drop the rest.{% if preview_r2 %} The reading is done by Claude, Anthropic's AI, and your email is never used to train it.{% endif %} We don't store the email body and we don't sell anything. You can see everything we found and everything we hid, and undo any of it. Revoke access in one click, anytime.</p>
-                </div>
-            </div>
-            <div class="lp-faq-x">×</div>
-        </div>
-        {%- endif %}
-
+        {# "Wait, you read my email?" REMOVED 2026-07-29 (founder: "its too
+           defensive"). Putting the objection in our own mouth, in the
+           visitor's voice, at the top of the FAQ, raised the alarm it was
+           trying to settle. The substance it carried is not lost: the
+           read-only reassurance sits under the hero CTA, and the Security
+           section above states the handling, the Anthropic detail, the
+           no-storage claim and one-click revoke. #}
         <div class="lp-faq-row">
             <div>
                 <div class="lp-faq-q">How is DailyNest different?</div>
@@ -1072,16 +1111,7 @@
                 <p>Read-only by design. DailyNest can read school, camp, and activity email, and can't send, delete, or change anything.</p>
             </div>
             {%- endif %}
-            <div class="lp-security-row">
-                <div class="lp-security-glyph">
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <rect x="5" y="10" width="14" height="10" rx="2" stroke="var(--blue)" stroke-width="1.6"/>
-                        <path d="M8 10V8a4 4 0 018 0v2" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round"/>
-                        <circle cx="12" cy="15" r="1.4" fill="var(--blue)"/>
-                    </svg>
-                </div>
-                <p>We connect through Google's own sign-in. We never see or store your password.</p>
-            </div>
+            
             <div class="lp-security-row">
                 <div class="lp-security-glyph">
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1093,15 +1123,7 @@
                 <p>We passed the independent security assessment Google requires for any app that reads Gmail (CASA), run by TAC Security, an outside lab we hired to check our work.</p>
             </div>
             {%- if preview_r2 %}
-            <div class="lp-security-row">
-                <div class="lp-security-glyph">
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z" stroke="var(--blue)" stroke-width="1.6" stroke-linejoin="round"/>
-                        <path d="M9 12l2 2 4-4" stroke="var(--blue)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                </div>
-                <p>Delete your account anytime. Your data goes with it.</p>
-            </div>
+            
             {%- endif %}
         </div>
 
@@ -1150,26 +1172,10 @@
             </div>
         </div>
 
-        <div class="dnx-col">
-            <div class="dnx-cap">Text on the go</div>
-            <div class="dnx-ph">
-                <div class="dnx-notch"></div>
-                <div class="dnx-scr">
-                    <div class="dnx-status"><span>4:12</span><span class="dnx-status-r">64%</span></div>
-                    <div class="dnx-hdr">
-                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
-                        <span class="dnx-name">DailyNest &rsaquo;</span>
-                    </div>
-                    <div class="dnx-thread">
-                        <div class="dnx-stamp">Today <b>4:12 PM</b></div>
-                        <div class="dnx-bub dnx-out">Remind me that Ethan's library books are due Friday</div>
-                        <div class="dnx-bub dnx-in">Got it. Added: Ethan's library books due Friday.</div>
-                        <div class="dnx-read">Delivered</div>
-                    </div>
-                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
-                </div>
-            </div>
-        </div>
+        {#- Second mockup ("Text on the go") cut 2026-07-29 (founder):
+           "One screenshot of the night-before reminder makes the point;
+           the text-us-on-the-go example can be a line of copy." That
+           line is the second sentence of the section body above. -#}
 
     </div>
 </section>
@@ -1238,9 +1244,10 @@
 {{ security_block }}
 <hr class="lp-divider">
 
-{{ texting_block }}
-<hr class="lp-divider">
-
+{#- TEXTING MOVED BELOW PRICING 2026-07-29 (founder): "It's a lovely
+    feature but it's dessert, not the meal." It used to sit here, between
+    security and share-the-load, three screens before a visitor had been
+    told the price. -#}
 {{ share_block }}
 <hr class="lp-divider">
 {%- elif landing_v3 -%}
@@ -1271,7 +1278,13 @@
     {% endif %}
 
     <div class="lp-pricing-card">
-        {% if hero_variant != 'mothers-day' %}
+        {#- TIER TOGGLE hidden on the R2 homepage 2026-07-29 (founder): "get
+            rid of 2nd plan for 2 inboxes. Include it in the 20/month plan. So
+            we have just one toggle." Kept in the template for the non-R2
+            rollback page and the other variants, which still price the
+            household tier. NOTE: billing still has a separate household
+            price; see the Roadmap row for the reconciliation this needs. -#}
+        {% if hero_variant != 'mothers-day' and not preview_r2 %}
         <div class="lp-toggle lp-tier-toggle" role="tablist" aria-label="Inbox tier" style="margin-bottom: 8px;">
             <button type="button" id="lp-tier-individual" class="active" role="tab" aria-selected="true">Scan one inbox</button>
             <button type="button" id="lp-tier-household" role="tab" aria-selected="false">Scan both parents' inboxes</button>
@@ -1290,10 +1303,25 @@
         <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
         {%- endif %}
         <div class="lp-rule"></div>
-        {%- if landing_v3 %}
+        {%- if preview_r2 %}
+        <div class="lp-plan-name">DailyNest Family</div>
+        <div class="lp-plan-desc">Includes all your children, co-parent briefings, caregivers, and calendar additions.</div>
+        {%- endif %}
+        {%- if preview_r2 %}
+        {#- Cut from 7 bullets to 4 on 2026-07-29 (founder). Kept: both parents
+            covered, the 90-second read, calendar buttons, sitters and
+            grandparents free. Cut: the coffee line, the permission-slip list
+            (now the hero's job), and the found/hid line. -#}
+        <ul>
+            <li>Both parents read the same briefing, built from both inboxes, even if only one of you ever signs up</li>
+            <li>Every kid, every school, so you read it in 90 seconds</li>
+            <li>One-tap add to your calendar</li>
+            <li>Sitters and grandparents included at no extra cost</li>
+        </ul>
+        {%- elif landing_v3 %}
         <ul>
             {% if hero_variant != 'mothers-day' %}
-            <li class="lp-feature-household" style="display:none;">{% if preview_r2 %}Both parents read the same briefing, built from both inboxes, even if only one of you ever signs up{% else %}Both parents read the same briefing, built from both inboxes{% endif %}</li>
+            <li class="lp-feature-household" style="display:none;">Both parents read the same briefing, built from both inboxes</li>
             <li class="lp-feature-individual">Read it with your coffee, share it with whoever helps run your week</li>
             {% else %}
             <li>Read it with your coffee, share it with whoever helps run your week</li>
@@ -1325,6 +1353,9 @@
     </div>
 </section>
 {%- if preview_r2 %}
+<hr class="lp-divider">
+
+{{ texting_block }}
 {{ faq_block }}
 {%- elif landing_v3 %}
 <hr class="lp-divider">

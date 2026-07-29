@@ -2982,6 +2982,15 @@ def onboard_schedule():
     # before Stripe and, for ad traffic, the only place the choice is ever
     # visible.
     _is_household = (session.get('signup_plan') == 'household')
+    # FUNNEL INSTRUMENTATION (2026-07-29). Last checkpoint before Stripe.
+    # With only Lead (Google consent) and StartTrial (post-payment) we could
+    # not tell a visitor who balked at the consent screen from one who got
+    # all the way to the card and stopped. Queued for base.html to fire on
+    # this render; deduped so a reload doesn't double-count.
+    _q = list(session.get('fb_events') or [])
+    if 'InitiateCheckout' not in _q:
+        _q.append('InitiateCheckout')
+    session['fb_events'] = _q
     return render_template(
         'onboard/schedule.html', user=user,
         trial_days=trial_days, charge_day=trial_days + 1,

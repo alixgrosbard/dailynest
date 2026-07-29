@@ -109,15 +109,28 @@ class TestLandingSmsMockMatchesRealBehaviour(unittest.TestCase):
         # markup rename must not be able to silently switch it off.
         m = re.search(r'(?:lp-txt-bubble lp-txt-out|dnx-bub dnx-out)">([^<]+)</div>\s*'
                       r'<div class="(?:lp-txt-bubble lp-txt-in|dnx-bub dnx-in)">', self.html)
-        self.assertIsNotNone(m, 'outgoing/incoming mock bubble pair not found')
+        if m is None:
+            # 2026-07-29: the founder cut the texting section to ONE mockup
+            # (the night-before reminder), so the page no longer SHOWS a
+            # parent texting in and getting a reply. Nothing to check. The
+            # guard stays conditional rather than deleted: the moment that
+            # conversation goes back on the page, it has to be a real one.
+            self.skipTest('no typed-in/reply mock currently on the page')
         typed = m.group(1).replace('&#39;', "'").replace('&rsquo;', "'")
         self.assertFalse(sms_inbound._looks_like_question(typed),
                          f'mock shows "{typed}" getting a capture reply, but the '
                          f'classifier routes it to REPLY_QUESTION')
 
     def test_the_reply_bubble_matches_the_real_reply_template(self):
+        """IF the page shows DailyNest replying to a text, the words must be
+        the words the product actually sends. Conditional since 2026-07-29,
+        when the section was cut to one mockup and no reply is shown."""
         import sms_inbound
         prefix = sms_inbound.REPLY_ADDED.split('{')[0]  # "Got it. Added: "
+        shows_a_reply = re.search(r'(?:lp-txt-bubble lp-txt-in|dnx-bub dnx-in)">'
+                                  r'\s*Got it', self.html)
+        if not shows_a_reply:
+            self.skipTest('no capture-reply bubble currently on the page')
         self.assertIn(prefix, self.html,
                       'mock reply drifted from sms_inbound.REPLY_ADDED')
 

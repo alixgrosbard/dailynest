@@ -10,20 +10,33 @@ never competes with the real homepage in search.
 
 # Anchors that identify the R2 copy/layout.
 R2_STRINGS = [
-    'You do nothing',
-    'The kid inbox, handled',
+    # Hero rewritten 2026-07-29 (founder): "The kid inbox, handled. You do
+    # nothing." became "Never miss another school deadline." because "kid
+    # inbox" is a coined phrase, not a category a visitor arriving from an
+    # Instagram ad already has a name for.
+    'Never miss another',
+    'school deadline',
     'No new app. No forwarding. Nothing to type in. Ever.',
     'One step for you',
     'the half day nobody told you about',
+    # 'However it arrives' removed 2026-07-29 (section cut by the founder).
+    # 'Text on the go' removed: the second texting mockup was cut to one.
     'never has to sign up, install anything, or remember a login',
     'Claude, built by Anthropic',
     'Read-only by design',
-    'Delete your account anytime. Your data goes with it.',
-    "Claude, Anthropic's AI, and your email is never used to train it",
+    # 'Delete your account anytime' + the Google sign-in line moved to the FAQ
+    # on 2026-07-29 (founder: six trust bullets is three too many).
+    # Reworded 2026-07-29: this sentence used to live in the "Wait, you read
+    # my email?" FAQ, which the founder removed as too defensive. The claim
+    # itself survives verbatim in the Security section, so pin THAT copy —
+    # the assurance must still be on the page, just not in her voice.
+    "Your email is never used to train AI models",
     'Lauren, mom of 2',
     'even if only one of you ever signs up',
     'Reminder: early pick up tomorrow for Ethan',
-    'Got it. Added:',
+    # 'Got it. Added:' removed 2026-07-29: it lived in the second texting
+    # mockup, which the founder cut. test_no_false_capability_claims keeps a
+    # conditional guard so it must be the REAL reply if it ever returns.
     'We text you first.',
     'You text us on the go.',
     'Text with DailyNest',
@@ -31,14 +44,15 @@ R2_STRINGS = [
 
 # R2 reorders the middle: hero band -> How it works -> Capture -> SECURITY ->
 # TEXTING -> SHARE THE LOAD -> Pricing -> FAQ.
+# Reordered 2026-07-29 (founder). The "However it arrives" capture section was
+# cut entirely, and texting moved BELOW pricing: "it's dessert, not the meal."
 R2_SECTION_ORDER = [
     'Lauren, mom of 2',      # testimonial band
     'One step for you',      # How it works
-    'However it arrives',    # Capture cards
-    'CASA VERIFIED',         # Security block (now above pricing)
-    'We text you first.',   # Texting demo
+    'CASA VERIFIED',         # Security block
     'Two parents,',          # Share the load
     'One membership.',       # Pricing
+    'We text you first.',    # Texting demo, now after pricing
     'A few <em>questions.',  # FAQ
 ]
 
@@ -57,8 +71,10 @@ class TestHomepageR2:
 
     def test_homepage_hero_headline(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'You do nothing' in body
-        assert 'The kid inbox, handled' in body
+        assert 'Never miss another' in body
+        assert 'school deadline' in body
+        # The old hero must not linger anywhere on the page.
+        assert 'The kid inbox, handled' not in body
 
     def test_homepage_section_order(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -69,9 +85,11 @@ class TestHomepageR2:
             f"homepage sections out of order: {list(zip(R2_SECTION_ORDER, positions))}"
         )
 
-    def test_homepage_texting_sits_above_pricing(self, client, app):
+    def test_homepage_texting_sits_below_pricing(self, client, app):
+        """Founder 2026-07-29: texting is dessert, not the meal. It must not
+        push the price further down the page."""
         body = client.get('/').get_data(as_text=True)
-        assert body.find('We text you first.') < body.find('One membership.')
+        assert body.find('One membership.') < body.find('We text you first.')
 
     def test_homepage_is_not_noindex(self, client, app):
         # The live homepage must stay indexable; noindex is /preview-only.
@@ -94,11 +112,12 @@ class TestHomepageR2:
     def test_homepage_texting_demo(self, client, app):
         body = client.get('/').get_data(as_text=True)
         assert 'Reminder: early pick up tomorrow for Ethan' in body
-        # Flyer mock replaced with a typed reminder. The reply must keep
-        # matching sms_inbound.REPLY_ADDED; see
-        # test_no_false_capability_claims.py for the binding assertion.
-        assert 'Got it. Added:' in body
-        assert 'Text on the go' in body
+        # Cut to one mockup 2026-07-29, so no reply bubble is shown. If one
+        # returns it must match sms_inbound.REPLY_ADDED; the conditional
+        # binding lives in test_no_false_capability_claims.py.
+        # Cut to ONE mockup 2026-07-29; the "Text on the go" phone is gone
+        # and its point is carried by the section body copy.
+        assert 'Text on the go' not in body
         assert 'Snap the flyer' not in body
         assert 'We text you first.' in body
         assert 'You text us on the go.' in body
@@ -169,7 +188,7 @@ class TestPreviewPage:
         # even when HOMEPAGE_R2 is flipped off for the fleet.
         monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/preview').get_data(as_text=True)
-        assert 'You do nothing' in body
+        assert 'Never miss another' in body
         assert 'noindex, nofollow' in body
 
     def test_preview_section_order(self, client, app):
@@ -196,11 +215,13 @@ class TestSharePreviewMetadata:
 
     def test_homepage_title_matches_r2_hero(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert '<title>The kid inbox, handled. You do nothing. DailyNest.</title>' in body
+        assert '<title>Never miss another school deadline. DailyNest.</title>' in body
 
     def test_homepage_og_tags_match_r2(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'The kid inbox, handled. You do nothing.' in body
+        # Share cards must carry the same promise as the page. A link pasted
+        # into a group chat is often the first thing a parent sees.
+        assert 'Never miss another school deadline.' in body
         assert 'og-image-r2.png' in body
         assert 'og-image-v2.png' not in body
 
@@ -247,8 +268,9 @@ class TestRememberR2Layout:
         assert 'Reminder: early pick up tomorrow for Ethan' in body
         assert 'Claude, built by Anthropic' in body
         assert '<h3>Text it to us' not in body
-        order = ['One step for you', 'However it arrives', 'CASA VERIFIED',
-                 'We text you first.', 'Two parents,', 'One membership.']
+        # 2026-07-29: capture section cut, texting moved below pricing.
+        order = ['One step for you', 'CASA VERIFIED',
+                 'Two parents,', 'One membership.', 'We text you first.']
         positions = [body.find(s) for s in order]
         assert -1 not in positions and positions == sorted(positions)
 

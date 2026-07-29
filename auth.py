@@ -492,6 +492,18 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     session['email'] = email
     session['display_name'] = display_name
 
+    # FUNNEL INSTRUMENTATION (2026-07-29). Until now every Meta conversion
+    # event fired on /billing/success, i.e. after Gmail + onboarding + card,
+    # so a visitor who left anywhere earlier was invisible and the ad set was
+    # optimising toward an event real traffic had never once produced. This is
+    # the first checkpoint she can actually reach: Google consent granted.
+    # Queued, not sent here — base.html pops session['fb_events'] on the next
+    # render and fires it, so this costs nothing and cannot fail the callback.
+    _queued = list(session.get('fb_events') or [])
+    if 'Lead' not in _queued:
+        _queued.append('Lead')
+    session['fb_events'] = _queued
+
     # Get updated user info
     user = db.get_user(user_id)
 

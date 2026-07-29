@@ -4,19 +4,28 @@ import pytest
 
 
 class TestLandingTierToggle:
-    def test_tier_toggle_buttons_render(self, client, app):
-        resp = client.get('/')
-        assert resp.status_code == 200
-        body = resp.get_data(as_text=True)
+    def test_tier_toggle_hidden_on_live_homepage(self, client, app):
+        """2026-07-29 (founder): "get rid of 2nd plan for 2 inboxes. Include
+        it in the 20/month plan. So we have just one toggle." The live R2
+        homepage shows cadence only. The markup survives for the rollback
+        page, asserted below."""
+        body = client.get('/').get_data(as_text=True)
+        assert 'Scan one inbox' not in body
+        assert "Scan both parents' inboxes" not in body
+
+    def test_tier_toggle_still_renders_on_the_rollback_page(self, client, app, monkeypatch):
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
+        body = client.get('/').get_data(as_text=True)
         assert 'lp-tier-individual' in body
         assert 'lp-tier-household' in body
-        assert 'Scan one inbox' in body
-        assert "Scan both parents' inboxes" in body
 
     def test_household_features_present_but_hidden_initially(self, client, app, monkeypatch):
         # Old-page bullet markup — pinned to the kill-switch path now that
-        # landing v3 (different bullet set) is the default.
+        # landing v3 (different bullet set) is the default. HOMEPAGE_R2 must
+        # also be off: since 2026-07-29 the tier toggle is hidden whenever the
+        # R2 homepage renders, so this test has to ask for the genuine old page.
         monkeypatch.setenv('LANDING_V3_ENABLED', '0')
+        monkeypatch.setenv('HOMEPAGE_R2', '0')
         resp = client.get('/')
         body = resp.get_data(as_text=True)
         # 3 household-only features exist in the markup as hidden <li>s
@@ -58,7 +67,7 @@ class TestLandingV3Flag:
         body = resp.get_data(as_text=True)
         assert resp.status_code == 200
         assert 'Everything for your kids.' in body
-        assert 'it lands in the briefing' in body
+        # Capture section cut 2026-07-29; /remember shares the R2 template.
         assert "Who's got it?" not in body
 
     def test_kill_switch_restores_old_page(self, client, app, monkeypatch):
@@ -85,16 +94,18 @@ class TestLandingV3Flag:
         assert 'Everything for your kids.' in body
         assert 'Every kid email. <em>One daily briefing.</em>' not in body
         # Capture section present
-        assert 'it lands in the briefing' in body
+        # Capture section cut 2026-07-29; /remember shares the R2 template.
         assert 'The inbox, read for you' in body
         assert 'Upload the packet' in body
         assert 'Text it to us' in body
         # Texting card pill is now "In Beta", not "Coming soon"
         assert 'In Beta' in body
         assert 'Coming soon' not in body
-        # Privacy FAQ present, and the quotation marks were removed (round 2)
-        assert 'Wait, you read my email?' in body
-        assert '"Wait, you read my email?"' not in body
+        # The "Wait, you read my email?" FAQ was REMOVED 2026-07-29
+        # (founder: "its too defensive"). Inverted rather than deleted, so the
+        # question cannot quietly return: voicing the objection for her, at
+        # the top of the FAQ, raised the alarm it meant to settle.
+        assert 'Wait, you read my email?' not in body
         # Share-the-load rewrite removed the "Who's got it?" claim
         assert "Who's got it?" not in body
         # New pricing bullets. The bullet used to open "Nothing slips:", a
@@ -118,7 +129,7 @@ class TestLandingV3Flag:
         # De-Sense pass: none of the echoed competitor phrasings survive in v3.
         assert 'Nothing to type' not in body
         assert 'lands in the plan' not in body
-        assert 'it lands in the briefing' in body
+        # Capture section cut 2026-07-29; /remember shares the R2 template.
         # New hero lede + pricing heading copy. Option A (founder 2026-07-16):
         # the lede's closing triplet became the bold hero kicker.
         assert 'No new app. No new device. No extra work.' in body
@@ -146,9 +157,11 @@ class TestLandingV3Flag:
         # E headline present, D headline absent
         assert "the family's memory" in body
         assert 'Everything for your kids.' not in body
-        # Rest of the v3 page identical: capture section + privacy FAQ
-        assert 'it lands in the briefing' in body
-        assert 'Wait, you read my email?' in body
+        # Rest of the v3 page identical: capture section. The privacy FAQ
+        # was removed 2026-07-29 (see above); assert it stays gone here too,
+        # since /remember shares the template.
+        # Capture section cut 2026-07-29; /remember shares the R2 template.
+        assert 'Wait, you read my email?' not in body
         # Its own canonical, ad-ready
         assert 'https://dailynest.io/remember' in body
 
@@ -268,7 +281,7 @@ class TestRememberHeadlineVariant:
         assert self.E_HEADLINE in body
         assert self.D_HEADLINE not in body
         # Same page otherwise: capture section present
-        assert 'it lands in the briefing' in body
+        # Capture section cut 2026-07-29; /remember shares the R2 template.
         # Own canonical + title
         assert 'https://dailynest.io/remember' in body
         assert "You don't have to be the family's memory. DailyNest" in body
@@ -303,10 +316,17 @@ class TestSecurityTrustBlock:
     CLAIMS = [
         'Your data is never shared or sold. Ever.',
         'Your email is never used to train AI models.',
-        "We connect through Google's own sign-in. We never see or store your password.",
+        # Google sign-in + delete-anytime moved to the FAQ 2026-07-29
+        # (founder: "Six bullets reads like protesting too much; three reads
+        # like confidence"). Their absence here is asserted below.
         'We passed the independent security assessment Google requires for any app that reads Gmail (CASA), run by TAC Security, an outside lab we hired to check our work.',
     ]
     FOOTER_LINE = "Security: DailyNest passed Google's CASA security assessment for Gmail apps, reviewed independently by TAC Security."
+
+    def test_moved_claims_are_gone_from_the_homepage(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert "We connect through Google's own sign-in" not in body
+        assert 'Delete your account anytime' not in body
 
     def test_v3_renders_security_block(self, client, app, monkeypatch):
         monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)

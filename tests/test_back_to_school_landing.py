@@ -79,7 +79,8 @@ class TestBackToSchoolR2Layout:
         monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
         body = client.get("/back-to-school").get_data(as_text=True)
         assert "Reminder: early pick up tomorrow for Ethan" in body
-        assert "Got it. Added:" in body  # typed-reminder mock, 2026-07-28
+        # Texting cut to one mockup 2026-07-29 (founder), so no reply
+        # bubble renders on any page sharing the R2 template.
         assert "Claude, built by Anthropic" in body
         assert "Read-only by design" in body
         assert "<h3>Text it to us" not in body  # old third capture card dropped
@@ -88,8 +89,9 @@ class TestBackToSchoolR2Layout:
     def test_shared_section_order_matches_homepage(self, client, app, monkeypatch):
         monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
         body = client.get("/back-to-school").get_data(as_text=True)
-        order = ['One step for you', 'However it arrives', 'CASA VERIFIED',
-                 'We text you first.', 'Two parents,', 'One membership.']
+        # 2026-07-29: capture section cut, texting moved below pricing.
+        order = ['One step for you', 'CASA VERIFIED',
+                 'Two parents,', 'One membership.', 'We text you first.']
         positions = [body.find(s) for s in order]
         for s, p in zip(order, positions):
             assert p != -1, f"missing on /back-to-school: {s!r}"
