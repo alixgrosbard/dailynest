@@ -47,6 +47,26 @@ def verify_unsubscribe_token(user_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def recipient_unsubscribe_enabled() -> bool:
+    """RECIPIENT_UNSUBSCRIBE_ENABLED (default OFF). Gates the VISIBLE in-body
+    "Unsubscribe" footer link in a digest RECIPIENT's copy.
+
+    OFF (default) = the recipient's rendered digest is byte-identical to
+    today's: the footer link still points at the account-holder /unsubscribe
+    route. ON = a recipient's copy gets their own tokenized
+    /unsubscribe/recipient link, which actually stops their digest.
+
+    Deliberately does NOT gate the per-recipient List-Unsubscribe HEADER — that
+    shipped 2026-07-03 and is already live; darkening it here would be a
+    regression on deploy rather than on rollback.
+
+    Read at call time so a Render env flip takes effect on the next digest, no
+    redeploy. Same idiom as REFERRAL_FLOW_ENABLED / QUIET_SUMMARY_COHERENCE.
+    """
+    v = (os.environ.get('RECIPIENT_UNSUBSCRIBE_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def signed_recipient_unsubscribe_url(recipient_id: str,
                                      base_url: str = 'https://dailynest.io') -> str:
     """Build a tamper-proof one-click unsubscribe URL for a DIGEST RECIPIENT

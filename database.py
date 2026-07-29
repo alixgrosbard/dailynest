@@ -7921,6 +7921,25 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_recipient(self, recipient_id: str) -> Optional[Dict]:
+        """Fetch ONE digest_recipients row by id, active or not.
+
+        get_user_recipients filters is_active=1, so it can't answer "does this
+        recipient row exist / is it already off?" — which the self-serve
+        /unsubscribe/recipient route needs to stay idempotent and to 404 an
+        unknown id. Returns None when the row is gone."""
+        if not recipient_id:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_recipients WHERE id = ?",
+                (recipient_id,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def update_recipient(self, recipient_id: str, **kwargs):
         """Update a digest recipient's information."""
         allowed_fields = ['email', 'name', 'relationship', 'is_active']

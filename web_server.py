@@ -10140,6 +10140,29 @@ def unsubscribe():
     return page
 
 
+_UNSUB_RECIPIENT_BAD_LINK = (
+    "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+    "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
+    "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
+    "It may have expired or been copied incorrectly. Reply to any "
+    "DailyNest email and we'll take you off right away.</p>"
+)
+
+
+def _unsub_recipient_page(body: str) -> str:
+    """Brand shell for the recipient-unsubscribe pages (confirm / done / bad
+    link). Same cream card as the account-holder /unsubscribe page."""
+    return (
+        "<!doctype html><html><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>DailyNest</title></head>"
+        "<body style=\"background:#FDF8F3;margin:0;padding:48px 20px;\">"
+        "<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;"
+        "border:1px solid #E4DCD0;border-radius:16px;padding:32px;\">"
+        f"{body}</div></body></html>"
+    )
+
+
 @app.route('/unsubscribe/recipient', methods=['GET', 'POST'])
 def unsubscribe_recipient():
     """Self-serve unsubscribe for a DIGEST RECIPIENT (a co-parent / nanny who
@@ -10150,33 +10173,70 @@ def unsubscribe_recipient():
     token, so the digest's old List-Unsubscribe (which pointed at /settings)
     and footer did nothing for them — they had to email us to get off. This
     route is keyed to the digest_recipients row id + token and actually STOPS
-    the digest (is_active=0). Gmail/Apple one-click (List-Unsubscribe-Post)
-    POSTs here; the in-body footer link GETs here. Idempotent and reversible
-    (the account holder can re-add them in Settings)."""
+    the digest (is_active=0). Idempotent and reversible (the account holder can
+    re-add them in Settings).
+
+    GET IS SAFE — it never mutates. Corporate mail scanners and link-preview
+    bots prefetch every URL in an email with a GET; if the GET unsubscribed,
+    a spam filter could silently cut a co-parent off the digest and nobody
+    would know why. So GET renders a one-button confirmation page and the
+    button POSTs back here. POST is what deactivates.
+
+    Gmail/Apple RFC 8058 one-click also POSTs (List-Unsubscribe-Post) and only
+    needs a 2xx, which it gets. That flow is user-initiated, so acting on it
+    immediately is correct. The HMAC token is the authorization for both, so
+    no session CSRF token is involved (a recipient has no session)."""
     from email_service import verify_recipient_unsubscribe_token
     rid = (request.args.get('r') or '').strip()
     token = (request.args.get('t') or '').strip()
     valid = bool(rid) and verify_recipient_unsubscribe_token(rid, token)
+
+    # ---- GET: confirmation only, never a write. ----
+    if request.method == 'GET':
+        if not valid:
+            return _unsub_recipient_page(_UNSUB_RECIPIENT_BAD_LINK)
+        confirm_body = (
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">Stop receiving this digest?</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+            "font-size:16px;line-height:1.6;\">You're getting a DailyNest "
+            "digest because a parent added you as a recipient. Confirm below "
+            "and we'll stop sending it to this address.</p>"
+            f"<form method=\"post\" action=\"{html.escape(request.full_path, quote=True)}\" "
+            "style=\"margin:24px 0 0;\">"
+            "<input type=\"hidden\" name=\"confirm\" value=\"1\">"
+            "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+            "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+            "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+            "Yes, unsubscribe me</button></form>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+            "font-size:14px;padding-top:18px;\">Didn't mean to click? Just "
+            "close this page. Nothing changes until you confirm.</p>"
+        )
+        return _unsub_recipient_page(confirm_body)
+
+    # ---- POST: the write. Idempotent — a second click is a no-op. ----
     if valid:
         try:
-            Database().update_recipient(rid, is_active=0)
-            print(f"[unsub-recipient] deactivated recipient {rid}")
+            db = Database()
+            row = db.get_recipient(rid)
+            if row is not None and row.get('is_active'):
+                db.update_recipient(rid, is_active=0)
+                print(f"[unsub-recipient] deactivated recipient {rid}")
+            else:
+                # Already off (or the holder deleted the row). Still a success
+                # from the recipient's point of view; do not re-write.
+                print(f"[unsub-recipient] already inactive r={rid} (no-op)")
         except Exception as e:
             print(f"[unsub-recipient] mark failed r={rid}: {e}")
             valid = False
 
-    # Gmail/Apple one-click sends POST and only needs a 2xx; no body required.
-    if request.method == 'POST':
+    # RFC 8058 one-click: mail client POSTs with no form field, wants a bare 2xx.
+    if not (request.form.get('confirm') or '').strip():
         return ('', 200) if valid else ('', 400)
 
     if not valid:
-        body = (
-            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
-            "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
-            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
-            "It may have expired or been copied incorrectly. Reply to any "
-            "DailyNest email and we'll take you off right away.</p>"
-        )
+        body = _UNSUB_RECIPIENT_BAD_LINK
     else:
         body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -10189,16 +10249,7 @@ def unsubscribe_recipient():
             "Changed your mind? Ask them to add you again, or reply to any "
             "DailyNest email and we'll help.</p>"
         )
-    page = (
-        "<!doctype html><html><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        "<title>DailyNest</title></head>"
-        "<body style=\"background:#FDF8F3;margin:0;padding:48px 20px;\">"
-        "<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;"
-        "border:1px solid #E4DCD0;border-radius:16px;padding:32px;\">"
-        f"{body}</div></body></html>"
-    )
-    return page
+    return _unsub_recipient_page(body)
 
 
 @app.route('/admin/summer-blast')
@@ -23176,13 +23227,17 @@ def admin_account_pause():
 
 @app.route('/admin/recipient/unsubscribe', methods=['GET', 'POST'])
 def admin_recipient_unsubscribe():
-    """Deactivate a DIGEST RECIPIENT (co-parent / nanny) by email — the
-    self-service unsubscribe a recipient CANNOT do themselves. The digest's
-    unsubscribe footer + List-Unsubscribe header point at /settings and
-    /unsubscribe, both of which are keyed to the ACCOUNT HOLDER (a login or a
-    per-user token). A recipient has no account, so a co-parent who wants off
-    the digest has no working button and must email us. This is the admin path
-    to honor that request.
+    """Deactivate a DIGEST RECIPIENT (co-parent / nanny) by email.
+
+    HISTORY: this used to be the ONLY way off. The digest's unsubscribe footer
+    and List-Unsubscribe header both pointed at /settings and /unsubscribe,
+    which are keyed to the ACCOUNT HOLDER (a login or a per-user token), so a
+    recipient with no account had no working button and had to email us.
+    Recipients now self-serve at /unsubscribe/recipient (tokenized per
+    digest_recipients row): the List-Unsubscribe header has carried that link
+    since 2026-07-03 and the visible body footer carries it when
+    RECIPIENT_UNSUBSCRIBE_ENABLED is on. This endpoint stays as the support
+    fallback (and for bulk / typo'd-address cases).
 
     Soft + REVERSIBLE: sets is_active=0 on the digest_recipients row. The send
     path builds its recipient list from get_user_recipients, which filters

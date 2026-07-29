@@ -1105,6 +1105,63 @@ def verify_hidden_review_token(user_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
+                                       unsub_url: str):
+    """Rewrite the in-body Unsubscribe footer for a DIGEST RECIPIENT's copy.
+
+    The account holder's footer link (`{base_url}/unsubscribe`) carries no
+    ?u=&t= token, so a co-parent who clicked it landed on "This link didn't
+    work" — the visible button was dead, which is why a recipient had to email
+    the founder to get off (2026-07-29 complaint). The List-Unsubscribe HEADER
+    has pointed at their tokenized link since 2026-07-03, but most mail clients
+    only surface that button for some senders, so the body link is the one a
+    recipient actually finds.
+
+    Called ONLY for emails going to a digest_recipients row, and only when
+    RECIPIENT_UNSUBSCRIBE_ENABLED is on, so the account holder's copy is never
+    touched. Returns (html, text).
+
+    Fully fail-open: any error, empty input, or an unrecognized footer shape
+    returns the inputs UNCHANGED. A missed swap costs the recipient the body
+    link (they still have the header link); it must never break a send.
+    """
+    if not unsub_url:
+        return html, text
+    try:
+        base = (base_url or 'https://dailynest.io').rstrip('/')
+        out_html = html
+        if isinstance(out_html, str) and out_html:
+            # v2 footer (every live digest): the quiet standalone line.
+            out_html = out_html.replace(
+                f'<a href="{base}/unsubscribe" '
+                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
+                f'<a href="{unsub_url}" '
+                'style="color:#8a8a94;text-decoration:none;">'
+                'Unsubscribe from this digest</a>',
+            )
+            # v1 fallback footer (only renders if the v2 assembly raised).
+            # Points at /settings, which needs the holder's login.
+            out_html = out_html.replace(
+                '<a href="https://dailynest.io/settings" '
+                'style="color: #C7C7CC; text-decoration: underline;">'
+                'Manage preferences or unsubscribe</a>',
+                f'<a href="{unsub_url}" '
+                'style="color: #C7C7CC; text-decoration: underline;">'
+                'Unsubscribe from this digest</a>',
+            )
+        out_text = text
+        if isinstance(out_text, str) and out_text:
+            # The text part has no unsubscribe line at all today; give the
+            # recipient one rather than leaving plain-text readers stranded.
+            out_text = out_text + (
+                f"\n\nStop receiving this digest: {unsub_url}\n"
+            )
+        return out_html, out_text
+    except Exception as e:
+        print(f"[digest] recipient unsub footer skipped (non-fatal): {e}")
+        return html, text
+
+
 def verify_fix_token(user_id: str, item_kind: str, item_id: str, token: str) -> bool:
     """Counterpart for /fix-item/<kind>/<id>."""
     if not all([user_id, item_kind, item_id, token]):
@@ -2764,6 +2821,42 @@ class DigestSender:
                 text_to_send = base_text
                 subject_to_send = base_subject
 
+            # ---- Recipient self-serve unsubscribe (co-parent / nanny) ----
+            # Computed HERE, before the idempotency body hash below, so that
+            # flipping RECIPIENT_UNSUBSCRIBE_ENABLED mid-day changes the hash
+            # and Resend doesn't 409 the corrected body as a duplicate.
+            #
+            # _unsub_target drives the List-Unsubscribe HEADER (live since
+            # 2026-07-03, NOT flag-gated). The footer swap below is the new,
+            # flag-gated part: it rewrites the VISIBLE in-body Unsubscribe link
+            # in this recipient's copy only. The account holder is never in
+            # recipient_id_by_email (they live in `users`), so their copy keeps
+            # /unsubscribe + /settings exactly as today, byte for byte.
+            _unsub_target = 'https://dailynest.io/settings'
+            try:
+                _addr = (recipient_email or '').strip().lower()
+                # Belt-and-braces: if the holder also added their OWN address
+                # as a recipient row, their copy still keeps the holder footer.
+                _is_holder = bool(self._cached_user_email) and \
+                    _addr == (self._cached_user_email or '').strip().lower()
+                _rid = None if _is_holder else recipient_id_by_email.get(_addr)
+                if _rid:
+                    from email_service import (
+                        signed_recipient_unsubscribe_url,
+                        recipient_unsubscribe_enabled,
+                    )
+                    _ru = signed_recipient_unsubscribe_url(_rid, self.base_url)
+                    if _ru:
+                        _unsub_target = _ru
+                        if recipient_unsubscribe_enabled():
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send,
+                                    self.base_url, _ru))
+            except Exception as _unsub_err:
+                print(f"[digest] recipient unsub-url skipped (non-fatal): "
+                      f"{_unsub_err}")
+
             # Per-day date stamp so each digest starts its OWN Gmail thread
             # instead of piling into one ever-growing conversation. Covers
             # every subject path (v3 states, Saturday recap, Sunday, legacy).
@@ -2833,23 +2926,8 @@ class DigestSender:
             except Exception:
                 pass
 
-            # Per-recipient List-Unsubscribe: a co-parent/nanny (in
-            # recipient_id_by_email) gets a WORKING token link that deactivates
-            # their own recipient row; the account holder keeps /settings. This
-            # is what makes Gmail's native "Unsubscribe" button actually work
-            # for a recipient — before, it pointed at a login page they can't use.
-            _unsub_target = 'https://dailynest.io/settings'
-            try:
-                _rid = recipient_id_by_email.get(
-                    (recipient_email or '').strip().lower())
-                if _rid:
-                    from email_service import signed_recipient_unsubscribe_url
-                    _ru = signed_recipient_unsubscribe_url(_rid, self.base_url)
-                    if _ru:
-                        _unsub_target = _ru
-            except Exception as _unsub_err:
-                print(f"[digest] recipient unsub-url skipped (non-fatal): "
-                      f"{_unsub_err}")
+            # _unsub_target for the List-Unsubscribe header was computed above,
+            # before the idempotency body hash.
             try:
                 resend_response = sendgrid_send(
                     to=recipient_email,
@@ -3815,18 +3893,29 @@ class DigestSender:
         for recipient_email in to_emails:
             try:
                 _unsub_target = 'https://dailynest.io/settings'
+                _html_out, _text_out = html_content, text_content
                 _rid = recipient_id_by_email.get(
                     (recipient_email or '').strip().lower())
                 if _rid:
-                    from email_service import signed_recipient_unsubscribe_url
+                    from email_service import (
+                        signed_recipient_unsubscribe_url,
+                        recipient_unsubscribe_enabled,
+                    )
                     _ru = signed_recipient_unsubscribe_url(_rid, self.base_url)
                     if _ru:
                         _unsub_target = _ru
+                        # Same flag-gated body-footer swap as the daily digest,
+                        # per recipient. Holder copy untouched.
+                        if recipient_unsubscribe_enabled():
+                            _html_out, _text_out = (
+                                apply_recipient_unsubscribe_footer(
+                                    _html_out, _text_out,
+                                    self.base_url, _ru))
                 sendgrid_send(
                     to=recipient_email,
                     subject=subject,
-                    html_body=html_content,
-                    text_body=text_content,
+                    html_body=_html_out,
+                    text_body=_text_out,
                     extra_headers={
                         'List-Unsubscribe': f'<{_unsub_target}>',
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
