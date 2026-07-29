@@ -23,6 +23,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
 
 import sms_inbound
+
+# A near-future date for fixture events, computed at run time so the
+# suite never rots when the calendar advances (mistakes-ledger M3:
+# a pinned '2026-07-13' week strip went red at midnight and blocked
+# every session's deploys). '2026-07-28' died the same way on 07-29.
+from datetime import date, timedelta
+FUTURE_DATE = (date.today() + timedelta(days=3)).isoformat()
+
 from test_sms_inbound import _FakeParser, _SmsSink, _opted_in_user, _params
 
 FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures', 'sms_mocks')
@@ -252,7 +260,7 @@ def test_non_kid_photo_asks_the_honest_question(temp_db):
     her copy, not 'nothing found'."""
     result, sink, _ = _run(
         temp_db, 'convo_early_dismissal.png', DINNER_OCR,
-        {'events': [{'title': 'Dinner with Sara', 'date': '2026-07-28',
+        {'events': [{'title': 'Dinner with Sara', 'date': FUTURE_DATE,
                      'child': ''}], 'action_items': []})
     assert result['status'] == 'not_kid_asked'
     assert "doesn't look kid-related" in sink.bodies[0]
@@ -263,7 +271,7 @@ def test_non_kid_photo_yes_commits(temp_db):
     """'Just say the word' — an affirmation commits the parked dinner."""
     _opted_in_user(temp_db)
     parser = _FakeParser({'events': [{'title': 'Dinner with Sara',
-                                      'date': '2026-07-28', 'child': ''}],
+                                      'date': FUTURE_DATE, 'child': ''}],
                           'action_items': []})
     sms_inbound.process_inbound_sms(
         _params(body='', num_media=1, message_sid='SMdinner',
@@ -314,7 +322,7 @@ def test_typed_text_never_gets_the_not_kid_question(temp_db):
     """Founder ruling 2026-07-25 preserved: typed words are her intent."""
     _opted_in_user(temp_db)
     parser = _FakeParser({'events': [{'title': 'Dinner with Sara',
-                                      'date': '2026-07-28', 'child': ''}],
+                                      'date': FUTURE_DATE, 'child': ''}],
                           'action_items': []})
     sink = _SmsSink()
     result = sms_inbound.process_inbound_sms(
