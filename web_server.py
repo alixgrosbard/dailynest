@@ -23105,6 +23105,75 @@ def admin_recipient_delivery():
     })
 
 
+@app.route('/admin/account/pause', methods=['GET', 'POST'])
+def admin_account_pause():
+    """Stop (or resume) an ACCOUNT HOLDER's daily digest, by email.
+
+    Why this exists (2026-07-29): a customer emailed the founder personally
+    asking to stop his digests, and there was NO admin path to honor it.
+    /admin/recipient/unsubscribe covers co-parents; nothing covered the
+    account holder. The in-digest footer link is separately broken (it
+    points at a bare /unsubscribe with no token, so it renders "This link
+    didn't work", and even when tokenized it only governs announcement
+    blasts — the digest send path never consults email_unsubscribed_at).
+    Until that is fixed, an opt-out request has no self-serve path at all
+    and support has no lever. This is the lever.
+
+    Sets users.is_active = 0, the same field the legacy Settings "Pause"
+    button flips (web_server.py:settings_pause), so the scheduler skips the
+    account on its next run. Fully REVERSIBLE: &resume=1 sets it back to 1.
+    Nothing is deleted; billing is untouched (cancelling a paid
+    subscription is Stripe's job, deliberately not done here).
+
+    READ-ONLY by default (previews the account's current state).
+    Add &execute=1 to apply.
+
+    Usage:
+      /admin/account/pause?key=...&email=a@x.com               -> preview
+      /admin/account/pause?key=...&email=a@x.com&execute=1     -> stop digests
+      /admin/account/pause?key=...&email=a@x.com&resume=1&execute=1  -> resume
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return {'error': 'email required'}, 400
+    resume = (request.args.get('resume') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+    execute = (request.args.get('execute') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no account for {email}'}, 404
+
+    was_active = bool(user.get('is_active'))
+    target = 1 if resume else 0
+    changed = False
+    if execute and int(user.get('is_active') or 0) != target:
+        db.update_user(user['id'], is_active=target)
+        changed = True
+        print(f"[admin account-pause] {email} is_active "
+              f"{int(was_active)} -> {target}")
+
+    from flask import jsonify
+    return jsonify({
+        'email': email,
+        'action': 'resume' if resume else 'pause',
+        'execute': execute,
+        'was_active': was_active,
+        'is_active_now': (target if changed else int(bool(was_active))),
+        'changed': changed,
+        'note': ('READ-ONLY preview; add &execute=1 to apply (reversible '
+                 'with &resume=1&execute=1).' if not execute else
+                 'applied' if changed else 'no change needed'),
+    })
+
+
 @app.route('/admin/recipient/unsubscribe', methods=['GET', 'POST'])
 def admin_recipient_unsubscribe():
     """Deactivate a DIGEST RECIPIENT (co-parent / nanny) by email — the
