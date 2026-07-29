@@ -93,6 +93,65 @@ def _skip_amnesty_enabled() -> bool:
     return env_flag('SKIP_AMNESTY_ENABLED', default_on=False)
 
 
+def _youth_sport_classifier_fix_enabled() -> bool:
+    """Default-OFF flag (YOUTH_SPORT_CLASSIFIER_FIX) for a two-line rewrite of
+    the AI classifier prompt, NOT a new tier.
+
+    WHY (traced, not assumed). The 2026-07-29 September class audit recorded a
+    Tennis Innovators registration confirmation ("You're all set",
+    programs@tennisinnovators.com) as FAILED_CAPTURE. The audit replays through
+    a SHADOW db that seeds children / priorities / watched senders and NOTHING
+    ELSE (sim_september._seed_shadow_db:208-273) — in particular no
+    learned_senders and no blocked senders — so Tier 1 (dismiss rule), Tier 5
+    (learned skip) and Tier 0 (blocklist) were all structurally inert on that
+    run. Replaying that sender/subject through the real _keyword_pre_filter
+    against an empty learned table lands it in `needs_classification`: no
+    keyword tier drops it (not EXCLUDE_SENDER_DOMAINS, not
+    attribution_rules.is_marketing_sender, not ACTIVITY_PLATFORM_DOMAINS). The
+    drop therefore happened in _classify_emails — the AI.
+
+    And the classifier prompt names TENNIS exactly once, on the NOT-kid-related
+    side: "Adult recreational sports leagues (the parent's own tennis, golf,
+    softball, etc.)". Tennis is absent from the kid-activity enumeration
+    (ballet/baseball/soccer/... has no tennis). A bare confirmation subject
+    with no kid word in it therefore has one prompt signal available and it
+    points at "the parent's own tennis".
+
+    THE FIX IS SYMMETRY, NOT AN ALLOWLIST. (1) tennis/golf/track & field join
+    the youth-activity enumeration they were missing from; (2) the adult
+    exclusion is narrowed to require an ADULT signal (adult league, the parent
+    is the player) instead of firing on the bare sport name, and defers
+    explicitly to the standing "when in doubt, INCLUDE" instruction. No new
+    tier, no keyword auto-include, no domain list — a bare "tennis" subject
+    with no kid signal still reaches the AI and can still be rejected on its
+    merits, which is exactly the B-13/945 lesson.
+
+    KNOWN COST: emails about a parent's own adult tennis/golf/softball that
+    give no adult signal move from "AI rejects" to "AI may include", i.e. more
+    noise, recoverable in the digest. That is why it ships dark. Read at call
+    time; OFF = byte-identical prompt."""
+    from user_config import env_flag
+    return env_flag('YOUTH_SPORT_CLASSIFIER_FIX', default_on=False)
+
+
+# The two classifier-prompt lines, before and after. OFF emits the historical
+# text verbatim so the flag-off prompt is byte-identical.
+_ADULT_SPORTS_EXCLUSION_BASE = (
+    "- Adult recreational sports leagues (the parent's own tennis, golf, "
+    "softball, etc.)")
+_ADULT_SPORTS_EXCLUSION_NARROWED = (
+    "- Adult recreational sports where the PARENT is the player and the email "
+    "says so: an adult/men's/women's league, an over-30 team, the parent's own "
+    "club match or tee time. A YOUTH program in the same sport (kids' tennis "
+    "or golf lessons, junior clinics, a child's swim or track team) IS "
+    "kid-related. If the email does not make clear who is playing, follow the "
+    "in-doubt rule above and INCLUDE it.")
+_YOUTH_SPORT_INCLUDE_LINE = (
+    "\n- Also youth versions of sports adults play: tennis, golf, track and "
+    "field, squash, rowing, skiing, riding — junior programs, clinics, "
+    "lessons, and academies for children")
+
+
 def _in_back_to_school_window(today=None) -> bool:
     """True if `today` (a date; defaults to date.today()) falls within the
     Aug 15 - Sep 30 back-to-school amnesty window, inclusive of both
@@ -2509,12 +2568,22 @@ Return ONLY the JSON, no other text."""
                     "context.\n\n"
                 )
 
+            # Youth-sport symmetry (YOUTH_SPORT_CLASSIFIER_FIX, default OFF).
+            # See _youth_sport_classifier_fix_enabled for the trace. OFF =
+            # the historical two lines, byte for byte.
+            if _youth_sport_classifier_fix_enabled():
+                youth_sport_include_line = _YOUTH_SPORT_INCLUDE_LINE
+                adult_sports_exclusion_line = _ADULT_SPORTS_EXCLUSION_NARROWED
+            else:
+                youth_sport_include_line = ''
+                adult_sports_exclusion_line = _ADULT_SPORTS_EXCLUSION_BASE
+
             prompt = f"""{intro}Here are email summaries. For each one, decide if it's KID-RELATED or NOT.
 
 An email is KID-RELATED if it's about:
 - Schools, teachers, classes, grades, homework, school events, school newsletters
 - Kids' activities: sports teams, dance studios, music schools, art classes, camps, lessons, recitals, performances, rehearsals, tournaments, games, meets, concerts
-- Specific activities: ballet, baseball, soccer, basketball, swimming, gymnastics, karate, hockey, lacrosse, volleyball, cheerleading, scouts, robotics, coding, chess club, drama, theater, choir, band, orchestra
+- Specific activities: ballet, baseball, soccer, basketball, swimming, gymnastics, karate, hockey, lacrosse, volleyball, cheerleading, scouts, robotics, coding, chess club, drama, theater, choir, band, orchestra{youth_sport_include_line}
 - Childcare: daycare, caregiver, babysitter, afterschool programs, before/after care
 - Kids' health: pediatrician, dentist, orthodontist, allergist, speech therapy, occupational therapy, well-child visits, immunizations
 - Kids' social: playdates, birthday party invitations (from Evite, Paperless Post, Partiful, etc. if clearly for a child's party)
@@ -2538,7 +2607,7 @@ An email is NOT kid-related if it's:
 - Financial/banking/credit card (unless tuition, school fees, or kids' savings)
 - THE PARENT'S OWN personal appointments: adult doctor, adult dentist, adult fitness classes, adult social events, hair salon, car service, etc.
 - Pet/veterinary appointments
-- Adult recreational sports leagues (the parent's own tennis, golf, softball, etc.)
+{adult_sports_exclusion_line}
 - Real estate, home services, travel deals
 - Subscription services (Netflix, Spotify, etc.)
 

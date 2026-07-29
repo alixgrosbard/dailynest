@@ -885,6 +885,85 @@ def _closure_schedule_change_routing_enabled() -> bool:
     render."""
     from user_config import env_flag
     return env_flag('CLOSURE_SCHEDULE_CHANGE_ROUTING', default_on=False)
+def _season_start_extraction_enabled() -> bool:
+    """Default-OFF flag (SEASON_START_EXTRACTION). On = prompt rule 4a tells the
+    model that a stated program/season/class-series START date is an EVENT in
+    its own right, even when the email's main purpose is registration, and that
+    a stated recurring weekly slot ('Mondays at 3:30pm') is carried verbatim
+    into that event's description.
+
+    WHY (measured, not assumed). The 2026-07-29 September class audit scored
+    activity_signup at 0% EXTRACTED_FULL on the founder's real Sept-2025
+    corpus, with at least one email whose demanded season start came back
+    extracted.start=False. The audit harness calls ClaudeParser._parse_batch,
+    which returns the model's RAW json (claude_parser.py:5517 ->
+    _parse_batch_single:5766 `return json.loads(response_text)`) with NONE of
+    the post-extraction validators attached — so that miss is the model's own
+    output, not a filter drop. Reading the fully-assembled prompt confirms the
+    cause: outside camp-specific text and two ACTION-EVENT LINKING *examples*
+    ('Submit camp registration deposit' before 'Summer camp begins'), no rule
+    anywhere states that a program start date is an event. The only rule
+    touching recurrence (rule 4) is purely NARROWING ('only create ONE event
+    for the next upcoming occurrence').
+
+    NOT a new rule slot: the rewritten rule 4 REPLACES the old one-liner and
+    keeps it verbatim as a sub-bullet, so the model reads one coherent rule
+    about program cadence instead of a bare restriction. Retail/marketing
+    'sale starts' is explicitly excluded so this cannot widen the promo class.
+
+    Read at call time so a Render env flip applies on the next parse with no
+    redeploy. OFF = byte-identical prompt to today."""
+    from user_config import env_flag
+    return env_flag('SEASON_START_EXTRACTION', default_on=False)
+
+
+# The rule-4 line exactly as it has always shipped. Emitted verbatim when
+# SEASON_START_EXTRACTION is OFF, so the flag-off prompt is byte-identical.
+_RULE_4_RECURRENCE_BASE = (
+    '4. For "weekly" or "recurring" mentions from official providers: only '
+    'create ONE event for the next upcoming occurrence.'
+)
+
+# Rule 4 REWRITTEN (PROGRAM / SEASON START IS AN EVENT). Rides
+# SEASON_START_EXTRACTION. This REPLACES the base line rather than adding a
+# rule slot beside it — the base guidance survives verbatim as the "no stated
+# start date" sub-bullet, so the model reads one coherent rule about program
+# cadence instead of a narrowing line plus a widening one (the B2 lesson: two
+# rules on the same subject read as a contradiction).
+_SEASON_START_RULE_4A = (
+    "4. A PROGRAM'S START DATE IS AN EVENT — EVEN IN A SIGN-UP EMAIL.\n"
+    "   When an email states when a program, season, league, class series,\n"
+    "   club, or lesson block BEGINS on a specific date — \"the season starts\n"
+    "   September 14\", \"ballet begins Oct 6\", \"first practice is Monday,\n"
+    "   Sept 8\", \"classes resume Sep 22\", \"our fall session kicks off 9/15\"\n"
+    "   — emit an EVENT on that date. Do this EVEN WHEN the email's main\n"
+    "   purpose is registration, payment, or a confirmation: a sign-up email\n"
+    "   that also says when the thing starts owes the parent BOTH rows.\n"
+    "     - The registration/payment deadline stays a SEPARATE action_item\n"
+    "       with its own `deadline`. Set that action's `related_event_title`\n"
+    "       to the start event's exact title (ACTION-EVENT LINKING rules).\n"
+    "     - Title the event so the parent knows what is starting and for\n"
+    "       whom: \"Fall Soccer season starts\", \"Ballet classes begin\".\n"
+    "       Do not title it with the registration (\"Register for ballet\") —\n"
+    "       that is the action item, not the event.\n"
+    "     - RECURRING WEEKLY SLOT: when the email states the ongoing slot\n"
+    "       (\"Mondays at 3:30pm\", \"Tuesdays and Thursdays 4-5\", \"every\n"
+    "       Saturday at 9am\"), copy that phrase VERBATIM into the start\n"
+    "       event's `description`. It is the parent's weekly planning fact\n"
+    "       and nothing else in the output carries it. Do NOT invent extra\n"
+    "       events for the later occurrences — only the stated start date\n"
+    "       gets an event (see the sub-bullet below).\n"
+    "     - NO STATED START DATE: unchanged from before. For a \"weekly\" or\n"
+    "       \"recurring\" mention from an official provider with no start date\n"
+    "       given, create ONE event for the next upcoming occurrence only.\n"
+    "     - This NEVER overrides rule 1. If the email names no specific start\n"
+    "       date, emit no start event — do not guess one from the sign-up\n"
+    "       deadline or from the send date.\n"
+    "     - NOT a program start: a retailer's or marketer's \"sale starts\n"
+    "       Friday\", \"early-bird pricing begins\", \"enrollment opens Monday\".\n"
+    "       Those stay under WHAT TO SKIP / the action-item rules. This rule\n"
+    "       is about when THE CHILD'S PROGRAM ITSELF begins."
+)
 
 
 # Rule 2k (CAMP MILESTONE / SPECIAL DAYS) is INSEPARABLE from its phantom-date
@@ -6015,6 +6094,13 @@ Return ONLY the JSON object. No commentary."""
         else:
             rule_7_example_tail = _RULE_7_EXAMPLE_TAIL_DEFAULT
             closure_rule_7c = ''
+        # Rule 4 (recurrence). SEASON_START_EXTRACTION swaps the bare narrowing
+        # line for the version that also says a stated program/season START is
+        # an event and carries the recurring slot into its description. Flag
+        # OFF = the historical one-liner, byte for byte.
+        rule_4_recurrence = (_SEASON_START_RULE_4A
+                             if _season_start_extraction_enabled()
+                             else _RULE_4_RECURRENCE_BASE)
 
         prompt = f"""{self._role_header()}
 
@@ -6407,7 +6493,7 @@ STRICT RULES:
 
 {self._rule_3_conversations()}
 
-4. For "weekly" or "recurring" mentions from official providers: only create ONE event for the next upcoming occurrence.
+{rule_4_recurrence}
 
 5. Read dates EXACTLY as written. If email says "April 12" the date is April 12. Do not change it.
    - If an invite says "Thu. Jun. 11" the date is June 11, NOT today's date. NEVER substitute today's date when a specific date is stated in the email.
