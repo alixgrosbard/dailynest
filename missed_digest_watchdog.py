@@ -1,0 +1,316 @@
+"""Missed-digest watchdog check (brief B3, 2026-07-29).
+
+Runs inside the EXISTING stale-digest watchdog sweep
+(web_server.run_watchdog_sweep, hit by the dailynest-watchdog Render cron
+every 10 minutes, and by the in-process APScheduler backup). For each active
+household it computes today's expected send time in the household's OWN
+timezone, mirroring scheduler.py's computation (_schedule_household_digest +
+_catch_up_missed_household_digests), and when the send is more than
+GRACE_MINUTES late with no success row in digest_jobs for the household's
+PRIMARY member today, emails NOTIFY_EMAIL via notifications.send_alert_email.
+
+Design constraints (docs/execution/SONNET_BRIEFS_2026-07-29.md, B3):
+- No new cron / service / table. The dedup marker is a digest_quality_events
+  row of kind='digest_missed_alert' (at most ONE alert per household per
+  local day; markers are only written after a successful send, so a failed
+  alert send retries on the next sweep).
+- Partner-role members have no digests of their own (the household's one
+  digest is recorded under the primary's user_id — see digest_qa.py's
+  household-aware silence check). This check keys on primary_user_id only,
+  so a partner can never false-alarm.
+- Fail-soft everywhere: any error skips that household (recorded in the
+  returned dict) and never raises into the sweep.
+- Ships dark: MISSED_DIGEST_ALERT_ENABLED (env, read at CALL time so a
+  Render flip needs no redeploy) gates the email + dedup marker. Default
+  OFF = shadow mode: the sweep JSON reports would-alert households under
+  'missed' but nothing is sent and no marker is written. Rollback = unset
+  the env var.
+
+Deliberate scope choices:
+- Only the FIRST send of a twice_daily schedule is watched (one success row
+  today counts the household as covered). Smallest correct change; a missed
+  second send is out of scope here.
+- A household the scheduler would never schedule (bad timezone, not
+  onboarded, weekly on another day) has NO expected send today, so the
+  watchdog abstains rather than false-alarms — mirroring the scheduler is
+  the contract.
+- Reauth-paused households (scheduler deliberately skips them) ARE alerted,
+  with reason 'reauth_required': they are exactly the silently-dark class
+  this watchdog exists for. Dedup caps the noise at one alert per household
+  per day.
+"""
+
+import os
+from datetime import datetime, timedelta
+
+import pytz
+
+ALERT_KIND = 'digest_missed_alert'
+GRACE_MINUTES = 30
+_DAY_TOKENS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+_SENT_STATUSES = ('success', 'duplicate_blocked')
+
+
+def alerts_enabled() -> bool:
+    """Env kill switch, read at call time. Default OFF (shadow mode)."""
+    v = (os.environ.get('MISSED_DIGEST_ALERT_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def expected_send_local(household: dict, now_utc: datetime):
+    """Today's expected FIRST send as an aware local datetime, or None.
+
+    None means today is not a send day for this household, or the
+    schedule/timezone is unusable — in scheduler.py those households get no
+    cron job, so no send is expected and the watchdog abstains.
+
+    Mirrors scheduler.py exactly:
+    - timezone default 'America/New_York'; unparseable tz -> no job (None).
+    - digest_time '19:00' or '07:00,19:00'; first PARSEABLE entry wins;
+      none parseable -> (7, 0).
+    - weekly frequency -> only digest_days' day (invalid token -> 'mon');
+      digest_days 'weekdays' -> mon-fri; else every day.
+    - The expected datetime is built with now_local.replace(hour, minute),
+      the same pattern the scheduler's catch-up uses (including its DST
+      edge behavior on transition days).
+    """
+    tz_str = household.get('timezone') or 'America/New_York'
+    try:
+        tz = pytz.timezone(tz_str)
+    except Exception:
+        return None
+    now_local = now_utc.astimezone(tz)
+
+    freq = household.get('digest_frequency') or 'daily'
+    days = household.get('digest_days') or 'everyday'
+    today_token = _DAY_TOKENS[now_local.weekday()]
+    if freq == 'weekly':
+        day_of_week = days if days in _DAY_TOKENS else 'mon'
+        if today_token != day_of_week:
+            return None
+    elif days == 'weekdays':
+        if today_token in ('sat', 'sun'):
+            return None
+
+    raw = household.get('digest_time') or '07:00'
+    parsed = []
+    for t in [p.strip() for p in str(raw).split(',')]:
+        try:
+            h, m = map(int, t.split(':'))
+            parsed.append((h, m))
+        except (ValueError, TypeError):
+            continue
+    if not parsed:
+        parsed = [(7, 0)]
+    h, m = parsed[0]
+    try:
+        return now_local.replace(hour=h, minute=m, second=0, microsecond=0)
+    except Exception:
+        return None
+
+
+def _billing_canceled(primary_uid: str) -> bool:
+    """Only explicit cancellations suppress the alert (mirrors the
+    scheduler's skip). Fail-open to 'not canceled' so a Stripe hiccup never
+    silences a real miss."""
+    try:
+        from billing import get_subscription_status
+        return (get_subscription_status(primary_uid) or {}).get('status') == 'canceled'
+    except Exception as e:                        # noqa: BLE001 — fail-soft
+        print(f"[missed-digest] billing check failed (treating as active): {e}")
+        return False
+
+
+def _check_household(db, household: dict, now_utc: datetime):
+    """Evaluate one household. Returns a dict: either {'_skip': reason} or a
+    would-alert record. Raises nothing on the happy path; the caller wraps
+    the whole call anyway."""
+    hh_id = household.get('id')
+    primary_uid = household.get('primary_user_id')
+    if not primary_uid:
+        return {'_skip': 'no_primary'}
+
+    expected = expected_send_local(household, now_utc)
+    if expected is None:
+        return {'_skip': 'not_a_send_day'}
+
+    now_local = now_utc.astimezone(expected.tzinfo)
+    if now_local <= expected + timedelta(minutes=GRACE_MINUTES):
+        return {'_skip': 'before_grace'}
+
+    # 'Today' window: local midnight converted to the UTC string format both
+    # digest_jobs.created_at and digest_quality_events.created_at store
+    # (SQLite CURRENT_TIMESTAMP, 'YYYY-MM-DD HH:MM:SS' UTC).
+    midnight_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    since_utc = midnight_local.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+    sent = db.has_digest_job_since(primary_uid, since_utc, statuses=_SENT_STATUSES)
+    if sent is None:
+        return {'_skip': 'jobs_query_error'}
+    if sent:
+        return {'_skip': 'sent_today'}
+
+    # A run started today and still in flight (catch-up or retry) resolves
+    # within the stale-job TTL; let the next sweep judge it.
+    running = db.has_digest_job_since(primary_uid, since_utc, statuses=('running',))
+    if running:
+        return {'_skip': 'job_running_today'}
+
+    already = db.has_quality_event_since(primary_uid, ALERT_KIND, since_utc)
+    if already is None:
+        # Dedup unreadable: abstain rather than risk an alert loop. The
+        # skip bucket keeps the failure visible in the sweep JSON.
+        return {'_skip': 'dedup_query_error'}
+    if already:
+        return {'_skip': 'already_alerted_today'}
+
+    email = ''
+    try:
+        email = (db.get_user(primary_uid) or {}).get('email') or ''
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+
+    # Intentional-quiet states, checked LAST (cheapest path first; these run
+    # only for a household that would otherwise alert). Each is fail-open:
+    # a check error keeps the alert rather than silencing it.
+    try:
+        if not db.household_is_onboarded(hh_id):
+            # Scheduler never schedules these -> no send was expected.
+            return {'_skip': 'not_onboarded'}
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+    try:
+        import digest_safety_gate as _dsg
+        if _dsg.digests_paused() and not _dsg.is_exempt(email):
+            return {'_skip': 'digests_paused'}
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+    try:
+        if db.is_paused(primary_uid, today_iso=now_local.strftime('%Y-%m-%d')):
+            return {'_skip': 'vacation_paused'}
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+    if _billing_canceled(primary_uid):
+        return {'_skip': 'billing_canceled'}
+
+    reason = 'no_success_job_today'
+    try:
+        if db.is_reauth_required(primary_uid):
+            reason = 'reauth_required'
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+
+    last_job = None
+    try:
+        lj = db.get_latest_digest_job(primary_uid) or {}
+        if lj:
+            last_job = (f"{lj.get('status')} at {lj.get('created_at')} "
+                        f"({lj.get('trigger_source')})")
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+
+    return {
+        'household_id': hh_id,
+        'primary_user_id': primary_uid,
+        'email': email,
+        'expected_local': expected.strftime('%Y-%m-%d %H:%M'),
+        'timezone': tz_str_of(household),
+        'reason': reason,
+        'last_job': last_job,
+    }
+
+
+def tz_str_of(household: dict) -> str:
+    return str(household.get('timezone') or 'America/New_York')
+
+
+def _send_alert(db, missed: list, send_alert_fn=None):
+    """One aggregated email for every newly-missed household, then one dedup
+    marker per household. Returns (alerted_count, error_or_None). Markers are
+    written only after a successful send so a failed send retries next sweep."""
+    if send_alert_fn is None:
+        from notifications import send_alert_email as send_alert_fn
+    n = len(missed)
+    subject = (f"DailyNest watchdog: {n} household"
+               f"{'s' if n != 1 else ''} missed today's digest")
+    lines = [
+        "The digest watchdog found households whose scheduled digest is more "
+        f"than {GRACE_MINUTES} minutes late with no successful send recorded "
+        "today (their local day).",
+        "",
+    ]
+    for m in missed:
+        lines.append(
+            f"- {m.get('email') or m.get('primary_user_id')}: expected "
+            f"{m.get('expected_local')} {m.get('timezone')}; "
+            f"reason: {m.get('reason')}; last job: {m.get('last_job') or 'none on record'}"
+        )
+    lines += [
+        "",
+        "Each household is alerted at most once per day. Start at "
+        "/admin/digest-jobs or the scheduler health card on /admin.",
+    ]
+    try:
+        send_alert_fn(subject, "\n".join(lines))
+    except Exception as e:                        # noqa: BLE001 — fail-soft
+        return 0, f"alert send failed: {e}"
+    for m in missed:
+        try:
+            db.log_quality_event(
+                user_id=m.get('primary_user_id'),
+                user_email=m.get('email') or None,
+                kind=ALERT_KIND,
+                detail=(f"household={m.get('household_id')} "
+                        f"expected={m.get('expected_local')} {m.get('timezone')} "
+                        f"reason={m.get('reason')}"),
+            )
+        except Exception as e:                    # noqa: BLE001 — fail-soft
+            # log_quality_event is itself fail-soft; belt and suspenders.
+            print(f"[missed-digest] dedup marker write failed: {e}")
+    return n, None
+
+
+def check_missed_digests(db, now_utc=None, send_alert_fn=None, enabled=None) -> dict:
+    """Run the missed-digest check across all active households.
+
+    Never raises. Returns a JSON-safe summary the sweep endpoint exposes:
+    {enabled, households_checked, missed: [...], alerts_sent, deduped,
+     skipped: {reason: count}, errors: [...]}.
+
+    now_utc / send_alert_fn / enabled are injectable for tests; production
+    callers pass nothing.
+    """
+    out = {'enabled': None, 'households_checked': 0, 'missed': [],
+           'alerts_sent': 0, 'deduped': 0, 'skipped': {}, 'errors': []}
+    try:
+        if now_utc is None:
+            now_utc = datetime.now(pytz.utc)
+        elif now_utc.tzinfo is None:
+            now_utc = pytz.utc.localize(now_utc)
+        if enabled is None:
+            enabled = alerts_enabled()
+        out['enabled'] = bool(enabled)
+
+        households = db.get_active_households() or []
+        for household in households:
+            try:
+                out['households_checked'] += 1
+                rec = _check_household(db, household, now_utc)
+                skip = rec.get('_skip')
+                if skip:
+                    out['skipped'][skip] = out['skipped'].get(skip, 0) + 1
+                    if skip == 'already_alerted_today':
+                        out['deduped'] += 1
+                    continue
+                out['missed'].append(rec)
+            except Exception as e:                # noqa: BLE001 — fail-soft
+                out['errors'].append(f"household {household.get('id')}: {e}")
+
+        if out['missed'] and enabled:
+            alerted, err = _send_alert(db, out['missed'], send_alert_fn)
+            out['alerts_sent'] = alerted
+            if err:
+                out['errors'].append(err)
+    except Exception as e:                        # noqa: BLE001 — fail-soft
+        out['errors'].append(f"check error: {e}")
+    return out

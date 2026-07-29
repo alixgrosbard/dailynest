@@ -10815,6 +10815,44 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def has_digest_job_since(self, user_id: str, since_utc_iso: str,
+                             statuses=('success', 'duplicate_blocked')):
+        """True iff a digest_jobs row for user_id with status in `statuses`
+        was created at/after since_utc_iso ('YYYY-MM-DD HH:MM:SS', UTC — the
+        format CURRENT_TIMESTAMP writes). Used by the missed-digest watchdog
+        (missed_digest_watchdog.py). Fail-soft: returns None (not False) on
+        any error so the caller can abstain instead of reading an error as
+        'no send happened' and false-alarming."""
+        try:
+            qmarks = ','.join('?' for _ in statuses)
+            with self._connection() as conn:
+                row = conn.execute(
+                    f"SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                    f"AND status IN ({qmarks}) AND created_at >= ? LIMIT 1",
+                    (user_id, *statuses, since_utc_iso)).fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] has_digest_job_since failed: {e}")
+            return None
+
+    def has_quality_event_since(self, user_id: str, kind: str,
+                                since_utc_iso: str):
+        """True iff a digest_quality_events row (user_id, kind) exists
+        at/after since_utc_iso. Dedup-marker read for the missed-digest
+        watchdog (kind='digest_missed_alert'). Fail-soft: returns None on
+        any error so the caller can abstain (no alert, failure visible in
+        the sweep JSON) rather than alert-loop."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM digest_quality_events "
+                    "WHERE user_id = ? AND kind = ? AND created_at >= ? LIMIT 1",
+                    (user_id, kind, since_utc_iso)).fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] has_quality_event_since failed: {e}")
+            return None
+
     # ============ CHILD HISTORY TIMELINE ============
 
     def save_history_items(self, user_id: str, parsed_data: dict):
