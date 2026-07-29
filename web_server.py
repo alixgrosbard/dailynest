@@ -18809,29 +18809,60 @@ def admin_qa_spot_check():
 
 @app.route('/admin/qa/findings')
 def admin_qa_findings():
-    """Full durable list of a day's Digest Spot-Check QA findings (JSON).
+    """Digest Spot-Check worklist: the open REPAIR QUEUE, one day's raw
+    findings, or a mark-repaired action (JSON).
 
-    The QA email caps display at 10 per section ('...and N more'); this returns
-    ALL persisted findings for the run so the overnight fixer agent has the
-    complete worklist. Read-only. Defaults to today (UTC).
+    Default (no params): the open repair queue — every distinct finding from
+    the last 14 days not marked repaired since it last occurred, oldest first,
+    deduped across nights by fingerprint. This is the fixer worklist; work it
+    top-down and mark each item as it's actually repaired IN THE USER'S DATA
+    (rendered digest is the acceptance test, not this endpoint).
 
-    Usage: /admin/qa/findings?key=...&date=YYYY-MM-DD
+    Usage:
+      /admin/qa/findings?key=...                          -> open repair queue
+      /admin/qa/findings?key=...&days=30                  -> wider queue window
+      /admin/qa/findings?key=...&date=YYYY-MM-DD          -> one run's raw rows
+      /admin/qa/findings?key=...&repaired=<fingerprint>&note=...
+          -> mark a queue entry repaired (re-opens automatically if the same
+             finding recurs on a later night)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
-    from datetime import datetime as _dt
+    db = Database()
+
+    fp = (request.args.get('repaired') or '').strip()
+    if fp:
+        note = (request.args.get('note') or '').strip()
+        ok = db.record_finding_repaired(fp, note=note or None)
+        if not ok:
+            return {'error': 'repair not recorded (empty or write failed)'}, 400
+        from digest_qa import build_repair_queue
+        return {'repaired': fp, 'note': note,
+                'open_count': len(build_repair_queue(db))}, 200
+
     date = (request.args.get('date') or '').strip()
-    if not date:
-        date = _dt.utcnow().strftime('%Y-%m-%d')
+    if date:
+        try:
+            findings = db.get_qa_findings(date)
+        except Exception as e:
+            return {'error': f'{type(e).__name__}: {e}'}, 500
+        return {'date': date, 'count': len(findings),
+                'findings': findings}, 200
 
     try:
-        findings = Database().get_qa_findings(date)
+        days = max(1, min(int(request.args.get('days', '14')), 90))
+    except ValueError:
+        days = 14
+    try:
+        from digest_qa import build_repair_queue
+        queue = build_repair_queue(db, lookback_days=days)
     except Exception as e:
         return {'error': f'{type(e).__name__}: {e}'}, 500
-    return {'date': date, 'count': len(findings), 'findings': findings}, 200
+    return {'lookback_days': days, 'open_count': len(queue),
+            'queue': queue}, 200
 
 
 @app.route('/admin/qa/morning-report')

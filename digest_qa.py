@@ -178,6 +178,90 @@ def quality_topline(gate_stats):
             f"yesterday; {held} held (strict), {released} released.")
 
 
+def build_repair_queue(db, lookback_days=14):
+    """The OPEN repair queue: every distinct spot-check finding from the last
+    `lookback_days` that has NOT been marked repaired since it last occurred.
+
+    Loop closure (2026-07-29): the spot-check reported nightly and persisted
+    findings, but nothing tracked repair — the overnight fixer habit lapsed
+    silently around Jul 22 while the readouts kept coming. The queue makes the
+    lapse visible and gives any session a durable worklist. Grouping key is the
+    morning report's finding fingerprint (user + date-normalized text), so the
+    same issue re-flagged across nights is ONE queue entry; a repair followed
+    by a NEWER occurrence re-opens automatically (a repair that didn't stick
+    can't stay 'done'). Read-only; fail-soft to []."""
+    try:
+        from morning_report import _finding_fingerprint
+        rows = db.get_recent_qa_findings(hours=int(lookback_days) * 24)
+        repairs = db.get_finding_repairs(lookback_days=int(lookback_days) + 31)
+    except Exception as e:                           # noqa: BLE001 — fail-soft
+        print(f"[qa-repair] queue build skipped: {e}")
+        return []
+    _SEV_RANK = {'catastrophic': 0, 'high': 1, 'major': 1, 'medium': 2,
+                 'low': 3}
+    groups = {}
+    for r in rows or []:
+        try:
+            fp = _finding_fingerprint(r)
+        except Exception:                            # noqa: BLE001
+            fp = ''
+        if not fp:
+            continue
+        g = groups.setdefault(fp, {
+            'fingerprint': fp,
+            'user_email': r.get('user_email'),
+            'message': r.get('message') or '',
+            'severity': r.get('severity'),
+            'nights': set(),
+            'first_seen': str(r.get('created_at') or ''),
+            'last_seen': str(r.get('created_at') or ''),
+        })
+        ts = str(r.get('created_at') or '')
+        if ts and ts < g['first_seen']:
+            g['first_seen'] = ts
+        if ts and ts > g['last_seen']:
+            g['last_seen'] = ts
+            g['message'] = r.get('message') or g['message']
+        if r.get('run_date'):
+            g['nights'].add(r['run_date'])
+        if (_SEV_RANK.get((r.get('severity') or '').lower(), 2)
+                < _SEV_RANK.get((g['severity'] or '').lower(), 2)):
+            g['severity'] = r.get('severity')
+    out = []
+    for fp, g in groups.items():
+        repaired_at = repairs.get(fp)
+        if repaired_at and repaired_at >= g['last_seen']:
+            continue                                 # repaired and stayed fixed
+        g['nights'] = len(g['nights']) or 1
+        out.append(g)
+    # Oldest unrepaired first: the longer it has sat, the more it owes.
+    out.sort(key=lambda g: (g['first_seen'], g['user_email'] or ''))
+    return out
+
+
+def repair_queue_line(db, lookback_days=14):
+    """One-line queue summary for the nightly email, so a lapsed repair habit
+    is visible to the founder every morning. None when the DB can't say (fake
+    DBs, read failure) — the email renders without the line, never wrongly
+    claims 'empty'."""
+    if not hasattr(db, 'get_finding_repairs'):
+        return None
+    try:
+        queue = build_repair_queue(db, lookback_days=lookback_days)
+    except Exception:                                # noqa: BLE001 — fail-soft
+        return None
+    if not queue:
+        return ("Repair queue: empty - everything flagged in the last "
+                f"{int(lookback_days)} days is repaired.")
+    oldest = queue[0]['first_seen'][:10]
+    repeat = sum(1 for g in queue if g['nights'] >= 3)
+    bits = f"Repair queue: {len(queue)} open (oldest first seen {oldest}"
+    if repeat:
+        bits += f"; {repeat} seen 3+ nights"
+    bits += "). Full list + mark-repaired: /admin/qa/findings"
+    return bits
+
+
 def digest_health_section(db, today_iso=None):
     """The daily 'digest health' vital-sign block (presend-quality §5): this week
     vs the prior week — sent / held / auto-fixed / hidden / flagged-by-type, from
@@ -246,7 +330,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
                     stale_users=None, gate_stats=None,
                     recall_summary=None, detected_camps_summary=None,
-                    health_section=''):
+                    health_section='', repair_line=None):
     """Assemble the plain-text founder QA email. Returns (subject, body).
 
     reviewed: [{user, item_count, findings: [Finding], sent_label?}] — gate +
@@ -342,6 +426,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         body = "\n".join(
             [f"Digest spot-check - {date_str}", ""]
             + ([topline, ""] if topline else [])
+            + ([repair_line, ""] if repair_line else [])
             + ([health_section, ""] if health_section else [])
             + [f"Read {n_read} digests. All looked clean today.", "", footer])
         return subject, body
@@ -361,6 +446,8 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     lines = [f"Digest spot-check - {date_str}", ""]
     if topline:
         lines += [topline, ""]
+    if repair_line:
+        lines += [repair_line, ""]
     if health_section:
         lines += [health_section, ""]
     n_with = sum(1 for r in (reviewed or []) if r.get("findings"))
@@ -849,6 +936,10 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         health = digest_health_section(db, today_iso)
     except Exception:
         health = ''
+    try:
+        repair = repair_queue_line(db)
+    except Exception:
+        repair = None
     subject, body = build_qa_report(today_iso, reviewed, coverage,
                                     kids_without_camp, usage_total,
                                     regression_summary=regression_summary,
@@ -856,7 +947,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
                                     gate_stats=gate_stats,
                                     recall_summary=recall_summary,
                                     detected_camps_summary=detected_camps_summary,
-                                    health_section=health)
+                                    health_section=health,
+                                    repair_line=repair)
 
     # --- Persist EVERY finding (Fix 1, 2026-07-07) ---
     # The email caps DISPLAY at _SECTION_CAP; the durable worklist keeps them
