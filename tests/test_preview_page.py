@@ -53,7 +53,8 @@ R2_SECTION_ORDER = [
     'Two parents,',          # Share the load
     'One membership.',       # Pricing
     'We text you first.',    # Texting demo, now after pricing
-    'A few <em>questions.',  # FAQ
+    # FAQ section removed from the homepage 2026-07-29 (founder: "Remove the
+    # question section"). The full FAQ lives at /faq, linked from the footer.
 ]
 
 

@@ -211,6 +211,39 @@
         .sd-cta h2 { font-size: 24px; }
         .sd-footer { flex-direction: column; gap: 8px; text-align: center; padding: 24px 20px; }
     }
+
+/* Current digest format (2026-07-29 rebuild). Mirrors the design system's
+   "Digest Phone Mockup - Fall.html" and the live new-variant render. */
+.sdn-body { background: var(--cream, #FDF8F3); padding: 22px 26px 26px; }
+.sdn-brand img { height: 20px; display: block; margin-bottom: 10px; }
+.sdn-headline { font-family: 'Fraunces', Georgia, serif; font-size: 26px; font-weight: 400;
+                line-height: 1.1; letter-spacing: -0.5px; color: var(--coral, #E8726A);
+                margin: 0 0 8px; }
+.sdn-headline em { color: var(--blue, #4A7AE5); font-style: italic; }
+.sdn-divider { display: flex; gap: 8px; margin: 12px 0 0; }
+.sdn-divider i { width: 5px; height: 7px; border-radius: 50%; background: var(--line, #E4DCD0); display: block; }
+.sdn-divider i:nth-child(2) { background: var(--coral, #E8726A); }
+.sdn-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase;
+               color: var(--coral, #E8726A); margin: 18px 0 0; }
+.sdn-item { padding: 11px 0; border-bottom: 1px solid var(--line, #E4DCD0); }
+.sdn-item:last-of-type { border-bottom: 0; }
+.sdn-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 3px; }
+.sdn-date { font-size: 12px; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase; color: var(--ink, #1A1A1F); }
+.sdn-kid { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px;
+           font-size: 11px; font-weight: 700; line-height: 1.5; white-space: nowrap; flex: none; }
+.sdn-kid-a { background: #E6F1ED; color: #2D6A4F; }
+.sdn-kid-b { background: var(--coral-soft, #FBE6E1); color: var(--coral-deep, #D55A53); }
+.sdn-title { font-family: 'Fraunces', Georgia, serif; font-size: 17px; font-weight: 400;
+             color: var(--ink, #1A1A1F); line-height: 1.25; margin: 0; }
+.sdn-time { font-size: 0.82em; color: var(--text-mute, #8A8A94); white-space: nowrap; }
+.sdn-meta { font-size: 12.5px; font-weight: 500; color: var(--text-mute, #8A8A94); line-height: 1.4; margin: 2px 0 0; }
+.sdn-acts { display: flex; align-items: center; justify-content: space-between; margin-top: 5px; }
+.sdn-cal { font-size: 13px; font-weight: 700; color: var(--blue, #4A7AE5); }
+.sdn-mutes { display: flex; gap: 18px; }
+.sdn-mutes span { font-size: 12px; font-weight: 500; color: var(--text-mute, #8A8A94); }
+.sdn-foot { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line, #E4DCD0);
+            font-size: 12px; color: var(--text-mute, #8A8A94); line-height: 1.6; }
+
 </style>
 
 <!-- Nav (logged-out) -->
@@ -232,100 +265,69 @@
 
 <!-- Digest Preview -->
 <section class="sd-demo">
+    {#- REBUILT 2026-07-29. The previous mockup was hand-built in March and had
+        drifted badly: a prose summary block, an "Upcoming Events" heading, a
+        stale date, and only a "+ Calendar" control. The live digest has used
+        Today / Tomorrow / Next week with kid pills and three controls
+        (+ Calendar, Hide, See email) since the 2026-07-15 layout flip. That
+        mattered more than usual once the homepage started sending visitors
+        here as its proof-of-product CTA: a stale sample is a worse argument
+        than no sample. Markup follows the design system's own current file,
+        "Digest Phone Mockup - Fall.html". Durable fix (render this page FROM
+        digest_sender with fixture data, so it can never drift again) is on the
+        Roadmap. -#}
     <div class="email-frame">
         <div class="email-chrome">
             <div class="email-dots"><span></span><span></span><span></span></div>
-            <div class="email-subject">DailyNest | Mar 28</div>
+            <div class="email-subject">DailyNest &middot; This week ahead</div>
             <div style="width: 30px;"></div>
         </div>
-        <div class="email-body">
+        <div class="email-body sdn-body">
+            <div class="sdn-brand"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></div>
+            <h2 class="sdn-headline">This week <em>ahead, Sarah.</em></h2>
+            <div class="sdn-divider"><i></i><i></i><i></i></div>
 
-            <!-- Brand -->
-            <div class="dp-header">
-                <div class="dp-brand"><img src="/static/logo.svg" alt="DailyNest" style="height: 26px;"></div>
+            <p class="sdn-eyebrow">Today</p>
+            <div class="sdn-item">
+                <div class="sdn-top">
+                    <p class="sdn-title">School health forms due</p>
+                    <span class="sdn-kid sdn-kid-a">Ethan</span>
+                </div>
+                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
             </div>
 
-            <!-- Summary -->
-            <div class="dp-summary">
-                <div class="dp-date">Saturday, March 28th</div>
-                <div class="dp-text">Happy Saturday, Sarah! It's a quiet spring break weekend, no school emails for Ethan or Lily today. Coming up fast: Ethan has his dental treatment Monday morning, and Lily's school account balance is due by Tuesday.</div>
+            <p class="sdn-eyebrow">Tomorrow</p>
+            <div class="sdn-item">
+                <div class="sdn-top">
+                    <p class="sdn-title">Fall ballet class starts <span class="sdn-time">&middot; 3:15 pm</span></p>
+                    <span class="sdn-kid sdn-kid-b">Lily</span>
+                </div>
+                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
             </div>
 
-            <!-- Events -->
-            <div class="dp-section-title">Upcoming Events</div>
-            <div class="dp-event-card">
-                <div class="dp-event-row">
-                    <div>
-                        <div class="dp-pill dp-pill-medical">MEDICAL</div>
-                        <div class="dp-event-title">Ethan, dental treatment with Dr. Patel</div>
-                        <div class="dp-event-meta">Monday, March 30 &middot; 11:45 AM &middot; 150 E 58th St</div>
-                    </div>
-                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
+            <p class="sdn-eyebrow">Next week</p>
+            <div class="sdn-item">
+                <div class="sdn-top">
+                    <span class="sdn-date">Thu, Sep 3</span>
+                    <span class="sdn-kid sdn-kid-b">Lily</span>
                 </div>
-                <div class="dp-event-row">
-                    <div>
-                        <div class="dp-pill dp-pill-social">SOCIAL</div>
-                        <div class="dp-event-title">Maya's birthday party (Lily invited)</div>
-                        <div class="dp-event-meta">Friday, April 3 &middot; 2:00 PM &middot; Play Street</div>
-                    </div>
-                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
-                </div>
-                <div class="dp-event-row">
-                    <div>
-                        <div class="dp-pill dp-pill-school">SCHOOL</div>
-                        <div class="dp-event-title">Spring Pictures Day</div>
-                        <div class="dp-event-meta">Monday, April 6</div>
-                    </div>
-                    <span class="dp-cal-btn" style="cursor: default;">+ Calendar</span>
-                </div>
+                <p class="sdn-title">Pre-K Phase Begins</p>
+                <p class="sdn-meta">Pick up at 11:30 am</p>
+                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
             </div>
 
-            <!-- To Do List -->
-            <div class="dp-section-title" style="margin-top: 12px;">To Do List</div>
-            <div class="dp-event-card">
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">Pay school account balance</div>
-                        <div class="dp-event-meta">Due Tuesday, March 31 &middot; Lily</div>
-                    </div>
+            <div class="sdn-item">
+                <div class="sdn-top">
+                    <span class="sdn-date">Sat, Sep 5</span>
+                    <span class="sdn-kid sdn-kid-a">Ethan</span>
                 </div>
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">Review insurance pre-treatment estimate</div>
-                        <div class="dp-event-meta">Ethan &middot; dental treatment Monday</div>
-                    </div>
-                </div>
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">Bring nut-free snack for class party</div>
-                        <div class="dp-event-meta">Due Wednesday, April 1 &middot; Lily</div>
-                    </div>
-                </div>
-                <div class="dp-todo-row">
-                    <div class="dp-checkbox"></div>
-                    <div>
-                        <div class="dp-event-title">RSVP to Maya's birthday party</div>
-                        <div class="dp-event-meta">Lily &middot; April 3 at Play Street</div>
-                    </div>
-                </div>
+                <p class="sdn-title">Soccer practice <span class="sdn-time">&middot; 11:00 am</span></p>
+                <p class="sdn-meta">Time changed, was 9:00 am</p>
+                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
             </div>
 
-            <!-- Footer -->
-            <div class="dp-footer">
-                <div class="dp-footer-msg">You're on top of it. Go enjoy your evening.</div>
-                <div style="height: 1px; background: #D1D1D6; margin: 10px 0;"></div>
-                <div class="dp-footer-brand">DailyNest <span>&middot; Your daily parent briefing</span></div>
-            </div>
-
+            <div class="sdn-foot">You're on top of it. Enjoy your day.</div>
         </div>
-    </div>
-
-    <!-- Post-demo callout -->
-    <div class="sd-callout">
-        <p>This took 90 seconds to read. Finding the same information by scrolling through the original emails would take a lot longer.</p>
     </div>
 </section>
 

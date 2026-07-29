@@ -52,7 +52,13 @@ class TestNoRealnessOrCompletenessClaim:
         text = self._src()
         assert '\U0001F49B' not in text
         assert '&#x1F49B;' not in text
-        assert "You're on top of it. Go enjoy your evening." in text
+        # Sentence updated 2026-07-29 when the mockup was rebuilt in the
+        # current digest format; the emoji assertions above are the real
+        # guard. The live digest signoff is time-of-day aware
+        # ("...your morning/afternoon/evening"); a static sample page has no
+        # time of day, so it uses the design system's "Enjoy your day."
+        assert "You're on top of it." in text
+        assert "Enjoy your day." in text
 
     def test_no_fabricated_precision_stat(self):
         text = self._src()
