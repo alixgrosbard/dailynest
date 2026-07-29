@@ -25,69 +25,37 @@ Four pillars. Everything on this roadmap serves one of them.
    text a photo from the pickup line; forward anything; the calendar
    filled in. Zero new apps, zero new habits to learn.
 
-## The phases
+## The phases (compacted 2026-07-29, founder direction: sooner)
 
-PHASE 0 — STOP THE BLEEDING (now → Aug 8, before the CA flood)
-Briefs B1-B7: new signups' first digest reads the newest mail; every
-vanished email gets a recorded reason; a missed digest pages us within 30
-minutes; the six prompt contradictions die; the copy stops promising what
-30% can't deliver; existing users' known-bad stored data is repaired.
-Pillar served: 1, plus the floor of 2.
-Done when: each brief's artifact is delivered and the CA freeze arms.
+PHASE 1 — THIS WEEK (→ Aug 8): THE FLOOR AND THE INSTRUMENT.
+Briefs B1-B8: newest mail read first, every vanished email recorded, a
+missed digest pages us in 30 minutes, prompt contradictions gone (DONE
+2026-07-29), honest copy, existing users' bad stored data repaired — and
+the scoreboard made honest so we can steer. Nightly: every SENT digest
+gets graded (cheap); the heavy full-inbox replay runs weekly. Both move
+off the production server so grading can never hurt customers.
+Done when: each brief's artifact delivered; two weekly numbers that move
+for explained reasons.
 
-PHASE 1 — AN HONEST INSTRUMENT (parallel, → mid-Aug)
-The scoreboard reads what the parser read, scores what customers received
-(Resend-verified), and counts what was dropped. Weekly number published
-every Monday, blind axes named, no softening. Ads throttled/waitlisted
-until a canary family's real digest passes founder review.
-Pillar served: 1. Nothing else can be steered without it.
-Done when: two consecutive weekly numbers move for explained reasons.
+PHASE 2 — AUGUST: CATCH MORE, AND BUILD THE LEAP IN SHADOW.
+The capture loop live (forward-in after your pilot, SMS ramp, miss-report
+in the digest; delayed-start ad waves). Recall fixes shipped one measured
+canary at a time, steered by the new drop evidence. The September-prep
+audit (B8) runs against last September's real emails. AND the
+understanding leap — related emails read together, per-kid memory made
+load-bearing — is BUILT NOW and scored in shadow beside the live engine
+all through August, not deferred to October.
+Done when: a customer's forward lands in her digest; the weekly number
+climbs 4 straight weeks; the shadow engine beats the live one on real
+mail.
 
-PHASE 2 — THE CAPTURE LOOP (Aug, founder-piloted)
-The moat's first brick: forward-in (founder pilots personally, then the
-digest footer invites it), SMS photo/text capture ramps beyond beta, the
-miss-report link lives IN the digest. Every miss a parent catches becomes
-a capture we'd never have had — the experienced miss rate drops NOW,
-months before the measured one hits 95. Delayed-start trial waves land so
-ad signups' trials begin when their school's mail begins.
-Pillar served: 4, and 2's experienced half.
-Done when: a real customer's forward lands in her next digest untouched
-by us, and the ads cohort onboards on wave dates.
-
-PHASE 3 — THE RECALL CLIMB (Aug → Sep, through the freezes)
-Capture-log evidence says exactly where the misses die; we fix the top
-classes one measured change at a time (new-sender capture through the AI
-gate, cap overflow, extraction completeness), each canary-soaked, each
-charged against the moratorium. During the freezes, changes soak in
-shadow; the flood is survived on Phase 0-2's floor, not on risky launches.
-Pillar served: 2.
-Done when: the weekly number climbs for four consecutive weeks with
-precision not regressing.
-
-PHASE 4 — THE UNDERSTANDING LEAP (Sep shadow → Oct wrap)
-The per-email ceiling breaks: related emails read together (the lab
-track's thread grouping, proven directionally in August), the entity
-memory (kid_profiles, the dark event_entities store) promoted from
-half-alive to load-bearing — five emails about the science fair become
-one item that accumulates its date, its kid, its bring-list. Built as a
-WRAP around the live engine per the standing decision: four weeks of
-final-render non-inferiority on real inboxes, tested rollback, founder
-authority transfer. No cutover on faith — Radar is the tombstone that
-rule is carved on.
-Pillar served: 3, and the last stretch of 2.
-Done when: the wrapped engine holds ≥95% / WRONG_DATE=0 for four
-consecutive weekly runs — the Convergence Plan's exit, declared, not
-vibed.
-
-PHASE 5 — THE PRODUCT ONLY WE CAN BUILD (Oct → holidays)
-With accuracy earned and the memory live: the school-year arc surfaces
-(week strip → On Deck → season view), the year-in-review a parent
-forwards to grandparents, per-kid timelines that make switching
-unthinkable, the household model as the default family OS. Growth
-restarts on a product whose trial converts itself.
-Pillar served: 3 and 4, compounding.
-Done when: retention says so — the founder usefulness bar four weeks
-running, churn near zero, referrals organic.
+PHASE 3 — SEP 15 ONWARD: THE WRAP, THE 95, THE MOAT.
+The freeze lifts Sep 15; the shadow winner wraps the live engine on your
+household + friendlies first, fleet after four clean weeks of proof on
+real inboxes, rollback tested, your sign-off. 95% sustained x4 weeks =
+the Convergence Plan exit, declared. Then the product only we can build:
+school-year arc, per-kid timelines, year-in-review. Earlier than this
+only if the shadow evidence is overwhelming — never on faith (Radar).
 
 ## The standing rules that hold it together
 

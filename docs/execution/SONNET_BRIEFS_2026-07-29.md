@@ -214,6 +214,49 @@ DRY-RUN first, show the founder the diff, execute only on her yes);
 yes; execute. Every mutation: dry-run → founder sees diff → execute →
 verify on rendered digest → Production Log row.
 
+## B8 — September content-class audit against last September's real emails
+[NO GREENLIGHT to build the audit; any resulting parser-prompt fixes need
+founder greenlight like B2 did; runs happen under the off-hours protocol]
+
+WHY (founder direction 2026-07-29): September has SPECIFIC email classes a
+parent cannot afford to miss. We must verify each against last September's
+real corpus BEFORE this September, not discover gaps live.
+
+THE FOUNDER'S CHECKLIST — for each class, answer: do we capture it, do we
+extract it fully, does it render correctly, with a real example from the
+Sept-2025 corpus as the receipt:
+1. BEGINNING-OF-SCHOOL emails: "welcome back", teacher assignment ("her
+   teacher is X"), classroom/room, supply lists. These also FEED the
+   per-kid memory (kid_profiles.current_teacher — verify the signal is
+   actually written).
+2. PHASE-IN SCHEDULES: staggered starts, half-days by group/age, multi-day
+   ramp calendars (the ECFS Pre-K phase-in class exists — verify it
+   generalizes beyond the one school it was built for).
+3. HOLIDAYS / DAYS OFF: school closures, early dismissals, professional
+   development days, religious holidays — a no-school day is a schedule
+   change a working parent plans around; verify they render as such, not
+   as generic events.
+4. ACTIVITY SIGN-UPS + SEASON STARTS: "baseball league starts Sep X,
+   location/time", "ballet starts Oct X, Mondays 3:30pm" — the sign-up
+   deadline (action) AND the season start (event) AND the recurring slot
+   must all extract.
+5. FIRST CLASS/SESSION OF EVERY PROGRAM: always mark it explicitly ("First
+   ballet class") — parents plan differently for a first day. Check
+   whether the parser/renderer distinguishes first occurrences at all.
+
+METHOD: use the existing September sim corpus (sim_september.py fetches
+the real Sept-2025 archive per user). Build a classifier pass that tags
+each corpus email with the classes above (founder + 2-3 friendliest
+inboxes), then compare what the CURRENT pipeline extracted vs what the
+class demands. Output: a per-class scorecard (captured / extracted-fully /
+rendered-right / FAILED, with real email examples), committed as
+docs/qa/SEPTEMBER_CLASS_AUDIT_2026-08.md. That doc drives the Phase-2
+recall fixes — evidence first, fixes second (moratorium: prompt/extraction
+improvements, not new tiers).
+
+ACCEPTANCE ARTIFACT: the scorecard doc, every claim carrying a real
+corpus-email example, plus the top-5 gap list ranked by parent pain.
+
 ---
 
 ## Sequencing for parallel sessions (2-3 max, one shared checkout)
