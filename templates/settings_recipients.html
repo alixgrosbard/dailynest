@@ -65,6 +65,27 @@
     <p style="color: var(--text-secondary); font-size: 15px;">Your digest goes to you automatically. Add others who should get a copy.</p>
 </div>
 
+{% if pending_readd %}
+<!-- Re-add confirm. This address took ITSELF off the digest. Putting someone
+     back on a list they opted out of should be a decision, not a one-click
+     accident, so the add waits here for an explicit confirm. -->
+<div class="card" style="border: 1px solid #E8726A; background: #FBE6E1; margin-bottom: 24px;">
+    <h2 style="font-size: 17px; font-weight: 700; color: #1C1C1E; margin-bottom: 6px;">{{ pending_readd.email }} removed themselves</h2>
+    <p style="font-size: 14px; line-height: 1.6; color: #3A3A3C; margin-bottom: 16px;">
+        They took themselves off this digest. You can add them back, and they'll
+        start receiving it again. They'll still be able to remove themselves any time.
+    </p>
+    <form action="{{ url_for('settings_recipients') }}" method="POST" style="display: inline;">
+        <input type="hidden" name="email" value="{{ pending_readd.email }}">
+        <input type="hidden" name="name" value="{{ pending_readd.name or '' }}">
+        <input type="hidden" name="relationship" value="{{ pending_readd.relationship or '' }}">
+        <input type="hidden" name="confirm_readd" value="1">
+        <button type="submit" class="btn btn-primary">Yes, add them back</button>
+    </form>
+    <a href="{{ url_for('settings_recipients') }}" class="btn" style="margin-left: 8px;">Cancel</a>
+</div>
+{% endif %}
+
 <!-- Share the load — single form, replaces the two-form confusion -->
 <div class="card" style="background: linear-gradient(135deg, #EEF2FF 0%, #FFF1F0 100%); border: 1px solid #D6DFFF; margin-bottom: 24px;">
     <div style="display: flex; align-items: flex-start; gap: 14px;">
@@ -127,4 +148,29 @@
         <p class="text-muted" style="padding: 10px 0; font-size: 14px;">No additional recipients yet.</p>
     {% endif %}
 </div>
+
+{% if self_removed %}
+<!-- People who took themselves off. Shown so the holder knows why a name
+     disappeared, and so re-adding is an informed choice. Support-initiated
+     removals are not listed here — those weren't the recipient's action. -->
+<div class="section-label" style="margin-top: 28px;">Removed themselves</div>
+<div class="card">
+    {% for r in self_removed %}
+    <div class="recipient-item">
+        <div>
+            <strong>{{ r.email }}</strong>
+            {% if r.name %}
+                <span class="text-muted"> ({{ r.name }})</span>
+            {% endif %}
+            <div class="text-muted" style="font-size: 13px; margin-top: 2px;">
+                removed themselves{% if r.removed_on_display %} on {{ r.removed_on_display }}{% endif %}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+    <p class="text-muted" style="padding: 10px 0 0 0; font-size: 13px;">
+        You can add anyone here back using the form above. We'll ask you to confirm first.
+    </p>
+</div>
+{% endif %}
 {% endblock %}

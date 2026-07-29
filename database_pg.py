@@ -4472,6 +4472,54 @@ class PostgresDatabase:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_recipient(self, recipient_id: str) -> Optional[Dict]:
+        """Fetch ONE digest_recipients row by id, active or not.
+        SQLite parity: database.py:get_recipient."""
+        if not recipient_id:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_recipients WHERE id = %s",
+                (recipient_id,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def deactivate_recipient(self, recipient_id: str, source: str) -> bool:
+        """Turn ONE recipient row off and record who did it. Returns True only
+        if this call flipped it (the one-email-per-removal gate).
+        SQLite parity: database.py:deactivate_recipient."""
+        if not recipient_id:
+            return False
+        source = (source or '').strip().lower()
+        if source not in ('self', 'admin'):
+            source = 'admin'
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE digest_recipients "
+                "SET is_active = 0, unsubscribed_at = CURRENT_TIMESTAMP, "
+                "    unsubscribe_source = %s "
+                "WHERE id = %s AND is_active = 1",
+                (source, recipient_id)
+            )
+            return cursor.rowcount > 0
+
+    def get_self_removed_recipients(self, user_id: str) -> List[Dict]:
+        """Recipient rows this user's co-parents took themselves OFF of.
+        SQLite parity: database.py:get_self_removed_recipients."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_recipients "
+                "WHERE user_id = %s AND is_active = 0 "
+                "  AND unsubscribe_source = 'self' "
+                "ORDER BY unsubscribed_at DESC",
+                (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def update_recipient(self, recipient_id: str, **kwargs):
         """Update a digest recipient's information."""
         allowed_fields = ['email', 'name', 'relationship', 'is_active']

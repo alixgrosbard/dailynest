@@ -5219,6 +5219,80 @@ def delete_recipient(recipient_id):
     return redirect(url_for('settings_recipients'))
 
 
+def _self_removed_recipients(db, user_id):
+    """Rows this user's recipients took THEMSELVES off, with a display date in
+    the holder's timezone. Empty list when the feature is dark or on any error,
+    so the Settings page renders exactly as it does today.
+
+    Gated on RECIPIENT_UNSUBSCRIBE_ENABLED (same switch as the digest footer
+    link and the holder notice) so the whole recipient-facing feature is one
+    flip. The DB write that records the removal is deliberately NOT gated, so
+    nothing is lost while the surface is dark: flip the flag on later and the
+    history is already there.
+    """
+    try:
+        from email_service import recipient_unsubscribe_enabled
+        if not recipient_unsubscribe_enabled():
+            return []
+        rows = db.get_self_removed_recipients(user_id) or []
+        if not rows:
+            return []
+        user = db.get_user(user_id) or {}
+        try:
+            tz = pytz.timezone(user.get('timezone') or 'America/New_York')
+        except Exception:
+            tz = pytz.timezone('America/New_York')
+        out = []
+        for r in rows:
+            row = dict(r)
+            row['removed_on_display'] = ''
+            raw = (row.get('unsubscribed_at') or '').strip()
+            if raw:
+                try:
+                    # SQLite CURRENT_TIMESTAMP is UTC, no tz suffix.
+                    dt = datetime.strptime(raw[:19], '%Y-%m-%d %H:%M:%S')
+                    dt = pytz.utc.localize(dt).astimezone(tz)
+                    row['removed_on_display'] = dt.strftime('%B %-d, %Y')
+                except Exception:
+                    row['removed_on_display'] = raw[:10]
+            out.append(row)
+        return out
+    except Exception as e:
+        print(f"[recipients] self-removed lookup skipped (non-fatal): {e}")
+        return []
+
+
+def _readd_needs_confirm(db, user_id, email, confirm_field) -> bool:
+    """True when this address previously removed ITSELF and the holder hasn't
+    confirmed yet. Fail-open (False) on any error, so a lookup problem can
+    never block a legitimate add."""
+    if (confirm_field or '').strip() == '1':
+        return False
+    try:
+        from email_service import recipient_unsubscribe_enabled
+        if not recipient_unsubscribe_enabled():
+            return False
+        target = (email or '').strip().lower()
+        for r in (db.get_self_removed_recipients(user_id) or []):
+            if (r.get('email') or '').strip().lower() == target:
+                return True
+        return False
+    except Exception as e:
+        print(f"[recipients] re-add confirm check skipped (non-fatal): {e}")
+        return False
+
+
+def _render_recipients_page(db, user_id, pending_readd=None):
+    """One render path for /settings/recipients so the GET, the plain POST and
+    the re-add confirm step can't drift apart."""
+    return render_template(
+        'settings_recipients.html',
+        recipients=db.get_user_recipients(user_id),
+        self_removed=_self_removed_recipients(db, user_id),
+        pending_readd=pending_readd,
+    )
+
+
 @app.route('/settings/recipients', methods=['GET', 'POST'])
 @onboarding_required
 def settings_recipients():
@@ -5243,6 +5317,16 @@ def settings_recipients():
                 existing_emails = [r['email'].lower() for r in existing]
                 if email in existing_emails:
                     flash(f'{email} is already a recipient.', 'error')
+                elif _readd_needs_confirm(db, user_id, email,
+                                          request.form.get('confirm_readd')):
+                    # They took themselves off. Re-adding is allowed, but not
+                    # as a one-click accident: putting someone back on a digest
+                    # they opted out of is how the original complaint restarts.
+                    # Render the confirm step instead of adding.
+                    return _render_recipients_page(
+                        db, user_id,
+                        pending_readd={'email': email, 'name': name,
+                                       'relationship': relationship})
                 else:
                     db.add_recipient(user_id, email, name or None, relationship or None)
                     flash(f'Added {email}!', 'success')
@@ -5263,8 +5347,7 @@ def settings_recipients():
 
         return redirect(url_for('settings_recipients'))
 
-    recipients = db.get_user_recipients(user_id)
-    return render_template('settings_recipients.html', recipients=recipients)
+    return _render_recipients_page(db, user_id)
 
 
 @app.route('/household/invite', methods=['POST'])
@@ -10149,6 +10232,56 @@ _UNSUB_RECIPIENT_BAD_LINK = (
 )
 
 
+def _notify_holder_of_self_removal(db, recipient_row) -> bool:
+    """Tell the account holder that a recipient took THEMSELVES off.
+
+    Called only after deactivate_recipient(source='self') actually flipped the
+    row, so it is one email per removal by construction — a re-POST of the same
+    link never reaches here.
+
+    FAIL-SOFT by design. The unsubscribe is already committed before this runs.
+    Honoring an opt-out is a legal obligation; telling the holder about it is a
+    courtesy. If the courtesy raises, the obligation still stands, so every
+    error here is swallowed and logged. Returns True if a send was attempted.
+
+    Gated on RECIPIENT_UNSUBSCRIBE_ENABLED: same switch as the footer link, so
+    one flip turns the whole recipient-facing feature (link + notice) on or off
+    together and there is no state where holders get told about removals they
+    had no visible way to cause.
+    """
+    try:
+        from email_service import (recipient_unsubscribe_enabled,
+                                   send_recipient_removed_notice)
+        if not recipient_unsubscribe_enabled():
+            print("[recipient-removed] notice skipped (flag off)")
+            return False
+        if not recipient_row:
+            return False
+        holder = db.get_user(recipient_row.get('user_id') or '') or {}
+        holder_email = (holder.get('email') or '').strip()
+        if not holder_email:
+            print("[recipient-removed] no holder email, notice skipped")
+            return False
+        # Date in the HOLDER's timezone — they're the reader.
+        try:
+            tz = pytz.timezone(holder.get('timezone') or 'America/New_York')
+        except Exception:
+            tz = pytz.timezone('America/New_York')
+        removed_on = datetime.now(tz).strftime('%B %-d, %Y')
+        send_recipient_removed_notice(
+            to_email=holder_email,
+            holder_name=holder.get('display_name') or '',
+            recipient_name=recipient_row.get('name') or '',
+            recipient_email=recipient_row.get('email') or '',
+            removed_on=removed_on,
+        )
+        return True
+    except Exception as e:
+        # Swallowed on purpose. See the fail-soft note above.
+        print(f"[recipient-removed] notice failed (non-fatal): {e}")
+        return False
+
+
 def _unsub_recipient_page(body: str) -> str:
     """Brand shell for the recipient-unsubscribe pages (confirm / done / bad
     link). Same cream card as the account-holder /unsubscribe page."""
@@ -10216,20 +10349,37 @@ def unsubscribe_recipient():
         return _unsub_recipient_page(confirm_body)
 
     # ---- POST: the write. Idempotent — a second click is a no-op. ----
+    flipped = False
+    row = None
+    db = None
     if valid:
         try:
             db = Database()
             row = db.get_recipient(rid)
-            if row is not None and row.get('is_active'):
-                db.update_recipient(rid, is_active=0)
-                print(f"[unsub-recipient] deactivated recipient {rid}")
+            # source='self': THIS person acted. deactivate_recipient's guarded
+            # UPDATE returns True only if this call is what flipped the row, so
+            # a re-POST of the same link writes nothing AND notifies nobody.
+            flipped = db.deactivate_recipient(rid, source='self')
+            if flipped:
+                print(f"[unsub-recipient] deactivated recipient {rid} (self)")
             else:
                 # Already off (or the holder deleted the row). Still a success
-                # from the recipient's point of view; do not re-write.
+                # from the recipient's point of view; do not re-write, do not
+                # re-notify.
                 print(f"[unsub-recipient] already inactive r={rid} (no-op)")
         except Exception as e:
             print(f"[unsub-recipient] mark failed r={rid}: {e}")
             valid = False
+
+    # Tell the account holder, OUTSIDE the block above on purpose. The opt-out
+    # is the legal obligation and is already committed; the notice is a
+    # courtesy. Nothing that happens here may flip `valid` and tell the
+    # recipient their unsubscribe failed when it did not.
+    if flipped:
+        try:
+            _notify_holder_of_self_removal(db, row)
+        except Exception as e:
+            print(f"[unsub-recipient] holder notice failed (non-fatal): {e}")
 
     # RFC 8058 one-click: mail client POSTs with no form field, wants a bare 2xx.
     if not (request.form.get('confirm') or '').strip():
@@ -23290,11 +23440,16 @@ def admin_recipient_unsubscribe():
     if execute:
         for m in matches:
             if int(m.get('is_active') or 0) == 1:
-                db.update_recipient(m['id'], is_active=0)
+                # source='admin' — SUPPORT removed them, the recipient did not
+                # act. This is exactly why unsubscribe_source exists: the
+                # account holder is NOT notified here, because "they removed
+                # themselves" would be false about a real person.
+                db.deactivate_recipient(m['id'], source='admin')
                 changed.append(m['id'])
                 print(f"[admin recipient-unsub] deactivated recipient "
                       f"{m['id']} email={email} "
-                      f"account_holder={m.get('account_holder')}")
+                      f"account_holder={m.get('account_holder')} "
+                      f"source=admin (holder NOT notified)")
 
     from flask import jsonify
     return jsonify({

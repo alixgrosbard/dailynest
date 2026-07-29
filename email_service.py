@@ -766,6 +766,133 @@ def send_reauth_reconnect_email(to_email: str, user_name: str = ''):
 
 
 # ===========================================================================
+# Recipient-removed notice to the ACCOUNT HOLDER (2026-07-29)
+# ===========================================================================
+# Sent when a co-parent / nanny takes THEMSELVES off a digest through their own
+# tokenized unsubscribe link. Never sent for a support-initiated removal via
+# /admin/recipient/unsubscribe: telling a holder "they removed themselves" when
+# support did it on a phoned-in request misattributes a person's action.
+#
+# Deliberately narrow. It states who, what, when, and where to undo it. It
+# carries NO digest content, does not speculate about why, and does not frame
+# the removal as an error. The holder can add them back; that is their call to
+# make with the information, not ours to editorialize.
+
+RECIPIENTS_SETTINGS_URL = 'https://dailynest.io/settings/recipients'
+
+
+def build_recipient_removed_notice(holder_name: str, recipient_name: str,
+                                   recipient_email: str, removed_on: str,
+                                   settings_url: str = RECIPIENTS_SETTINGS_URL):
+    """Render the notice for ONE removal. Returns (subject, html, text) so it
+    can be previewed verbatim without sending (same shape as
+    build_grade_advance_email).
+
+    `removed_on` is a pre-formatted date string ("July 29, 2026") — the caller
+    owns the timezone, since only it knows the holder's.
+    """
+    safe_first = (holder_name or '').strip().split()[0] \
+        if (holder_name or '').strip() else 'there'
+    who = (recipient_name or '').strip()
+    addr = (recipient_email or '').strip()
+    # "Ricky (ricky@x.com)" when we have a name, just the address when we don't.
+    subject_who = f"{who} ({addr})" if who and addr else (who or addr or 'A recipient')
+    on_part = f" on {removed_on}" if (removed_on or '').strip() else ""
+    sentence = (f"{subject_who} removed themselves from your DailyNest "
+                f"digest{on_part}. You can add them back any time in Settings.")
+
+    subject = 'A recipient removed themselves from your digest'
+    text = (
+        f"Hi {safe_first},\n\n"
+        f"{sentence}\n\n"
+        f"Settings: {settings_url}\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io"
+    )
+    html = f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          Digest recipients
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          Your digest list <em style="font-style:italic;font-weight:400;color:#4A7AE5;">changed.</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
+          Hi {_esc(safe_first)},
+        </p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
+          {_esc(sentence)}
+        </p>
+
+        <div style="margin:8px 0 30px 0;">
+          <a href="{settings_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            Open Settings &rarr;
+          </a>
+        </div>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="https://dailynest.io/settings" style="color:#8a8a94;text-decoration:none;">Manage preferences</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+    return subject, html, text
+
+
+def send_recipient_removed_notice(to_email: str, holder_name: str,
+                                  recipient_name: str, recipient_email: str,
+                                  removed_on: str):
+    """Send the notice. Callers gate on the flag + on the DB write actually
+    having flipped the row, so this function just sends.
+
+    Transactional, like the digest itself: it is not governed by the marketing
+    opt-out, because it reports a change to the account the holder pays for.
+    """
+    subject, html, text = build_recipient_removed_notice(
+        holder_name, recipient_name, recipient_email, removed_on)
+    send_email(to=to_email, subject=subject, html_body=html, text_body=text)
+    print(f"[recipient-removed] notice sent to {to_email}")
+
+
+# ===========================================================================
 # September grade auto-advance announce email (admin batch, 2026-08)
 # ===========================================================================
 # The batch auto-advances every kid one grade for the new school year and sends

@@ -808,6 +808,30 @@ class Database:
                 )
             """)
 
+            # digest_recipients opt-out provenance (2026-07-29). WHEN a
+            # recipient row went inactive and WHO turned it off:
+            #   'self'  -> the recipient followed their own tokenized
+            #              /unsubscribe/recipient link
+            #   'admin' -> support ran /admin/recipient/unsubscribe on their
+            #              behalf
+            # The distinction is load-bearing, not decorative: the account
+            # holder gets a notification for a SELF removal only. Telling a
+            # holder "they removed themselves" when support actually did it on
+            # a phoned-in request would be a lie about a person's action.
+            # Additive + nullable; every existing row keeps NULL, which reads
+            # as "we don't know" and notifies nobody.
+            for _col in ('unsubscribed_at', 'unsubscribe_source'):
+                try:
+                    cursor.execute(f"SELECT {_col} FROM digest_recipients LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE digest_recipients ADD COLUMN {_col} TEXT"
+                        )
+                        print(f"[DB Migration] Added {_col} to digest_recipients")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] digest_recipients.{_col}: {e}")
+
             # Content categories (per user)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS content_categories (
@@ -7939,6 +7963,60 @@ class Database:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def deactivate_recipient(self, recipient_id: str, source: str) -> bool:
+        """Turn ONE recipient row off and record who did it.
+
+        Returns True only if this call is what flipped it. An already-inactive
+        row (or a missing one) returns False. That return value is the
+        one-email-per-removal gate: the caller notifies the account holder only
+        when it gets True, so an idempotent re-POST of the same unsubscribe
+        link writes nothing and sends nothing.
+
+        `source` is 'self' (the recipient followed their own tokenized link) or
+        'admin' (support removed them on request). Only 'self' is ever
+        reported to the account holder as the recipient's own action.
+        """
+        if not recipient_id:
+            return False
+        source = (source or '').strip().lower()
+        if source not in ('self', 'admin'):
+            source = 'admin'
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            # Single guarded UPDATE — the is_active = 1 predicate makes the
+            # read-and-write atomic, so two simultaneous clicks can't both
+            # come back True and send two emails.
+            cursor.execute(
+                "UPDATE digest_recipients "
+                "SET is_active = 0, unsubscribed_at = CURRENT_TIMESTAMP, "
+                "    unsubscribe_source = ? "
+                "WHERE id = ? AND is_active = 1",
+                (source, recipient_id)
+            )
+            changed = cursor.rowcount
+            conn.commit()
+        return changed > 0
+
+    def get_self_removed_recipients(self, user_id: str) -> List[Dict]:
+        """Recipient rows this user's co-parents took themselves OFF of.
+
+        get_user_recipients only returns is_active=1, so without this the
+        account holder's Settings page can't show that someone left (and can't
+        warn before a one-click re-add restarts the loop). Admin-initiated
+        removals are excluded: those are support actions, not the recipient's.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_recipients "
+                "WHERE user_id = ? AND is_active = 0 "
+                "  AND unsubscribe_source = 'self' "
+                "ORDER BY unsubscribed_at DESC",
+                (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def update_recipient(self, recipient_id: str, **kwargs):
         """Update a digest recipient's information."""
