@@ -2270,12 +2270,25 @@ def auth_callback():
     # Silent-recovery short-circuit: when /auth/login fired prompt=none
     # but Google had no usable session (Safari ITP did evict their
     # Google cookie too, OR they signed out of Google entirely), the
-    # callback comes back with ?error=login_required (or
-    # consent_required / interaction_required). Bounce to the visible
-    # login page with show_login=1 so we don't try the silent path
-    # again on this hop.
+    # callback comes back with an error param instead of a code. Bounce to
+    # the visible login page with show_login=1 so we don't try the silent
+    # path again on this hop.
+    #
+    # ANY error value must trip this, not just the three OAuth2-standard
+    # prompt=none codes originally enumerated here (login_required /
+    # consent_required / interaction_required). Reproduced live 2026-07-29:
+    # Google returned error=immediate_failed&error_subtype=access_denied
+    # (its GIS-library name for the same "silent auth couldn't complete"
+    # case), which wasn't in that list, so it fell through to
+    # handle_oauth_callback -> ValueError -> the generic except block below
+    # -> redirect(auth_login()) WITHOUT show_login='1' -> auth_login sees
+    # the still-present dn_authed/remember cookie and retries prompt=none
+    # -> Google returns the same error -> infinite loop, stacking a fresh
+    # "Login failed" flash on every pass. Enumerating one more string would
+    # just swap this unhandled Google error for the next one; any error
+    # here means the silent attempt failed, full stop.
     error = (request.args.get('error') or '').strip().lower()
-    if error in ('login_required', 'consent_required', 'interaction_required'):
+    if error:
         return redirect(url_for('auth_login', show_login='1'))
     try:
         result = handle_oauth_callback(request.args)

@@ -689,7 +689,7 @@
   </div>
   <div class="dn-banner-actions">
     <button type="button" class="dn-banner-cta"
-            onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
+            onclick="try{var m=document.getElementById('add-another-inbox-modal'); if(!m){console.error('[add-another-inbox] modal element missing from DOM'); return;} if(m.open){m.close();} m.showModal();}catch(e){console.error('[add-another-inbox] showModal failed:', e);}">
       Add another inbox
     </button>
     <button type="button" id="partner-banner-dismiss" class="dn-banner-dismiss">Dismiss</button>
@@ -848,7 +848,7 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
     </form>
     {% if household_member_count == 1 and user_role == 'primary' %}
     <button type="button" class="dash3-action-pill"
-            onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();"
+            onclick="try{var m=document.getElementById('add-another-inbox-modal'); if(!m){console.error('[add-another-inbox] modal element missing from DOM'); return;} if(m.open){m.close();} m.showModal();}catch(e){console.error('[add-another-inbox] showModal failed:', e);}"
             style="font:inherit;cursor:pointer;border:none;background:#fff;">
         <span class="pill-glyph" aria-hidden="true">+</span>
         Add another inbox

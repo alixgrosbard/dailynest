@@ -131,6 +131,36 @@ def test_solo_primary_shows_add_another_inbox(app, temp_db, monkeypatch):
     assert 'Scan a second parent\'s inbox' in html
 
 
+def test_add_another_inbox_modal_is_actually_in_the_dom(app, temp_db, monkeypatch):
+    """The button alone isn't enough: the prior test only checked the label
+    text, so it would still pass even if the modal partial's include were
+    missing entirely -- a real gap in coverage, since exactly that was
+    suspected during a 2026-07-29 live audit (it turned out the include IS
+    present; this pins it so a future regression can't hide the same way).
+    """
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert '<dialog id="add-another-inbox-modal"' in html
+    assert 'action="/household/invite"' in html or "url_for('household_invite')" not in html
+
+
+def test_add_another_inbox_button_handles_already_open_dialog(app, temp_db, monkeypatch):
+    """2026-07-29: a live click on this button appeared to do nothing (no
+    backdrop, no dialog, no error shown to the user). The bare
+    `m.showModal()` call had no guard against the dialog already being open
+    -- calling showModal() on an already-open <dialog> throws
+    InvalidStateError, uncaught, which silently aborts the whole inline
+    handler with nothing visible to the user or in this test harness.
+    Hardened to close-then-reopen instead of throwing, and to log instead of
+    silently no-op if the element is ever missing."""
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert "if(m.open){m.close();}" in html
+    assert "console.error('[add-another-inbox]" in html
+
+
 def test_partner_hides_billing(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db, email='partner@example.com', gid='g-partner')

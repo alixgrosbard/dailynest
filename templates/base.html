@@ -615,7 +615,15 @@
     {% block full_width %}{% endblock %}
 
     <div class="container {% block container_class %}{% endblock %}">
-        {% with messages = get_flashed_messages(with_categories=true) %}
+        {# DEDUPE (2026-07-29): a stuck OAuth redirect loop stacked ten
+           identical "Login failed. Please try again." banners -- one per
+           pass through the loop -- pushing all real page content below the
+           fold. Fixing the loop itself (web_server.py auth_callback) removes
+           the repeated flash() calls at the source; this dedupes at the one
+           chokepoint every page shares, so any OTHER future bug that flashes
+           the same (category, message) more than once renders it as a
+           single banner instead of a stack. #}
+        {% with messages = get_flashed_messages(with_categories=true) | unique %}
             {% if messages %}
                 {% for category, message in messages %}
                     <div class="alert alert-{{ category }}" style="cursor: pointer;" onclick="this.style.display='none'">{{ message }}</div>

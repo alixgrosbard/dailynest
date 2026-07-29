@@ -548,7 +548,7 @@
         </form>
         {% if household_member_count == 1 and user_role == 'primary' %}
         <button type="button" class="home4-row nav"
-                onclick="const m=document.getElementById('add-another-inbox-modal'); if(m && m.showModal) m.showModal();">
+                onclick="try{var m=document.getElementById('add-another-inbox-modal'); if(!m){console.error('[add-another-inbox] modal element missing from DOM'); return;} if(m.open){m.close();} m.showModal();}catch(e){console.error('[add-another-inbox] showModal failed:', e);}">
             <span class="home4-row-label">Scan a second parent's inbox</span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </button>

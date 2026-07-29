@@ -322,7 +322,14 @@ SATURDAY_RECAP_CLOSERS = (
     "A small chapter, kept.",
 )
 DAILY_DIGEST_CLOSERS = (
-    "We've got you covered.",
+    # RETIRED 2026-07-29 (founder-directed audit): "We've got you covered.",
+    # "Nothing falling through.", and "All accounted for." were completeness
+    # claims rotating into REAL customer digests -- not marketing copy, the
+    # product itself -- against measured recall as low as 56% (median of 3
+    # runs, HANDOFF_2026-07-28_EVENING.md). A parent told "all accounted for"
+    # on a day the digest missed something is the exact trust break the
+    # product depends on avoiding. The remaining lines below don't assert
+    # completeness and are unaffected.
     "Nothing urgent.",
     "One quick task today.",
     "All easy.",
@@ -330,8 +337,6 @@ DAILY_DIGEST_CLOSERS = (
     "Just a heads-up.",
     "Light on the calendar.",
     "We'll keep watching.",
-    "Nothing falling through.",
-    "All accounted for.",
     "Sorted before coffee.",
     "Quick scan, nothing more.",
 )
