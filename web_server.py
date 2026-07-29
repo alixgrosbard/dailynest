@@ -29860,6 +29860,12 @@ _KNOWN_FLAGS = (
     ('HIDE_AUTHORITY_ENABLED', 'bool', None),
     ('SUBJECT_STAMP_ALWAYS', 'bool', None),
     ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
+    # event consolidation (event_consolidation.py; absent from this registry
+    # until 2026-07-28, which made their prod state unreadable — red-team)
+    ('CAMP_SERIES_FOLD', 'bool', None),
+    ('CAMP_THEME_DAY_COLLAPSE', 'bool', None),
+    ('CAMP_PREP_FOLD', 'bool', None),
+    ('CONSOLIDATION_OVERMERGE_GUARD', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),

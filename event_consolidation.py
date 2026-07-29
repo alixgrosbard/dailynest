@@ -42,15 +42,33 @@ def _camp_prep_fold_enabled():
         in ('1', 'true', 'yes', 'on')
 
 
-def _camp_theme_day_collapse_enabled():
-    """Default-OFF flag (2026-06-28). On = collapse a whole-camp theme day that
-    got parsed into TWO rows on ADJACENT dates (per-kid drifted relative dates:
-    'Water Day (Week 3)' -> Lucie 7/15 AND Jack 7/16) into ONE row. Render-time
-    (consolidation runs after persistence), so no guessed date is written to
-    pending_events. Read at call time. Validate before/after on a real 2-kid camp
-    inbox, ideally with SHARED_CAMP_FANOUT on, before flipping."""
-    return os.environ.get('CAMP_THEME_DAY_COLLAPSE', '').strip().lower() \
+def _camp_series_fold_enabled():
+    """Default-OFF flag (2026-07-28). On = fold a recurring camp SERIES: two
+    same-camp rows with byte-identical kid-stripped titles, attributed to the
+    SAME single registered kid, on different dates within a 10-day gap
+    (Caroline's swim class arriving across daily Ramapo emails, rendered
+    6-7x). The survivor keeps EVERY date visible: soonest session as the
+    display date plus a 'Runs daily through / Also ...' sub-line — display
+    consolidation only, nothing dropped. Also implies the 1-day drift
+    collapse below. Deliberately does NOT read the legacy
+    CAMP_THEME_DAY_COLLAPSE name: a stale prod value of the old flag must
+    not silently activate this wider, unvalidated fold (red-team
+    2026-07-28). Render-time; read at call time."""
+    return os.environ.get('CAMP_SERIES_FOLD', '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
+
+
+def _camp_drift_collapse_enabled():
+    """The former CAMP_THEME_DAY_COLLAPSE (2026-06-28), unchanged semantics:
+    collapse a whole-camp theme day parsed into TWO rows on ADJACENT dates
+    (per-kid drifted relative dates: 'Water Day (Week 3)' -> Lucie 7/15 AND
+    Jack 7/16) into ONE row with one resolved date. The legacy env name keeps
+    exactly this behavior; CAMP_SERIES_FOLD implies it, so one new-flag flip
+    covers both. Once the old flag's Render value is confirmed unset, retire
+    the legacy name here. Read at call time."""
+    return _camp_series_fold_enabled() or (
+        os.environ.get('CAMP_THEME_DAY_COLLAPSE', '').strip().lower()
+        in ('1', 'true', 'yes', 'on'))
 
 
 def _norm_ws(s):
@@ -415,23 +433,43 @@ def _same_event(a, b, reg_lowers=frozenset()):
         _one_dateless = (not _get_date(a)[:10]) or (not _get_date(b)[:10])
         _cross_bin_same_source = (_camp_prep_fold_enabled() and _dates_differ
                                   and _one_dateless and _same_source_email(a, b))
-        # THEME-DAY COLLAPSE (CAMP_THEME_DAY_COLLAPSE, default-OFF). A whole-camp
-        # theme day parsed into TWO rows on ADJACENT dates (per-kid drifted
-        # relative dates) is one event: when two SAME-CAMP rows have BYTE-IDENTICAL
-        # kid-stripped titles and dates within 1 day, allow the merge. The kid-union
-        # (_merge_kids) and date-resolver (resolve_event_date, earliest survivor)
-        # below finish it; the distinctive_conflict guard still blocks 'Water Day
-        # (Week 3)' vs '(Week 4)' (different titles). Identical-title requirement +
-        # 1-day window keep genuinely distinct theme days apart.
+        # CROSS-DATE FOLD. Two same-camp rows with BYTE-IDENTICAL kid-stripped
+        # titles on DIFFERENT dates are one thing in two shapes:
+        #   - within 1 day, ANY kids (CAMP_THEME_DAY_COLLAPSE or
+        #     CAMP_SERIES_FOLD): a whole-camp theme day whose per-kid
+        #     relative dates drifted -> one event, one resolved date.
+        #   - within a 10-day gap, SAME single REGISTERED kid
+        #     (CAMP_SERIES_FOLD only): a recurring series (Caroline's swim
+        #     class across daily Ramapo emails) -> one row that keeps every
+        #     date visible (select_survivor's series semantics).
+        # The registered-kid gate on the wider window is load-bearing twice
+        # over: "Jack's first day" vs "Lucie's first day" a week apart are
+        # two real calendar entries, AND whole-camp 'Family'/'Unknown' rows
+        # ('Early Dismissal', 'Camp Closed') repeat verbatim across weeks as
+        # genuinely DISTINCT notices — _single_registered_kid returns '' for
+        # all of those, so they can never satisfy the gate (red-team
+        # 2026-07-28). The distinctive_conflict guard below still blocks
+        # '(Week 3)' vs '(Week 4)' (different titles). 10 days is a max GAP
+        # between sessions, not a span cap — a weekly class chains across
+        # the whole coming_up horizon into one group, which is the intended
+        # reading for a genuine series.
         _kid_names = [_get_child(a), _get_child(b)]
         _sa_td = _norm_ws(_strip_kids_for_conflict(a.get('title'), _kid_names))
-        _theme_day_split = (
-            _camp_theme_day_collapse_enabled() and _dates_differ
-            and _camp_dates_within(a, b, 1)
-            and bool(_sa_td)
-            and _sa_td == _norm_ws(_strip_kids_for_conflict(b.get('title'), _kid_names)))
+        _identical_stripped = (
+            bool(_sa_td)
+            and _sa_td == _norm_ws(
+                _strip_kids_for_conflict(b.get('title'), _kid_names)))
+        _ka = _single_registered_kid(a, reg_lowers)
+        _kb = _single_registered_kid(b, reg_lowers)
+        _same_single_kid = bool(_ka) and _ka == _kb
+        _cross_date_fold = (
+            _dates_differ and _identical_stripped
+            and ((_camp_drift_collapse_enabled()
+                  and _camp_dates_within(a, b, 1))
+                 or (_camp_series_fold_enabled() and _same_single_kid
+                     and _camp_dates_within(a, b, 10))))
         if (_dates_differ and not _cross_bin_same_source
-                and not _theme_day_split):
+                and not _cross_date_fold):
             return False
         if not _overmerge_guard_enabled() and not _cross_bin_same_source:
             return True   # flag OFF: legacy behavior (same camp + same date)
@@ -522,7 +560,37 @@ def _merge_kids(group):
     return 'Family'
 
 
-def select_survivor(group):
+def _series_dates_line(dates):
+    """One display line for a recurring series' later session dates.
+
+    ``dates`` is the sorted distinct ISO days; ``dates[0]`` is already the
+    survivor's visible date. A contiguous daily run reads as one phrase
+    ('Runs daily through Thu Jul 31'); a sparse series names the later dates
+    ('Also Jul 30, Aug 1'), capped at 4 named dates with '+N more' beyond —
+    a transitively-chained weekly class can span the whole coming_up horizon
+    and the line must stay inside the byte-clip budget."""
+    from datetime import datetime as _dtm
+    try:
+        ds = [_dtm.strptime(d, '%Y-%m-%d').date() for d in dates]
+    except Exception:
+        return ''
+    if len(ds) < 2:
+        return ''
+
+    def _fmt(d, weekday=False):
+        s = f'{d.strftime("%b")} {d.day}'
+        return f'{d.strftime("%a")} {s}' if weekday else s
+
+    if all((ds[i + 1] - ds[i]).days == 1 for i in range(len(ds) - 1)):
+        return f'Runs daily through {_fmt(ds[-1], weekday=True)}'
+    later = ds[1:]
+    named = ', '.join(_fmt(d) for d in later[:4])
+    extra = len(later) - 4
+    return f'Also {named}' + (f' +{extra} more' if extra > 0 else '')
+
+
+def select_survivor(group, allow_series=False, reg_lowers=frozenset(),
+                    today_iso=None):
     """Collapse a group to ONE rich survivor row.
 
     Base = the richest row (longest description, then longest title). Kid-set is
@@ -530,9 +598,53 @@ def select_survivor(group):
     ``activity_type='camp'`` is preserved if any row in the group is a camp row.
     The non-survivor rows are attached as ``_folded`` for Step 3 (description fold);
     nothing is dropped.
+
+    ``allow_series``: only the deterministic grouper (consolidate_event_lists)
+    passes True. The CAMP_SERIES_FOLD series semantics (soonest date + visible
+    dates line) must never apply to groups formed elsewhere — the Tier B
+    semantic pass merges DRIFTED duplicates of one event, and rendering a
+    drifted wrong date as 'Also <date>' would republish the drift as fact.
+
+    ``reg_lowers`` / ``today_iso``: prerequisites for series semantics. The
+    kid gate is enforced HERE, at the group level, not only in the pairwise
+    predicate — consecutive-day chains reach this function through the
+    any-kid 1-day drift branch, so a pair-only gate lets three 'Family'
+    "Early Dismissal" days chain into a fake series (principal 2026-07-28).
+    Without a roster or a reference date, series semantics stay off.
     """
     if not group:
         return None
+    # SERIES DETECTION (CAMP_SERIES_FOLD). An all-camp group whose distinct
+    # dates span MORE than 1 day, where EVERY row resolves to the SAME single
+    # registered kid, is a recurring series: every date is a real session.
+    # Detected FIRST because it changes which row may be the base (below).
+    # Abstains when ANY row carries a reschedule signal — a reschedule inside
+    # the window means the dates are one event's old and new date, not two
+    # sessions, and resolve_event_date already handles that correctly
+    # (red-team 2026-07-28). A <=1-day span keeps drift semantics.
+    # Display dates are floored at ``today_iso``: a past-dated member must
+    # not become the survivor's visible date, or the renderer's fully-past
+    # skip silently drops the whole series (principal blocker 1). Past
+    # sessions are simply not advertised; if no session is today-or-later,
+    # series semantics abstain and the group falls back to drift semantics.
+    _series_dates: list = []
+    if allow_series and today_iso and _camp_series_fold_enabled():
+        _ds = sorted({_get_date(r)[:10] for r in group if _get_date(r)[:10]})
+        _future = [d for d in _ds if d >= today_iso]
+        _group_kids = {_single_registered_kid(r, reg_lowers) for r in group}
+        if (len(_ds) >= 2 and _future
+                and len(_group_kids) == 1 and '' not in _group_kids
+                and all(_is_camp(r) for r in group)
+                and not any(looks_like_reschedule(r.get('source_subject'))
+                            for r in group)):
+            try:
+                from datetime import datetime as _sdt
+                _span = (_sdt.strptime(_ds[-1], '%Y-%m-%d')
+                         - _sdt.strptime(_ds[0], '%Y-%m-%d')).days
+            except Exception:
+                _span = 0
+            if _span > 1:
+                _series_dates = _future
     # CAMP_PREP_FOLD cross-bin fold (red-team polish 2026-06-27): when the group
     # MIXES a dated event with dateless prep rows, the dated event's title is the
     # real headline ("First day of camp"), so a longer dateless prep row ("Pack a
@@ -546,11 +658,21 @@ def select_survivor(group):
     # Prefer a SPECIFIC title over a placeholder ("Dr. Goldman, 1pm" beats
     # "Appointment at the office"), then the richest row. With no placeholders (and
     # the dated-preference off) this is identical to the old richest-row pick.
-    base = max(group, key=lambda r: (
+    _base_key = lambda r: (
         1 if (_prefer_dated and _get_date(r)[:10]) else 0,
         0 if _is_placeholder_title(r.get('title')) else 1,
         len(r.get('description') or ''),
-        len(r.get('title') or '')))
+        len(r.get('title') or ''))
+    # For a series the visible title/description MUST come from a row on the
+    # headline (soonest) date — a richer later-session row winning the base
+    # would pair the soonest date with another session's description ("Field
+    # Trip, Jul 8 — Liberty Science Center" when Jul 8 is the Bronx Zoo trip).
+    if _series_dates:
+        _headline_rows = [r for r in group
+                          if _get_date(r)[:10] == _series_dates[0]]
+        base = max(_headline_rows or group, key=_base_key)
+    else:
+        base = max(group, key=_base_key)
     survivor = dict(base)
     merged_kid = _merge_kids(group)
     survivor['child'] = survivor['child_name'] = merged_kid
@@ -569,7 +691,15 @@ def select_survivor(group):
                 _t = _t[_m.end():].strip()
                 break
     survivor['title'] = _t or survivor.get('title')
-    _resolved = resolve_event_date(group)
+    # Series display date = the soonest session; later dates stay visible via
+    # the prepended sub-line below. Bypasses resolve_event_date — its
+    # earliest-created / reschedule logic answers "which single date is
+    # true", a question a series doesn't have (and reschedule-carrying
+    # groups already abstained from series semantics above).
+    if _series_dates:
+        _resolved = _series_dates[0]
+    else:
+        _resolved = resolve_event_date(group)
     # resolve_event_date returns a DAY ('YYYY-MM-DD'). If a row in the group carries
     # an explicit clock time on that same day, keep the fuller timestamp -- folding a
     # vague all-day twin into a timed row must not drop the time (orthodontist: the
@@ -597,6 +727,21 @@ def select_survivor(group):
             if fr is not base and all(fr is not x for x in all_folded):
                 all_folded.append(fr)
     survivor['_folded'] = all_folded
+    # Series dismiss propagation: a series survivor's Dismiss/Hide must kill
+    # EVERY session row, not just the base — otherwise dismissing today's card
+    # resurrects the series tomorrow dated with the next session, daily, for
+    # the length of the series. The renderer passes these ids through the
+    # existing signed `&also=` cluster-dismiss plumbing.
+    if _series_dates:
+        _base_eid = (base.get('id') or base.get('_event_id')
+                     or base.get('event_id'))
+        _member_eids: list = []
+        for _r in all_folded:
+            _eid = (_r.get('id') or _r.get('_event_id') or _r.get('event_id'))
+            if _eid and _eid != _base_eid and _eid not in _member_eids:
+                _member_eids.append(_eid)
+        if _member_eids:
+            survivor['_series_member_event_ids'] = _member_eids
     # Folded facets (bus / packing) go ONLY into _folded_lines, which the renderer
     # shows as a discrete visible sub-line. We deliberately do NOT append them to
     # `description`: the why-subtitle renders one "actionable" sentence and would
@@ -626,6 +771,18 @@ def select_survivor(group):
         lines = kept_lines
     except Exception:
         pass
+    # Series dates line goes FIRST: Tier-4 compact mode keeps only the first
+    # folded line, and on the camp-heavy inboxes this fold targets, the
+    # session dates must survive compaction ahead of packing/bus facets.
+    # Folded lines that merely echo the survivor's title are dropped for a
+    # series — every member shares the title, so _folded_facet_lines'
+    # title-fallback would render the card as title / dates / title again.
+    if _series_dates:
+        _title_norm = _norm_ws(survivor.get('title'))
+        lines = [ln for ln in lines if _norm_ws(ln) != _title_norm]
+        _dates_line = _series_dates_line(_series_dates)
+        if _dates_line:
+            lines = [_dates_line] + [ln for ln in lines if ln != _dates_line]
     survivor['_folded_lines'] = lines
     # Attached to-dos follow their parent into the survivor: a to-do nested under a
     # member event (Tier B) must not vanish when that event folds into a merge.
@@ -640,7 +797,7 @@ def select_survivor(group):
 
 
 def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up'),
-                            known_children=None):
+                            known_children=None, today_iso=None):
     """Consolidate same-event rows across the parsed_data event lists in place.
 
     Pure side effect on ``parsed_data``: multi-row same-event groups collapse to ONE
@@ -651,6 +808,12 @@ def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up'),
     `known_children`: the family roster, forwarded to the cross-kid fold guard so
     two DISTINCT registered kids' distinct-titled rows never fold. When omitted,
     the guard is disabled and behavior is byte-identical to the pre-guard pass.
+
+    `today_iso`: the user's current date ('YYYY-MM-DD', user timezone). A hard
+    prerequisite for CAMP_SERIES_FOLD series semantics — without it, series
+    display stays off (drift semantics only), because flooring the visible
+    date at today is what keeps a past-dated member from sinking the whole
+    series in the renderer's fully-past skip.
 
     Returns the number of rows removed (folded duplicates). Never raises on a single
     bad row -- grouping is best-effort and any failure leaves the lists unchanged.
@@ -666,10 +829,12 @@ def consolidate_event_lists(parsed_data, list_keys=('events', 'coming_up'),
 
     reg_lowers = _registered_first_lowers(known_children)
     groups = group_events(rows, reg_lowers)
-    return apply_groups(parsed_data, groups, list_keys)
+    return apply_groups(parsed_data, groups, list_keys, allow_series=True,
+                        reg_lowers=reg_lowers, today_iso=today_iso)
 
 
-def apply_groups(parsed_data, groups, list_keys=('events', 'coming_up')):
+def apply_groups(parsed_data, groups, list_keys=('events', 'coming_up'),
+                 allow_series=False, reg_lowers=frozenset(), today_iso=None):
     """Apply already-decided ``groups`` (lists of the ACTUAL dict objects in
     ``parsed_data``'s lists) to ``parsed_data`` in place: each multi-member group
     collapses to ONE survivor in the anchor's (group[0]'s) slot; the other members
@@ -689,7 +854,9 @@ def apply_groups(parsed_data, groups, list_keys=('events', 'coming_up')):
         if not g or len(g) < 2:
             continue
         anchor = g[0]
-        anchor_to_survivor[id(anchor)] = select_survivor(g)
+        anchor_to_survivor[id(anchor)] = select_survivor(
+            g, allow_series=allow_series, reg_lowers=reg_lowers,
+            today_iso=today_iso)
         for member in g[1:]:
             drop_ids.add(id(member))
             removed += 1

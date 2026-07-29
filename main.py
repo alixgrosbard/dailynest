@@ -2806,8 +2806,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             from event_consolidation import consolidate_event_lists
             _cel_kids = [c for c in (db.get_user_children(user_id) or [])
                          if c.get('name')]
+            # today_iso (user's timezone) is a hard prerequisite for the
+            # CAMP_SERIES_FOLD series semantics: without it a past-dated
+            # member could become the survivor's visible date and the
+            # renderer's fully-past skip would drop the whole series.
+            try:
+                from time_utils import today_iso as _cel_ti
+                _cel_today = _cel_ti(user_tz) if 'user_tz' in dir() else _cel_ti(None)
+            except Exception:
+                _cel_today = None
             _removed = consolidate_event_lists(
-                parsed_data, known_children=_cel_kids)
+                parsed_data, known_children=_cel_kids, today_iso=_cel_today)
             if _removed:
                 print(f"[Digest] event-consolidation folded {_removed} "
                       f"duplicate row(s) for {user_email}")

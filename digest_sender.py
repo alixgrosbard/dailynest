@@ -11635,6 +11635,16 @@ class DigestSender:
                 if is_cluster:
                     member_ids = event_dict.get('_cluster_member_event_ids') or []
                     also_ids = [eid for eid in member_ids if eid and eid != event_id]
+                # CAMP_SERIES_FOLD survivor: dismissing the visible card must
+                # dismiss every folded session row too, or the series
+                # resurrects tomorrow dated with its next session. Unioned
+                # with the cluster ids (not elif) so a row that is both never
+                # silently drops the series ids.
+                _series_ids = event_dict.get('_series_member_event_ids') or []
+                if _series_ids:
+                    also_ids = (also_ids or []) + [
+                        eid for eid in _series_ids
+                        if eid and eid != event_id and eid not in (also_ids or [])]
                 dismiss_url = signed_dismiss_url(
                     self.base_url, self.user_id, event_id,
                     also_event_ids=also_ids,
@@ -11741,6 +11751,16 @@ class DigestSender:
                     if is_cluster:
                         _members = event_dict.get('_cluster_member_event_ids') or []
                         _also = [eid for eid in _members if eid and eid != event_id]
+                    # CAMP_SERIES_FOLD survivor: Hide must take every folded
+                    # session row with it (see event_consolidation
+                    # select_survivor), not just today's card. Unioned with
+                    # cluster ids (not elif) so a row that is both never
+                    # silently drops the series ids.
+                    _series_ids_ev = event_dict.get('_series_member_event_ids') or []
+                    if _series_ids_ev:
+                        _also = (_also or []) + [
+                            eid for eid in _series_ids_ev
+                            if eid and eid != event_id and eid not in (_also or [])]
                     _hide_url_ev = signed_dismiss_url(
                         self.base_url, self.user_id, event_id,
                         also_event_ids=_also)
