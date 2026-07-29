@@ -84,15 +84,24 @@ def ensure_retention_coupon(cadence: str = 'annual') -> str:
 
 
 def upgrade_to_household(household_id, db=None):
-    """Transition a household to the household billing tier.
+    """Pairing a second parent no longer changes anyone's price.
 
-    - Grandfathered households: no Stripe change, billing_tier stays 'grandfathered'.
-    - Households with no Stripe subscription yet (trial users pre-checkout): flip
-      tier to 'household' but don't touch Stripe. The household price kicks in
-      naturally when the user goes through checkout at trial-end.
-    - Otherwise: modify the existing Stripe subscription onto the household price,
-      with proration for annual customers (`create_prorations`) and no proration
-      for monthly customers (`none` — new rate kicks in next cycle).
+    HOUSEHOLD TIER RETIRED 2026-07-29 (founder decision). Both inboxes are
+    included in the single plan, so this function no longer touches Stripe and
+    no longer moves a household onto a more expensive price.
+
+    Why, recorded so nobody re-adds it: the upcharge was $5/month, and it was
+    charging extra for the one thing that makes the product hardest to cancel.
+    Two connected inboxes means two people depending on the same briefing.
+    Across the whole category, second-parent non-adoption is the recurring
+    failure mode independent of product quality (competitor review research,
+    2026-07-29), and we win it automatically because neither parent has to do
+    anything. Taxing it was backwards. It also cost a second price on the
+    homepage, a second Stripe price, a proration path, and a support surface.
+
+    The name is kept because four call sites reference it and the semantic
+    ("this household now has two members") is still meaningful; only the
+    repricing is gone. Grandfathered households were already exempt.
     """
     from database import Database
     if db is None:
@@ -100,32 +109,9 @@ def upgrade_to_household(household_id, db=None):
     hh = db.fetch_household(household_id)
     if not hh:
         return
-
-    if hh.get('billing_tier') == 'grandfathered':
-        return  # founders-pricing preserved across pairing
-
-    sub_id = hh.get('stripe_subscription_id')
-    if not sub_id:
-        # Trial user — flip the tier; Stripe untouched until checkout creates the sub
-        _set_household_tier(db, household_id, 'household')
-        return
-
-    target_price_id = _resolve_household_price_id(hh)
-    if not target_price_id:
-        import logging
-        logging.error(
-            "upgrade_to_household: no STRIPE_HOUSEHOLD_*_PRICE_ID configured (household=%s); leaving tier untouched",
-            household_id,
-        )
-        return
-
-    # Determine current cadence so we pick the right proration policy:
-    # annual gets prorated immediately, monthly defers to next cycle (friendlier).
-    current_cadence = _resolve_current_cadence(sub_id)
-    proration = 'create_prorations' if current_cadence == 'annual' else 'none'
-
-    _stripe_subscription_modify(sub_id, target_price_id, proration_behavior=proration)
-    _set_household_tier(db, household_id, 'household')
+    # No Stripe modification, no tier change. Pairing is free.
+    print(f"[Billing] pairing household={household_id} at no charge "
+          f"(household tier retired 2026-07-29)")
 
 
 def _resolve_household_price_id(household) -> str:
@@ -187,12 +173,16 @@ def _resolve_price_id(plan: str = None, cadence: str = None) -> str:
     p = (plan or '').strip().lower()
     c = (cadence or '').strip().lower()
     if p == 'household':
-        if c == 'monthly' and STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID:
-            return STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
-        if STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID:
-            return STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
-        # Misconfigured deploy — fall through to individual annual rather than 500
-        return STRIPE_PRICE_ID
+        # HOUSEHOLD TIER RETIRED 2026-07-29: both inboxes are included in the
+        # single plan. A stale ?plan=household link, a bookmarked checkout, or
+        # the rollback page's tier toggle must all land on the single price
+        # rather than the retired household rate. Falls through to the normal
+        # cadence handling below so plan=household&cadence=monthly still gets
+        # the monthly price, not the annual one. The cadence has to be mapped
+        # onto `plan` explicitly: the check below reads `p`, not `c`, so
+        # clearing `p` alone would silently bill a monthly chooser annually —
+        # the same class of bug as the 2026-07-28 cadence fix.
+        p = 'monthly' if c == 'monthly' else ''
     if p == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
         return STRIPE_PRICE_ID_MONTHLY
     return STRIPE_PRICE_ID

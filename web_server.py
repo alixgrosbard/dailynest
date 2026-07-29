@@ -14253,6 +14253,93 @@ def admin_set_child_camp():
             'camp': camp or None}
 
 
+@app.route('/admin/billing/retire-household-tier')
+def admin_retire_household_tier():
+    """Move households still on the retired household tier onto the single price.
+
+    The household tier ($25/$28) was retired 2026-07-29: both inboxes are now
+    included in the single plan, and upgrade_to_household no longer reprices.
+    Customers who paired BEFORE that decision are still sitting on the old,
+    higher Stripe price, which now contradicts what the homepage promises.
+
+    DRY RUN BY DEFAULT. Without &execute=1 this only lists who is affected and
+    what would change, because it moves real money for real customers.
+
+    Downgrade policy (founder-agreed): proration_behavior='none', so nobody is
+    charged or credited mid-cycle. They keep what they paid for and drop to the
+    single price at their next renewal. Grandfathered households are skipped
+    entirely, as they always have been.
+
+    Usage:
+      /admin/billing/retire-household-tier?key=...            -> dry run
+      /admin/billing/retire-household-tier?key=...&execute=1  -> apply
+    """
+    expected = os.environ.get('ADMIN_KEY', '')
+    if not expected or request.args.get('key', '') != expected:
+        abort(404)
+
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    db = Database()
+    import billing as _b
+
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, primary_user_id, billing_tier, stripe_subscription_id "
+            "FROM households WHERE billing_tier = 'household'"
+        ).fetchall()]
+
+    report, moved, skipped = [], 0, 0
+    for hh in rows:
+        sub_id = hh.get('stripe_subscription_id')
+        entry = {'household_id': hh['id'], 'subscription': sub_id}
+        if not sub_id:
+            # Trial or pre-checkout: nothing to reprice, just correct the label.
+            entry['action'] = 'tier label -> individual (no Stripe subscription)'
+            if execute:
+                _b._set_household_tier(db, hh['id'], 'individual')
+            skipped += 1
+            report.append(entry)
+            continue
+        try:
+            cadence = _b._resolve_current_cadence(sub_id) or 'annual'
+        except Exception as e:
+            entry['action'] = f'ERROR reading cadence: {e}'
+            report.append(entry)
+            continue
+        target = (_b.STRIPE_PRICE_ID_MONTHLY if cadence == 'monthly'
+                  else _b.STRIPE_PRICE_ID)
+        entry['cadence'] = cadence
+        entry['target_price'] = target
+        if not target:
+            entry['action'] = 'ERROR: single-plan price id not configured'
+            report.append(entry)
+            continue
+        entry['action'] = ('move to single price at next renewal '
+                           '(proration_behavior=none)')
+        if execute:
+            try:
+                _b._stripe_subscription_modify(sub_id, target,
+                                               proration_behavior='none')
+                _b._set_household_tier(db, hh['id'], 'individual')
+                entry['result'] = 'done'
+                moved += 1
+            except Exception as e:
+                entry['result'] = f'FAILED: {e}'
+        report.append(entry)
+
+    return jsonify({
+        'dry_run': not execute,
+        'households_on_retired_tier': len(rows),
+        'would_move' if not execute else 'moved': moved if execute else len(
+            [r for r in report if r.get('subscription')]),
+        'label_only': skipped,
+        'policy': 'proration_behavior=none — no mid-cycle charge or credit; '
+                  'the single price applies from their next renewal',
+        'detail': report,
+    })
+
+
 @app.route('/admin/household/unpair', methods=['POST'])
 def admin_household_unpair():
     """Admin: remove the partner from a household, revert billing to individual.

@@ -13,11 +13,18 @@ class TestLandingTierToggle:
         assert 'Scan one inbox' not in body
         assert "Scan both parents' inboxes" not in body
 
-    def test_tier_toggle_still_renders_on_the_rollback_page(self, client, app, monkeypatch):
+    def test_tier_toggle_is_gone_from_every_variant(self, client, app, monkeypatch):
+        """The household tier is retired in billing, so no page may offer a
+        choice we cannot charge for — including the rollback page, which would
+        otherwise display $25 for a plan that bills $20. Asserts the dead
+        getElementById strings are gone too: leaving them let this test pass
+        while the buttons themselves were already deleted."""
         monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/').get_data(as_text=True)
-        assert 'lp-tier-individual' in body
-        assert 'lp-tier-household' in body
+        assert 'lp-tier-individual' not in body
+        assert 'lp-tier-household' not in body
+        assert '$25' not in body
+        assert '$28' not in body
 
     def test_household_features_present_but_hidden_initially(self, client, app, monkeypatch):
         # Old-page bullet markup — pinned to the kill-switch path now that

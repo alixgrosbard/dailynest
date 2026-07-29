@@ -440,35 +440,34 @@ class TestDashboardModal:
         assert 'Partner email' in html
         assert 'Send invitation' in html
 
-    def test_grandfathered_pricing_line(self, app):
-        html = self._render_dashboard(app, household={
-            'id': 'hh1', 'billing_tier': 'grandfathered', 'stripe_subscription_id': 'sub_g',
-        })
-        assert 'Included at no extra cost as a founding member.' in html
+    def test_pairing_is_free_on_every_plan(self, app):
+        """HOUSEHOLD TIER RETIRED 2026-07-29. The modal used to have four
+        branches, three of which quoted a price increase for adding the second
+        parent ($20->$25 annual, $24->$28 monthly, and a trial variant). All of
+        them are gone: pairing no longer changes anyone's price, and
+        upgrade_to_household no longer touches Stripe.
 
-    def test_trial_pricing_line(self, app):
-        # trial_ends_at in the future
-        html = self._render_dashboard(app, user={
-            'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
-            'household_id': 'hh1', 'role': 'primary',
-            'onboarding_complete': 1,
-            'trial_ends_at': '2030-01-01 00:00:00',  # well in the future vs now_iso default
-        })
-        assert 'No charge during your trial' in html
-        assert '$25/month (billed annually)' in html
-
-    def test_monthly_active_pricing_line(self, app):
-        html = self._render_dashboard(app,
-            household={'id': 'hh1', 'billing_tier': 'individual',
-                       'stripe_subscription_id': 'sub_m'},
-            household_cadence='monthly')
-        assert 'from $24/month to $28/month' in html
-
-    def test_annual_active_pricing_line(self, app):
-        # Default fixture: individual + annual cadence + no trial → annual upgrade copy
-        html = self._render_dashboard(app)
-        assert 'from $20/month (billed annually) to $25/month (billed annually)' in html
-        assert '$30' in html  # prorated_upgrade_amount placeholder
+        These four assertions used to pin the upcharge copy in place. They now
+        assert its ABSENCE, so re-introducing a price increase here fails
+        loudly rather than quietly contradicting the homepage."""
+        for kwargs in (
+            {'household': {'id': 'hh1', 'billing_tier': 'grandfathered',
+                           'stripe_subscription_id': 'sub_g'}},
+            {'user': {'id': 'u1', 'email': 'a@b.com', 'display_name': 'A',
+                      'household_id': 'hh1', 'role': 'primary',
+                      'onboarding_complete': 1,
+                      'trial_ends_at': '2030-01-01 00:00:00'}},
+            {'household': {'id': 'hh1', 'billing_tier': 'individual',
+                           'stripe_subscription_id': 'sub_m'},
+             'household_cadence': 'monthly'},
+            {},
+        ):
+            html = self._render_dashboard(app, **kwargs)
+            assert "Included at no extra cost." in html
+            assert "doesn't change your price" in html
+            for gone in ('$25', '$28', 'No charge during your trial',
+                         'prorated difference'):
+                assert gone not in html, f'retired upcharge copy still present: {gone}'
 
     def test_modal_hidden_for_paired_household(self, app):
         html = self._render_dashboard(app,

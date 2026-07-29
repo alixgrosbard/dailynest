@@ -34,16 +34,14 @@
             <input type="email" name="partner_email" required>
         </label>
 
+        {#- HOUSEHOLD UPCHARGE RETIRED 2026-07-29 (founder). All four branches
+            here quoted a price increase for adding the second parent. Pairing
+            is now free on every plan, so the branches collapse to one line.
+            Kept as a single sentence rather than removed entirely: a parent
+            about to invite her partner is specifically wondering what it will
+            cost, and answering that unprompted is worth one line. -#}
         <p class="dn-modal-pricing">
-            {% if household and household.billing_tier == 'grandfathered' %}
-                Included at no extra cost as a founding member.
-            {% elif user.trial_ends_at and user.trial_ends_at > now_iso %}
-                No charge during your trial. After your trial ends, your plan will be $25/month (billed annually) instead of $20/month (billed annually).
-            {% elif household_cadence == 'monthly' %}
-                Your plan will move from $24/month to $28/month starting your next billing cycle.
-            {% else %}
-                Your plan will move from $20/month (billed annually) to $25/month (billed annually). We'll charge the prorated difference (about ${{ prorated_upgrade_amount }}) when your partner accepts the invite.
-            {% endif %}
+            Included at no extra cost. Adding a second inbox doesn't change your price.
         </p>
 
         <div id="add-another-inbox-result" style="display:none;font-size:14px;line-height:1.5;margin:0 0 16px;padding:12px 14px;border-radius:8px;"></div>

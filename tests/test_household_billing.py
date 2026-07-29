@@ -29,8 +29,11 @@ class TestUpgradeToHousehold:
         hh = temp_db.fetch_household(hh_id)
         assert hh['billing_tier'] == 'grandfathered'
 
-    def test_non_grandfathered_annual_household_modifies_stripe_with_proration(self, temp_db, monkeypatch):
-        uid = temp_db.create_user("paid@example.com", "g-p", "Paid")
+    def test_pairing_never_touches_stripe(self, temp_db, monkeypatch):
+        """HOUSEHOLD TIER RETIRED 2026-07-29. Pairing a second parent used to
+        move the subscription onto a more expensive price ($25/$28). It must
+        now be free: no Stripe modification, no tier change."""
+        uid = temp_db.create_user("a@example.com", "g-a", "A")
         with temp_db._connection() as conn:
             conn.execute("UPDATE users SET stripe_subscription_id = ? WHERE id = ?",
                          ('sub_paid_annual', uid))
@@ -40,22 +43,17 @@ class TestUpgradeToHousehold:
         called = []
         import billing
         monkeypatch.setattr(billing, "_stripe_subscription_modify",
-                            lambda sub_id, price_id, proration_behavior=None: called.append((sub_id, price_id, proration_behavior)))
-        monkeypatch.setattr(billing, "_resolve_current_cadence",
-                            lambda sub_id: 'annual')
+                            lambda *a, **kw: called.append((a, kw)))
+        monkeypatch.setattr(billing, "_resolve_current_cadence", lambda *a, **kw: 'annual')
         monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", 'price_test_household_annual')
+        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", 'price_test_household_monthly')
 
         billing.upgrade_to_household(hh_id, db=temp_db)
-        assert len(called) == 1
-        sub_id, price_id, proration = called[0]
-        assert sub_id == 'sub_paid_annual'
-        assert price_id == 'price_test_household_annual'
-        assert proration == 'create_prorations'
-        hh = temp_db.fetch_household(hh_id)
-        assert hh['billing_tier'] == 'household'
+        assert called == [], 'pairing repriced a subscription; the tier is retired'
+        assert temp_db.fetch_household(hh_id)['billing_tier'] == 'individual'
 
-    def test_non_grandfathered_monthly_household_modifies_stripe_no_proration(self, temp_db, monkeypatch):
-        uid = temp_db.create_user("paid@example.com", "g-p", "Paid")
+    def test_pairing_a_monthly_customer_is_also_free(self, temp_db, monkeypatch):
+        uid = temp_db.create_user("m@example.com", "g-m", "M")
         with temp_db._connection() as conn:
             conn.execute("UPDATE users SET stripe_subscription_id = ? WHERE id = ?",
                          ('sub_paid_monthly', uid))
@@ -65,34 +63,22 @@ class TestUpgradeToHousehold:
         called = []
         import billing
         monkeypatch.setattr(billing, "_stripe_subscription_modify",
-                            lambda sub_id, price_id, proration_behavior=None: called.append((sub_id, price_id, proration_behavior)))
-        monkeypatch.setattr(billing, "_resolve_current_cadence",
-                            lambda sub_id: 'monthly')
-        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", 'price_test_household_monthly')
-
+                            lambda *a, **kw: called.append((a, kw)))
+        monkeypatch.setattr(billing, "_resolve_current_cadence", lambda *a, **kw: 'monthly')
         billing.upgrade_to_household(hh_id, db=temp_db)
-        assert len(called) == 1
-        sub_id, price_id, proration = called[0]
-        assert price_id == 'price_test_household_monthly'
-        assert proration == 'none'
+        assert called == []
 
-    def test_household_without_stripe_sub_does_not_crash(self, temp_db, monkeypatch):
-        """Trial user (no Stripe sub yet) — tier flips but Stripe untouched."""
-        uid = temp_db.create_user("trial@example.com", "g-t", "Trial")
+    def test_pairing_a_trial_user_does_not_crash_or_reprice(self, temp_db, monkeypatch):
+        uid = temp_db.create_user("t@example.com", "g-t", "T")
         temp_db.backfill_households()
         hh_id = temp_db.get_user(uid)['household_id']
-        # No stripe_subscription_id
-
         called = []
         import billing
         monkeypatch.setattr(billing, "_stripe_subscription_modify",
-                            lambda *a, **kw: called.append(a))
-
+                            lambda *a, **kw: called.append((a, kw)))
         billing.upgrade_to_household(hh_id, db=temp_db)
         assert called == []
-        # Tier still flipped
-        hh = temp_db.fetch_household(hh_id)
-        assert hh['billing_tier'] == 'household'
+        assert temp_db.fetch_household(hh_id)['billing_tier'] == 'individual'
 
     def test_missing_household_is_noop(self, temp_db, monkeypatch):
         """If the household_id doesn't exist (shouldn't normally happen post-migration),
@@ -189,20 +175,19 @@ class TestCheckoutPriceResolver:
         monkeypatch.setattr(billing, "STRIPE_PRICE_ID_MONTHLY", "price_ind_monthly")
         assert billing._resolve_price_id(plan='monthly') == "price_ind_monthly"
 
-    def test_household_annual(self, monkeypatch):
+    def test_household_plan_folds_onto_the_single_price(self, monkeypatch):
+        """A stale ?plan=household link, a bookmarked checkout, or the rollback
+        page's tier toggle must never charge the retired household rate."""
         import billing
-        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
-        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", "price_hh_annual")
-        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", "price_hh_monthly")
-        assert billing._resolve_price_id(plan='household') == "price_hh_annual"
-        assert billing._resolve_price_id(plan='household', cadence='annual') == "price_hh_annual"
-
-    def test_household_monthly(self, monkeypatch):
-        import billing
-        monkeypatch.setattr(billing, "STRIPE_PRICE_ID", "price_ind_annual")
-        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID", "price_hh_annual")
-        monkeypatch.setattr(billing, "STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID", "price_hh_monthly")
-        assert billing._resolve_price_id(plan='household', cadence='monthly') == "price_hh_monthly"
+        monkeypatch.setattr(billing, 'STRIPE_PRICE_ID', 'price_single_annual')
+        monkeypatch.setattr(billing, 'STRIPE_PRICE_ID_MONTHLY', 'price_single_monthly')
+        monkeypatch.setattr(billing, 'STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID', 'price_hh_annual')
+        monkeypatch.setattr(billing, 'STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID', 'price_hh_monthly')
+        assert billing._resolve_price_id('household', None) == 'price_single_annual'
+        assert billing._resolve_price_id('household', 'annual') == 'price_single_annual'
+        # Cadence still honored: clearing plan alone would bill a monthly
+        # chooser annually, the same class as the 2026-07-28 cadence bug.
+        assert billing._resolve_price_id('household', 'monthly') == 'price_single_monthly'
 
     def test_household_falls_back_to_individual_annual_when_env_unset(self, monkeypatch):
         import billing
@@ -291,9 +276,11 @@ class TestAdminMerge:
         assert loser_after['role'] == 'partner'
         # Loser's Stripe sub was nulled out (admin cancels it manually in Stripe)
         assert loser_after['stripe_subscription_id'] is None
-        # Winner's household tier flipped to household
+        # HOUSEHOLD TIER RETIRED 2026-07-29: merging two accounts no longer
+        # reprices anyone, so the winner keeps the tier it had. What the merge
+        # must still do is collapse the two households, asserted above.
         hh = d.fetch_household(winner_hh_id)
-        assert hh['billing_tier'] in ('household', 'grandfathered')
+        assert hh['billing_tier'] in ('individual', 'grandfathered')
 
     def test_merge_rejects_same_user(self, client, app):
         import os

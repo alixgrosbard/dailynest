@@ -891,7 +891,7 @@
                 </svg>
             </div>
             <h3>The inbox, read for you</h3>
-            <p>{% if preview_r2 %}School, camp, sports, dance. We scan automatically. You do nothing.{% else %}School, camp, sports, dance. We scan automatically, both parents' inboxes on the household plan. This is the part where you do nothing.{% endif %}</p>
+            <p>{% if preview_r2 %}School, camp, sports, dance. We scan automatically. You do nothing.{% else %}School, camp, sports, dance. We scan automatically, both parents' inboxes included. This is the part where you do nothing.{% endif %}</p>
         </div>
         <div class="lp-capture-card">
             <div class="lp-capture-icon coral">
@@ -1284,12 +1284,12 @@
             rollback page and the other variants, which still price the
             household tier. NOTE: billing still has a separate household
             price; see the Roadmap row for the reconciliation this needs. -#}
-        {% if hero_variant != 'mothers-day' and not preview_r2 %}
-        <div class="lp-toggle lp-tier-toggle" role="tablist" aria-label="Inbox tier" style="margin-bottom: 8px;">
-            <button type="button" id="lp-tier-individual" class="active" role="tab" aria-selected="true">Scan one inbox</button>
-            <button type="button" id="lp-tier-household" role="tab" aria-selected="false">Scan both parents' inboxes</button>
-        </div>
-        {% endif %}
+        {#- TIER TOGGLE DELETED 2026-07-29. The household tier is retired in
+            billing (upgrade_to_household no longer reprices, and
+            _resolve_price_id folds plan=household onto the single price), so
+            no page may offer a choice we cannot charge for — including the
+            HOMEPAGE_R2=0 rollback page, which would otherwise display $25 for
+            a plan that bills $20. -#}
         {#- CADENCE TOGGLE hidden on the R2 homepage 2026-07-29 (founder: "I
             dont like the toggle"). A toggle asks a cold visitor to make a
             billing decision before she has decided she wants the product at
@@ -1439,8 +1439,8 @@
 
     var btnA = document.getElementById('lp-toggle-annual');
     var btnM = document.getElementById('lp-toggle-monthly');
-    var btnI = document.getElementById('lp-tier-individual');
-    var btnH = document.getElementById('lp-tier-household');
+    // Tier buttons deleted 2026-07-29 with the household tier. The lookups are
+    // gone too, so no test can pass by matching a dead getElementById string.
     var amt = document.getElementById('lp-price-amount');
     var per = document.getElementById('lp-price-per');
     var cad = document.getElementById('lp-price-cadence');
@@ -1471,9 +1471,8 @@
     var state = {tier: 'individual', cadence: 'annual'};
 
     function priceFor(tier, cadence) {
-        if (tier === 'household' && cadence === 'annual')  return {amt: '$25', cad: 'when billed annually. Save 11% vs. paying monthly.'};
-        if (tier === 'household' && cadence === 'monthly') return {amt: '$28', cad: 'Billed monthly. Cancel anytime.'};
-        if (tier === 'individual' && cadence === 'monthly') return {amt: '$24', cad: 'Billed monthly. Cancel anytime.'};
+        // Household branches removed 2026-07-29 with the tier itself.
+        if (cadence === 'monthly') return {amt: '$24', cad: 'Billed monthly. Cancel anytime.'};
         // default: individual annual
         return {amt: '$20', cad: 'when billed annually. Save 17% vs. paying monthly.'};
     }
@@ -1502,9 +1501,7 @@
         // so someone who picked Monthly up here and then clicked the big
         // hero button silently landed on the annual plan.
         var params = [];
-        if (state.tier === 'household') params.push('plan=household');
-        if (state.cadence === 'monthly' && state.tier === 'household') params.push('cadence=monthly');
-        if (state.cadence === 'monthly' && state.tier === 'individual') params.push('plan=monthly');
+        if (state.cadence === 'monthly') params.push('plan=monthly');
         var qs = params.join('&');
 
         function applyPlanParams(el, base) {
@@ -1536,10 +1533,6 @@
         renderPrice();
     }
 
-    if (btnI && btnH) {
-        btnI.addEventListener('click', function() { setTier('individual'); });
-        btnH.addEventListener('click', function() { setTier('household'); });
-    }
     if (btnA && btnM) {
         btnA.addEventListener('click', function() { setCadence('annual'); });
         btnM.addEventListener('click', function() { setCadence('monthly'); });
