@@ -2184,6 +2184,139 @@ def recover_theme_day_dates(all_results):
     return corrected
 
 
+def mark_first_sessions(all_results, emails):
+    """FIRST-SESSION marking, generalised off the camp mechanism (September
+    class audit gap 5a; measured 0% on the founder's Sept-2025 corpus).
+
+    Camp already guarantees a parent SEES a first day: the guide reader mints a
+    literal "First Day of Camp" TITLE (_extract_camp_first_last_day) and
+    attribution_rules.camp_milestone_title rewrites to "First Day of {camp}".
+    Nothing did that for ballet / baseball / gymnastics / music. This pass
+    widens the SAME mechanism (the title is the marker, so it is durable
+    through pending_events and visible in the rendered row) to any program:
+
+      MARK  — an event on a date the email itself announces as the program's
+              start gets the first-session title + memory_type='milestone'.
+      MINT  — when the email announces a start and produced NO event on that
+              date, synthesize one (the NYC Elite 2025-10-01 case, where the
+              corpus produced no event at all).
+
+    Detection lives in first_session.find_first_sessions: sentence-scoped,
+    directional, admin-cue vetoed, and it never invents a date. See that
+    module's docstring for why proximity binding is not used (the camp
+    milestone multi-mint is parked OFF for exactly that reason).
+
+    CAMP IS PINNED. An email that already produced a first-session-titled event
+    is skipped whole, so every camp path that works today is byte-identical.
+
+    Gated by FIRST_SESSION_MARKING (default OFF). Fail-open: any error leaves
+    `all_results` untouched. Returns the list of events minted (marked events
+    are mutated in place and carry `_first_session`)."""
+    try:
+        import first_session as _fs
+    except Exception:
+        return []
+    if not _fs.first_session_marking_enabled():
+        return []
+    try:
+        events = all_results.setdefault('events', [])
+        by_gid = {}
+        for e in events:
+            g = e.get('gmail_id') or e.get('source_email_id')
+            if g:
+                by_gid.setdefault(g, []).append(e)
+        added = []
+        for email in (emails or []):
+            gid = email.get('id')
+            if not gid:
+                continue
+            subject = email.get('subject') or ''
+            body = email.get('body') or email.get('snippet') or ''
+            mine = by_gid.get(gid, [])
+            # PIN: this email already says "first" somewhere (camp's own mint,
+            # or the model kept the source wording). Leave it completely alone.
+            if any(_fs.title_marks_first_session(e.get('title')) for e in mine):
+                continue
+            hits = _fs.find_first_sessions(f"{subject}\n{body}",
+                                           anchor=_party_anchor(email))
+            if not hits:
+                continue
+            sender = email.get('sender') or email.get('from') or ''
+            activity = _fs.activity_label(f"{subject}\n{body[:4000]}")
+            org = _fs.org_label(sender)
+            # Kid: only when this email's own events agree on one. Never a
+            # guess — a wrong kid is worse than no label (founder's standing
+            # "blank when unsure" decision), so the fallback is 'Unknown',
+            # which the pill resolver renders without a label.
+            kids = {(e.get('child') or e.get('child_name') or '').strip()
+                    for e in mine}
+            kids = {k for k in kids
+                    if k and k.lower() not in ('family', 'unknown', 'both')}
+            kid = kids.pop() if len(kids) == 1 else 'Unknown'
+            types = {(e.get('activity_type') or '').strip() for e in mine}
+            types = {t for t in types if t and t != 'other'}
+            atype = types.pop() if len(types) == 1 else 'other'
+            for hit in hits:
+                iso = hit['date'][:10]
+                title = _fs.mint_title(activity=activity, org=org,
+                                       noun=hit.get('noun') or '')
+                if not title:
+                    continue
+                same_day = [e for e in mine
+                            if ((e.get('date') or e.get('start_time')
+                                 or '')[:10]) == iso]
+                if len(same_day) > 1:
+                    # Two events from ONE email on the announced start date:
+                    # we cannot tell which one IS the first session, and
+                    # retitling the wrong one would erase a real happening.
+                    # Abstain — neither mark nor mint.
+                    print(f"[first-session] abstained on {iso}: "
+                          f"{len(same_day)} same-day events from {gid}")
+                    continue
+                if same_day:
+                    ev = same_day[0]
+                    original = ev.get('title')
+                    ev['_first_session_original_title'] = original
+                    ev['title'] = title
+                    ev['memory_type'] = 'milestone'
+                    ev['_first_session'] = 'marked'
+                    # Never lose the source's own wording: it becomes the row's
+                    # subtitle when nothing else claims it.
+                    if original and not (ev.get('description') or '').strip():
+                        ev['description'] = original
+                    print(f"[first-session] marked {iso} {title!r} "
+                          f"(was {original!r})")
+                    continue
+                ev = {
+                    'title': title,
+                    'date': hit['date'],
+                    'all_day': len(hit['date']) <= 10,
+                    'child': kid,
+                    'child_name': kid,
+                    'source_email_id': gid,
+                    'gmail_id': gid,
+                    'source_subject': subject,
+                    'source_sender': sender,
+                    'activity_type': atype,
+                    'memory_type': 'milestone',
+                    'description': hit.get('sentence') or '',
+                    '_first_session': 'minted',
+                    # Deterministically read from this email's own body by
+                    # date_reader, exactly like the party-invite backstop — so
+                    # it skips the truncated LLM date re-check that would
+                    # re-drop the item this pass exists to rescue.
+                    '_recovered_from': 'first_session',
+                }
+                events.append(ev)
+                mine.append(ev)
+                added.append(ev)
+                print(f"[first-session] minted {iso} {title!r} from {gid}")
+        return added
+    except Exception as e:
+        print(f"[first-session] pass skipped (non-fatal): {e}")
+        return []
+
+
 _TRANSPORT_SUBJECT_RE = re.compile(
     r'\b(transportation|bus|busing|carpool|pick[\s-]?up\s+and\s+drop|'
     r'drop[\s-]?off\s+and\s+pick)\b', re.I)
@@ -4331,6 +4464,21 @@ class ClaudeParser:
                 print(f"[parser] snapped {len(td)} theme-day date(s) to the guide")
         except Exception as e:
             print(f"[parser] theme-day date recovery failed: {e}")
+
+        # 0f. FIRST-SESSION marking (flag FIRST_SESSION_MARKING, default OFF).
+        #     Generalises camp's "First Day of Camp" title mint to ANY program:
+        #     an email that announces its start ("classes begin Oct 1", "first
+        #     practice is Monday", "season starts Sep 23") gets that day's event
+        #     retitled "First ballet class" + memory_type='milestone', or gets
+        #     one minted when extraction produced none. Runs AFTER the camp
+        #     passes so a camp email that already produced a first-day event is
+        #     skipped whole (camp stays byte-identical). Flag off = no-op.
+        try:
+            fsx = mark_first_sessions(all_results, emails)
+            if fsx:
+                print(f"[parser] minted {len(fsx)} first-session event(s)")
+        except Exception as e:
+            print(f"[parser] first-session marking failed: {e}")
 
         # 1. School routing (existing — DEMOTES wrong attributions)
         for k in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
