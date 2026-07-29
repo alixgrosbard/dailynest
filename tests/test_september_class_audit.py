@@ -401,12 +401,23 @@ def test_end_to_end_scorecard(real_db, tmp_path):
     result = _run(real_db, tmp_path)
     card = result['scorecard']
 
-    # welcome_back: teacher extracted, write gate blocks it -> PARTIAL.
+    # welcome_back: teacher extracted. Which verdict is correct depends on
+    # the resolution flag, so this asserts the CURRENT behaviour of the code
+    # under test rather than pinning the defect: flag OFF, the write gate
+    # blocks the signal (PARTIAL, the 2026-07-29 corpus finding); flag ON,
+    # the kid resolves from the sender's school and the profile writes
+    # (FULL). Pinning PARTIAL unconditionally would have made the fix look
+    # like a regression.
+    from attribution_rules import profile_signal_resolution_enabled
     wb = card['welcome_back']
     assert wb['tagged'] == 1
-    assert wb['counts']['EXTRACTED_PARTIAL'] == 1
-    assert wb['examples']['EXTRACTED_PARTIAL'][0]['detail'][
-        'write_gate_blocked'] is True
+    if profile_signal_resolution_enabled():
+        assert wb['counts'].get('EXTRACTED_FULL') == 1
+        assert wb['counts'].get('EXTRACTED_PARTIAL', 0) == 0
+    else:
+        assert wb['counts']['EXTRACTED_PARTIAL'] == 1
+        assert wb['examples']['EXTRACTED_PARTIAL'][0]['detail'][
+            'write_gate_blocked'] is True
 
     # closure: extracted as event-only -> PARTIAL, receipt names the date.
     cl = card['closure']
