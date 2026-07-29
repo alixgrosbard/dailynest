@@ -4450,7 +4450,14 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
             user_id=user_id,
             db=db,
         )
-        emails = scanner.scan(hours_back=hours_back)
+        # prefer_newest: when the 30-day window overruns the scanner's fetch
+        # cap, keep the NEWEST slice. The old default (catch-up oldest-first)
+        # built an ad signup's FIRST digest from the oldest ~400 of ~600
+        # messages — this week's actionable mail was the part dropped, while
+        # the signup preview (also newest-first) showed the opposite. Only
+        # future-dated events are persisted below anyway, so the month-old
+        # tail was mostly discarded after parsing.
+        emails = scanner.scan(hours_back=hours_back, prefer_newest=True)
         counts['emails_scanned'] = len(emails)
         print(f"[InitialScan] {len(emails)} kid-related emails found in last {hours_back}h for {user.get('email')}")
 

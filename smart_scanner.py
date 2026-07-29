@@ -276,18 +276,27 @@ class SmartScanner:
         self.user_id = user_id
         self.db = db
 
-    def scan(self, hours_back: int = 24) -> List[Dict]:
+    def scan(self, hours_back: int = 24,
+             prefer_newest: bool = False) -> List[Dict]:
         """
         Scan emails and return only kid-related ones.
 
         1. Fetches all emails from the time window
         2. Uses Claude to classify which are kid-related
         3. Returns full content of kid-related emails
+
+        prefer_newest: when the fetch cap (MAX_FETCH) binds on a wide window
+        (hours_back > 24), keep the NEWEST slice instead of the catch-up
+        default (oldest). The signup initial scan passes True — a new
+        customer's first digest must be built from this week's actionable
+        mail, not a month-old tail (see _fetch_email_metadata). No effect
+        on <=24h scans or when the window fits under the cap.
         """
         print(f"Smart scanning past {hours_back} hours of email...")
 
         # Fetch email metadata (not full content yet - that's expensive)
-        emails_metadata = self._fetch_email_metadata(hours_back)
+        emails_metadata = self._fetch_email_metadata(
+            hours_back, prefer_newest=prefer_newest)
         print(f"  Found {len(emails_metadata)} total emails")
 
         if not emails_metadata:
@@ -2281,7 +2290,9 @@ Return ONLY the JSON, no other text."""
         at-risk tail a catch-up exists to recover), but the signup preview
         wants the opposite: it is proving "here is what is in your inbox now"
         to someone deciding whether to pay, so a month-old slice is the wrong
-        evidence. Only the preview passes this.
+        evidence. The preview and the signup initial scan
+        (main.run_initial_scan_for_user, which only persists FUTURE events)
+        pass this; catch-up / recovery scans do not.
         """
         after_time = datetime.now() - timedelta(hours=hours_back)
         after_timestamp = int(after_time.timestamp())
@@ -2308,8 +2319,9 @@ Return ONLY the JSON, no other text."""
         # still drops after the school/invite carve-out.
         self._log_social_excluded_count(after_timestamp)
         # A catch-up / recovery scan asks for a window materially wider than
-        # the normal 24h daily scan (scheduler catch_up, /admin/forget-emails
-        # re-parse, initial backfill all pass a large hours_back). For those,
+        # the normal 24h daily scan (scheduler catch_up and /admin/forget-emails
+        # re-parse pass a large hours_back; the signup initial scan also does
+        # but opts OUT via prefer_newest=True — see docstring). For those,
         # the OLDEST mail in the window is exactly what the scan exists to
         # recover, so when the list overruns MAX_FETCH we keep the oldest tail
         # instead of the newest head. Normal daily scans (hours_back<=24) keep
