@@ -229,25 +229,31 @@ def test_copy_schedule_shift():
         "Early pickup at noon tomorrow for Mia. - DailyNest")
 
 
-def test_copy_two_items_leads_with_most_important():
-    """Multi-item nights say the lead item properly and count the rest —
-    never an enumerated fragment list (founder call, 2026-07-12)."""
+def test_copy_two_items_names_both():
+    """SUPERSEDES the 2026-07-12 count-the-rest design. Founder
+    2026-07-28: "do not write things like 'plus 1 more' in the texts you
+    send the night before. that is completely unhelpful." A count forces
+    her to open the digest at 8pm, which defeats the text. Every item is
+    named, in priority order, brand exactly once."""
     items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': "Sign Jack's aquarium slip", 'key': 'a1'},
              {'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
               'text': 'Team Day at camp', 'key': 'e1'}]
     body = sms_moments.build_moment_text(items)
     assert body == ("Due tomorrow: Sign Jack's aquarium slip. Worth doing "
-                    "tonight. Plus 1 more in today's DailyNest.")
+                    "tonight. Team Day at camp tomorrow! Lay out the team "
+                    "jersey for Lucie tonight. - DailyNest")
+    assert 'more' not in body.lower()
 
 
-def test_copy_three_items_counts_the_rest():
+def test_copy_three_items_names_all_three():
     items = [{'kind': 'form_due', 'priority': 0, 'kid': '',
               'text': f'Task number {n}', 'key': f'a{n}'} for n in range(3)]
     body = sms_moments.build_moment_text(items)
-    assert 'Task number 0' in body
-    assert body.endswith("Plus 2 more in today's DailyNest.")
-    assert 'Task number 1' not in body   # rest are counted, not named
+    for n in range(3):
+        assert f'Task number {n}' in body
+    assert 'plus' not in body.lower()
+    assert body.count('DailyNest') == 1
 
 
 def test_copy_first_ever_appends_stop():
@@ -268,9 +274,11 @@ def test_copy_fits_160_with_long_title():
     assert body.endswith(' Reply STOP to opt out.')
 
 
-def test_copy_multi_item_closing_line_survives():
-    """The counting tail must ALWAYS arrive intact, lead truncates instead
-    (June 14 backtest night, re-designed 2026-07-12)."""
+def test_copy_multi_item_names_everything_even_past_one_segment():
+    """SUPERSEDES the fits-160 guarantee for multi-item nights. Naming
+    every item can exceed one SMS segment; the phone concatenates, and a
+    longer complete text beats a short useless one (founder 2026-07-28).
+    No truncation, no counting, no ellipsis, brand exactly once."""
     items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': 'Pay $326.09 ECFS tuition balance for Jack Grosbard '
                       'at ecfs.myschoolapp.com', 'key': 'a1'},
@@ -280,13 +288,14 @@ def test_copy_multi_item_closing_line_survives():
              {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': 'Review ECFS account statement carefully', 'key': 'a3'}]
     body = sms_moments.build_moment_text(items)
-    assert len(body) <= 160
-    assert body.endswith("Plus 2 more in today's DailyNest.")
     assert 'Pay $326.09' in body
-    # Same guarantee with the first-text suffix eating into the budget.
+    assert 'Avery' in body
+    assert 'account statement' in body
+    assert 'plus' not in body.lower()
+    assert '...' not in body
+    assert body.count('DailyNest') == 1
+    # First-ever still carries the compliance suffix, intact, at the end.
     body_first = sms_moments.build_moment_text(items, first_ever=True)
-    assert len(body_first) <= 160
-    assert "more in today's DailyNest." in body_first
     assert body_first.endswith(' Reply STOP to opt out.')
 
 

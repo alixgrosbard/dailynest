@@ -344,20 +344,14 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     if len(items) == 1:
         return (_fit(_single_line(items[0]), budget) + SIGNATURE + suffix)
 
-    # Multi-item nights: say the MOST IMPORTANT thing properly, count the
-    # rest ("Plus 2 more in today's DailyNest."). Enumerating truncated
-    # fragments read like a robot doing inventory (founder call,
-    # 2026-07-12, on the June 14 backtest render); the digest already
-    # carries the details — the surfaced rule guarantees it. Items are
-    # priority-sorted, so items[0] is the lead. The tail never truncates.
-    # The tail already names DailyNest, so the signature would say it
-    # twice ("...in today's DailyNest. - DailyNest").
-    n_more = len(items) - 1
-    tail = (f" Plus {n_more} more in today's DailyNest." if n_more > 1
-            else " Plus 1 more in today's DailyNest.")
-    lead = _fit(_single_line(items[0]),
-                SMS_CHAR_LIMIT - len(suffix) - len(tail))
-    return lead + tail + suffix
+    # Multi-item nights NAME EVERY ITEM (founder 2026-07-28: "do not
+    # write things like 'plus 1 more' ... that is completely unhelpful").
+    # A count forces her to go open the digest at 8pm, which defeats the
+    # entire point of the text. If naming everything runs past one SMS
+    # segment, the phone concatenates — a longer complete text beats a
+    # short useless one. No truncation, no counting, brand exactly once.
+    body = ' '.join(_single_line(it) for it in items)
+    return body + SIGNATURE + suffix
 
 
 # ---------------------------------------------------------------------------
