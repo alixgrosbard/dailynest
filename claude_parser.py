@@ -6151,7 +6151,7 @@ STRICT RULES:
      - "Reading group 1 meeting"
      - "Reading group 2 meeting"
    - Use the day stated for that specific group. Keep dates exact (no inference).
-   - Attribute to the matching kid based on classroom context (or "Family" if uncertain).
+   - Attribute to the matching kid based on classroom context; if the kid is not determinable, omit "child".
    - If the same email also lists the recurring weekly nature, mark the event for the next upcoming
      occurrence per rule 4.
 
@@ -6262,7 +6262,7 @@ Return your response as a JSON object with this exact structure:
             "date": "YYYY-MM-DD or YYYY-MM-DD HH:MM if time specified",
             "end_date": "YYYY-MM-DD HH:MM if applicable, otherwise null",
             "all_day": true/false,
-            "child": "Child's name or Family",
+            "child": "Child's name, or Family (ONLY genuinely whole-family), or Unknown (about a kid but can't tell which)",
             "activity_type": "school|sports|arts|academic|fundraising|medical|commerce|kid_party|other_social|admin|camp|religious|other",
             "memory_type": "durable" or "milestone" — see MEMORY TYPE rules below,
             "location": "Location if mentioned, include full address if available",
@@ -6279,7 +6279,7 @@ Return your response as a JSON object with this exact structure:
             "deadline": "YYYY-MM-DD if specified, otherwise null",
             "urgency": "high/medium/low",
             "parent_actionable": 1 or 0 (see PARENT-ACTIONABLE FLAG rules below),
-            "child": "Child's name or Family",
+            "child": "Child's name, or Family (ONLY genuinely whole-family), or Unknown (about a kid but can't tell which)",
             "activity_type": "school|sports|arts|academic|fundraising|medical|commerce|kid_party|other_social|admin|camp|religious|other",
             "priority": true/false (true if it matches the parent's priorities/watch keywords above),
             "source_subject": "Original email subject",
@@ -6292,7 +6292,7 @@ Return your response as a JSON object with this exact structure:
             "date": "YYYY-MM-DD",
             "type": "half_day/early_dismissal/closure/delay/other",
             "new_time": "New pickup/dismissal time if applicable",
-            "child": "Child's name or Family",
+            "child": "Child's name, or Family (ONLY genuinely whole-family), or Unknown (about a kid but can't tell which)",
             "source_subject": "Original email subject",
             "source_email_num": 1
         }}
@@ -6301,7 +6301,7 @@ Return your response as a JSON object with this exact structure:
         {{
             "item": "What to bring/buy",
             "date_needed": "YYYY-MM-DD if specified",
-            "child": "Child's name or Family",
+            "child": "Child's name, or Family (ONLY genuinely whole-family), or Unknown (about a kid but can't tell which)",
             "notes": "Any additional details",
             "source_subject": "Original email subject",
             "source_email_num": 1
@@ -6353,7 +6353,7 @@ Return your response as a JSON object with this exact structure:
         {{
             "url": "https://photos.app.goo.gl/XMD7W45hzeVMBdE26",
             "label": "Photos from the field trip" or "Pictures from the week" or "View album",
-            "child": "Jack" or "Lucie" or "Family",
+            "child": "Jack" or "Lucie" (or "Family" ONLY if the album is genuinely whole-family; "Unknown" if you can't tell whose),
             "context": "field trip" or "weekly recap" or "performance" or null,
             "source_subject": "Original email subject",
             "source_email_num": 1
