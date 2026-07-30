@@ -2993,6 +2993,10 @@ def onboard_schedule():
     session['fb_events'] = _q
     return render_template(
         'onboard/schedule.html', user=user,
+        # 2026-07-30: the text-reminders block is gated on this, the same
+        # question the dashboard asks — is the channel live. Previously the
+        # block had no condition and offered texting even when it was off.
+        sms_channel_live=_sms_channel_live(),
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
@@ -3670,10 +3674,12 @@ def dashboard():
 
         return render_template('home_v4.html',
                               user=user,
-                              # Texting row + blurb are gated on this from
-                              # 2026-07-30; without it the dashboard promised
-                              # a pilot-only feature to every customer.
-                              show_sms_section=_sms_section_visible(user),
+                              # 2026-07-30: open to EVERY customer, matching
+                              # onboarding, which offers text reminders to
+                              # every new signup with no condition. Gated only
+                              # on whether the channel itself is live, so we
+                              # never advertise texts nobody will receive.
+                              sms_channel_live=_sms_channel_live(),
                               sms_optin_just_saved=_sms_just_saved,
                               sms_from_number=os.environ.get('TWILIO_PHONE_NUMBER', '').strip(),
                               children=children,
@@ -4249,6 +4255,24 @@ def settings():
     a handful of POST handlers redirect(url_for('settings')) on error, and
     older templates still reference it. All of them land on the home."""
     return redirect(url_for('dashboard'))
+
+
+def _sms_channel_live() -> bool:
+    """Is the texting channel actually on, for anyone.
+
+    Distinct from _sms_section_visible on purpose. That one answers "should
+    this specific user see the SMS opt-in card", and still exists for the
+    account page. This answers the simpler question the dashboard needs:
+    is texting live at all. Since sms_moments.user_in_pilot has returned True
+    for every customer (07-18 open beta), the two are equivalent today, but
+    they would diverge again the moment a real allowlist came back, and the
+    dashboard should follow the channel rather than a cohort.
+    """
+    try:
+        import sms_service
+        return bool(sms_service.sms_enabled())
+    except Exception:
+        return False
 
 
 def _sms_section_visible(user):

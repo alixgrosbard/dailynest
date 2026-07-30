@@ -83,6 +83,13 @@
             </select>
         </div>
 
+        {#- 2026-07-30: this block had NO condition, so every new signup was
+            offered text reminders even if the channel was switched off. The
+            founder asked to open texting to everyone on the dashboard and to
+            confirm onboarding matched; it did offer it to everyone, but
+            unconditionally, which is the same defect in the other direction.
+            Both surfaces now share one question: is the channel live. -#}
+        {% if sms_channel_live %}
         <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px; margin-top: 20px;">
             <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 8px;">Text reminders (optional)</div>
             <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 10px;">
@@ -104,6 +111,7 @@
 
             <p style="font-size: 13px; color: var(--text-mute, #8A8A94); margin: 12px 0 0;">Skip for now</p>
         </div>
+        {% endif %}
 
         <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px; margin-top: 20px;">
             <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Your plan</div>

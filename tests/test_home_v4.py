@@ -105,8 +105,11 @@ def test_env_flag_on_renders_home_v4(app, temp_db, monkeypatch):
 
 def test_texting_row_is_a_real_link_to_the_optin_page(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
+    # Texting is gated on the channel being live (SMS_ENABLED)
+    # rather than a cohort, since 2026-07-30.
+    monkeypatch.setenv('SMS_ENABLED', '1')
     uid = _make_user(temp_db)
-    html = _render_dashboard(app, uid, '?sms_preview=1')
+    html = _render_dashboard(app, uid)
     assert 'cursor: default' not in html.split('Texting')[0][-400:] \
         or '/settings/account#sms-optin' in html
     assert 'href="/settings/account#sms-optin"' in html
@@ -114,10 +117,13 @@ def test_texting_row_is_a_real_link_to_the_optin_page(app, temp_db, monkeypatch)
 
 def test_texting_row_shows_on_when_already_opted_in(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
+    # Texting is gated on the channel being live (SMS_ENABLED)
+    # rather than a cohort, since 2026-07-30.
+    monkeypatch.setenv('SMS_ENABLED', '1')
     uid = _make_user(temp_db)
     temp_db.update_user(uid, phone='+15551234567',
                         sms_opted_in_at='2026-07-20 10:00:00')
-    html = _render_dashboard(app, uid, '?sms_preview=1')
+    html = _render_dashboard(app, uid)
     assert 'href="/settings/account#sms-optin"' in html
     assert 'home4-row-value">On</span>' in html
 
@@ -125,8 +131,11 @@ def test_texting_row_shows_on_when_already_opted_in(app, temp_db, monkeypatch):
 def test_texting_row_has_no_value_badge_when_not_opted_in(app, temp_db,
                                                           monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
+    # Texting is gated on the channel being live (SMS_ENABLED)
+    # rather than a cohort, since 2026-07-30.
+    monkeypatch.setenv('SMS_ENABLED', '1')
     uid = _make_user(temp_db)
-    html = _render_dashboard(app, uid, '?sms_preview=1')
+    html = _render_dashboard(app, uid)
     row_start = html.index('sms-optin')
     row_html = html[row_start:row_start + 300]
     assert 'home4-row-value">On</span>' not in row_html
@@ -556,7 +565,7 @@ def test_account_page_renders_info_and_delete(app, temp_db, monkeypatch):
     html = _render_settings_account(app, uid)
     assert 'Your account' in html
     assert 'Account info' in html
-    assert 'Delete my account' in html
+    assert 'Cancel account' in html
 
 
 def test_account_delete_uses_flow_when_enabled(app, temp_db, monkeypatch):
@@ -1206,13 +1215,13 @@ def test_hidden_page_email_token_hides_restore_dismissed_link(app, temp_db, monk
 
 # ---------------- texting + recipients ----------------
 
-def test_texting_is_invisible_to_customers_outside_the_pilot(app, temp_db, monkeypatch):
-    """2026-07-30. The row and blurb had no gate, so every customer read "we
-    text you the night before" and "you can text back too" while sending is
-    gated on SMS_ENABLED + the pilot allowlist and inbound 404s when off. The
-    tests above pass ?sms_preview=1, the product's own QA hatch; this one is
-    the default customer, and she must see none of it."""
+def test_texting_is_invisible_when_the_channel_is_off(app, temp_db, monkeypatch):
+    """Texting is open to EVERY customer (2026-07-30, founder), matching
+    onboarding, but only when the channel is actually live. With SMS_ENABLED
+    unset we must not promise texts nobody will receive — the 2026-07-13
+    defect, where opting in produced a welcome text and then silence."""
     monkeypatch.setenv('HOME_V4', '1')
+    monkeypatch.delenv('SMS_ENABLED', raising=False)
     uid = _make_user(temp_db)
     html = _render_dashboard(app, uid)
     assert 'One number, both directions.' not in html
@@ -1222,8 +1231,11 @@ def test_texting_is_invisible_to_customers_outside_the_pilot(app, temp_db, monke
 
 def test_texting_row_in_beta(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
+    # Texting is gated on the channel being live (SMS_ENABLED)
+    # rather than a cohort, since 2026-07-30.
+    monkeypatch.setenv('SMS_ENABLED', '1')
     uid = _make_user(temp_db)
-    html = _render_dashboard(app, uid, '?sms_preview=1')
+    html = _render_dashboard(app, uid)
     assert 'In Beta' in html
     assert 'One number, both directions.' in html
     assert 'we text you the night before' in html

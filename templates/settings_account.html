@@ -112,15 +112,24 @@
 </div>
 {% endif %}
 
-<!-- Danger zone -->
+{#- Renamed "Delete my account" -> "Cancel account" 2026-07-30 (founder) and
+    kept as the LAST block on the page.
+
+    The label is gentler than the action, so the body copy has to carry the
+    weight: this erases every kid, every past digest and revokes Google
+    access, and it cannot be undone. "Cancel account" alone would read as a
+    billing action, which is what the separate "Cancel my subscription" card
+    above is for. Both words say cancel now, so the descriptions are what
+    distinguish them; if a customer ever cancels her account meaning to stop
+    billing, this pairing is the reason and it should be revisited. -#}
 <div class="card danger-zone">
-    <h2 style="font-size: 17px; margin-bottom: 8px;">Delete my account</h2>
-    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">Delete your account and all stored data. This revokes DailyNest's access to your Google account and cannot be undone.</p>
+    <h2 style="font-size: 17px; margin-bottom: 8px;">Cancel account</h2>
+    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">This closes your account and deletes everything: your kids, your past digests, and all stored data. It also revokes DailyNest's access to your Google account. It cannot be undone. If you only want to stop being billed, use Cancel my subscription above and your account stays as it is.</p>
     {% if deletion_flow_enabled %}
-    <a href="{{ url_for('account_delete_flow') }}" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Delete my account</a>
+    <a href="{{ url_for('account_delete_flow') }}" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Cancel account</a>
     {% else %}
-    <form action="{{ url_for('account_delete') }}" method="POST" onsubmit="return confirm('Are you sure? This deletes all your DailyNest data and revokes Google access.');">
-        <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Delete my account</button>
+    <form action="{{ url_for('account_delete') }}" method="POST" onsubmit="return confirm('Are you sure? This closes your account, deletes all your DailyNest data, and revokes Google access. It cannot be undone.');">
+        <button type="submit" class="btn" style="background: var(--danger); color: #fff; border: none; font-weight: 600;">Cancel account</button>
     </form>
     {% endif %}
 </div>
