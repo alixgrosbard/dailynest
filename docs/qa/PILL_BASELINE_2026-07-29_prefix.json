@@ -1,0 +1,71 @@
+{
+ "per_user": {
+  "alixgrosbard@gmail.com": {
+   "rows": 13,
+   "family": 1,
+   "named": 10,
+   "nopill": 2
+  },
+  "anne.s.bruder@gmail.com": {
+   "rows": 20,
+   "family": 3,
+   "named": 14,
+   "nopill": 3
+  },
+  "joshgold@gmail.com": {
+   "rows": 9,
+   "family": 0,
+   "named": 8,
+   "nopill": 1
+  },
+  "beckykatzdavis@gmail.com": {
+   "rows": 12,
+   "family": 0,
+   "named": 10,
+   "nopill": 2
+  },
+  "jpkafenbaum@gmail.com": {
+   "rows": 7,
+   "family": 0,
+   "named": 7,
+   "nopill": 0
+  },
+  "laurajill.altman@gmail.com": {
+   "rows": 27,
+   "family": 4,
+   "named": 20,
+   "nopill": 3
+  },
+  "allisonrothbart@gmail.com": {
+   "rows": 12,
+   "family": 2,
+   "named": 8,
+   "nopill": 2
+  },
+  "jessanfang@gmail.com": {
+   "rows": 18,
+   "family": 3,
+   "named": 13,
+   "nopill": 2
+  },
+  "heather.n.soffer@gmail.com": {
+   "rows": 18,
+   "family": 5,
+   "named": 10,
+   "nopill": 3
+  },
+  "meg.murphy07@gmail.com": {
+   "rows": 25,
+   "family": 1,
+   "named": 21,
+   "nopill": 3
+  }
+ },
+ "total": {
+  "rows": 161,
+  "family": 19,
+  "named": 121,
+  "nopill": 21
+ },
+ "captured": "2026-07-29 pre-parser-fix (digests sent 7am ET, fix deployed 11:15 ET)"
+}
