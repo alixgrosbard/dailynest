@@ -14,7 +14,8 @@ original string on any exception.
 
 import re
 
-__all__ = ['dedup_repeated_sentences', 'suppress_sentences_present_in']
+__all__ = ['dedup_repeated_sentences', 'suppress_sentences_present_in',
+           'title_restatement_norm', 'restates_title']
 
 
 # A sentence splitter that keeps the terminator with the sentence so we can
@@ -107,6 +108,92 @@ def _high_similarity(a_key: str, b_key: str, threshold: float = 0.85) -> bool:
         else:
             break
     return lead >= 3
+
+
+# ---- M2: a detail line that only restates the row's OWN title ---------------
+# The single comparator for "does this line say anything the title didn't?".
+# `title_restatement_norm` is lifted VERBATIM from the guard commit 0b9de31
+# added inline inside digest_sender._v2_why_subtitle, so that guard keeps its
+# exact behaviour when it calls in here (case / punctuation / whitespace
+# insensitive). `restates_title` adds the two shapes 0b9de31 could not see:
+# a line that is a SUBSET of the title, and a near-duplicate of it.
+#
+# Function words only. A new token that is >=3 chars and not in this set, or
+# that contains a digit, counts as NEW INFORMATION and keeps the line. That
+# asymmetry is deliberate: the cost of keeping a redundant line is one muted
+# row of noise, the cost of dropping an informative one is a parent missing
+# a bus time.
+_TITLE_ECHO_STOPWORDS = frozenset("""
+a an the and or nor but at on in into for of to with without from by via
+is are was were be been being am
+this that these those it its
+your our my their his her ours yours
+will would shall should can could may might must do does did done
+there here as if then than so such about after before during
+""".split())
+
+
+def title_restatement_norm(s: str) -> str:
+    """Case / punctuation / whitespace-insensitive key for "is this the title
+    again?". Byte-identical to the inline normalizer commit 0b9de31 put in
+    digest_sender._v2_why_subtitle — that guard now calls this so there is
+    exactly ONE comparator for this class."""
+    return re.sub(r'\s+', ' ', re.sub(
+        r'[^a-z0-9 ]', '', (s or '').lower())).strip()
+
+
+def _is_informative_token(w: str) -> bool:
+    """A token that carries a fact: any digit (times, dates, amounts, bus
+    numbers) or a >=3-char word that isn't a function word."""
+    if any(c.isdigit() for c in w):
+        return True
+    return len(w) >= 3 and w not in _TITLE_ECHO_STOPWORDS
+
+
+def _echo_token_key(w: str) -> str:
+    """Fold a trailing plural/possessive 's' so "Stevie's" (normalized to
+    `stevies`) and a bare `stevie` are the same token. Applied to BOTH sides,
+    so equality still holds; the only effect of a collision is that the
+    comparator is marginally more willing to call a line an echo, and an echo
+    still has to add no informative token to be dropped."""
+    return w[:-1] if len(w) > 3 and w.endswith('s') else w
+
+
+def restates_title(line, title) -> bool:
+    """True when `line` tells the reader nothing `title` didn't already say.
+
+    Three shapes, cheapest first:
+      1. normalized-equal (the 0b9de31 rule);
+      2. the normalized line is a substring of the normalized title;
+      3. every token the line adds over the title is a function word — no new
+         fact, just a reworded echo ("Birthday party at Mohawk" under
+         "Stevie's 4th Birthday Party at Mohawk Day Camp"). This is the
+         near-duplicate test: it ignores word order, punctuation, casing and
+         function words, so it catches rewordings the exact rule cannot.
+
+    ONE-DIRECTIONAL on purpose. A line that CONTAINS the title plus something
+    else ("Playdate at the Kaplans, 3-5 pm" under "Playdate") carries new
+    information and always renders. That is also why this does NOT reuse
+    `_high_similarity`: that comparator is symmetric and scores a superstring
+    as a near-duplicate, which would delete the extra fact.
+
+    Fail-open: returns False (keep the line) on anything unexpected.
+    """
+    try:
+        ln = title_restatement_norm(line)
+        tn = title_restatement_norm(title)
+        if not ln or not tn:
+            return False
+        if ln == tn:
+            return True
+        if ln in tn:
+            return True
+        t_toks = {_echo_token_key(w) for w in tn.split()}
+        new_toks = [w for w in (_echo_token_key(x) for x in ln.split())
+                    if w not in t_toks]
+        return not any(_is_informative_token(w) for w in new_toks)
+    except Exception:
+        return False
 
 
 def suppress_sentences_present_in(text, others, threshold: float = 0.85):

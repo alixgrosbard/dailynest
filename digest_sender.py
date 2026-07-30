@@ -2052,6 +2052,29 @@ def _fact_preserving_truncation_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _row_title_echo_suppress_enabled() -> bool:
+    """ROW_TITLE_ECHO_SUPPRESS — DEFAULT OFF. Mistakes-ledger M2: Becky's
+    Stevie-party row rendered its own title a second time as the muted 12px
+    detail line. The July guard (0b9de31) covered the description/why slot,
+    but the second line came from `_folded_lines` — the merged twin's text,
+    produced ONLY by event_consolidation.select_survivor via _facet_text,
+    which falls back to the folded row's TITLE when that row has no longer
+    description. Becky's stored description was empty, which is exactly why
+    the description-path guard never fired.
+
+    When ON: a detail line that merely restates the row's own title (equal,
+    substring, token-subset, or near-duplicate per
+    description_hygiene.restates_title) does not render. Lines carrying any
+    new fact are untouched. Applies to `_folded_lines`, affordance-less
+    `_sublines`, and widens the (still unconditional) exact-restatement guard
+    on the description/why slot to those same shapes.
+
+    Read at call time. OFF = byte-identical to today.
+    """
+    v = (os.environ.get('ROW_TITLE_ECHO_SUPPRESS') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _schedule_change_truncation_guard_enabled() -> bool:
     """SCHEDULE_CHANGE_TRUNCATION_GUARD — DEFAULT OFF. The red-flag
     schedule-change banner (_v2_render_schedule_changes_block) renders the
@@ -8975,12 +8998,24 @@ class DigestSender:
         # Birthday Party at Mohawk Day Camp" rendered as its own subtitle.
         # Dropping a pure restatement loses nothing — the title already said
         # it — so this is unconditional rather than flagged.
+        #
+        # M2 (2026-07-29): the exact-equality rule stays UNCONDITIONAL and
+        # byte-identical — the inline normalizer moved into
+        # description_hygiene.title_restatement_norm so there is one
+        # comparator for this class, not two. ROW_TITLE_ECHO_SUPPRESS (default
+        # OFF) widens it to the subset / near-duplicate shapes the exact rule
+        # cannot see, so the same redundancy can't reach the row through THIS
+        # slot once it's blocked on the folded-line slot.
         if why:
             try:
-                def _restate_norm(s):
-                    return re.sub(r'\s+', ' ', re.sub(
-                        r'[^a-z0-9 ]', '', (s or '').lower())).strip()
+                from description_hygiene import (
+                    title_restatement_norm as _restate_norm,
+                    restates_title as _rt_why,
+                )
                 if _restate_norm(why) == _restate_norm(_row_title):
+                    why = ''
+                elif (_row_title_echo_suppress_enabled()
+                        and _rt_why(why, _row_title)):
                     why = ''
             except Exception as _rs_e:
                 print(f"[v2 restatement guard] skipped "
@@ -10650,7 +10685,38 @@ class DigestSender:
         bullet_list = []
         _subline_seen = set()  # exact-twin belt (2026-06-12 spot-check)
         _subline_seen_texts = []  # near-identical belt (2026-06-28 spot-check)
-        for s in sublines:
+        # M2 sibling slot (ROW_TITLE_ECHO_SUPPRESS, default OFF). The existing
+        # belts compare sub-lines to EACH OTHER; nothing compared them to the
+        # row's own title outside the honoree-promoted P-2 path, so a folded
+        # member whose text is the parent's title rendered under it. Two hard
+        # limits keep this from losing anything: (a) only a sub-line with NO
+        # member action is droppable, so no Dismiss/Edit affordance can vanish;
+        # (b) never drop every sub-line — the last one keeps the fold marker the
+        # safety gate reads as proof the pile rendered folded.
+        _echo_skip: set = set()
+        if _row_title_echo_suppress_enabled():
+            try:
+                from description_hygiene import restates_title as _rt_sl
+                _sl_title = (action_dict.get('title')
+                             or action_dict.get('task') or '')
+                if _sl_title:
+                    _cands = []
+                    for _i, _s in enumerate(sublines):
+                        _txt = ((_s.get('text') if isinstance(_s, dict)
+                                 else _s) or '')
+                        _has_member = bool(isinstance(_s, dict)
+                                           and _s.get('action'))
+                        if not _has_member and _rt_sl(_txt, _sl_title):
+                            _cands.append(_i)
+                    if _cands and len(_cands) < len(sublines):
+                        _echo_skip = set(_cands)
+                        print(f"[row-title-echo] suppressed {len(_cands)} "
+                              f"sub-line(s) restating: {_sl_title[:60]!r}")
+            except Exception as _sl_e:
+                print(f"[row-title-echo] sub-lines kept (non-fatal): {_sl_e}")
+        for _sl_idx, s in enumerate(sublines):
+            if _sl_idx in _echo_skip:
+                continue
             if isinstance(s, dict):
                 text = (s.get('text') or '').strip()
                 member = s.get('action')
@@ -11926,13 +11992,38 @@ class DigestSender:
                 from title_utils import strip_calendar_boilerplate as _scb_fl
             except Exception:
                 _scb_fl = lambda x: x
+            # M2 (ROW_TITLE_ECHO_SUPPRESS, default OFF). This is where the
+            # duplicate BYTES are chosen. A folded line is the merged twin's
+            # most informative text, and event_consolidation._facet_text falls
+            # back to that twin's TITLE when it has no longer description — so
+            # two same-titled twins (kid-vs-Family, or a one-significant-word
+            # pair) render "Playdate" directly under "Playdate". Compared
+            # against BOTH the display title and the raw stored title, because
+            # the twin's text usually still carries the kid prefix the display
+            # title just stripped. Fail-open per line: any error keeps the line.
+            _echo_title_refs = []
+            if _row_title_echo_suppress_enabled():
+                _echo_title_refs = [t for t in (title, raw_title) if t]
+            _echo_dropped = 0
             for _ln in _folded_lines:
                 # Defect 6: calendar-invite chrome never ships as a folded line.
                 _t = _scb_fl((_ln or '').strip()).strip()
                 if not _t or _t.lower() in _seen_fl:
                     continue
+                if _echo_title_refs:
+                    try:
+                        from description_hygiene import restates_title as _rt_fl
+                        if any(_rt_fl(_t, _ref) for _ref in _echo_title_refs):
+                            _echo_dropped += 1
+                            continue
+                    except Exception as _echo_e:
+                        print(f"[row-title-echo] folded line kept "
+                              f"(non-fatal): {_echo_e}")
                 _seen_fl.add(_t.lower())
                 _fl_clean.append(_t)
+            if _echo_dropped:
+                print(f"[row-title-echo] suppressed {_echo_dropped} folded "
+                      f"line(s) restating the row title: {title[:60]!r}")
             # Tier-4 COMPACT mode: keep the FIRST folded logistics line,
             # signpost the rest behind the row's See email link.
             _fl_suffix = ''
