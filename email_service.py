@@ -951,8 +951,8 @@ def build_grade_advance_email(first_name: str, kid_lines,
          the school so they can catch a wrong/missing one). Rendering:
            - with school:   'Jack is starting 2nd grade at ECFS.'
            - no school:     'Jack is starting 2nd grade (we don't have their
-                            school yet, add it in Settings so nothing gets
-                            missed).'
+                            school yet, add it on your dashboard so nothing
+                            gets missed).'
       2. UNKNOWN-GRADE NUDGE (one short paragraph, only if any): skipped kids
          with skip_reason 'grade_unknown' or 'not_in_school_yet'. One sentence
          lists all their first names.
