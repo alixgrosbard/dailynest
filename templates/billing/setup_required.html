@@ -1,10 +1,50 @@
 {% extends "base.html" %}
 
-{% block title %}Finish setting up DailyNest{% endblock %}
+{% block title %}{% if card_free_on %}Keep DailyNest{% else %}Finish setting up DailyNest{% endif %}{% endblock %}
 
+{#- CARD-FREE TRIAL: this page means two different things depending on the flag.
+
+    Card-required: the visitor bailed at Stripe and her trial has NOT started, so
+    "Almost there / One more step / Add a card to start your free 30-day trial"
+    is accurate.
+
+    Card-free: her trial started at signup and is already running, or has lapsed
+    and the entitlement gate has stopped her digests. She is a CUSTOMER deciding
+    whether to keep us, not a signup finishing. Every line of the original copy
+    was false for her, including "we don't charge until day 30" when she may be
+    on day 22. trial_view comes from web_server._setup_required_trial_view. -#}
 {% block content %}
 <div style="padding: 40px 0; text-align: center;">
     <img src="/static/logo.svg" alt="DailyNest" style="height: 44px; margin-bottom: 20px;">
+
+    {% if card_free_on and trial_view and trial_view.state == 'active' %}
+    <div class="step-indicator">Your trial</div>
+    <h1>Keep your briefings coming</h1>
+    <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;">
+        <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">
+            {% if trial_view.days_left == 0 %}Your free trial ends today.{% elif trial_view.days_left == 1 %}You have 1 day left, free.{% else %}You have {{ trial_view.days_left }} days left, free.{% endif %}
+        </div>
+        <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Adding a card now changes nothing until {{ trial_view.ends }}. Cancel anytime from Settings.</div>
+    </div>
+    <p class="text-muted mb-20">Add a card to keep your briefings after {{ trial_view.ends }}.</p>
+
+    {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
+    <div class="step-indicator">Your trial has ended</div>
+    <h1>Pick up where you left off</h1>
+    <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;">
+        <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Your free month ended on {{ trial_view.ends }}.</div>
+        <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Your briefings are paused, not deleted. Adding a card starts them again tomorrow morning.</div>
+    </div>
+    <p class="text-muted mb-20">$20/month, billed yearly. Cancel anytime from Settings.</p>
+
+    {% elif card_free_on %}
+    {#- Card-free on but no trial stamp (older account, odd state). Say the least
+        that is still true rather than inventing a date. -#}
+    <div class="step-indicator">Almost there</div>
+    <h1>One more step</h1>
+    <p class="text-muted mb-20">Add a card to keep your daily briefing.</p>
+
+    {% else %}
     <div class="step-indicator">Almost there</div>
     <h1>One more step</h1>
     {#- $0 first 2026-07-30 (founder), same rule as the other pricing surfaces. -#}
@@ -13,20 +53,30 @@
         <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">We don't charge until day 30, and you can cancel anytime from Settings.</div>
     </div>
     <p class="text-muted mb-20">Add a card to start your free 30-day trial.</p>
+    {% endif %}
 </div>
 
 <div class="card" style="text-align: center;">
+    {#- "sorts them by kid" removed 2026-07-30: the founder approved cutting ALL
+        sorted-by-kid / organized-by-child mechanic language sitewide (audit item
+        8). This surface was missed in that sweep. -#}
     <p style="color: var(--text); font-size: 15px; margin-bottom: 8px; line-height: 1.6;">
-        DailyNest reads the school emails, sorts them by kid, and sends you one briefing in the morning.
+        DailyNest reads the school emails and sends you one briefing in the morning.
     </p>
     <p style="color: #7C7C8A; font-size: 14px; margin-bottom: 24px; line-height: 1.6;">
-        Picture day, permission slips, half-days, the room parent's group thread — pulled out and laid out so you can read it with coffee. That's the whole thing.
+        Picture day, permission slips, half-days, the room parent's group thread, pulled out and laid out so you can read it with coffee. That's the whole thing.
     </p>
     <form action="{{ url_for('billing_checkout') }}" method="POST">
-        <button type="submit" class="btn btn-primary">Add card and start free trial</button>
+        <button type="submit" class="btn btn-primary">{% if card_free_on %}Add card{% else %}Add card and start free trial{% endif %}</button>
     </form>
     <p style="color: #AEAEB2; font-size: 12px; margin-top: 16px;">
+        {% if card_free_on and trial_view and trial_view.state == 'active' %}
+        Nothing is charged until {{ trial_view.ends }}. $20/month after. Cancel anytime in Settings.
+        {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
+        $20/month, billed yearly. Cancel anytime in Settings.
+        {% else %}
         30 days free. $20/month after. Cancel anytime in Settings.
+        {% endif %}
     </p>
 </div>
 {% endblock %}

@@ -31,9 +31,16 @@ CUSTOMER_SURFACES = [
     'for_parents.html',
     'sample_digest.html',
     os.path.join('onboard', 'schedule.html'),
+    # Added after the founder found this page live saying "Add a card to start
+    # your free 30-day trial" while her trial was already running. It was missed
+    # by the first sweep because it never uses the words "credit card required" —
+    # which is why the claim list below is about MEANING, not one phrase.
+    os.path.join('billing', 'setup_required.html'),
 ]
 
-# Claims that are FALSE while the card-free trial is on.
+# Claims that are FALSE while the card-free trial is on. Two families:
+# (1) "you must give us a card to begin", and (2) "your trial starts now / runs
+# a fixed 30 days from today", which is wrong for anyone already mid-trial.
 CARD_REQUIRED_CLAIMS = [
     r'credit card required',
     r'card is required',
@@ -42,6 +49,9 @@ CARD_REQUIRED_CLAIMS = [
     r"you'll be taken to stripe",
     r'next:\s*payment setup',
     r"your card isn't charged",
+    r'add a card to start',
+    r'add card and start free trial',
+    r"we don't charge until day\s*\d+",
 ]
 
 
@@ -74,29 +84,49 @@ def _drop_negations(text: str) -> str:
     return _NEGATED.sub(' ', text)
 
 
+_TAG = re.compile(r'\{%-?\s*(if|elif|else|endif)\b([^%]*?)-?%\}', re.I)
+
+
 def _card_free_branch(src: str) -> str:
     """The text that renders when card_free_on is TRUE.
 
-    Jinja isn't executed here, so approximate it: drop every {% else %}...{% endif %}
-    tail that belongs to a card_free_on conditional, keeping the true-branch.
+    Jinja isn't executed here, so walk the {% if %}/{% elif %}/{% else %}/
+    {% endif %} tags with a depth stack and emit only the branches that would
+    run. For a conditional whose test mentions card_free_on we keep the if-branch
+    and any elif that also mentions it, and drop the plain else. For any OTHER
+    conditional we keep every branch, since we cannot evaluate it and it has
+    nothing to do with this flag.
+
+    The stack is the point. The first version of this helper scanned to the next
+    literal '{% endif %}', which the setup-required page broke immediately: its
+    card-free branch contains a nested inline {% if days_left == 0 %}...{% endif %},
+    so the naive scan stopped at the INNER endif and silently examined the wrong
+    text. A helper that quietly reads the wrong region makes the whole suite
+    decorative.
     """
-    out, i = [], 0
-    pattern = re.compile(r'\{%-?\s*if\s+card_free_on\s*-?%\}', re.I)
-    while True:
-        m = pattern.search(src, i)
-        if not m:
-            out.append(src[i:])
-            break
-        out.append(src[i:m.start()])
-        rest = src[m.end():]
-        endif = rest.find('{% endif %}')
-        if endif == -1:
-            endif = len(rest)
-        block = rest[:endif]
-        # Keep only up to the matching else (elif counts as leaving the true branch).
-        cut = re.split(r'\{%-?\s*el(?:se|if)[^%]*-?%\}', block)[0]
-        out.append(cut)
-        i = m.end() + endif + len('{% endif %}')
+    out, last, stack = [], 0, []
+
+    def emitting():
+        return all(f['emit'] for f in stack)
+
+    for m in _TAG.finditer(src):
+        kind = m.group(1).lower()
+        cond = m.group(2) or ''
+        if emitting():
+            out.append(src[last:m.start()])
+        last = m.end()
+        if kind == 'if':
+            stack.append({'cf': 'card_free_on' in cond, 'emit': True})
+        elif kind == 'elif' and stack:
+            f = stack[-1]
+            f['emit'] = (not f['cf']) or ('card_free_on' in cond)
+        elif kind == 'else' and stack:
+            f = stack[-1]
+            f['emit'] = not f['cf']
+        elif kind == 'endif' and stack:
+            stack.pop()
+    if emitting():
+        out.append(src[last:])
     return ''.join(out)
 
 
@@ -119,14 +149,20 @@ class TestCardFreeCopy(unittest.TestCase):
     def test_every_surface_still_has_the_card_required_wording_for_rollback(self):
         """Honest in both directions: flipping the flag back must restore the
         card-required copy rather than leave 'no card needed' behind."""
+        # Reuse CARD_REQUIRED_CLAIMS rather than a second hand-written list.
+        # The two drifted the moment setup_required.html was added: its
+        # card-required branch says "Add a card to start your free 30-day trial",
+        # which the duplicate list did not know about, so the test reported a
+        # correct file as broken. One list, checked in both directions.
         missing = []
         for name in CUSTOMER_SURFACES:
             src = _read(name).lower()
             if 'card_free_on' not in src:
                 continue
-            if not re.search(r'credit card required|card is required|valid credit card'
-                             r"|payment info upfront|taken to stripe|payment setup"
-                             r"|card isn't charged", src):
+            # Drop the negated forms first, so "No credit card required" in the
+            # card-free branch cannot satisfy the card-required requirement.
+            hay = _drop_negations(src)
+            if not any(re.search(c, hay) for c in CARD_REQUIRED_CLAIMS):
                 missing.append(name)
         self.assertEqual(
             [], missing,

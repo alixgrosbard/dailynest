@@ -4374,6 +4374,45 @@ def _trial_no_card_state(user):
         return None
 
 
+def _setup_required_trial_view(user):
+    """Trial state for the /billing/setup-required page, which under the
+    card-free trial means something completely different than it used to.
+
+    Card-required: this page is "you bailed at Stripe, finish signing up" and
+    the trial has NOT started. Card-free: the trial started at signup and is
+    already running (or has lapsed and the entitlement gate stopped her
+    digests), so she is a CUSTOMER adding a card to continue, not a signup
+    finishing. "Add a card to start your free 30-day trial" and "we don't
+    charge until day 30" are both false for her — she may be on day 22.
+
+    Returns {'state': 'active'|'expired'|'none', 'days_left': int,
+    'ends': 'Month D'}. 'none' means no trial stamp, i.e. today's behavior.
+    Distinct from _trial_no_card_state, which deliberately returns None for an
+    expired trial because its caller is a prevention banner; here the expired
+    case is the one most needing its own words.
+    """
+    out = {'state': 'none', 'days_left': 0, 'ends': ''}
+    try:
+        if not user:
+            return out
+        raw = user.get('trial_ends_at')
+        if not raw:
+            return out
+        from datetime import datetime as _dt
+        end = _dt.fromisoformat(raw) if isinstance(raw, str) else raw
+        left = (end - _dt.now()).days
+        out['ends'] = end.strftime('%B %-d')
+        if left < 0:
+            out['state'] = 'expired'
+        else:
+            out['state'] = 'active'
+            out['days_left'] = max(left, 0)
+        return out
+    except Exception:
+        # Fail to today's copy rather than rendering a wrong date.
+        return {'state': 'none', 'days_left': 0, 'ends': ''}
+
+
 def _sms_channel_live() -> bool:
     """Is the texting channel actually on, for anyone.
 
@@ -6878,7 +6917,8 @@ def billing_setup_required():
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return redirect(url_for('dashboard'))
 
-    return render_template('billing/setup_required.html', user=user)
+    return render_template('billing/setup_required.html', user=user,
+                           trial_view=_setup_required_trial_view(user))
 
 
 @app.route('/billing/portal', methods=['POST'])
@@ -31602,6 +31642,11 @@ _KNOWN_FLAGS = (
     # (judgment_layer.py; report at /admin/judge-shadow/report).
     ('JUDGE_VERDICT_CACHE_ENABLED', 'bool', None),
     ('JUDGE_HAIKU_SHADOW_ENABLED', 'bool', None),
+    # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
+    # docs/postgres/CHARTER.md -- does not enable before the fall capture
+    # window closes (target: after the September class audit is green,
+    # realistically October) and never without Checkpoint 3 sign-off.
+    ('DUAL_WRITE_ENABLED', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
