@@ -2860,8 +2860,17 @@ def apply_school_routing(items, children):
 # never wrote it (teacher_signal_would_write=False). The mail-merged body says
 # "your child's teacher", never the kid's name, so the no-fabrication rule
 # correctly emits child="Unknown" -- and both persist loops in main.py skip
-# family/unknown/both. The durable fact ("Ms. Shugar teaches Lucie") was
-# dropped fleet-wide, every September.
+# family/unknown/both. The durable fact ("Ms. Shugar teaches Jack" -- prod
+# kid_profiles, verified 2026-07-30; an earlier note here said Lucie, which
+# was backwards) was dropped fleet-wide, every September.
+#
+# CORPUS CORRECTION (2026-07-30): in the founder's own household BOTH kids
+# attend the same school, so on the anchor email itself paths 2 and 3 find
+# two candidates and ABSTAIN (multi_kid_school) -- by design. This resolver
+# only ever fires for single-kid-per-school senders. The proposed follow-up
+# for multi-kid-same-school households is GRADE-SCOPED resolution (school
+# match narrowed by an explicit grade cue in the email); design reported
+# 2026-07-30, not built.
 #
 # What this is NOT: it does not touch DISPLAY. The founder's standing decision
 # ("blank beats a wrong claim") stands untouched -- an item whose kid can't be

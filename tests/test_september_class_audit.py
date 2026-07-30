@@ -664,13 +664,34 @@ def _ecfs_demand(entries, model):
 
 @pytest.fixture
 def ecfs_real_db(tmp_path):
+    """SINGLE kid at ECFS — the shape where the resolver CAN fire (mechanism
+    proof). Fact-corrected 2026-07-30: Shugar teaches Jack, not Lucie."""
     db = Database(db_path=str(tmp_path / 'real.db'))
     uid = db.create_user(email='parent@example.com', google_id='g-2',
                          display_name='Sam Parent')
     # School name shares NO token with the sender domain, so the
     # school-name-in-sender path cannot fire. Only the learned binding can.
-    db.add_child(uid, name='Lucie',
+    db.add_child(uid, name='Jack',
                  school='Ethical Culture Fieldston School', grade=1)
+    db.upsert_learned_sender(
+        uid, 'ecfs.org', 'school:Ethical Culture Fieldston School')
+    return db, uid
+
+
+@pytest.fixture
+def ecfs_two_kid_db(tmp_path):
+    """The founder's REAL household shape (prod-verified 2026-07-30): BOTH
+    kids at ECFS (Jack grade 1, Lucie Pre-K grade -1), learned school binding
+    present. The exactly-one rule abstains here BY DESIGN, so the audit must
+    report write_gate_blocked even with the flag on and the instrument fixed.
+    Grade-scoped resolution (proposed, unbuilt) is what would resolve it."""
+    db = Database(db_path=str(tmp_path / 'real.db'))
+    uid = db.create_user(email='parent@example.com', google_id='g-3',
+                         display_name='Sam Parent')
+    db.add_child(uid, name='Jack',
+                 school='Ethical Culture Fieldston School', grade=1)
+    db.add_child(uid, name='Lucie',
+                 school='Ethical Culture Fieldston School', grade=-1)
     db.upsert_learned_sender(
         uid, 'ecfs.org', 'school:Ethical Culture Fieldston School')
     return db, uid
@@ -724,3 +745,23 @@ def test_resolver_flag_off_still_reports_write_gate_blocked(
     detail = wb['examples']['EXTRACTED_PARTIAL'][0]['detail']
     assert detail['write_gate_blocked'] is True
     assert result['flags']['profile_signal_kid_resolution'] is False
+
+
+def test_two_kids_same_school_abstains_even_with_flag_and_fixed_instrument(
+        ecfs_two_kid_db, tmp_path, monkeypatch):
+    """The truth the corpus re-run will show for the founder's household:
+    instrument fixed AND flag on AND binding present, the resolver still
+    abstains (two kids, one school -> multi_kid_school). welcome_back stays
+    PARTIAL / write_gate_blocked. Pinned so nobody 'fixes' the audit into
+    overclaiming, and so the abstain shows up as a receipt, not a mystery."""
+    monkeypatch.setenv('PROFILE_SIGNAL_KID_RESOLUTION_ENABLED', '1')
+    result = _run_ecfs(ecfs_two_kid_db, tmp_path)
+    wb = result['scorecard']['welcome_back']
+    assert wb['counts']['EXTRACTED_FULL'] == 0
+    assert wb['counts']['EXTRACTED_PARTIAL'] == 1
+    detail = wb['examples']['EXTRACTED_PARTIAL'][0]['detail']
+    assert detail['teacher_signal_extracted'] is True
+    assert detail['teacher_signal_would_write'] is False
+    assert detail['write_gate_blocked'] is True
+    assert result['flags']['profile_signal_kid_resolution'] is True
+    assert result['flags']['profile_resolver_reads'] == 'real_db'

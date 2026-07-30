@@ -12,6 +12,15 @@ The fix resolves the kid for the WRITE path only, from stores we already
 keep, and records HOW. Never invents a name; 0 or 2+ candidates abstain.
 DISPLAY is untouched and pinned here.
 
+FACT CORRECTION (2026-07-30, prod kid_profiles verified): Sarah Shugar
+teaches JACK (grade 1, classroom 1S), not Lucie -- earlier versions of these
+fixtures had it backwards. And in the founder's REAL household both kids
+attend ECFS, so on the actual Shugar email this resolver ABSTAINS by design
+(multi_kid_school; pinned in test_flag_on_two_kids_same_school_still_drops).
+The single-kid-at-ECFS fixtures below prove the MECHANISM, not the founder's
+own outcome; grade-scoped resolution is the proposed (unbuilt) follow-up for
+multi-kid-same-school households.
+
 Flag: PROFILE_SIGNAL_KID_RESOLUTION_ENABLED (default OFF).
 """
 import json
@@ -266,7 +275,7 @@ SHUGAR_SIGNAL = {"child": "Unknown", "teacher": "Sarah Shugar",
 
 class TestParserMergeGate:
     def test_flag_off_drops_the_signal_exactly_as_before(self, db, monkeypatch):
-        uid = _user(db, [("Lucie", ECFS)])
+        uid = _user(db, [("Jack", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         p = _parser(db, uid, db.get_user_children(uid), monkeypatch,
                     [SHUGAR_SIGNAL])
@@ -274,20 +283,22 @@ class TestParserMergeGate:
         assert out["kid_profile_signals"] == []
 
     def test_flag_on_resolves_and_keeps_provenance(self, db, monkeypatch, flag_on):
-        uid = _user(db, [("Lucie", ECFS)])
+        uid = _user(db, [("Jack", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         p = _parser(db, uid, db.get_user_children(uid), monkeypatch,
                     [SHUGAR_SIGNAL])
         sigs = p.parse_emails([dict(SHUGAR_EMAIL)])["kid_profile_signals"]
         assert len(sigs) == 1
-        assert sigs[0]["child"] == "Lucie"
+        assert sigs[0]["child"] == "Jack"
         assert sigs[0]["teacher"] == "Sarah Shugar"
         assert sigs[0]["kid_resolution_source"] == "learned_school_binding"
         assert "ecfs.org" in sigs[0]["kid_resolution_detail"]
 
     def test_flag_on_two_kids_same_school_still_drops(self, db, monkeypatch,
                                                      flag_on):
-        uid = _user(db, [("Lucie", ECFS), ("Bodie", ECFS)])
+        # The founder's REAL household shape: Jack AND Lucie both at ECFS.
+        # The actual Shugar email abstains here by design (multi_kid_school).
+        uid = _user(db, [("Jack", ECFS), ("Lucie", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         p = _parser(db, uid, db.get_user_children(uid), monkeypatch,
                     [SHUGAR_SIGNAL])
@@ -324,30 +335,30 @@ class TestParserMergeGate:
 
 class TestProfileProvenanceWrite:
     def test_insert_records_provenance(self, db):
-        uid = _user(db, [("Lucie", ECFS)])
-        db.update_kid_profile(uid, "Lucie", teacher="Sarah Shugar",
+        uid = _user(db, [("Jack", ECFS)])
+        db.update_kid_profile(uid, "Jack", teacher="Sarah Shugar",
                               resolution_source="learned_school_binding",
                               resolution_detail="domain=ecfs.org")
-        prof = db.get_kid_profile(uid, "Lucie")
+        prof = db.get_kid_profile(uid, "Jack")
         assert prof["current_teacher"] == "Sarah Shugar"
         assert prof["last_resolution_source"] == "learned_school_binding"
         assert prof["last_resolution_detail"] == "domain=ecfs.org"
 
     def test_update_records_latest_provenance(self, db):
-        uid = _user(db, [("Lucie", ECFS)])
-        db.update_kid_profile(uid, "Lucie", teacher="Old Teacher",
+        uid = _user(db, [("Jack", ECFS)])
+        db.update_kid_profile(uid, "Jack", teacher="Old Teacher",
                               resolution_source="kid_named")
-        db.update_kid_profile(uid, "Lucie", teacher="Sarah Shugar",
+        db.update_kid_profile(uid, "Jack", teacher="Sarah Shugar",
                               resolution_source="sender_binding",
                               resolution_detail="domain=ecfs.org")
-        prof = db.get_kid_profile(uid, "Lucie")
+        prof = db.get_kid_profile(uid, "Jack")
         assert prof["current_teacher"] == "Sarah Shugar"
         assert prof["last_resolution_source"] == "sender_binding"
 
     def test_omitted_provenance_is_backward_compatible(self, db):
-        uid = _user(db, [("Lucie", ECFS)])
-        db.update_kid_profile(uid, "Lucie", teacher="Sarah Shugar")
-        prof = db.get_kid_profile(uid, "Lucie")
+        uid = _user(db, [("Jack", ECFS)])
+        db.update_kid_profile(uid, "Jack", teacher="Sarah Shugar")
+        prof = db.get_kid_profile(uid, "Jack")
         assert prof["current_teacher"] == "Sarah Shugar"
         assert prof["last_resolution_source"] is None
 
@@ -395,7 +406,7 @@ class TestDisplayUnchanged:
         """The resolver runs on kid_profile_signals only — an Unknown EVENT
         from the same school sender stays Unknown."""
         from claude_parser import ClaudeParser
-        uid = _user(db, [("Lucie", ECFS)])
+        uid = _user(db, [("Jack", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
         p = ClaudeParser(user_name="Alix",
@@ -411,7 +422,7 @@ class TestDisplayUnchanged:
             k: [dict(i) for i in v] for k, v in merged.items()})
         out = p.parse_emails([dict(SHUGAR_EMAIL)])
         assert out["events"] == []
-        assert out["kid_profile_signals"][0]["child"] == "Lucie"
+        assert out["kid_profile_signals"][0]["child"] == "Jack"
 
 
 # =============== both persist loops forward the provenance ================
@@ -435,7 +446,12 @@ class TestBothPersistLoops:
 class TestShugarAcceptanceArtifact:
     """End-to-end reproduction of the measured failure: parse the real-shaped
     welcome-back email, run the SAME persist call main.py makes, and read the
-    profile row back."""
+    profile row back.
+
+    NOTE (2026-07-30 fact correction): Shugar teaches JACK, and this fixture
+    is a SINGLE-kid-at-ECFS household — the mechanism proof. The founder's
+    real household has both kids at ECFS, where this resolver abstains by
+    design (see test_flag_on_two_kids_same_school_still_drops)."""
 
     def _run_pipeline(self, db, uid, monkeypatch):
         p = _parser(db, uid, db.get_user_children(uid), monkeypatch,
@@ -462,20 +478,20 @@ class TestShugarAcceptanceArtifact:
         return parsed, written
 
     def test_before_the_flag_nothing_is_remembered(self, db, monkeypatch):
-        uid = _user(db, [("Lucie", ECFS)])
+        uid = _user(db, [("Jack", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         parsed, written = self._run_pipeline(db, uid, monkeypatch)
         assert parsed["kid_profile_signals"] == []
         assert written == []
-        assert db.get_kid_profile(uid, "Lucie") is None
+        assert db.get_kid_profile(uid, "Jack") is None
 
     def test_after_the_flag_the_teacher_is_remembered_with_provenance(
             self, db, monkeypatch, flag_on, capsys):
-        uid = _user(db, [("Lucie", ECFS)])
+        uid = _user(db, [("Jack", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         parsed, written = self._run_pipeline(db, uid, monkeypatch)
-        assert written == ["Lucie"]
-        prof = db.get_kid_profile(uid, "Lucie")
+        assert written == ["Jack"]
+        prof = db.get_kid_profile(uid, "Jack")
         assert prof["current_teacher"] == "Sarah Shugar"
         assert prof["current_classroom"] == "1S"
         assert prof["last_resolution_source"] == "learned_school_binding"
@@ -495,7 +511,7 @@ class TestShugarAcceptanceArtifact:
         that scored teacher_signal_would_write=False now scores True, via the
         SAME resolver the parser uses."""
         from september_class_audit import score_email_class
-        uid = _user(db, [("Lucie", ECFS)])
+        uid = _user(db, [("Jack", ECFS)])
         db.upsert_learned_sender(uid, "ecfs.org", f"school:{ECFS}")
         children = db.get_user_children(uid)
         signal = dict(SHUGAR_SIGNAL, gmail_id="g-shugar-1",
