@@ -1,0 +1,20 @@
+{
+  "captured": "2026-07-30 post-fix (7am ET sends, first digests after the 06:49 ET deploy of the quality batch)",
+  "method": "delivered bytes via Resend API, scripts/pill_census.py census(), same as baseline",
+  "cohort_note": "4 of the 10 baseline users send at 7am; the other 6 send midday/evening and complete the comparison tonight. Different day's content than baseline: compare SHARES not absolute counts.",
+  "per_user": {
+    "alixgrosbard@gmail.com":   {"rows": 16, "family": 2, "named": 13, "nopill": 1},
+    "jessanfang@gmail.com":     {"rows": 21, "family": 4, "named": 17, "nopill": 0},
+    "heather.n.soffer@gmail.com": {"rows": 19, "family": 4, "named": 15, "nopill": 0},
+    "meg.murphy07@gmail.com":   {"rows": 25, "family": 1, "named": 23, "nopill": 1}
+  },
+  "total": {"rows": 81, "family": 11, "named": 68, "nopill": 2},
+  "baseline_same4": {"rows": 74, "family": 10, "named": 54, "nopill": 10},
+  "shares_vs_baseline": {
+    "nopill": "13.5% -> 2.5%",
+    "family": "13.5% -> 13.6% (flat, as intended)",
+    "named": "73.0% -> 84.0%"
+  },
+  "defect_greps": {"m2_title_echo": 0, "undefined_or_None_visible": 0},
+  "caveat": "Counts prove coverage moved, not correctness of each name; correctness check rides the nightly QA spot-check on today's sends."
+}
