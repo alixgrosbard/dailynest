@@ -63,10 +63,17 @@
                    autocomplete="tel">
         </div>
         <div class="form-group" style="margin-top: 4px;">
-            <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-weight: 400;">
+            {# The checkbox itself renders at the browser's default ~13px,
+               which reads as "tiny" and is easy to submit past without
+               noticing (founder screenshot, 2026-07-29: "Box is tiny").
+               The whole <label> already wraps the checkbox + text, so the
+               TAP target was always the full line, not just the square —
+               this is purely a visibility fix, making the state obvious
+               at a glance. #}
+            <label style="display: flex; align-items: flex-start; gap: 12px; cursor: pointer; font-weight: 400;">
                 <input type="checkbox" name="sms_consent" value="1"
                        {% if user.sms_opted_in_at %}checked{% endif %}
-                       style="width: auto; margin-top: 4px; padding: 0; accent-color: var(--blue);">
+                       style="width: 22px; height: 22px; flex-shrink: 0; margin: 1px 0 0 0; padding: 0; accent-color: var(--blue); cursor: pointer;">
                 <span style="font-size: 13px; line-height: 1.6; color: var(--text);">
                     Text me time-sensitive reminders (like tomorrow's theme day). Msg &amp; data rates may apply. Msg frequency varies. Reply STOP to unsubscribe, HELP for help.
                 </span>
