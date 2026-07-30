@@ -9,12 +9,16 @@ Pre-K specimen titles it fails both ways:
     — clock-time tokens dilute overlap below the floor, so NO collapse;
   * DIFFERENT days' rows share the series stem plus time fragments and clear
     the floor, so real days get silently DELETED (13 specimen events come out
-    as 6 in grid order — pinned below as the flag-OFF behavior).
+    as 6 in grid order — pinned below, flag OFF and ON alike).
 
-Flag ON: same-email DAY-GRID SERIES (>=3 rows, >=2 days, similar stems) are
-stamped; inside a series distinct days never merge and same-day twins collapse
-only group-aware (the covering row folds into the specific timed row, its
-note preserved). Disjoint groups both survive.
+SCOPE OF THIS FLAG — SAME-DAY ONLY (architect ruling): it detects same-email
+DAY-GRID SERIES (>=3 rows, >=2 days, similar stems) and collapses a series'
+same-day generic/specific twins group-aware, folding the generic note into
+the specific timed row. The cross-day over-merge is deliberately NOT this
+flag's job: the global Strategy-1 date guard (DEDUP_CROSS_DATE_GUARD, built
+separately) owns that class for ALL shapes, not just detected series. The
+flag-ON specimen pin below therefore still shows deleted days — it will
+move when that guard lands, and should be updated then.
 """
 import os
 import sys
@@ -52,15 +56,16 @@ def _dates(events):
 # ---------------------------------------------------------------------------
 
 def test_flag_off_pins_todays_behavior_on_the_specimen(monkeypatch):
-    """Today's date-blind arm keeps the same-day duplicates' days wrong AND
-    deletes real days: 13 grid-order events collapse to 6. This pin is the
-    measured 'why the owning pass missed' receipt — if it starts failing,
-    the underlying dedup changed and the series arm must be re-verified."""
+    """Today's date-blind arm both keeps same-day redundancy classes alive
+    AND deletes real days: 13 grid-order events collapse to 6. This pin is
+    the measured 'why the owning pass missed' receipt — if it starts
+    failing, the underlying dedup changed and the series arm must be
+    re-verified."""
     monkeypatch.delenv(FLAG, raising=False)
     out = _dedupe(_specimen_events())
     assert len(out) == 6
-    # Among the survivors: a generic other-group-inclusive row and the
-    # B-only lunch row — while the family's timed Sep 10/15/16 rows died.
+    # Among the survivors: the other-group lunch row — while the family's
+    # timed Sep 10/15/16 rows died.
     titles = [e['title'] for e in out]
     assert any('Group B only' in t for t in titles)
     assert '2026-09-16' not in _dates(out)
@@ -76,64 +81,85 @@ def test_flag_reads_env_at_call_time(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# flag ON — one row per day, nothing real deleted
+# flag ON — same-day group-aware collapse
 # ---------------------------------------------------------------------------
 
-def test_flag_on_specimen_yields_one_row_per_day(monkeypatch):
+def test_flag_on_same_day_twin_folds_into_the_timed_row(monkeypatch):
+    """The defect pair, isolated: 4 rows over 2 days (the specimen's Sep
+    10/11 subset — these cross-day pairs stay under the overlap floor, so
+    only the same-day arm acts). One row per day, generic note folded."""
     monkeypatch.setenv(FLAG, '1')
-    out = _dedupe(_specimen_events())
-    # 13 in; Sep 10 + Sep 11 generic twins fold => 11 rows. (The Sep 15
-    # B-only row is DISJOINT from the Group A row, so this flag alone keeps
-    # both — scoping it away is PHASE_IN_GROUP_SCOPE's job, independently.)
-    dates = _dates(out)
-    assert dates == ['2026-09-09', '2026-09-10', '2026-09-11', '2026-09-14',
-                     '2026-09-15', '2026-09-15', '2026-09-16', '2026-09-17',
-                     '2026-09-18', '2026-09-21', '2026-09-22']
-
-
-def test_flag_on_specific_timed_row_survives_with_note_folded(monkeypatch):
-    monkeypatch.setenv(FLAG, '1')
-    out = _dedupe(_specimen_events())
-    by_day = {}
+    evs = [
+        {'title': 'Pre-K Transition — Group A (8:45–10:00am)',
+         'date': '2026-09-10 08:45', 'gmail_id': 'g'},
+        {'title': 'Pre-K Transition – Group A & B (shortened day, no lunch)',
+         'date': '2026-09-10', 'gmail_id': 'g'},
+        {'title': 'Pre-K Transition — Group A (10:30–11:45am)',
+         'date': '2026-09-11 10:30', 'gmail_id': 'g'},
+        {'title': 'Pre-K Transition – Group A & B (shortened day, no lunch)',
+         'date': '2026-09-11', 'gmail_id': 'g'},
+    ]
+    out = _dedupe([dict(e) for e in evs])
+    assert _dates(out) == ['2026-09-10', '2026-09-11']
     for e in out:
-        by_day.setdefault((e.get('date') or '')[:10], []).append(e)
-    sep10 = [e for e in by_day['2026-09-10']
-             if 'Group A (8:45' in e['title']]
-    assert len(sep10) == 1, 'the timed Group A row must be the survivor'
-    assert 'shortened day, no lunch' in (sep10[0].get('description') or '')
-    sep11 = by_day['2026-09-11']
-    assert len(sep11) == 1 and '10:30' in sep11[0]['title']
-    assert 'shortened day, no lunch' in (sep11[0].get('description') or '')
+        assert 'Group A (' in e['title'], 'the timed row must survive'
+        assert 'shortened day, no lunch' in (e.get('description') or '')
 
 
-def test_flag_on_good_rows_survive_untouched(monkeypatch):
+def test_flag_on_whole_group_folds_into_the_specific_row(monkeypatch):
     monkeypatch.setenv(FLAG, '1')
-    out = _dedupe(_specimen_events())
-    titles = [e['title'] for e in out]
-    for keeper in ('Pre-K Orientation for Parents',
-                   'Pre-K Transition — Whole Group (8:45–11:00am)',
-                   'Pre-K Transition — Group A (8:45–12:00pm)',
-                   'Pre-K Transition — Group A (8:45am–1:00pm, lunch day)',
-                   'Pre-K Transition — Whole Group (8:45am–1:00pm, lunch for all)',
-                   'Pre-K Transition – Lunch for everyone',
-                   'School closed — Yom Kippur',
-                   'Pre-K Regular Schedule Begins (8:45am–2:50pm)'):
-        assert keeper in titles, f'{keeper!r} must survive verbatim'
+    evs = [
+        {'title': 'Camp Ramp-Up — Whole Group (drop-off details inside)',
+         'date': '2026-09-10', 'gmail_id': 'g'},
+        {'title': 'Camp Ramp-Up — Group 2 (9:00–11:30am)',
+         'date': '2026-09-10 09:00', 'gmail_id': 'g'},
+        # NOTE: the third (cross-day) row's times are deliberately distinct
+        # from the second's — same-email cross-day near-twins are the
+        # pre-existing Strategy-1 over-merge class, deferred to
+        # DEDUP_CROSS_DATE_GUARD (see module docstring).
+        {'title': 'Camp Ramp-Up — Group 2 (10:15am–2:30pm)',
+         'date': '2026-09-12 10:15', 'gmail_id': 'g'},
+    ]
+    out = _dedupe([dict(e) for e in evs])
+    sep10 = [e for e in out if (e['date'] or '').startswith('2026-09-10')]
+    assert len(sep10) == 1
+    assert 'Group 2 (9:00–11:30am)' in sep10[0]['title']
+    assert 'drop-off details inside' in (sep10[0].get('description') or '')
 
 
 def test_flag_on_disjoint_groups_same_day_both_survive(monkeypatch):
     monkeypatch.setenv(FLAG, '1')
     evs = [
-        {'title': 'Library Day — Group A', 'date': '2026-09-10', 'gmail_id': 'g'},
-        {'title': 'Library Day — Group B', 'date': '2026-09-10', 'gmail_id': 'g'},
-        {'title': 'Library Day — Group A', 'date': '2026-09-12', 'gmail_id': 'g'},
+        {'title': 'Library Day — Group A (8:45am)', 'date': '2026-09-10',
+         'gmail_id': 'g'},
+        {'title': 'Library Day — Group B (10:15am)', 'date': '2026-09-10',
+         'gmail_id': 'g'},
+        # cross-day times distinct on purpose — see module docstring
+        {'title': 'Library Day — Group A (1:30pm)', 'date': '2026-09-12',
+         'gmail_id': 'g'},
     ]
     out = _dedupe([dict(e) for e in evs])
     assert len(out) == 3
 
 
+def test_flag_on_specimen_pin_cross_day_class_still_open(monkeypatch):
+    """HONEST pin: on the full 13-row specimen the flag folds the same-day
+    twins it reaches, but the pre-existing cross-day over-merge still
+    deletes real days (13 -> 6). One-row-per-day across the WHOLE grid is
+    blocked on DEDUP_CROSS_DATE_GUARD — update this pin when it lands."""
+    monkeypatch.setenv(FLAG, '1')
+    out = _dedupe(_specimen_events())
+    assert len(out) == 6
+    # The same-day fold DID act where its pair met: Sep 11's surviving row
+    # is the timed Group A row carrying the generic note.
+    sep11 = [e for e in out if (e['date'] or '').startswith('2026-09-11')]
+    assert len(sep11) == 1
+    assert '10:30' in sep11[0]['title']
+    assert 'shortened day, no lunch' in (sep11[0].get('description') or '')
+
+
 def test_flag_on_non_series_behavior_unchanged(monkeypatch):
-    """Fewer than 3 same-email rows / a single email pair: the series arm
+    """Fewer than 3 same-email rows / a cross-email pair: the series arm
     never engages, the existing strategies still apply."""
     monkeypatch.setenv(FLAG, '1')
     evs = [

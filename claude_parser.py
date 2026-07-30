@@ -980,10 +980,13 @@ def _phase_in_day_collapse_enabled() -> bool:
 
     ON = _dedupe_events detects same-email DAY-GRID SERIES (>=3 rows, >=2
     distinct days, similar stems via group_scope.detect_day_grid_series) and
-    inside a series: never merges across distinct days, and collapses
-    same-day twins ONLY group-aware (whole-group/'A & B' folds into the
-    specific 'Group A' timed row, its note preserved in the description;
-    disjoint groups both survive). Read at call time. OFF = byte-identical."""
+    collapses a series' SAME-DAY twins group-aware: whole-group/'A & B'
+    folds into the specific 'Group A' timed row, its note preserved in the
+    description; disjoint groups both survive. SAME-DAY ONLY — the cross-day
+    over-merge (real days deleted) is NOT this flag's job: it is owned by
+    the global Strategy-1 date guard (DEDUP_CROSS_DATE_GUARD, built
+    separately), which covers all shapes rather than just detected series.
+    Read at call time. OFF = byte-identical."""
     from user_config import env_flag
     return env_flag('PHASE_IN_DAY_COLLAPSE', default_on=False)
 
@@ -5693,20 +5696,19 @@ class ClaudeParser:
         #     the body says "Your child is in GROUP A" yet "Lunch for Group B
         #     only" shipped to this family. When the body unambiguously
         #     assigns a group, rows scoped EXCLUSIVELY to other groups are
-        #     reframed (only the airtight "<noun> for Group X only"
-        #     complement, events only) or hidden recoverably
-        #     (hidden_reason='other_group' -> the Hidden footer). Runs BEFORE
-        #     step-7 dedup so a reframed same-day row can fold into the
-        #     family's timed row. Skips user_submitted (a deliberate forward
-        #     is never filtered). Flag OFF = byte-identical. Fail-open.
+        #     hidden recoverably (reason 'other_group' -> the Hidden footer;
+        #     never a reframe — see group_scope's module docstring for why a
+        #     generated complement sentence is the wrong-item class). Runs
+        #     BEFORE step-7 dedup. Skips user_submitted (a deliberate
+        #     forward is never filtered). Flag OFF = byte-identical. Fail-open.
         try:
             import group_scope as _gs_mod
             if (_gs_mod.group_scope_enabled()
                     and not getattr(self, 'user_submitted', False)):
                 _gs = _gs_mod.apply_group_scope(all_results, emails)
-                if _gs.get('hidden') or _gs.get('reframed'):
-                    print(f"[parser] group-scope (6i): hid {_gs.get('hidden', 0)}, "
-                          f"reframed {_gs.get('reframed', 0)} other-group row(s)")
+                if _gs.get('hidden'):
+                    print(f"[parser] group-scope (6i): hid "
+                          f"{_gs.get('hidden', 0)} other-group row(s)")
         except Exception as e:
             print(f"[parser] group-scope pass (6i) failed: {e}")
 
@@ -8427,10 +8429,9 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 return -1
 
         # PHASE-IN DAY-GRID SERIES (PHASE_IN_DAY_COLLAPSE, default OFF).
-        # Stamp same-email multi-day series so the loop below can treat them
-        # date-aware: inside a series, distinct days NEVER merge (each is a
-        # real row of the grid) and same-day generic/specific twins collapse
-        # group-aware. See _phase_in_day_collapse_enabled for the specimen.
+        # Stamp same-email multi-day series so the loop below can collapse a
+        # series' SAME-DAY generic/specific twins group-aware. See
+        # _phase_in_day_collapse_enabled for the specimen + why same-day only.
         _series_on = False
         if _phase_in_day_collapse_enabled():
             try:
@@ -8451,14 +8452,18 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 existing_norm = normalize(existing.get('title', ''))
                 existing_gid = existing.get('gmail_id') or ''
 
-                # Series arm — fully owns the decision for a series pair;
-                # the date-blind default arms below never see it.
-                if _series_on:
+                # Series arm — SAME-DAY pairs only. It fully owns the
+                # decision for a same-day series pair (group-aware collapse
+                # or keep-both); the default arms below never see one.
+                # Cross-day series pairs deliberately fall through: the
+                # architect ruled the per-series cross-day abstain redundant
+                # with the global Strategy-1 date guard being built
+                # separately (DEDUP_CROSS_DATE_GUARD), which covers ALL
+                # shapes, not just detected series.
+                if _series_on and date == existing_date:
                     _sa = event.get('_day_grid_series')
                     _sb = existing.get('_day_grid_series')
                     if _sa and _sb and _sa == _sb:
-                        if date != existing_date:
-                            continue      # distinct days: both are real
                         try:
                             from group_scope import collapse_same_day_pair
                             _merged = collapse_same_day_pair(event, existing)

@@ -12,16 +12,17 @@ time — user_config.env_flag idiom):
 
   For each source email whose BODY unambiguously assigns THIS family a group
   ("Your child is in GROUP A"), every extracted event/action from that email
-  whose text is scoped EXCLUSIVELY to other group(s) is either:
+  whose text is scoped EXCLUSIVELY to other group(s) is HIDDEN — recoverably
+  (hidden_reason + _filter_reason = 'other_group'): the row lands in the
+  digest's "we hid these" footer with an Add-back link, never a silent
+  delete (house rule: removal must be recoverable).
 
-  * REFRAMED — only for the one airtight complement shape "<noun> for Group B
-    only": with a stated family group A, "Lunch for Group B only" strictly
-    implies "No lunch for Group A". No guessing — the "only" carries the
-    logical complement. Anything less airtight is not reframed.
-  * HIDDEN (recoverably, hidden_reason='other_group') — everything else, e.g.
-    a timed attendance row for the other group. The row lands in the digest's
-    "we hid these" footer with an Add-back link, never a silent delete
-    (house rule: removal must be recoverable).
+  DELIBERATELY NO REFRAME. An earlier draft rewrote "Lunch for Group B only"
+  into "No lunch for Group A"; principal review reproduced in-domain inputs
+  where the blind "No "-prefix inverted meaning ("No lunch for Group B only"
+  -> "No no lunch for Group A" — Group A actually HAS lunch that day). A
+  generated sentence is the wrong-item class; hide-with-reason is the safe
+  default and the parent can recover the original row from the footer.
 
   Rows naming the family's group, several groups including ours, the whole
   group, or no group at all are NEVER touched. No family group detected, or
@@ -55,17 +56,6 @@ _GROUP_PHRASE_RE = re.compile(
 _ALL_MARKERS_RE = re.compile(
     r'\b(?:whole\s+group|all\s+groups|everyone|for\s+all|all\s+(?:students'
     r'|children|kids|families|campers))\b',
-    re.IGNORECASE)
-
-# The one airtight reframe shape: "<short noun phrase> for Group B only".
-# With a stated family group != B, "only" makes the complement strict logic
-# ("no <noun> for our group"), not a guess. The noun phrase must START its
-# clause (title start or after punctuation/dash) and run 1-3 plain words, so
-# a verb-led instruction never gets "complemented" into nonsense.
-_ONLY_CLAUSE_RE = re.compile(
-    r'(?:^|[:;,.–—-])\s*'
-    r"((?:[a-z']+\s+){0,2}[a-z']+)\s+for\s+group\s+(" + _GROUP_TOKEN +
-    r')\s+only\b',
     re.IGNORECASE)
 
 # Family-group assignment in the email body. Precision-first: the sentence
@@ -116,6 +106,12 @@ def detect_family_group(body: str):
         return None
 
 
+# Medical contexts where "group A" is a pathogen/blood label, not a cohort:
+# "Group A strep" (school health notices mention it) and "blood group A".
+_MED_BEFORE_RE = re.compile(r'(?:\bblood|\btype)\s*$', re.IGNORECASE)
+_MED_AFTER_RE = re.compile(r'^\s*(?:strep|streptococc)', re.IGNORECASE)
+
+
 def mentioned_groups(text: str):
     """(set of uppercase group tokens mentioned, has_all_marker bool).
 
@@ -123,11 +119,15 @@ def mentioned_groups(text: str):
     'Whole Group (8:45-11:00am)'  -> (set(), True)
     'Lunch for everyone'          -> (set(), True)
     'Picture Day'                 -> (set(), False)
+    'Group A strep going around'  -> (set(), False)   # pathogen, not cohort
     """
     try:
         t = text or ''
         groups = set()
         for m in _GROUP_PHRASE_RE.finditer(t):
+            if (_MED_BEFORE_RE.search(t[:m.start()])
+                    or _MED_AFTER_RE.search(t[m.end():])):
+                continue
             for tok in re.findall(r'\b(' + _GROUP_TOKEN + r')\b',
                                   m.group(1), re.IGNORECASE):
                 groups.add(tok.upper())
@@ -291,32 +291,10 @@ def collapse_same_day_pair(a, b):
     return merged
 
 
-def _reframe_title(title: str, family_group: str):
-    """'… Lunch for Group B only' -> '… No lunch for Group A', ONLY when the
-    clause is the airtight '<noun> for Group X only' shape with X != ours.
-    Returns the reframed title, or None when the shape doesn't hold."""
-    m = _ONLY_CLAUSE_RE.search(title or '')
-    if not m:
-        return None
-    noun = m.group(1).strip(' -')
-    other = m.group(2).upper()
-    if not noun or other == family_group.upper():
-        return None
-    # The complement is only safe for a short plain noun phrase ("Lunch",
-    # "Hot lunch") — a verb-y clause could invert meaning. <= 3 words.
-    if len(noun.split()) > 3:
-        return None
-    replacement = f'No {noun[0].lower()}{noun[1:]} for Group {family_group.upper()}'
-    # Splice at the NOUN's start (group 1), not the match start — the anchor
-    # consumed the preceding dash/punctuation and it must survive.
-    reframed = (title[:m.start(1)] + replacement + title[m.end():]).strip()
-    return reframed or None
-
-
 def apply_group_scope(all_results, emails):
-    """The pass. Mutates all_results in place; returns
-    {'hidden': n, 'reframed': n}. Never raises (fail-open per item)."""
-    counts = {'hidden': 0, 'reframed': 0}
+    """The pass. Mutates all_results in place; returns {'hidden': n}.
+    Never raises (fail-open per item)."""
+    counts = {'hidden': 0}
     try:
         fam_by_gid = {}
         for em in (emails or []):
@@ -329,9 +307,8 @@ def apply_group_scope(all_results, emails):
         if not fam_by_gid:
             return counts
 
-        for key, dst, title_field in (
-                ('events', '_hidden_events', 'title'),
-                ('action_items', '_hidden_actions', 'task')):
+        for key, dst in (('events', '_hidden_events'),
+                         ('action_items', '_hidden_actions')):
             items = all_results.get(key)
             if not isinstance(items, list) or not items:
                 continue
@@ -348,23 +325,16 @@ def apply_group_scope(all_results, emails):
                     if not groups or has_all or fam.upper() in groups:
                         kept.append(it)
                         continue
-                    # Exclusively another group's row. Reframe is EVENTS-only:
-                    # a fact row ("Lunch for Group B only") has an airtight
-                    # complement; an INSTRUCTION for another group is simply
-                    # not our to-do — complementing it is where guessing
-                    # lives, so actions always take the hide path.
-                    title = str(it.get(title_field) or '')
-                    reframed = (_reframe_title(title, fam)
-                                if key == 'events' else None)
-                    if reframed:
-                        it = dict(it)
-                        it[title_field] = reframed
-                        it['_group_scope'] = 'reframed'
-                        counts['reframed'] += 1
-                        kept.append(it)
-                        continue
+                    # Exclusively another group's row -> the Hidden footer.
                     hid = dict(it)
+                    # hidden_reason: the in-memory key this module's callers
+                    # and the camp-guard idiom read. _filter_reason: the key
+                    # main.py's hidden-row persistence loop actually writes
+                    # to the DB (mark_event_hidden / mark_action_hidden) —
+                    # without it the row would persist as reason 'unknown'
+                    # and no recurrence check could find it.
                     hid['hidden_reason'] = 'other_group'
+                    hid['_filter_reason'] = 'other_group'
                     hidden.append(hid)
                     counts['hidden'] += 1
                 except Exception:
@@ -372,8 +342,6 @@ def apply_group_scope(all_results, emails):
             if hidden:
                 all_results[key] = kept
                 all_results.setdefault(dst, []).extend(hidden)
-            elif counts['reframed']:
-                all_results[key] = kept
     except Exception as e:
         print(f'[group-scope] pass failed open: {e}')
     return counts

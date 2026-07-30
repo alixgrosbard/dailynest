@@ -4,14 +4,17 @@ PHASE_IN_GROUP_SCOPE — September fall-readiness, phase-in defect 1).
 The specimen: body says "Your child is in *GROUP A.*", yet production
 emitted "Pre-K Transition – Lunch for Group B only" for this family.
 
-Drop-vs-reframe contract pinned here:
-  * EVENTS matching the airtight "<noun> for Group X only" complement are
-    REFRAMED ("No lunch for Group A") — the "only" makes it strict logic.
-  * Every other exclusively-other-group EVENT is HIDDEN recoverably
-    (hidden_reason='other_group'), never silently deleted.
-  * ACTIONS are never reframed — other-group instructions take the hide path.
+Contract pinned here (hide-only, NO reframe):
+  * Every exclusively-other-group row (events AND actions) is HIDDEN
+    recoverably — hidden_reason AND _filter_reason = 'other_group' (the
+    latter is the key main.py's persistence loop writes to the DB).
+  * There is deliberately NO reframe path. Principal review reproduced
+    inputs where a generated complement inverted meaning ("No lunch for
+    Group B only" -> "No no lunch for Group A", while Group A actually HAS
+    lunch). Those inputs are pinned below as HIDE outcomes.
   * Whole-group / multi-group / no-group / our-group rows are NEVER touched.
   * No family-group statement, or an ambiguous one -> the pass is a no-op.
+  * Medical "groups" ("Group A strep", "blood group A") are not cohorts.
 """
 import os
 import sys
@@ -79,34 +82,16 @@ def test_mentioned_groups_ignores_prose_letters():
     assert gs.mentioned_groups('Bring a snack and a water bottle') == (set(), False)
 
 
-# ---------------------------------------------------------------------------
-# _reframe_title — the one airtight complement
-# ---------------------------------------------------------------------------
-
-def test_reframe_lunch_for_other_group_only():
-    out = gs._reframe_title('Pre-K Transition – Lunch for Group B only', 'A')
-    assert out == 'Pre-K Transition – No lunch for Group A'
-
-
-def test_reframe_keeps_leading_separator():
-    out = gs._reframe_title('Lunch for Group B only', 'A')
-    assert out == 'No lunch for Group A'
-
-
-def test_no_reframe_when_it_names_our_own_group():
-    assert gs._reframe_title('Lunch for Group A only', 'A') is None
-
-
-def test_no_reframe_without_the_only_qualifier():
-    # "Lunch for Group B" (no "only") does NOT imply we get none — that
-    # complement would be a guess, so no reframe (the hide path owns it).
-    assert gs._reframe_title('Lunch for Group B', 'A') is None
-
-
-def test_no_reframe_for_long_clauses():
-    assert gs._reframe_title(
-        'Please pack a full change of extra clothes for Group B only',
-        'A') is None
+def test_mentioned_groups_medical_contexts_are_not_cohorts():
+    # School health notices mention Group A strep; blood groups exist too.
+    assert gs.mentioned_groups('Group A strep is going around the '
+                               'classroom') == (set(), False)
+    assert gs.mentioned_groups('a confirmed case of group A '
+                               'streptococcus') == (set(), False)
+    assert gs.mentioned_groups('donors with blood group A') == (set(), False)
+    # ...but a real cohort mention elsewhere in the text still counts.
+    assert gs.mentioned_groups('Group B families: a Group A strep case was '
+                               'reported')[0] == {'B'}
 
 
 # ---------------------------------------------------------------------------
@@ -122,39 +107,61 @@ def _ev(title, date='2026-09-15', gid=SPECIMEN_EMAIL['id']):
     return {'title': title, 'date': date, 'child': 'Lucie', 'gmail_id': gid}
 
 
+def _assert_hidden(res, kind, title_frag):
+    rows = res.get(kind) or []
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['hidden_reason'] == 'other_group'
+    # THE key main.py's hidden-row persistence loop actually reads when it
+    # writes the reason to the DB — without it rows persist as 'unknown'
+    # and no recurrence check could ever find them.
+    assert row['_filter_reason'] == 'other_group'
+    assert title_frag in (row.get('title') or row.get('task') or '')
+
+
 def test_other_group_timed_row_is_hidden_recoverably():
     res = _results(events=[
         _ev('Pre-K Transition — Group B (10:30–11:45am)'),
         _ev('Pre-K Transition — Group A (8:45–12:00pm)'),
     ])
     counts = gs.apply_group_scope(res, [SPECIMEN_EMAIL])
-    assert counts == {'hidden': 1, 'reframed': 0}
+    assert counts == {'hidden': 1}
     assert [e['title'] for e in res['events']] == \
         ['Pre-K Transition — Group A (8:45–12:00pm)']
-    hidden = res['_hidden_events']
-    assert len(hidden) == 1
-    assert hidden[0]['hidden_reason'] == 'other_group'
-    assert 'Group B' in hidden[0]['title']
+    _assert_hidden(res, '_hidden_events', 'Group B')
 
 
-def test_lunch_only_row_is_reframed_not_hidden():
+def test_specimen_lunch_only_row_is_hidden_not_rewritten():
+    """The specimen row. Hide with the original text intact — never
+    generate a complement sentence."""
     res = _results(events=[_ev('Pre-K Transition – Lunch for Group B only')])
     counts = gs.apply_group_scope(res, [SPECIMEN_EMAIL])
-    assert counts == {'hidden': 0, 'reframed': 1}
-    assert res['events'][0]['title'] == \
-        'Pre-K Transition – No lunch for Group A'
-    assert res['events'][0]['_group_scope'] == 'reframed'
-    assert '_hidden_events' not in res
+    assert counts == {'hidden': 1}
+    assert res['events'] == []
+    _assert_hidden(res, '_hidden_events', 'Lunch for Group B only')
 
 
-def test_actions_never_reframe_always_hide():
+def test_negated_input_hides_verbatim_never_inverts():
+    """The principal-review reproduction: a blind complement would emit
+    'No no lunch for Group A' — broken AND inverted (Group A actually HAS
+    lunch). The row must hide with its original text untouched."""
+    res = _results(events=[_ev('No lunch for Group B only')])
+    counts = gs.apply_group_scope(res, [SPECIMEN_EMAIL])
+    assert counts == {'hidden': 1}
+    assert res['events'] == []
+    _assert_hidden(res, '_hidden_events', 'No lunch for Group B only')
+    assert 'No no' not in res['_hidden_events'][0]['title']
+
+
+def test_verb_led_instruction_hides_verbatim():
+    """'Pack lunch for Group B only' must never become 'No pack lunch...'."""
     res = _results(actions=[
         {'task': 'Pack lunch for Group B only', 'child': 'Lucie',
          'gmail_id': SPECIMEN_EMAIL['id']}])
     counts = gs.apply_group_scope(res, [SPECIMEN_EMAIL])
-    assert counts == {'hidden': 1, 'reframed': 0}
+    assert counts == {'hidden': 1}
     assert res['action_items'] == []
-    assert res['_hidden_actions'][0]['hidden_reason'] == 'other_group'
+    _assert_hidden(res, '_hidden_actions', 'Pack lunch for Group B only')
 
 
 def test_our_group_whole_group_and_no_group_rows_untouched():
@@ -167,8 +174,18 @@ def test_our_group_whole_group_and_no_group_rows_untouched():
     ]
     res = _results(events=[dict(e) for e in keep])
     counts = gs.apply_group_scope(res, [SPECIMEN_EMAIL])
-    assert counts == {'hidden': 0, 'reframed': 0}
+    assert counts == {'hidden': 0}
     assert res['events'] == keep
+
+
+def test_medical_group_mention_never_scopes_a_row():
+    # A strep notice must not be hidden as "Group A's row" for a Group B
+    # family.
+    email = dict(SPECIMEN_EMAIL, body='Your child is in GROUP B.')
+    res = _results(events=[_ev('Group A strep case reported in Pre-K')])
+    counts = gs.apply_group_scope(res, [email])
+    assert counts == {'hidden': 0}
+    assert len(res['events']) == 1
 
 
 def test_no_family_group_in_body_is_a_noop():
@@ -176,7 +193,7 @@ def test_no_family_group_in_body_is_a_noop():
                  body='Schedules attached for Group A and Group B.')
     res = _results(events=[_ev('Lunch for Group B only')])
     counts = gs.apply_group_scope(res, [email])
-    assert counts == {'hidden': 0, 'reframed': 0}
+    assert counts == {'hidden': 0}
     assert res['events'][0]['title'] == 'Lunch for Group B only'
 
 
@@ -185,7 +202,7 @@ def test_rows_from_other_emails_are_never_scoped():
     other = _ev('Soccer — Group B practice', gid='some-other-email')
     res = _results(events=[other])
     counts = gs.apply_group_scope(res, [SPECIMEN_EMAIL])
-    assert counts == {'hidden': 0, 'reframed': 0}
+    assert counts == {'hidden': 0}
     assert res['events'] == [other]
 
 

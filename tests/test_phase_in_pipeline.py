@@ -9,13 +9,15 @@ Pinned here:
   * FLAGS OFF = byte-identical to today — which on this specimen means the
     pre-existing date-blind same-email dedup collapses 13 events to 6,
     keeping the Group-B-only row while deleting the family's timed rows.
-    (That silent-delete is a PRE-EXISTING defect this pin documents; the two
-    flags below are its fix for the phase-in class.)
-  * PHASE_IN_GROUP_SCOPE + PHASE_IN_DAY_COLLAPSE ON = one row per day for
-    the family, the Group-B-only row reframed and folded ("No lunch for
-    Group A" in the Sep 15 description), notes preserved, the 11 good items
-    (10 events + 1 action) intact, and the audit's grid scorer confirms:
-    every family day covered, zero other-group rows, zero duplicate days.
+  * PHASE_IN_GROUP_SCOPE ON: the Group-B-only row is HIDDEN recoverably
+    (hidden_reason + _filter_reason = 'other_group') before dedup — never a
+    rewrite, never a silent delete.
+  * PHASE_IN_DAY_COLLAPSE ON: a series' same-day generic/specific twins fold
+    (the timed row survives, the generic note lands in its description).
+  * The pre-existing CROSS-DAY over-merge still deletes real grid days with
+    both flags ON — that class is deferred to DEDUP_CROSS_DATE_GUARD (built
+    separately); the audit close-the-loop test pins the missing days
+    honestly so the class can't be declared done early.
   * Each flag works alone (independent rollback).
 
 Dates are September 2026 — move them forward when the real clock passes them
@@ -30,8 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import september_class_audit as sca
 from claude_parser import ClaudeParser
-from tests.phasein_fixture import (FAMILY_GRID_DATES, MODEL_RESPONSE,
-                                   SPECIMEN_DEMANDS, SPECIMEN_EMAIL)
+from tests.phasein_fixture import MODEL_RESPONSE, SPECIMEN_DEMANDS, SPECIMEN_EMAIL
 
 SCOPE = 'PHASE_IN_GROUP_SCOPE'
 COLLAPSE = 'PHASE_IN_DAY_COLLAPSE'
@@ -98,80 +99,54 @@ def test_flags_off_is_todays_behavior(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# both flags ON — the fixed shape
+# both flags ON — the fixed shape (within this change's scope)
 # ---------------------------------------------------------------------------
 
-def test_flags_on_one_row_per_day(monkeypatch):
+def test_flags_on_other_group_row_hidden_recoverably(monkeypatch):
     _set(monkeypatch, True, True)
     out = _parse()
-    assert _dates(out['events']) == [
-        '2026-09-09', '2026-09-10', '2026-09-11', '2026-09-14', '2026-09-15',
-        '2026-09-16', '2026-09-17', '2026-09-18', '2026-09-21', '2026-09-22']
+    assert 'Group B only' not in ' | '.join(_titles(out['events']))
+    hidden = [h for h in (out.get('_hidden_events') or [])
+              if h.get('hidden_reason') == 'other_group']
+    assert len(hidden) == 1
+    assert 'Lunch for Group B only' in hidden[0]['title']
+    # The key the persistence loop writes to the DB — without it the row
+    # would land as reason 'unknown' and be unfindable by a recurrence check.
+    assert hidden[0]['_filter_reason'] == 'other_group'
+    # Hidden verbatim: no generated complement sentence anywhere.
+    assert 'No lunch for Group A' not in json.dumps(out.get('events') or [])
 
 
-def test_flags_on_no_other_group_row_and_no_guessy_reframe(monkeypatch):
+def test_flags_on_same_day_twin_folds_note_into_timed_row(monkeypatch):
     _set(monkeypatch, True, True)
     out = _parse()
-    text = ' | '.join(_titles(out['events']))
-    assert 'Group B only' not in text
-    # The reframe is the airtight complement, folded into the family's
-    # timed Sep 15 row — stated, not guessed.
-    sep15 = [e for e in out['events']
-             if (e.get('date') or '').startswith('2026-09-15')]
-    assert len(sep15) == 1
-    assert 'Group A (8:45–12:00pm)' in sep15[0]['title']
-    assert 'No lunch for Group A' in (sep15[0].get('description') or '')
+    sep11 = [e for e in out['events']
+             if (e.get('date') or '').startswith('2026-09-11')]
+    assert len(sep11) == 1
+    assert '10:30' in sep11[0]['title']
+    assert 'shortened day, no lunch' in (sep11[0].get('description') or '')
 
 
-def test_flags_on_specific_rows_keep_their_times_and_notes(monkeypatch):
-    _set(monkeypatch, True, True)
-    out = _parse()
-    by_day = {(e.get('date') or '')[:10]: e for e in out['events']}
-    assert by_day['2026-09-10']['title'] == \
-        'Pre-K Transition — Group A (8:45–10:00am)'
-    assert 'shortened day, no lunch' in \
-        (by_day['2026-09-10'].get('description') or '')
-    assert by_day['2026-09-11']['title'] == \
-        'Pre-K Transition — Group A (10:30–11:45am)'
-    assert 'shortened day, no lunch' in \
-        (by_day['2026-09-11'].get('description') or '')
-
-
-def test_flags_on_the_good_rows_survive_untouched(monkeypatch):
-    """The founder's do-not-regress list: whole-group rows, the everyone
-    lunch row, the closure, orientation, and the regular-schedule start all
-    survive verbatim, plus the action item — 11 good items in, 11 out."""
+def test_flags_on_surviving_good_rows_untouched(monkeypatch):
     _set(monkeypatch, True, True)
     out = _parse()
     titles = _titles(out['events'])
     for keeper in ('Pre-K Orientation for Parents',
-                   'Pre-K Transition — Whole Group (8:45–11:00am)',
-                   'Pre-K Transition — Group A (8:45–12:00pm)',
-                   'Pre-K Transition — Group A (8:45am–1:00pm, lunch day)',
-                   'Pre-K Transition — Whole Group (8:45am–1:00pm, lunch for all)',
                    'Pre-K Transition – Lunch for everyone',
                    'School closed — Yom Kippur',
                    'Pre-K Regular Schedule Begins (8:45am–2:50pm)'):
         assert keeper in titles, f'{keeper!r} must survive verbatim'
-    assert len(out['events']) == 10
     assert len(out['action_items']) == 1
     assert 'Bella Price' in out['action_items'][0]['task']
 
 
-def test_flags_on_nothing_lands_hidden_from_this_specimen(monkeypatch):
-    # On THIS specimen the other-group row takes the reframe path, so the
-    # hidden footer stays empty — nothing about this family was dropped.
-    _set(monkeypatch, True, True)
-    out = _parse()
-    assert not [h for h in (out.get('_hidden_events') or [])
-                if h.get('hidden_reason') == 'other_group']
-
-
-def test_flags_on_audit_grid_scorer_confirms_the_fix(monkeypatch):
-    """Close the loop: grade the flag-ON pipeline output with the extended
-    phase_in demand scorer. Every family day covered, zero other-group rows,
-    zero duplicate days. (Times stay honestly imperfect: production's Sep 18
-    row genuinely carries no 8:45 start, and the fix does not invent one.)"""
+def test_flags_on_audit_grades_the_output_honestly(monkeypatch):
+    """Close the loop with the extended phase_in demand scorer. What these
+    two flags fixed: ZERO other-group rows, ZERO duplicate days. What they
+    did NOT fix (and must stay visible): the pre-existing cross-day
+    over-merge still deletes real grid days — dates_missing names them, so
+    the scorecard cannot call this class done until DEDUP_CROSS_DATE_GUARD
+    lands. Update this pin when it does."""
     _set(monkeypatch, True, True)
     out = _parse()
     extracted = {'events': out['events'], 'action_items': out['action_items'],
@@ -180,12 +155,14 @@ def test_flags_on_audit_grid_scorer_confirms_the_fix(monkeypatch):
                  'kid_profile_signals': []}
     r = sca.score_email_class('phase_in', SPECIMEN_DEMANDS, extracted, True)
     d = r['detail']
-    assert d['dates_missing'] == []
-    assert d['dates_covered'] == FAMILY_GRID_DATES
-    assert d['other_group_rows'] == []
-    assert d['duplicate_days'] == []
-    assert d['time_misses'] == ['2026-09-18 8:45am']
-    assert r['verdict'] == 'EXTRACTED_PARTIAL'   # honest: that time IS missing
+    assert r['verdict'] == 'EXTRACTED_PARTIAL'
+    assert d['other_group_rows'] == []          # defect 1 fixed
+    assert d['duplicate_days'] == []            # defect 2 (same-day) fixed
+    # The still-open cross-day class, named day by day:
+    assert d['dates_missing'] == ['2026-09-10', '2026-09-14', '2026-09-15',
+                                  '2026-09-16', '2026-09-17']
+    assert d['dates_covered'] == ['2026-09-09', '2026-09-11', '2026-09-18',
+                                  '2026-09-22']
 
 
 # ---------------------------------------------------------------------------
@@ -196,16 +173,19 @@ def test_scope_alone_still_removes_the_other_group_row(monkeypatch):
     _set(monkeypatch, True, False)
     out = _parse()
     assert 'Group B only' not in ' | '.join(_titles(out['events']))
+    hidden = [h for h in (out.get('_hidden_events') or [])
+              if h.get('hidden_reason') == 'other_group']
+    assert len(hidden) == 1
 
 
 def test_collapse_alone_leaves_group_scoping_off(monkeypatch):
     _set(monkeypatch, False, True)
     out = _parse()
-    titles = ' | '.join(_titles(out['events']))
-    # Day collapse fixed the duplicates but does NOT touch other-group rows
-    # (disjoint groups never merge) — proving the flags are independent.
-    assert 'Group B only' in titles
-    dates = _dates(out['events'])
-    assert dates.count('2026-09-10') == 1
-    assert dates.count('2026-09-11') == 1
-    assert dates.count('2026-09-15') == 2   # Group A row + the B-only row
+    # Day collapse folds the same-day twin it reaches but does NOT touch
+    # other-group rows — proving the flags are independent.
+    assert 'Group B only' in ' | '.join(_titles(out['events']))
+    assert not out.get('_hidden_events')
+    sep11 = [e for e in out['events']
+             if (e.get('date') or '').startswith('2026-09-11')]
+    assert len(sep11) == 1
+    assert 'shortened day, no lunch' in (sep11[0].get('description') or '')

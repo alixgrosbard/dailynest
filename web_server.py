@@ -31340,9 +31340,10 @@ _KNOWN_FLAGS = (
     ('CROSS_BIN_RESTATEMENT_DRIFT', 'bool', None),
     ('DISTINCT_DAY_MERGE_ABSTAIN', 'bool', None),
     # September phase-in class (founder Pre-K specimen, 2026-07-16):
-    # other-group rows scoped out (group_scope.py) + one row per grid day
-    # (claude_parser._dedupe_events series arm). Independent flags on purpose
-    # — each is its own one-flip rollback.
+    # other-group rows hidden recoverably (group_scope.py) + same-day
+    # generic/specific twin fold (claude_parser._dedupe_events series arm;
+    # cross-day protection belongs to DEDUP_CROSS_DATE_GUARD, built
+    # separately). Independent flags — each is its own one-flip rollback.
     ('PHASE_IN_GROUP_SCOPE', 'bool', None),
     ('PHASE_IN_DAY_COLLAPSE', 'bool', None),
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
