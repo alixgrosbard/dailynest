@@ -1,0 +1,166 @@
+# Postgres Migration — Checkpoint 1
+
+**Gate:** before backfill runs. Per `docs/postgres/CHARTER.md`.
+**Submitted:** 2026-07-30.
+**Submitted by:** Postgres migration session.
+
+## What I claim is true
+
+I built a script (`scripts/postgres_backfill.py`, already merged and deployed —
+live commit `36d9eac` includes it) that copies every row from the real
+SQLite database into Postgres, one table at a time, in an order that always
+puts a table before anything that depends on it. If a row points at a user
+(or other parent record) that no longer exists — an orphan — the script
+skips just that one row, writes down exactly why, and keeps going. It never
+stops the whole run and never drops a row without a record of it. I tested
+this against a small fake database I built myself, including a row I
+deliberately made into an orphan and a table that auto-numbers its rows, and
+it did exactly what it's supposed to: skipped the orphan, kept the
+auto-numbering correct for rows added after, and its own built-in
+double-check (comparing what Postgres actually ended up with, not just what
+the script thinks it did) came back clean. **It has not touched any real
+data yet.** This checkpoint is asking for clearance to run it once, in
+dry-run mode — which performs zero writes to Postgres, it only reads — against
+the real SQLite file on Render, pointed at the existing `dailynest_dev_pg`
+database (confirmed empty, so no contamination risk).
+
+## The exact command for the dry run
+
+Run on Render's Shell tab (this only works there — the SQLite file lives on
+that machine's disk):
+
+```
+cd /opt/render/project/src
+DATABASE_URL=<dailynest_dev_pg connection string> python3 scripts/postgres_backfill.py
+```
+
+No `--execute` flag — this writes nothing to Postgres, only reads from
+SQLite and reports what it would do. Output goes to the terminal and to a
+JSON file at `/tmp/dailynest_backfill_reports/` on that Render instance.
+
+**Timing constraint (Alix's, noted here so it travels with the checkpoint):**
+run this outside 6:30–8:30 AM and PM ET — those are digest-send windows, and
+a full-table read on the same machine serving live traffic during a send
+risks slowing it down.
+
+## Evidence
+
+**Local test (synthetic data, not real customers):** built a throwaway
+SQLite DB with the real `Database` class — two paired users (one carrying
+the same "leftover empty household from before pairing" pattern real
+invited partners have), one child, one deliberately orphaned `user_tokens`
+row (references a `user_id` that doesn't exist), and two `claude_calls` rows
+(to exercise the auto-numbering path).
+
+- Dry-run output: `tables: 68 (postgres-only, nothing to backfill:
+  ['texting_beta_requests'])` · `rows: source=8 would_insert=7 skipped=1`.
+- Execute output (against my local test Postgres, not anything real):
+  `rows: source=8 inserted=7 skipped=1` · `verification: every table's
+  actual Postgres count matches source_count - skipped_count. Clean.`
+- Confirmed directly (not eyeballed): `users` lands before `households`,
+  `children`, and `user_tokens`; `digest_parents` lands before
+  `item_assignments`; `radar_items`/`observations` land before `obs_links`.
+- Confirmed directly: the orphaned row was skipped and logged
+  (`user_tokens`, `fk_column: user_id`, the fake user_id, reason
+  `"user_id -> users.id does not resolve"`) — not inserted.
+- Confirmed directly: the two `claude_calls` rows kept their original ids
+  (1, 2) after backfill, and the next auto-generated id correctly came back
+  as 3 — the sequence fix-up step works.
+- Confirmed directly: opening the SQLite source in read-only mode
+  genuinely blocks a write attempt at the driver level
+  (`sqlite3.OperationalError: attempt to write a readonly database`), not
+  just "the code happens not to call save."
+- Full existing test suite (Phase 1 translation work, unrelated to this
+  script but the foundation it sits on): 6,682 passing, 0 failing, as of
+  the last full local run.
+
+## Verification queries — read-only, for the hub to run against prod via `/admin/sql`
+
+These check two things: (1) that the orphan counts I'm relying on to say
+"don't block, just skip-and-log" are still accurate today, and (2) a
+baseline row count per table, so Checkpoint 2 (after backfill) has
+something exact to diff against instead of re-deriving it from memory.
+
+**1. Full orphan scan, all known foreign-key relationships in one query**
+(adapted from the existing saved query at
+`docs/handoffs/postgres_migration_orphan_scan_query.sql`; two relationships
+in it — `held_digests.user_id`, `digest_parents.recipient_id` — had their
+Postgres-side constraint deliberately dropped in migrations `0005`/`0006`,
+so orphans there won't block backfill, but the count is still worth seeing):
+
+```sql
+SELECT 'user_tokens.user_id->users.id' AS relation, COUNT(*) AS orphans FROM user_tokens c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'children.user_id->users.id', COUNT(*) FROM children c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'digest_jobs.user_id->users.id', COUNT(*) FROM digest_jobs c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'watched_senders.user_id->users.id', COUNT(*) FROM watched_senders c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'blocked_senders.user_id->users.id', COUNT(*) FROM blocked_senders c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'blocked_domains.user_id->users.id', COUNT(*) FROM blocked_domains c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'processed_emails.user_id->users.id', COUNT(*) FROM processed_emails c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'pending_events.user_id->users.id', COUNT(*) FROM pending_events c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'action_items.user_id->users.id', COUNT(*) FROM action_items c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'digest_history.user_id->users.id', COUNT(*) FROM digest_history c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'digest_recipients.user_id->users.id', COUNT(*) FROM digest_recipients c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'content_categories.user_id->users.id', COUNT(*) FROM content_categories c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'scan_jobs.user_id->users.id', COUNT(*) FROM scan_jobs c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'learned_senders.user_id->users.id', COUNT(*) FROM learned_senders c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'discovered_kids.user_id->users.id', COUNT(*) FROM discovered_kids c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'discovery_telemetry.user_id->users.id', COUNT(*) FROM discovery_telemetry c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'user_drips.user_id->users.id', COUNT(*) FROM user_drips c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'referrals.referrer_user_id->users.id', COUNT(*) FROM referrals c WHERE c.referrer_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.referrer_user_id)
+UNION ALL SELECT 'referrals.referred_user_id->users.id', COUNT(*) FROM referrals c WHERE c.referred_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.referred_user_id)
+UNION ALL SELECT 'child_history.user_id->users.id', COUNT(*) FROM child_history c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'extracted_entities.user_id->users.id', COUNT(*) FROM extracted_entities c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'kid_profiles.user_id->users.id', COUNT(*) FROM kid_profiles c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'class_life_history.user_id->users.id', COUNT(*) FROM class_life_history c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'digest_parents.user_id->users.id', COUNT(*) FROM digest_parents c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'digest_parents.user_account_id->users.id', COUNT(*) FROM digest_parents c WHERE c.user_account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_account_id)
+UNION ALL SELECT 'digest_parents.recipient_id->digest_recipients.id (FK dropped in Postgres, informational only)', COUNT(*) FROM digest_parents c WHERE c.recipient_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM digest_recipients p WHERE p.id = c.recipient_id)
+UNION ALL SELECT 'item_assignments.user_id->users.id', COUNT(*) FROM item_assignments c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'item_assignments.parent_id->digest_parents.parent_id', COUNT(*) FROM item_assignments c WHERE c.parent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM digest_parents p WHERE p.parent_id = c.parent_id)
+UNION ALL SELECT 'item_assignments.assigned_by->digest_parents.parent_id', COUNT(*) FROM item_assignments c WHERE c.assigned_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM digest_parents p WHERE p.parent_id = c.assigned_by)
+UNION ALL SELECT 'households.primary_user_id->users.id', COUNT(*) FROM households c WHERE c.primary_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.primary_user_id)
+UNION ALL SELECT 'household_invites.household_id->households.id', COUNT(*) FROM household_invites c WHERE c.household_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM households p WHERE p.id = c.household_id)
+UNION ALL SELECT 'household_invites.inviter_user_id->users.id', COUNT(*) FROM household_invites c WHERE c.inviter_user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.inviter_user_id)
+UNION ALL SELECT 'pdf_retry_queue.user_id->users.id', COUNT(*) FROM pdf_retry_queue c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'radar_items.user_id->users.id', COUNT(*) FROM radar_items c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'observations.user_id->users.id', COUNT(*) FROM observations c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'obs_links.obs_id->observations.obs_id', COUNT(*) FROM obs_links c WHERE c.obs_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM observations p WHERE p.obs_id = c.obs_id)
+UNION ALL SELECT 'obs_links.item_id->radar_items.item_id', COUNT(*) FROM obs_links c WHERE c.item_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM radar_items p WHERE p.item_id = c.item_id)
+UNION ALL SELECT 'capture_log.user_id->users.id', COUNT(*) FROM capture_log c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'detected_camps.user_id->users.id', COUNT(*) FROM detected_camps c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'radar_run_snapshots.user_id->users.id', COUNT(*) FROM radar_run_snapshots c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'held_digests.user_id->users.id (FK dropped in Postgres, informational only)', COUNT(*) FROM held_digests c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+UNION ALL SELECT 'sms_moments.user_id->users.id', COUNT(*) FROM sms_moments c WHERE c.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = c.user_id)
+ORDER BY orphans DESC;
+```
+
+Expected result, based on the 2026-07-30 status you gave me: `user_tokens` ≈ 22,
+`children` ≈ 3, `digest_jobs` ≈ 2, everything else 0. If anything else comes
+back nonzero, that's new information — the backfill script will still
+handle it safely (skip + log), it just means the skip log from the real run
+will be longer than expected and worth a look before Checkpoint 2.
+
+**2. Baseline row counts, for Checkpoint 2 to diff against:**
+
+```sql
+SELECT 'users' AS tbl, COUNT(*) FROM users
+UNION ALL SELECT 'households', COUNT(*) FROM households
+UNION ALL SELECT 'children', COUNT(*) FROM children
+UNION ALL SELECT 'pending_events', COUNT(*) FROM pending_events
+UNION ALL SELECT 'action_items', COUNT(*) FROM action_items
+UNION ALL SELECT 'digest_history', COUNT(*) FROM digest_history
+UNION ALL SELECT 'processed_emails', COUNT(*) FROM processed_emails
+UNION ALL SELECT 'digest_jobs', COUNT(*) FROM digest_jobs
+UNION ALL SELECT 'user_tokens', COUNT(*) FROM user_tokens;
+```
+
+## Open questions for Alix
+
+None — the two decisions this checkpoint needed (orphan handling, and where
+backfill's real run targets) were already settled in our last exchange:
+skip-and-log, no blocking; target `dailynest_dev_pg` as the rehearsal
+instance, not a not-yet-provisioned production-tier Postgres.
+
+---
+
+<!-- Hub appends VERDICT: PASS / FAIL + reasons below this line. -->
