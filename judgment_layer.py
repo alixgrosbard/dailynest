@@ -30,8 +30,12 @@ its output.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import threading
+import time
 
 # A kid is only attributed when the model's confidence clears this floor. This is
 # the calibrated-abstention dial: below it, the entity goes BLANK rather than
@@ -625,25 +629,238 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
     }
 
 
+# ================= VERDICT CACHE + HAIKU SHADOW (2026-07-30) =================
+# Two independent, default-OFF cost levers for the judgment layer (July spend:
+# caller='judgment_layer' = 28,474 calls / 199M input tokens on Sonnet — about
+# two-thirds of the AI bill). Both are read at call time, both fail-open to the
+# plain model call, and with both flags OFF the path is byte-identical to the
+# old inline messages.create (tests pin it).
+#
+#   * JUDGE_VERDICT_CACHE_ENABLED — the judge re-reviews rows it already judged
+#     on previous days (the same item resurfacing in tomorrow's digest, and the
+#     sweep re-walking stored rows). The judge is deterministic-in-intent over
+#     an identical input, so an exact-input repeat can reuse the stored RAW
+#     response. Key = sha256(schema | model | prompt-version | full user
+#     message). The user message embeds title/description/kid-roster/date, so
+#     ANY change to the item or the roster is a different key; the
+#     prompt-version salt is a hash of JUDGE_SYSTEM_PROMPT, so any prompt edit
+#     invalidates the whole cache automatically (the enrichment preamble rides
+#     inside the user message, so its edits invalidate too). We store the RAW
+#     model text and re-run parse_judge_response on every hit — parser/safety-
+#     net improvements keep applying to cached verdicts.
+#
+#   * JUDGE_HAIKU_SHADOW_ENABLED — measurement only, never behavior. After a
+#     REAL Sonnet call (never on a cache hit), a sampled subset of rows is ALSO
+#     sent to JUDGE_SHADOW_MODEL (claude-haiku-4-5-20251001) with the identical
+#     prompt; both verdicts land in judge_shadow_results for the
+#     /admin/judge-shadow/report agreement read. Sampling: every Nth judged row
+#     (JUDGE_SHADOW_SAMPLE_RATE, default 10), capped per run
+#     (JUDGE_SHADOW_MAX_PER_RUN, default 20; runs are marked by
+#     shadow_begin_run() from judge_consumer/judge_sweep, with a 6h TTL
+#     fallback so an uncooperative caller can't exhaust the budget forever).
+#     The customer-visible verdict is ALWAYS the Sonnet one — the shadow result
+#     is written to its own table and nothing else.
+
+_CACHE_SCHEMA_V = "v1"
+
+# Process-lifetime counters, printed/inspectable for ops + tests.
+CACHE_STATS = {"hits": 0, "misses": 0, "errors": 0}
+SHADOW_STATS = {"sampled": 0, "agree": 0, "disagree": 0,
+                "skipped_cap": 0, "errors": 0}
+
+_SHADOW_LOCK = threading.Lock()
+_SHADOW_SEEN = {"n": 0}                      # rolling judged-row counter
+_SHADOW_RUN = {"count": 0, "reset_at": 0.0}  # per-run budget
+_SHADOW_RUN_TTL_S = 6 * 3600
+
+
+def verdict_cache_enabled() -> bool:
+    try:
+        return (os.environ.get("JUDGE_VERDICT_CACHE_ENABLED", "") or "") \
+            .strip().lower() in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open OFF
+        return False
+
+
+def haiku_shadow_enabled() -> bool:
+    try:
+        return (os.environ.get("JUDGE_HAIKU_SHADOW_ENABLED", "") or "") \
+            .strip().lower() in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open OFF
+        return False
+
+
+def shadow_model() -> str:
+    return (os.environ.get("JUDGE_SHADOW_MODEL", "") or "").strip() \
+        or "claude-haiku-4-5-20251001"
+
+
+def _shadow_sample_rate() -> int:
+    try:
+        return max(1, int(os.environ.get("JUDGE_SHADOW_SAMPLE_RATE", "10")))
+    except (TypeError, ValueError):
+        return 10
+
+
+def _shadow_cap() -> int:
+    try:
+        return max(0, int(os.environ.get("JUDGE_SHADOW_MAX_PER_RUN", "20")))
+    except (TypeError, ValueError):
+        return 20
+
+
+def shadow_begin_run() -> None:
+    """Reset the per-run shadow budget. Called at the start of each digest-scale
+    driver (judge_consumer.apply_judge, judge_sweep.sweep_user). Cheap no-op
+    when the shadow is off."""
+    with _SHADOW_LOCK:
+        _SHADOW_RUN["count"] = 0
+        _SHADOW_RUN["reset_at"] = time.time()
+
+
+def judge_prompt_version() -> str:
+    """Fingerprint of the judge system prompt. Part of every cache key, so ANY
+    prompt edit changes every key and the whole cache self-invalidates — no
+    manual version bump to forget. Reads the module global at call time so a
+    monkeypatched/edited prompt is picked up immediately."""
+    try:
+        return hashlib.sha256(JUDGE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:16]
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _judge_input_hash(model: str, user_message: str) -> str:
+    basis = "|".join((_CACHE_SCHEMA_V, model or "", judge_prompt_version(),
+                      user_message or ""))
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()
+
+
+def _shadow_should_sample() -> bool:
+    """Every Nth judged row, within the per-run cap. Thread-safe (the consumer
+    judges in a thread pool)."""
+    with _SHADOW_LOCK:
+        now = time.time()
+        if now - _SHADOW_RUN["reset_at"] > _SHADOW_RUN_TTL_S:
+            _SHADOW_RUN["count"] = 0
+            _SHADOW_RUN["reset_at"] = now
+        _SHADOW_SEEN["n"] += 1
+        if _SHADOW_SEEN["n"] % _shadow_sample_rate() != 0:
+            return False
+        if _SHADOW_RUN["count"] >= _shadow_cap():
+            SHADOW_STATS["skipped_cap"] += 1
+            return False
+        _SHADOW_RUN["count"] += 1
+        return True
+
+
+def _run_haiku_shadow(client, model: str, user_message: str,
+                      sonnet_text: str, kids: list, user_id=None) -> None:
+    """Measurement only. Calls the shadow model with the IDENTICAL prompt,
+    parses both responses through the same safety net, records agreement to
+    judge_shadow_results. Never raises; never alters the returned verdict."""
+    try:
+        if not _shadow_should_sample():
+            return
+        smodel = shadow_model()
+        resp = client.messages.create(
+            model=smodel, max_tokens=700, system=JUDGE_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_message}])
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(resp, caller="judgment_layer.shadow", model=smodel,
+                        user_id=user_id)
+        except Exception:  # noqa: BLE001
+            pass
+        haiku_text = resp.content[0].text
+        sv = parse_judge_response(sonnet_text, kids)
+        hv = parse_judge_response(haiku_text, kids)
+        agree = sv.get("relevance") == hv.get("relevance")
+        detail = {}
+        if not agree:
+            detail["relevance"] = [sv.get("relevance"), hv.get("relevance")]
+        if sorted(sv.get("attribution_kids") or []) \
+                != sorted(hv.get("attribution_kids") or []):
+            detail["kids"] = [sv.get("attribution_kids"),
+                              hv.get("attribution_kids")]
+        if bool(sv.get("privacy_sensitive")) != bool(hv.get("privacy_sensitive")):
+            detail["privacy_sensitive"] = [sv.get("privacy_sensitive"),
+                                           hv.get("privacy_sensitive")]
+        SHADOW_STATS["sampled"] += 1
+        SHADOW_STATS["agree" if agree else "disagree"] += 1
+        from database import Database
+        Database().add_judge_shadow_result(
+            input_hash=_judge_input_hash(model, user_message),
+            sonnet_verdict=sv.get("relevance") or "",
+            shadow_verdict=hv.get("relevance") or "",
+            agree=agree, sonnet_model=model, shadow_model=smodel,
+            disagreement_detail=(json.dumps(detail)[:2000] if detail else None),
+            user_id=user_id)
+        print(f"[judge-shadow-haiku] rel {sv.get('relevance')} vs "
+              f"{hv.get('relevance')} agree={agree}")
+    except Exception as e:  # noqa: BLE001 — the shadow can never hurt the send
+        SHADOW_STATS["errors"] += 1
+        print(f"[judge-shadow-haiku] failed (non-fatal): {type(e).__name__} {e}")
+
+
+def _judge_model_text(client, model: str, user_message: str, caller: str,
+                      user_id=None, kids: list = None) -> str:
+    """The ONE place a judge prompt reaches the model. Returns the raw response
+    text. Wraps the verdict cache (skip the call on an exact-input hit) and the
+    Haiku shadow (sampled second opinion AFTER a real call). Both default-OFF,
+    both read at call time; with both off this is exactly the old inline call.
+    Exceptions from the REAL model call propagate to the caller (which already
+    fail-opens to the safe verdict); cache/shadow errors never do."""
+    cache_key = None
+    if verdict_cache_enabled():
+        try:
+            cache_key = _judge_input_hash(model, user_message)
+            from database import Database
+            row = Database().get_judge_cached_verdict(cache_key)
+            if row and (row.get("raw_response") or "").strip():
+                CACHE_STATS["hits"] += 1
+                print(f"[judge-cache] HIT {cache_key[:12]} caller={caller} "
+                      f"(hits={CACHE_STATS['hits']})")
+                return row["raw_response"]
+            CACHE_STATS["misses"] += 1
+        except Exception as e:  # noqa: BLE001 — fail-open to the real call
+            CACHE_STATS["errors"] += 1
+            print(f"[judge-cache] lookup failed (non-fatal): {e}")
+    resp = client.messages.create(
+        model=model,
+        max_tokens=700,
+        system=JUDGE_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_message}],
+    )
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(resp, caller=caller, model=model, user_id=user_id)
+    except Exception:
+        pass
+    text = resp.content[0].text
+    if cache_key is not None:
+        try:
+            from database import Database
+            Database().put_judge_cached_verdict(
+                input_hash=cache_key, model=model,
+                prompt_version=judge_prompt_version(),
+                raw_response=text, verdict_json=_extract_json_object(text))
+        except Exception as e:  # noqa: BLE001 — store failure never hurts
+            print(f"[judge-cache] store failed (non-fatal): {e}")
+    if haiku_shadow_enabled():
+        _run_haiku_shadow(client, model, user_message, text,
+                          kids or [], user_id=user_id)
+    return text
+
+
 def judge_entity(entity: dict, kids: list, client, model: str,
                  user_id: str = None) -> dict:
     """Judge ONE entity. Thin wrapper: build prompt -> model -> parse. Fail-open:
     any error returns the conservative safe verdict (show / blank / not-sensitive)
     so the caller never blocks or mis-decides on a model hiccup."""
     try:
-        resp = client.messages.create(
-            model=model,
-            max_tokens=700,
-            system=JUDGE_SYSTEM_PROMPT,
-            messages=[{"role": "user",
-                       "content": build_judge_user_message(entity, kids)}],
-        )
-        try:
-            from claude_usage import log as _log_claude
-            _log_claude(resp, caller="judgment_layer", model=model, user_id=user_id)
-        except Exception:
-            pass
-        text = resp.content[0].text
+        text = _judge_model_text(
+            client, model, build_judge_user_message(entity, kids),
+            caller="judgment_layer", user_id=user_id, kids=kids)
     except Exception as e:
         print(f"[judge] call failed (non-fatal): {type(e).__name__} {e}")
         return parse_judge_response("", kids)
@@ -739,20 +956,9 @@ def judge_entity_enriched(entity: dict, kids: list, client, model: str,
         v1["_enriched"] = False
         return v1
     try:
-        resp = client.messages.create(
-            model=model,
-            max_tokens=700,
-            system=JUDGE_SYSTEM_PROMPT,
-            messages=[{"role": "user",
-                       "content": build_enrichment_user_message(entity, kids, full)}],
-        )
-        try:
-            from claude_usage import log as _log_claude
-            _log_claude(resp, caller="judgment_layer.enrich", model=model,
-                        user_id=user_id)
-        except Exception:
-            pass
-        text = resp.content[0].text
+        text = _judge_model_text(
+            client, model, build_enrichment_user_message(entity, kids, full),
+            caller="judgment_layer.enrich", user_id=user_id, kids=kids)
     except Exception as e:
         print(f"[judge-enrich] re-judge call failed (non-fatal): "
               f"{type(e).__name__} {e}")

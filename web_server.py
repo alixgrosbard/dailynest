@@ -17550,6 +17550,77 @@ def admin_judge_flags():
         return {'error': str(e)}, 500
 
 
+@app.route('/admin/judge-shadow/report')
+def admin_judge_shadow_report():
+    """READ-ONLY: agreement report for the Haiku judge shadow
+    (JUDGE_HAIKU_SHADOW_ENABLED, measurement only — customer-visible verdicts
+    are always Sonnet's). Summarizes judge_shadow_results: agreement rate
+    overall, by Sonnet verdict type (show / compress / drop), and on the
+    binary keep-vs-hide line ('drop' is the only verdict with a customer
+    effect, so hide-line agreement is the go/no-go number). Also echoes the
+    verdict-cache counters since both levers ship together.
+
+    Usage: /admin/judge-shadow/report?key=...&days=30   (days max 90)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        days = max(1, min(int(request.args.get('days', 30)), 90))
+    except (TypeError, ValueError):
+        days = 30
+    db = Database()
+    rows = db.get_judge_shadow_rows(days=days)
+    total = len(rows)
+    agree = sum(1 for r in rows if r.get('agree'))
+    # keep-vs-hide: show/compress render, drop hides — the only line that
+    # changes what a customer sees.
+    def _hides(v):
+        return (v or '') == 'drop'
+    hide_line_agree = sum(
+        1 for r in rows
+        if _hides(r.get('sonnet_verdict')) == _hides(r.get('shadow_verdict')))
+    by_verdict = {}
+    for r in rows:
+        v = r.get('sonnet_verdict') or 'unknown'
+        d = by_verdict.setdefault(v, {'n': 0, 'agree': 0})
+        d['n'] += 1
+        d['agree'] += 1 if r.get('agree') else 0
+    for d in by_verdict.values():
+        d['agreement_rate'] = round(d['agree'] / d['n'], 4) if d['n'] else None
+    disagreements = [
+        {'sonnet': r.get('sonnet_verdict'), 'haiku': r.get('shadow_verdict'),
+         'detail': r.get('disagreement_detail'), 'at': r.get('created_at')}
+        for r in rows if not r.get('agree')][:20]
+    try:
+        import judgment_layer as _jl
+        cfg = {
+            'shadow_enabled': _jl.haiku_shadow_enabled(),
+            'shadow_model': _jl.shadow_model(),
+            'sample_rate': _jl._shadow_sample_rate(),
+            'cap_per_run': _jl._shadow_cap(),
+            'shadow_stats_this_process': dict(_jl.SHADOW_STATS),
+            'verdict_cache_enabled': _jl.verdict_cache_enabled(),
+            'verdict_cache_stats_this_process': dict(_jl.CACHE_STATS),
+            'prompt_version': _jl.judge_prompt_version(),
+        }
+    except Exception as _ce:  # noqa: BLE001
+        cfg = {'error': str(_ce)}
+    return {
+        'days': days,
+        'total_sampled': total,
+        'agree': agree,
+        'agreement_rate': round(agree / total, 4) if total else None,
+        'hide_line_agree': hide_line_agree,
+        'hide_line_agreement_rate':
+            round(hide_line_agree / total, 4) if total else None,
+        'by_sonnet_verdict': by_verdict,
+        'recent_disagreements': disagreements,
+        'config': cfg,
+    }
+
+
 @app.route('/admin/scheduler/reload')
 def admin_scheduler_reload():
     """Manually trigger _load_user_jobs() — safety valve for when the
@@ -31455,8 +31526,15 @@ _KNOWN_FLAGS = (
     # deletion_flow.deletion_flow_enabled or the readout lies.
     ('DELETION_FLOW_ENABLED', 'killsw', None),
     ('PRESEND_AUTOFIX_ENABLED', 'bool', None),
+    # judge cost levers (2026-07-30). Independent, both default OFF:
+    # exact-input verdict re-use, and the measurement-only Haiku shadow
+    # (judgment_layer.py; report at /admin/judge-shadow/report).
+    ('JUDGE_VERDICT_CACHE_ENABLED', 'bool', None),
+    ('JUDGE_HAIKU_SHADOW_ENABLED', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
+    ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
+    ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
 )
 
 

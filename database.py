@@ -3468,6 +3468,51 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # Judge VERDICT CACHE (2026-07-30, cost lever). Exact-input reuse
+            # of the judgment layer's raw model response — key is a sha256 of
+            # (schema | model | prompt-version | full user message), so any
+            # prompt edit or item/roster change is a different key. Behind the
+            # default-OFF JUDGE_VERDICT_CACHE_ENABLED env flag; the table
+            # existing changes nothing on its own.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS judge_verdict_cache (
+                    input_hash     TEXT PRIMARY KEY,
+                    model          TEXT NOT NULL DEFAULT '',
+                    prompt_version TEXT NOT NULL DEFAULT '',
+                    raw_response   TEXT NOT NULL,
+                    verdict_json   TEXT,
+                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
+                "ON judge_verdict_cache(created_at)"
+            )
+            # Judge HAIKU SHADOW results (2026-07-30, measurement only). One
+            # row per sampled shadow comparison: the Sonnet verdict that was
+            # ACTUALLY used vs what the shadow model would have said. Read by
+            # /admin/judge-shadow/report; written only when the default-OFF
+            # JUDGE_HAIKU_SHADOW_ENABLED env flag is on. Never consulted by
+            # the render path.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS judge_shadow_results (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    input_hash          TEXT NOT NULL,
+                    user_id             TEXT,
+                    sonnet_model        TEXT,
+                    shadow_model        TEXT,
+                    sonnet_verdict      TEXT,
+                    shadow_verdict      TEXT,
+                    agree               INTEGER,
+                    disagreement_detail TEXT,
+                    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_judge_shadow_created "
+                "ON judge_shadow_results(created_at)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -7407,6 +7452,100 @@ class Database:
                 return [dict(zip(cols, row)) for row in cursor.fetchall()]
         except Exception as e:
             print(f"[claude_spend] rollup failed: {e}")
+            return []
+
+    # ==== JUDGE VERDICT CACHE + HAIKU SHADOW (2026-07-30 cost levers) ====
+
+    def get_judge_cached_verdict(self, input_hash: str) -> Optional[Dict]:
+        """Return the cached judge row for an exact input hash, or None.
+        Fail-soft: any error reads as a miss (the caller then makes the
+        real model call)."""
+        if not input_hash:
+            return None
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT input_hash, model, prompt_version, raw_response, "
+                    "verdict_json, created_at FROM judge_verdict_cache "
+                    "WHERE input_hash = ?", (input_hash,))
+                row = cursor.fetchone()
+                if not row:
+                    return None
+                cols = [c[0] for c in cursor.description]
+                return dict(zip(cols, row))
+        except Exception as e:
+            print(f"[judge-cache] get failed: {e}")
+            return None
+
+    def put_judge_cached_verdict(self, input_hash: str, model: str,
+                                 prompt_version: str, raw_response: str,
+                                 verdict_json: str = None) -> bool:
+        """Store (or refresh) one judge response under its input hash.
+        Fail-soft: a store failure only means the next identical input pays
+        for a real call again."""
+        if not input_hash or not (raw_response or '').strip():
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT OR REPLACE INTO judge_verdict_cache "
+                    "(input_hash, model, prompt_version, raw_response, "
+                    "verdict_json) VALUES (?, ?, ?, ?, ?)",
+                    (input_hash, model or '', prompt_version or '',
+                     raw_response, verdict_json))
+                conn.commit()
+                return True
+        except Exception as e:
+            print(f"[judge-cache] put failed: {e}")
+            return False
+
+    def add_judge_shadow_result(self, input_hash: str, sonnet_verdict: str,
+                                shadow_verdict: str, agree: bool,
+                                sonnet_model: str = '', shadow_model: str = '',
+                                disagreement_detail: str = None,
+                                user_id: str = None) -> bool:
+        """Record one Sonnet-vs-shadow-model comparison. Measurement only —
+        nothing in the render path reads this table. Fail-soft."""
+        if not input_hash:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO judge_shadow_results "
+                    "(input_hash, user_id, sonnet_model, shadow_model, "
+                    "sonnet_verdict, shadow_verdict, agree, "
+                    "disagreement_detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (input_hash, user_id, sonnet_model or '',
+                     shadow_model or '', sonnet_verdict or '',
+                     shadow_verdict or '', 1 if agree else 0,
+                     disagreement_detail))
+                conn.commit()
+                return True
+        except Exception as e:
+            print(f"[judge-shadow] record failed: {e}")
+            return False
+
+    def get_judge_shadow_rows(self, days: int = 30,
+                              limit: int = 5000) -> List[Dict]:
+        """Shadow comparison rows from the last N days, newest first.
+        Read by /admin/judge-shadow/report."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT input_hash, user_id, sonnet_model, shadow_model,
+                              sonnet_verdict, shadow_verdict, agree,
+                              disagreement_detail, created_at
+                       FROM judge_shadow_results
+                       WHERE created_at >= datetime('now', '-{int(days)} days')
+                       ORDER BY created_at DESC LIMIT ?""", (int(limit),))
+                cols = [c[0] for c in cursor.description]
+                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[judge-shadow] read failed: {e}")
             return []
 
     # ============ EMAIL EVENTS (Resend webhook) ============

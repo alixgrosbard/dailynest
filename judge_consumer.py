@@ -584,6 +584,14 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
     passes through untouched (shown)."""
     import judgment_layer as jl
 
+    # HAIKU-SHADOW per-run budget marker (2026-07-30): the shadow's cap is
+    # per digest run; this reset is what defines the run boundary. No-op when
+    # the shadow flag is off; fail-open — never blocks a send.
+    try:
+        jl.shadow_begin_run()
+    except Exception:  # noqa: BLE001
+        pass
+
     summary = {"judged": 0, "show": 0, "compress": 0, "drop": 0,
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
                "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,

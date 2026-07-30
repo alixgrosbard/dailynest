@@ -140,6 +140,13 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
                'actionable_floor_kept': 0,
                'registered_kid_kept': 0, 'no_body_kept': 0, 'hide_items': []}
     try:
+        # HAIKU-SHADOW per-run budget marker (2026-07-30): a sweep batch is a
+        # run for the shadow's per-run cap. No-op when the flag is off.
+        try:
+            import judgment_layer as _jl_sb
+            _jl_sb.shadow_begin_run()
+        except Exception:  # noqa: BLE001
+            pass
         kids = jc.build_kids_context(db, user_id)
         children = []
         try:
