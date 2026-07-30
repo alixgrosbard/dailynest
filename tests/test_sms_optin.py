@@ -148,6 +148,83 @@ def test_post_without_consent_clears(app, temp_db):
     assert temp_db.get_user(uid)['sms_opted_in_at'] is None
 
 
+def test_forgot_checkbox_preserves_typed_number_and_explains(app, temp_db):
+    """Founder 2026-07-29: 'she had to enter her number over and over. And
+    it's still not working.' Root cause — typing a phone number without
+    ticking the separate consent checkbox was treated as an active
+    decline: it wiped the field and showed an unexplained 'Text reminders
+    are off.' banner, so she kept retyping the same number. A first-time
+    miss (never opted in before) must preserve what she typed and say
+    exactly what's missing, instead of silently discarding it."""
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(205) 390-7434'}):  # box unchecked, never opted in
+        session['user_id'] = uid
+        rv = settings_sms()
+        # Preserved for redisplay, and NEVER in the query string — a phone
+        # number is sensitive and query strings get logged.
+        assert session.get('sms_phone_prefill') == '(205) 390-7434'
+        assert '205' not in rv.headers.get('Location', '')
+    user = temp_db.get_user(uid)
+    assert not user['sms_opted_in_at']
+    assert not user.get('phone')
+
+
+def test_forgot_checkbox_message_is_specific_not_just_off(app, temp_db):
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(205) 390-7434'}):
+        session['user_id'] = uid
+        settings_sms()
+        flashed = dict(session.get('_flashes', []))
+        assert 'error' in flashed
+        assert 'check the box' in flashed['error'].lower()
+
+
+def test_genuine_decline_still_clears_and_shows_off(app, temp_db):
+    """The real unsubscribe path (she WAS opted in, submits with the box
+    unchecked) must be completely unaffected by the forgot-checkbox fix."""
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    temp_db.set_user_sms_optin(uid, '+12053907434')
+    with app.test_request_context(
+            '/settings/sms', method='POST',
+            data={'phone': '(205) 390-7434'}):
+        session['user_id'] = uid
+        settings_sms()
+        assert 'sms_phone_prefill' not in session
+    assert temp_db.get_user(uid)['sms_opted_in_at'] is None
+
+
+def test_nothing_entered_at_all_is_not_treated_as_forgot_checkbox(app,
+                                                                   temp_db):
+    """No phone AND no consent (e.g. she just clicked Save on an empty,
+    never-touched form) is the ordinary declined/no-op case, not the
+    specific 'you forgot the checkbox' case — there's nothing to preserve
+    or explain."""
+    from web_server import settings_sms
+    uid = _make_onboarded_user(temp_db)
+    with app.test_request_context('/settings/sms', method='POST', data={}):
+        session['user_id'] = uid
+        settings_sms()
+        assert 'sms_phone_prefill' not in session
+
+
+def test_settings_account_renders_and_pops_the_prefill(app, temp_db):
+    from web_server import settings_account
+    uid = _make_onboarded_user(temp_db)
+    with app.test_request_context('/settings/account?sms_preview=1'):
+        session['user_id'] = uid
+        session['sms_phone_prefill'] = '(205) 390-7434'
+        html = _as_text(settings_account())
+        assert '(205) 390-7434' in html
+        assert 'sms_phone_prefill' not in session  # popped, shown once
+
+
 def test_post_bad_number_does_not_save(app, temp_db):
     from web_server import settings_sms
     uid = _make_onboarded_user(temp_db)

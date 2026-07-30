@@ -4292,6 +4292,12 @@ def settings_account():
     return render_template('settings_account.html',
                           user=user,
                           show_sms_section=_sms_section_visible(user),
+                          # What she just typed, when the forgot-the-checkbox
+                          # trap sent her back here (settings_sms) — a
+                          # session pop, never a query string, since a
+                          # phone number is sensitive.
+                          sms_phone_prefill=session.pop(
+                              'sms_phone_prefill', None),
                           deletion_flow_enabled=deletion_flow_enabled())
 
 
@@ -4364,9 +4370,29 @@ def settings_sms():
     consent = request.form.get('sms_consent') in ('1', 'true', 'yes', 'on')
     raw_phone = request.form.get('phone', '')
     phone = sms_service.normalize_us_phone(raw_phone)
+    prior = db.get_user(user_id) or {}
 
     if not consent:
-        # User declined / removed consent. Keep the number off; drop the stamp.
+        if phone and not prior.get('sms_opted_in_at'):
+            # She typed a real number but never ticked the consent box —
+            # the box is a separate small control below the field, easy to
+            # miss on mobile. Treating this as an active "turn it off"
+            # wiped the number and showed an unexplained "off" banner, so
+            # she'd retype the same number, submit, and watch it vanish
+            # again (founder: "she had to enter her number over and
+            # over"). This is a first-time miss, not a decline: nothing
+            # was ever opted in to turn off, so there's nothing to clear.
+            # Keep what she typed on-screen (session, never a query string
+            # — a phone number is sensitive) and say exactly what's
+            # missing.
+            session['sms_phone_prefill'] = raw_phone
+            flash('Check the box below to turn on texting, then save.',
+                  'error')
+            return redirect(
+                url_for('settings_account', sms_preview=1) + '#sms-optin')
+        # A genuine decline / unsubscribe: she was opted in (or entered
+        # nothing at all) and submitted with the box unchecked. Keep the
+        # number off; drop the stamp.
         db.clear_user_sms_optin(user_id)
         flash('Text reminders are off.', 'success')
         return redirect(url_for('settings_account', sms_preview=1))
@@ -4378,7 +4404,6 @@ def settings_sms():
 
     # Confirmation text goes out only on a NEW opt-in (fresh consent or a
     # changed number) — re-saving the same state must not re-text.
-    prior = db.get_user(user_id) or {}
     newly_opted = not (prior.get('sms_opted_in_at')
                        and (prior.get('phone') or '') == phone)
 

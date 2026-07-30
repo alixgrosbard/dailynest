@@ -59,7 +59,7 @@
             <label for="phone">Mobile number</label>
             <input type="tel" id="phone" name="phone" inputmode="tel"
                    placeholder="(555) 123-4567"
-                   value="{{ user.phone or '' }}"
+                   value="{{ sms_phone_prefill or user.phone or '' }}"
                    autocomplete="tel">
         </div>
         <div class="form-group" style="margin-top: 4px;">
