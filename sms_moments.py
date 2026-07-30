@@ -299,13 +299,23 @@ def _single_line(item: dict) -> str:
     kind, text, kid = item['kind'], _clean(item['text']), item['kid']
     kids = _kid_phrase(kid)
     if kind == 'form_due':
-        # Short imperative tasks read best with the 'tonight' framing.
-        # Long tasks (own clauses, dates, parentheticals) garble when
-        # 'tonight' is bolted mid-sentence ("...verify your cell number
-        # tonight. It's due...") — lead with the deadline instead, which
-        # is robust to any task structure (backtest 2026-07-11 finding).
-        if len(text) <= 60:
-            return f"Due tomorrow: {text}. Worth doing tonight."
+        # NO GENERIC ADVICE SUFFIX (founder 2026-07-30). "Return Jack's
+        # library books. Worth doing tonight." is simply wrong: you don't
+        # RETURN library books tonight, you leave them by the door tonight
+        # and return them tomorrow. Any generic suffix would have to be
+        # true for every task shape it gets bolted onto (return, pay,
+        # sign, RSVP, email the teacher, pack a lunch), and picking the
+        # right verb per shape is exactly the rule-stacking that has been
+        # generating unforced errors all week. The deadline alone is
+        # complete, always true, and shorter.
+        #
+        # This DELETES two rules and adds none: the suffix itself, and the
+        # len<=60 heuristic that existed only to suppress the suffix when
+        # it garbled a long task (a patch for this same defect class).
+        #
+        # Gear items keep their suggestion ("Pack swimsuits and towels")
+        # because those are CONTENT-MATCHED per regex, not generic advice
+        # attached to whatever happened to arrive.
         return f"Due tomorrow: {text}."
     if kind == 'gear':
         # NEWS FIRST (founder 2026-07-28). A lock screen truncates around

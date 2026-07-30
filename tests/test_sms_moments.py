@@ -148,11 +148,27 @@ def test_priority_order_form_before_gear():
 # ---- copy builder ---------------------------------------------------------
 
 def test_copy_form_due():
+    """No generic advice suffix (founder 2026-07-30). "Worth doing
+    tonight" was wrong for any task you don't literally DO tonight
+    ("Return Jack's library books" -- you leave them by the door tonight
+    and return them tomorrow). The deadline alone is always true."""
     items = [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
               'text': "Sign Jack's aquarium permission slip", 'key': 'a1'}]
     assert sms_moments.build_moment_text(items) == (
-        "Due tomorrow: Sign Jack's aquarium permission slip. "
-        "Worth doing tonight. - DailyNest")
+        "Due tomorrow: Sign Jack's aquarium permission slip. - DailyNest")
+
+
+def test_no_generic_advice_suffix_on_any_task_shape():
+    """The regression guard for the whole class: whatever the verb, we
+    never bolt on advice about when to do it."""
+    for task in ("Return Jack's library books", 'Pay the tuition balance',
+                 'RSVP for the class picnic', 'Email the teacher back',
+                 'Sign the field trip form'):
+        body = sms_moments.build_moment_text(
+            [{'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+              'text': task, 'key': 'a1'}])
+        assert body == f"Due tomorrow: {task}. - DailyNest", task
+        assert 'worth' not in body.lower()
 
 
 def test_copy_gear_with_kid():
@@ -240,8 +256,8 @@ def test_copy_two_items_names_both():
              {'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
               'text': 'Team Day at camp', 'key': 'e1'}]
     body = sms_moments.build_moment_text(items)
-    assert body == ("Due tomorrow: Sign Jack's aquarium slip. Worth doing "
-                    "tonight. Team Day at camp tomorrow! Lay out the team "
+    assert body == ("Due tomorrow: Sign Jack's aquarium slip. "
+                    "Team Day at camp tomorrow! Lay out the team "
                     "jersey for Lucie tonight. - DailyNest")
     assert 'more' not in body.lower()
 
