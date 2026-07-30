@@ -275,6 +275,16 @@ class MultiUserScheduler:
                 if self.db.is_paused(primary_uid, today_iso=_today_local):
                     continue
 
+                # DIGESTS STOPPED BY ACCOUNT HOLDER (holder unsubscribe
+                # ladder, 2026-07-30): skip catch-up ENTIRELY, gated BEFORE
+                # the digest_jobs read — the scheduled path records its skip
+                # as a 'paused' job row, and without this gate the 30-minute
+                # catch-up loop would read that row as "missed" and dispatch
+                # a catch-up thread every pass. digests_stopped fails open to
+                # False, so a read error never silences a healthy household.
+                if self.db.digests_stopped(primary_uid):
+                    continue
+
                 # The latest digest job is still scoped per-user in the
                 # digest_jobs table (one row per attempt). For a paired
                 # household run we attribute to the primary, so this query

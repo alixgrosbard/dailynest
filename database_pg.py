@@ -5328,6 +5328,48 @@ class PostgresDatabase:
             print(f"[DB] is_paused failed: {e}")
             return False
 
+    def set_digests_stopped(self, user_id: str, stopped: bool) -> bool:
+        """Set (True) or clear (False) users.digests_stopped_at — the account
+        holder's "stop my daily digests" switch (holder unsubscribe ladder).
+        Touches ONLY digests_stopped_at, never is_active/billing. Mirrors the
+        SQLite method; column added in migration 0011."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if stopped:
+                    cursor.execute(
+                        "UPDATE users SET digests_stopped_at = NOW() "
+                        "WHERE id = %s", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET digests_stopped_at = NULL "
+                        "WHERE id = %s", (user_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_digests_stopped failed: {e}")
+            return False
+
+    def get_digests_stopped_at(self, user_id: str):
+        """Return digests_stopped_at, or None. Fail-safe -> None."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT digests_stopped_at FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+                return (row[0] or None) if row else None
+        except Exception as e:
+            print(f"[DB] get_digests_stopped_at failed: {e}")
+            return None
+
+    def digests_stopped(self, user_id: str) -> bool:
+        """True iff the account holder stopped their own digests. Fail-OPEN
+        to False so a read error never skips a healthy customer's digest."""
+        if not user_id:
+            return False
+        return self.get_digests_stopped_at(user_id) is not None
+
     def count_user_reports_today(self, user_id: str) -> int:
         """Number of kind='user_reported' quality events this user logged
         today (UTC day) — the rate-limit counter. Fail-safe -> 0 (the

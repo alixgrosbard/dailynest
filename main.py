@@ -4158,6 +4158,35 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         print(f"[Digest] Household {household_id} has no active members; skipping run")
         return
 
+    # DIGESTS STOPPED BY ACCOUNT HOLDER (holder unsubscribe ladder,
+    # 2026-07-30). The holder's "stop my daily digests" writes
+    # users.digests_stopped_at on the household state owner — NOT is_active,
+    # which means "account deactivated" and would lock them out of the
+    # one-click undo (the remember-cookie restore refuses deactivated
+    # accounts). This is the send path's replacement for the skip that
+    # is_active=0 used to produce via the active-member check above.
+    # Checked BEFORE the solo shortcut so it covers both paths, and the skip
+    # is recorded on the digest_jobs row so it is never silent.
+    # digests_stopped fails open to False: an error here SENDS.
+    try:
+        _stop_owner_uid = ((db.fetch_household(household_id) or {})
+                           .get('primary_user_id')) or members[0]['id']
+    except Exception:
+        _stop_owner_uid = members[0]['id']
+    if db.digests_stopped(_stop_owner_uid):
+        if not job_id:
+            job_id = db.create_digest_job(_stop_owner_uid,
+                                          trigger_source='direct')
+        print(f"[digests-stopped] skipping household digest for household "
+              f"{household_id} (job {job_id}) — account holder stopped digests")
+        try:
+            db.complete_digest_job(
+                job_id, status='paused',
+                error='skipped: digests stopped by account holder')
+        except Exception as _stop_err:
+            print(f"[digests-stopped] job mark failed (non-fatal): {_stop_err}")
+        return None
+
     # Solo household → shortcut to the legacy per-user path. The household
     # path produces an identical result for a single-member household, but
     # taking the explicit shortcut keeps the every-day production path

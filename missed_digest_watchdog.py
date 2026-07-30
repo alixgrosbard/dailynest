@@ -44,6 +44,13 @@ Deliberate scope choices:
   intended state, not an outage. With the flag OFF this check is a no-op, so
   a genuinely missed digest for an unentitled household still alerts exactly
   as it does today.
+- Holder-stopped households are NOT alerted (skip reason 'digests_stopped',
+  2026-07-30): the account holder pressed "stop my daily digests" on the
+  HOLDER_UNSUBSCRIBE_FIX ladder, which sets users.digests_stopped_at instead
+  of is_active (is_active would lock them out of the one-click undo). The
+  send paths deliberately skip them, so quiet is the intended state. While
+  the column is NULL everywhere (flag never flipped on), this check is a
+  no-op and genuinely missed sends alert exactly as today.
 """
 
 import os
@@ -217,6 +224,15 @@ def _check_household(db, household: dict, now_utc: datetime):
         if db.is_paused(primary_uid, today_iso=now_local.strftime('%Y-%m-%d')):
             return {'_skip': 'vacation_paused'}
     except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+    try:
+        # The holder pressed "stop my daily digests" (holder unsubscribe
+        # ladder, users.digests_stopped_at). Intentional quiet, same class
+        # as the entitlement skip: a missing success row is the intended
+        # state, not an outage. Fail-open: a check error KEEPS the alert.
+        if db.digests_stopped(primary_uid):
+            return {'_skip': 'digests_stopped'}
+    except Exception:                             # noqa: BLE001 — fail-open
         pass
     if _billing_canceled(primary_uid):
         return {'_skip': 'billing_canceled'}

@@ -3731,8 +3731,21 @@ def dashboard():
     import sms_service as _sms
     sms_beta_offer = _sms.sms_enabled() and not user.get('sms_opted_in_at')
 
+    # Holder "stop my digests" state (users.digests_stopped_at, set by the
+    # HOLDER_UNSUBSCRIBE_FIX ladder or the Settings pause button when that
+    # flag is on). Read UNconditionally — NULL for everyone until the flag
+    # ever flips, so rendering is byte-identical today, and if the flag is
+    # later rolled back a stopped user's dashboard keeps telling the truth
+    # (the send gates honor the column regardless). Fail-soft to False.
+    digest_stopped = False
+    try:
+        digest_stopped = db.digests_stopped(state_owner_uid)
+    except Exception:
+        pass
+
     return render_template(template_name,
                           user=user,
+                          digest_stopped=digest_stopped,
                           sms_beta_offer=sms_beta_offer,
                           digests=digests,
                           recipients=recipients,
@@ -5728,14 +5741,48 @@ def settings_pause():
     """Toggle digest active/paused state.
 
     LEGACY: the old dashboard.html / dashboard_v3.html "Pause" button POSTs
-    here to flip users.is_active. Kept intact so those pages still work. The
-    NEW vacation-pause feature (GET /settings/pause page + /settings/pause/set
-    + /settings/pause/resume below) uses users.pause_until and never touches
-    is_active.
+    here. The NEW vacation-pause feature (GET /settings/pause page +
+    /settings/pause/set + /settings/pause/resume below) uses
+    users.pause_until and never touches this route's state.
+
+    With HOLDER_UNSUBSCRIBE_FIX on (2026-07-30), this button expresses the
+    SAME user intent as the unsubscribe ladder's stop/start, so it moves to
+    the same column: stopping sets users.digests_stopped_at (on the
+    household state owner) and leaves is_active alone; resuming clears
+    digests_stopped_at AND restores is_active=1 so a user stopped under the
+    old scheme (or by support) can still resume themselves exactly as they
+    could before. Flag off = today's is_active flip, byte for byte.
+    is_active stays the "account deactivated" lever for admin/Stripe.
     """
+    from email_service import holder_unsubscribe_fix_enabled
     db = Database()
     user_id = session['user_id']
     user = db.get_user(user_id)
+    owner_uid = _resolve_state_owner_uid(db, user) or user_id
+
+    # A stop marker can only exist if the fix was ever on, and honoring the
+    # user's UNDO must survive a later flag rollback — otherwise a stopped
+    # user pressing Resume under the legacy branch would flip is_active to 0
+    # and trap themselves. So the resume-from-marker path is NOT flag-gated.
+    # With the column NULL (everyone, until the flag first flips) this branch
+    # never runs and flag-off behavior is byte-identical.
+    if db.digests_stopped(owner_uid):
+        db.set_digests_stopped(owner_uid, False)
+        if not user.get('is_active'):
+            db.update_user(user_id, is_active=1)
+        flash('Digests resumed.', 'success')
+        return redirect(url_for('dashboard'))
+
+    if holder_unsubscribe_fix_enabled():
+        if not user.get('is_active'):
+            # Legacy is_active=0 stop (old button / support): resume exactly
+            # as the legacy branch would.
+            db.update_user(user_id, is_active=1)
+            flash('Digests resumed.', 'success')
+        else:
+            db.set_digests_stopped(owner_uid, True)
+            flash('Digests paused.', 'success')
+        return redirect(url_for('dashboard'))
 
     new_state = 0 if user.get('is_active') else 1
     db.update_user(user_id, is_active=new_state)
@@ -10391,9 +10438,12 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     jargon to a parent, and that category is paused anyway via
     CRM_EMAILS_PAUSED). POST applies exactly ONE action, named in the form:
 
-      stop_digest   -> users.is_active = 0 (what actually stops the digest),
-                       then a result page inviting them to finish CANCELLING
-                       the account at the EXISTING /account/delete-flow.
+      stop_digest   -> users.digests_stopped_at = now (what actually stops
+                       the digest), then a result page inviting them to
+                       finish CANCELLING the account at the EXISTING
+                       /account/delete-flow.
+      start_digest  -> users.digests_stopped_at = NULL. The one-click undo,
+                       right here on the same tokenized page, no login.
       pause_menu    -> renders the how-long page. Writes NOTHING.
       pause_1week   -> users.pause_until = today + 7d
       pause_2weeks  -> users.pause_until = today + 14d
@@ -10401,9 +10451,21 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                        tomorrow, capped 60 days out, same rules as
                        /settings/pause/set)
 
-    All four pause writes go to the household state owner, through the
-    existing vacation-pause mechanism (db.set_pause_until). Nothing parallel
-    was invented.
+    stop_digest writes digests_stopped_at, NOT is_active. The first build
+    used is_active=0 — the same column that means "account deactivated"
+    (admin pause, Stripe cancel) — and the remember-cookie session restore
+    (web_server.py:_restore_session_from_remember_cookie) refuses
+    deactivated accounts, so a customer who stopped their digests was
+    trapped out of the undo: resuming bounced to /auth/login and did
+    nothing. digests_stopped_at is consulted ONLY by send paths (scheduler
+    catch-up, run_digest_for_household, missed-digest watchdog), never by
+    auth, so the stopped customer keeps their session and can undo from the
+    ladder or the dashboard. is_active keeps its exact old meaning for real
+    deactivations.
+
+    All writes (stop, start, and the four pause actions) go to the household
+    state owner, through the existing mechanisms (db.set_digests_stopped /
+    db.set_pause_until). Nothing parallel was invented.
 
     Stopping the digest is deliberately TWO STAGES. Stage 1 (this POST) honors
     their ask instantly with no login, because that is the thing they actually
@@ -10440,8 +10502,15 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # stands, so nothing about those sends changes.
         try:
             if (request.args.get('a') or '').strip().lower() == 'digest':
-                Database().update_user(user_id, is_active=0)
-                print(f"[unsubscribe] one-click stopped digest u={user_id}")
+                # digests_stopped_at, NOT is_active — see the docstring. The
+                # write lands on the household state owner (one household,
+                # one digest), same resolution as the pause actions below.
+                _oc_db = Database()
+                _oc_owner = _resolve_state_owner_uid(
+                    _oc_db, _oc_db.get_user(user_id)) or user_id
+                _oc_db.set_digests_stopped(_oc_owner, True)
+                print(f"[unsubscribe] one-click stopped digest u={user_id} "
+                      f"(owner={_oc_owner})")
             else:
                 Database().mark_user_unsubscribed(user_id)
                 print(f"[unsubscribe] one-click announcements-off u={user_id}")
@@ -10517,9 +10586,13 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         try:
             if action == 'stop_digest':
                 # STAGE 1: honor the ask immediately, no login. Reversible,
-                # nothing deleted, billing untouched.
-                db.update_user(user_id, is_active=0)
-                print(f"[unsubscribe] stop_digest u={user_id}")
+                # nothing deleted, billing untouched. Writes
+                # digests_stopped_at on the household state owner — never
+                # is_active, which would lock them out of the undo below.
+                owner_uid = _resolve_state_owner_uid(db, user) or user_id
+                db.set_digests_stopped(owner_uid, True)
+                print(f"[unsubscribe] stop_digest u={user_id} "
+                      f"(owner={owner_uid})")
                 return _unsub_holder_page(
                     _unsub_holder_h1("Your daily digests have stopped")
                     + _unsub_holder_p(
@@ -10536,8 +10609,24 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                         "nobody else can cancel your account from a forwarded "
                         "email.")
                     + _unsub_holder_small(
-                        "Changed your mind? Reply to any DailyNest email and "
-                        "we'll turn the digests back on."))
+                        "Changed your mind? Press the button below and your "
+                        "digests start again right away.")
+                    + _unsub_holder_button('start_digest',
+                                           "Start digests again", query))
+            if action == 'start_digest':
+                # The one-click UNDO. Clears ONLY digests_stopped_at — it
+                # never re-activates a deactivated account (is_active stays
+                # whatever admin/Stripe set it to) and never touches billing.
+                owner_uid = _resolve_state_owner_uid(db, user) or user_id
+                db.set_digests_stopped(owner_uid, False)
+                print(f"[unsubscribe] start_digest u={user_id} "
+                      f"(owner={owner_uid})")
+                return _unsub_holder_page(
+                    _unsub_holder_h1("Your daily digests are back on")
+                    + _unsub_holder_p(
+                        f"The next one arrives at {email} on your usual "
+                        "schedule. Nothing else changed.")
+                    + _unsub_holder_small("Your subscription is unchanged."))
             if action == 'pause_menu':
                 return _pause_menu()          # no write
             if action == 'pause_1week':
@@ -10568,11 +10657,21 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # Unknown action: fall through to the choice page. No write.
 
     # ---- GET (and unknown POST action): the choice page. No write. ----
+    # A holder whose digests are already stopped gets the UNDO first — this
+    # page is the tokenized, no-login surface, so it must be the way back in
+    # as well as the way out (the dead-button defect this flow exists to fix).
+    _already_stopped = db.digests_stopped(
+        _resolve_state_owner_uid(db, user) or user_id)
     body = (
         _unsub_holder_h1("What would you like to do?")
         + _unsub_holder_p(f"This is the DailyNest account for {email}.")
-        + _unsub_holder_button(
-            'stop_digest', "Stop daily digests and cancel my account", query)
+        + ((_unsub_holder_p("Your daily digests are currently stopped.")
+            + _unsub_holder_button('start_digest', "Start digests again",
+                                   query))
+           if _already_stopped else
+           _unsub_holder_button(
+               'stop_digest', "Stop daily digests and cancel my account",
+               query))
         + _unsub_holder_button('pause_menu', "Pause digests", query)
         + _unsub_holder_small(
             "Didn't mean to click? Close this page. Nothing changes until "
@@ -24158,11 +24257,22 @@ def admin_account_pause():
     Until that is fixed, an opt-out request has no self-serve path at all
     and support has no lever. This is the lever.
 
-    Sets users.is_active = 0, the same field the legacy Settings "Pause"
-    button flips (web_server.py:settings_pause), so the scheduler skips the
-    account on its next run. Fully REVERSIBLE: &resume=1 sets it back to 1.
-    Nothing is deleted; billing is untouched (cancelling a paid
-    subscription is Stripe's job, deliberately not done here).
+    Sets users.is_active = 0, so the scheduler skips the account on its next
+    run. Fully REVERSIBLE: &resume=1 sets it back to 1. Nothing is deleted;
+    billing is untouched (cancelling a paid subscription is Stripe's job,
+    deliberately not done here).
+
+    TWO DISTINCT STOP CONCEPTS (2026-07-30). This route is the SUPPORT lever
+    for account-level stops and deliberately keeps using is_active
+    ("account deactivated": also set by the Stripe cancel webhook; refused
+    by the remember-cookie session restore). The USER's own "stop my
+    digests" (the HOLDER_UNSUBSCRIBE_FIX ladder, and the Settings pause
+    button when that flag is on) writes users.digests_stopped_at instead,
+    which only the send paths consult — so a self-stopped customer keeps
+    their login and can undo it themselves. Don't use this route to mimic a
+    user's self-stop; it would lock them out of the undo. &resume=1 clears
+    BOTH (is_active=1 and digests_stopped_at=NULL) so support can always
+    turn a customer fully back on, whichever mechanism stopped them.
 
     READ-ONLY by default (previews the account's current state).
     Add &execute=1 to apply.
@@ -24198,6 +24308,12 @@ def admin_account_pause():
         changed = True
         print(f"[admin account-pause] {email} is_active "
               f"{int(was_active)} -> {target}")
+    if execute and resume and user.get('digests_stopped_at'):
+        # Support resume turns the customer fully back on: also clear the
+        # holder's own stop marker (see the docstring).
+        db.set_digests_stopped(user['id'], False)
+        changed = True
+        print(f"[admin account-pause] {email} digests_stopped_at cleared")
 
     from flask import jsonify
     return jsonify({

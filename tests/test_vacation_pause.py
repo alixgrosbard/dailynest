@@ -111,6 +111,11 @@ class _FakeDB:
     def is_reauth_required(self, uid):
         return False
 
+    def digests_stopped(self, uid):
+        # Holder "stop my digests" gate (2026-07-30) sits next to the pause
+        # gate in catch-up; not stopped here so pause tests stay pure.
+        return False
+
     def is_paused(self, uid, today_iso=None):
         if not self._pause:
             return False

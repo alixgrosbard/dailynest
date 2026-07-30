@@ -925,6 +925,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # DIGESTS STOPPED BY USER CHOICE (HOLDER_UNSUBSCRIBE_FIX ladder,
+            # 2026-07-30). Timestamp of when the ACCOUNT HOLDER pressed "stop
+            # my digests"; NULL = not stopped. Deliberately SEPARATE from
+            # is_active: is_active=0 means "account deactivated" (admin pause,
+            # Stripe cancel webhook) and the remember-cookie session restore
+            # refuses deactivated accounts — reusing it for a user-choice stop
+            # trapped customers out of the one-click undo (they couldn't get a
+            # session back to press "Start digests again"). Stored on the
+            # household's state-owner (primary) row, same as pause_until.
+            # Send paths skip when set; auth paths never consult it.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN digests_stopped_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # PREVIEW MODE (2026-07-25, founder-ordered). A family in preview
             # mode has their digest built exactly as normal, but DELIVERED to
             # the review address instead of to them — so we find errors in
@@ -12489,6 +12504,54 @@ class Database:
         except Exception as e:
             print(f"[DB] is_paused failed: {e}")
             return False
+
+    # -------- DIGESTS STOPPED BY USER CHOICE (holder unsubscribe ladder) --- #
+
+    def set_digests_stopped(self, user_id: str, stopped: bool) -> bool:
+        """Set (True) or clear (False) users.digests_stopped_at — the account
+        holder's own "stop my daily digests" switch. Stored on the household's
+        state-owner (primary) row, same convention as pause_until. Touches
+        ONLY digests_stopped_at — never is_active (account deactivation is a
+        different concept: admin pause, Stripe cancel), never billing, never
+        any unsubscribe flag. Returns True if a row was updated."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if stopped:
+                    cursor.execute(
+                        "UPDATE users SET digests_stopped_at = CURRENT_TIMESTAMP "
+                        "WHERE id = ?", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET digests_stopped_at = NULL "
+                        "WHERE id = ?", (user_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_digests_stopped failed: {e}")
+            return False
+
+    def get_digests_stopped_at(self, user_id: str):
+        """Return the user's digests_stopped_at timestamp string, or None if
+        not stopped. Fail-safe -> None (a query error never falsely stops)."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT digests_stopped_at FROM users WHERE id = ?",
+                    (user_id,))
+                row = cursor.fetchone()
+                return (row[0] or None) if row else None
+        except Exception as e:
+            print(f"[DB] get_digests_stopped_at failed: {e}")
+            return None
+
+    def digests_stopped(self, user_id: str) -> bool:
+        """True iff the account holder stopped their own digests (the holder
+        unsubscribe ladder). Fail-OPEN to False so a read error never skips a
+        healthy customer's digest — same failure posture as is_paused."""
+        if not user_id:
+            return False
+        return self.get_digests_stopped_at(user_id) is not None
 
     # -------- REPORT A MISTAKE (/report-mistake) -------------------------- #
 

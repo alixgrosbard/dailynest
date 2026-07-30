@@ -809,7 +809,10 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
 <div class="dash3-hero">
     <div class="dash3-hero-eyebrow">
         <span>{{ today_label }}</span>
-        {% if user.is_active %}
+        {# digest_stopped = users.digests_stopped_at (holder "stop my digests",
+           2026-07-30). Undefined/false on every other render path, so this is
+           byte-identical until someone actually stops. #}
+        {% if user.is_active and not digest_stopped %}
         <span class="sep">/</span>
         <span><span class="status-dot" aria-hidden="true"></span>Digests active</span>
         <span class="sep">/</span>
@@ -1159,7 +1162,7 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
 
 <!-- ===== QUIET FOOTER ===== -->
 <div class="dash3-quiet-footer">
-    {% if user.is_active %}
+    {% if user.is_active and not digest_stopped %}
     Going on vacation?
     <form action="{{ url_for('settings_pause') }}" method="POST" style="display: inline; margin: 0;">
         <button type="submit">Pause briefings &rarr;</button>

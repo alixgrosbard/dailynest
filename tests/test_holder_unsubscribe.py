@@ -284,6 +284,8 @@ class TestGetNeverMutates:
         assert 'Pause digests' in page
         assert 'value="stop_digest"' in page
         assert 'value="pause_menu"' in page
+        # The undo button only appears once digests are actually stopped.
+        assert 'value="start_digest"' not in page
         # "Announcement emails" was rejected as internal jargon and the
         # category is paused (CRM_EMAILS_PAUSED). It must not come back.
         assert 'announcement' not in page.lower()
@@ -355,19 +357,28 @@ class TestPostActions:
                                       data=data):
             return unsubscribe()
 
-    def test_stop_digest_sets_is_active_zero_only(self, app, temp_db,
-                                                  monkeypatch):
+    def test_stop_digest_sets_digests_stopped_at_only(self, app, temp_db,
+                                                      monkeypatch):
+        """THE dead-button fix (2026-07-30): stopping writes
+        digests_stopped_at, NOT is_active. is_active means "account
+        deactivated" and the remember-cookie restore refuses those, which is
+        what trapped stopped customers out of the one-click undo."""
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
         uid = temp_db.create_user('stop@example.com', 'g-p1', 'Stop')
         billing_before = _billing_snapshot(temp_db, uid)
         page = self._post(app, uid, 'stop_digest')
         row = temp_db.get_user(uid)
-        assert row['is_active'] == 0
-        # and NOTHING else
+        assert row.get('digests_stopped_at') is not None
+        assert temp_db.digests_stopped(uid) is True
+        # and NOTHING else — is_active is NOT the stop switch anymore.
+        assert row['is_active'] == 1
         assert row.get('email_unsubscribed_at') is None
         assert temp_db.get_pause_until(uid) is None
         assert _billing_snapshot(temp_db, uid) == billing_before
         assert 'Your daily digests have stopped' in page
+        # The undo is offered right on the result page, no login.
+        assert 'value="start_digest"' in page
+        assert 'Start digests again' in page
 
     def test_stop_digest_result_offers_the_existing_cancel_flow(
             self, app, temp_db, monkeypatch):
@@ -481,13 +492,77 @@ class TestPostActions:
             page = unsubscribe()
         assert "This link didn't work" in page
         assert temp_db.get_user(uid)['is_active'] == 1
+        assert temp_db.digests_stopped(uid) is False
 
     def test_stop_digest_is_idempotent(self, app, temp_db, monkeypatch):
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
         uid = temp_db.create_user('twice@example.com', 'g-p6', 'Twice')
         self._post(app, uid, 'stop_digest')
         self._post(app, uid, 'stop_digest')
-        assert temp_db.get_user(uid)['is_active'] == 0
+        assert temp_db.digests_stopped(uid) is True
+        assert temp_db.get_user(uid)['is_active'] == 1
+
+    def test_start_digest_clears_the_stop_and_nothing_else(self, app, temp_db,
+                                                           monkeypatch):
+        """The undo. Clears ONLY digests_stopped_at — it never re-activates a
+        deactivated account and never touches billing."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('undo@example.com', 'g-p7', 'Undo')
+        billing_before = _billing_snapshot(temp_db, uid)
+        self._post(app, uid, 'stop_digest')
+        assert temp_db.digests_stopped(uid) is True
+        page = self._post(app, uid, 'start_digest')
+        assert temp_db.digests_stopped(uid) is False
+        row = temp_db.get_user(uid)
+        assert row['is_active'] == 1
+        assert row.get('email_unsubscribed_at') is None
+        assert _billing_snapshot(temp_db, uid) == billing_before
+        assert 'Your daily digests are back on' in page
+        assert '—' not in page and '&mdash;' not in page
+
+    def test_start_digest_never_reactivates_a_deactivated_account(
+            self, app, temp_db, monkeypatch):
+        """A Stripe-cancel / admin deactivation (is_active=0) is a different
+        concept; the emailed undo button must not undo IT."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('deact@example.com', 'g-p8', 'Deact')
+        temp_db.update_user(uid, is_active=0)          # admin/Stripe stop
+        temp_db.set_digests_stopped(uid, True)
+        self._post(app, uid, 'start_digest')
+        row = temp_db.get_user(uid)
+        assert temp_db.digests_stopped(uid) is False   # marker cleared
+        assert row['is_active'] == 0                   # deactivation stands
+
+    def test_choice_page_offers_the_undo_when_stopped(self, app, temp_db,
+                                                      monkeypatch):
+        """Re-opening the tokenized link after stopping must be the way back
+        in: Start digests again leads, the stop button is gone."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        from web_server import unsubscribe
+        uid = temp_db.create_user('again@example.com', 'g-p9', 'Again')
+        self._post(app, uid, 'stop_digest')
+        with app.test_request_context(self._ctx(uid), method='GET'):
+            page = unsubscribe()
+        assert 'Your daily digests are currently stopped' in page
+        assert 'value="start_digest"' in page
+        assert 'value="stop_digest"' not in page
+        assert 'value="pause_menu"' in page            # pause still offered
+        # GET wrote nothing: still stopped until they press the button.
+        assert temp_db.digests_stopped(uid) is True
+
+    def test_partner_stop_lands_on_the_household_state_owner(
+            self, app, temp_db, monkeypatch):
+        """One household, one digest: a partner pressing stop must set the
+        marker on the primary, the row every send gate reads."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        primary = temp_db.create_user('sprimary@example.com', 'g-sp1', 'P')
+        partner = temp_db.create_user('spartner@example.com', 'g-sp2', 'Q')
+        hh_id = temp_db.get_user(primary).get('household_id')
+        assert hh_id
+        temp_db.update_user(partner, household_id=hh_id, role='partner')
+        self._post(app, partner, 'stop_digest')
+        assert temp_db.digests_stopped(primary) is True
+        assert temp_db.digests_stopped(partner) is False
 
     def test_partner_pause_lands_on_the_household_state_owner(
             self, app, temp_db, monkeypatch):
@@ -531,7 +606,8 @@ class TestOneClick:
             body, status = unsubscribe()
         assert (body, status) == ('', 200)
         row = temp_db.get_user(uid)
-        assert row['is_active'] == 0
+        assert temp_db.digests_stopped(uid) is True
+        assert row['is_active'] == 1          # never the deactivation column
         assert row.get('email_unsubscribed_at') is None
         assert _billing_snapshot(temp_db, uid) == billing_before
 
@@ -558,6 +634,7 @@ class TestOneClick:
             body, status = unsubscribe()
         assert (body, status) == ('', 400)
         assert temp_db.get_user(uid)['is_active'] == 1
+        assert temp_db.digests_stopped(uid) is False
 
     def test_one_click_is_idempotent(self, app, temp_db, monkeypatch):
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
@@ -568,7 +645,8 @@ class TestOneClick:
                                           method='POST'):
                 body, status = unsubscribe()
             assert status == 200
-        assert temp_db.get_user(uid)['is_active'] == 0
+        assert temp_db.digests_stopped(uid) is True
+        assert temp_db.get_user(uid)['is_active'] == 1
 
 
 # ------------------------------------------------------------- flag OFF -----
@@ -648,24 +726,33 @@ class TestClickLoopStopsTheDigest:
         assert 'Stop daily digests and cancel my account' in page
         assert temp_db.get_user(uid)['is_active'] == 1
 
-        # 3. He presses the button. POST writes.
+        # 3. He presses the button. POST writes digests_stopped_at — NOT
+        #    is_active, so his login (remember cookie included) still works
+        #    and the undo stays reachable.
         with app.test_request_context(path, method='POST',
                                       data={'action': 'stop_digest'}):
             unsubscribe()
-        assert temp_db.get_user(uid)['is_active'] == 0
+        assert temp_db.digests_stopped(uid) is True
+        assert temp_db.get_user(uid)['is_active'] == 1
 
-        # 4. The next scheduled run skips him: run_digest_for_household builds
-        #    its member list from fetch_active_users_for_household, which
-        #    filters is_active.
+        # 4. The next scheduled run skips him: run_digest_for_household's
+        #    digests-stopped gate (the replacement for the old active-member
+        #    skip) refuses to send and records why on the digest_jobs row.
         hh_id = temp_db.get_user(uid).get('household_id')
         assert hh_id
-        assert temp_db.fetch_active_users_for_household(hh_id) == []
+        # He is still an ACTIVE member — stopping digests no longer
+        # deactivates the account.
+        assert temp_db.fetch_active_users_for_household(hh_id) != []
 
         import main
         monkeypatch.setattr(main, 'Database', lambda *a, **k: temp_db)
         sent_after = _capture_sends(monkeypatch)
         assert main.run_digest_for_household(hh_id) is None
         assert sent_after == []
+        last_job = temp_db.get_latest_digest_job(uid)
+        assert last_job is not None
+        assert last_job.get('status') == 'paused'
+        assert 'digests stopped by account holder' in (last_job.get('error') or '')
 
     def test_stopping_the_digest_never_cancels_billing(self, app, temp_db,
                                                        monkeypatch):
@@ -676,8 +763,8 @@ class TestClickLoopStopsTheDigest:
         temp_db.update_user_billing(uid, stripe_customer_id='cus_123',
                                     stripe_subscription_id='sub_123')
         url = signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
-        for action in ('stop_digest', 'pause_menu', 'pause_1week',
-                       'pause_2weeks', 'pause_until'):
+        for action in ('stop_digest', 'start_digest', 'pause_menu',
+                       'pause_1week', 'pause_2weeks', 'pause_until'):
             with app.test_request_context(url, method='POST',
                                           data={'action': action}):
                 unsubscribe()

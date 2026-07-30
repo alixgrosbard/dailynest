@@ -99,6 +99,18 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         db.mark_drip_sent(user_id, drip_number)
         return False
 
+    # Holder "stop my digests" (users.digests_stopped_at, 2026-07-30). The
+    # old stop mechanism set is_active=0, which the check above caught; the
+    # new column must keep that coverage — a customer who just said "stop"
+    # reading a nurture drip the next morning would see a broken
+    # unsubscribe. Marked sent, same as the inactive skip (resuming digests
+    # doesn't resurrect stale trial drips). Fail-open: a read error sends.
+    if user.get('digests_stopped_at'):
+        print(f"[Drip] User {user_id} stopped their digests, "
+              f"skipping drip {drip_number}")
+        db.mark_drip_sent(user_id, drip_number)
+        return False
+
     # Don't send drips to users who haven't completed onboarding or received a digest
     if not user.get('onboarding_complete'):
         print(f"[Drip] User {user_id} hasn't completed onboarding, skipping drip {drip_number}")
