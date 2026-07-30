@@ -647,6 +647,34 @@ _ITEM_BUCKETS = (
 )
 
 
+# 'ok'/'okay'/'sure'/'yep' are NOT here — _is_yes already claims them
+# earlier in the chain (an attempt to commit a held payload), and its own
+# nothing-pending fallback is already a sane message. This set is only the
+# words that mean NOTHING but "closing the loop," with no other meaning
+# anywhere else in the routing chain.
+_CLOSER_WORDS = frozenset({
+    'thanks', 'thank you', 'thanks!', 'thank you!', 'ty', 'thx', 'tysm',
+    'k', 'kk', 'got it', 'gotcha', 'sounds good', 'perfect',
+    'great', 'cool', 'np', 'no problem', "you're welcome", 'yw', 'good',
+    'nice', 'awesome', 'appreciate it', 'appreciated', 'much appreciated',
+})
+
+
+def _is_conversational_closer(text: str) -> bool:
+    """A bare courtesy closer with nothing to extract — "Thanks.", "Ok!",
+    "Got it" — said after a prior exchange. Founder screenshot, 2026-07-29:
+    replying "Thanks." to a question-deferral got back "Hmm, I couldn't
+    find a date or to-do in that one," which reads as if she'd done
+    something wrong. Nobody expects a reply to "thanks" in a normal text
+    thread, and running it through extraction can only produce a
+    confusing apology for finding nothing — there was never anything to
+    find. Deliberately strict (exact match after stripping punctuation),
+    same discipline as _is_undo: "thanks, also don't forget the library
+    books" carries real content and must fall through to parsing."""
+    raw = (text or '').strip().lower().rstrip('.!,')
+    return raw in _CLOSER_WORDS
+
+
 def _is_undo(text: str) -> bool:
     """A bare UNDO (or the obvious synonyms). Deliberately strict: only a
     one-or-two-word message counts, so "undo the cupcakes one" flows
@@ -1166,6 +1194,15 @@ def _process_inbound_sms(params: dict, db, *,
                    "Nothing to undo right now.", log, result)
             result['status'] = 'undo_nothing'
         _mark_processed(db, owner_uid, sms_id, 'Undo', user.get('phone'))
+        return result
+
+    # ---- A bare courtesy closer gets silence, not a failed-parse apology -----
+    # ("Thanks." / "Ok!" / "Got it") — only when there's no photo, since a
+    # photo is always fresh content even if captioned "thanks".
+    if (_is_conversational_closer(body_text)
+            and not (params.get('NumMedia') or '0').strip('0 ')):
+        _mark_processed(db, owner_uid, sms_id, 'Closer', user.get('phone'))
+        result['status'] = 'closer_acknowledged'
         return result
 
     # ---- A BARE KID NAME answers "Which kid?" --------------------------------

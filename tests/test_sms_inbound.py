@@ -607,3 +607,85 @@ def test_plain_question_gets_honest_coming_soon(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'question_deferred'
     assert "can't answer questions quite yet" in sink.bodies[0]
+
+
+# ===========================================================================
+# Conversational closers get silence, not a failed-parse apology
+# (founder screenshot, 2026-07-29: replying "Thanks." to a deferred
+# question got back "Hmm, I couldn't find a date or to-do in that one" —
+# reads as if she'd done something wrong, when there was never anything
+# to find. Nobody expects a reply to "thanks" in a normal text thread.)
+# ===========================================================================
+
+def test_bare_thanks_gets_no_reply(temp_db):
+    uid = _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Thanks.'), temp_db, send_sms=sink)
+    assert result['status'] == 'closer_acknowledged'
+    assert sink.bodies == []
+
+
+def test_various_closers_all_get_silence(temp_db):
+    _opted_in_user(temp_db)
+    for word in ('got it', 'Perfect.', 'thanks', 'Cool', 'gotcha', 'kk'):
+        sink = _SmsSink()
+        result = sms_inbound.process_inbound_sms(
+            _params(body=word, message_sid=f'SM-{word}'), temp_db,
+            send_sms=sink)
+        assert result['status'] == 'closer_acknowledged', word
+        assert sink.bodies == [], word
+
+
+def test_closer_with_real_content_still_gets_parsed(temp_db):
+    """'thanks, also library books friday' carries a real to-do — the
+    closer check must not swallow it."""
+    parser = _FakeParser({'events': [], 'schedule_changes': [],
+                          'action_items': [{'task': 'Library books',
+                                            'deadline': ''}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='thanks, also library books friday'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] != 'closer_acknowledged'
+
+
+def test_closer_intercept_never_fires_on_a_photo(temp_db):
+    """A photo captioned 'thanks' is still fresh content, never silence —
+    only a bare text with no media counts as a closer."""
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='thanks', num_media=1), temp_db, send_sms=sink)
+    assert result['status'] != 'closer_acknowledged'
+
+
+def test_closer_is_marked_processed_for_idempotency(temp_db):
+    uid = _opted_in_user(temp_db)
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='thanks', message_sid='SM-dedupe'), temp_db,
+        send_sms=sink)
+    result2 = sms_inbound.process_inbound_sms(
+        _params(body='thanks', message_sid='SM-dedupe'), temp_db,
+        send_sms=sink)
+    assert result2['status'] == 'duplicate'
+
+
+def test_thanks_after_a_question_deferral_does_not_apologize(temp_db):
+    """The exact founder screenshot, 2026-07-29: she asked a question (got
+    the honest defer), then said 'Thanks.' and got back 'Hmm, I couldn't
+    find a date or to-do in that one' — as if she'd done something wrong.
+    There was never anything to find; 'Thanks.' must get silence."""
+    _opted_in_user(temp_db)
+    sink1 = _SmsSink()
+    r1 = sms_inbound.process_inbound_sms(
+        _params(body='What do I need to know for tomorrow?',
+                message_sid='SM-q'), temp_db, send_sms=sink1)
+    assert r1['status'] == 'question_deferred'
+    sink2 = _SmsSink()
+    r2 = sms_inbound.process_inbound_sms(
+        _params(body='Thanks.', message_sid='SM-thanks'), temp_db,
+        send_sms=sink2)
+    assert r2['status'] == 'closer_acknowledged'
+    assert sink2.bodies == []
+    assert not any("couldn't find" in b for b in sink2.bodies)
