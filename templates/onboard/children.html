@@ -26,7 +26,17 @@
 {% endif %}
 
 <div class="card">
-    <h3 style="margin-bottom: 16px;">Add a child</h3>
+    <h3 style="margin-bottom: 6px;">Add a child</h3>
+    {#- Framing line 2026-07-30, the founder's own words nearly verbatim. This
+        form is the biggest ask in the flow (name, nicknames, school, grade
+        are REQUIRED, by her call: "We tried guessing before on names when we
+        didn't require anything and it was a disaster"). The line's job is to
+        make the size of the ask make sense: it is the whole ask, once. -#}
+    <p style="font-size: 13.5px; color: var(--text-dim, #4A4A52); line-height: 1.55; margin: 0 0 16px;">
+        This is all the setup we ever need from you. After this, you never type
+        an event, a deadline, or a permission slip again. We read the emails,
+        you read one briefing.
+    </p>
     <form action="{{ url_for('onboard_children') }}" method="POST">
         <div class="form-group">
             <label for="name">First name</label>
@@ -121,7 +131,7 @@
     <div class="blocker-hint" id="roster-blocker-hint">&uarr; Check the box above to continue</div>
 </form>
 <div class="skip-link-row">
-    <a href="{{ url_for('onboard_recipients') }}"
+    <a href="{{ url_for('onboard_schedule') }}"
        class="skip-link"
        onclick="return confirm('Without kid names, DailyNest can&#39;t tell which emails belong to whom. Skip anyway?');">
         I'll add my kids later

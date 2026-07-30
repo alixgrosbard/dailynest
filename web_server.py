@@ -2334,8 +2334,17 @@ def auth_callback():
             resp = redirect(url_for('replay_pending_post', token=pending_token))
             # No flash — replay should feel seamless, not "welcome back."
         elif result['is_new_user']:
-            flash('Welcome! Let\'s see what we find in your inbox.', 'success')
-            resp = redirect(url_for('scan_preview'))
+            # 2026-07-30 (founder: "remove the preview digest builder which is
+            # the current first step in the flow. That's critical."). New users
+            # used to land on /scan-preview, a demo scan that polls for up to
+            # 225 seconds BEFORE setup even starts — the single longest wait in
+            # the funnel, positioned at the moment of least trust. The real
+            # 30-day backfill never depended on it (it runs from the
+            # first-digest path after checkout), so the preview was pure
+            # latency. The route stays alive for direct links and rollback;
+            # it is simply no longer the front door.
+            flash('Welcome! A few quick questions and your first digest is on its way.', 'success')
+            resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
             flash('Welcome back! Let\'s finish setting up your account.', 'success')
             resp = redirect(url_for('onboard'))
@@ -2566,7 +2575,13 @@ def onboard_children_continue():
                 f"[onboard] mark_roster_confirmed failed user={user_id[:8]}: "
                 f"exc_type={type(e).__name__} exc={e!r}"
             )
-    return redirect(url_for('onboard_recipients'))
+    # 2026-07-30 (founder): the co-parent step moves to AFTER Stripe. It was
+    # already skippable, i.e. optional, and an optional screen standing
+    # between a new customer and her first digest is pure friction. It now
+    # appears as a one-time card on the dashboard's first visit, when
+    # commitment is at its maximum instead of its minimum. The
+    # onboard_recipients route stays for its own POSTs and deep links.
+    return redirect(url_for('onboard_schedule'))
 
 
 def _resolve_state_owner_uid(db, user):
@@ -3674,6 +3689,15 @@ def dashboard():
 
         return render_template('home_v4.html',
                               user=user,
+                              # One-time co-parent invite card (2026-07-30):
+                              # shows ONLY on the arrival from Stripe
+                              # (/billing/success redirects here with
+                              # first_digest=1). Founder moved the co-parent
+                              # ask from mid-onboarding to after payment. No
+                              # stored state: the query param is the gate, so
+                              # the card vanishes on the next natural visit.
+                              just_paid=(request.args.get('first_digest') == '1'
+                                         and household_member_count == 1),
                               # 2026-07-30: open to EVERY customer, matching
                               # onboarding, which offers text reminders to
                               # every new signup with no condition. Gated only

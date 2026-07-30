@@ -166,9 +166,12 @@ class TestOnboardChildrenContinue:
         uid = temp_db.create_user(mock_user["email"], mock_user["google_id"], mock_user["display_name"])
         temp_db.add_child(uid, "Emmie")
         resp = self._call_route(app, uid, {'roster_confirmed': '1'})
-        # 302 redirect forward to recipients step.
+        # 302 redirect forward. 2026-07-30 (founder): the co-parent step
+        # moved to AFTER Stripe, so children now continues straight to the
+        # schedule step; the recipients ask became a post-payment dashboard
+        # card.
         assert resp.status_code == 302
-        assert '/onboard/recipients' in resp.location
+        assert '/onboard/schedule' in resp.location
         user = temp_db.get_user(uid)
         assert user.get('roster_confirmed_at')
 

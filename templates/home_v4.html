@@ -369,6 +369,28 @@
 
     <h1 class="home4-greeting">{{ greeting_word }}, <em>{{ greeting_name }}</em>.</h1>
 
+    {#- CO-PARENT CARD, post-Stripe only (2026-07-30). This ask used to be a
+        whole onboarding screen between her kids and her schedule, i.e. at the
+        moment of LEAST commitment. The founder moved it to the first
+        dashboard visit after payment. Gated on the first_digest=1 arrival
+        param plus a solo household, so it shows exactly once and never to an
+        already-paired account. -#}
+    {% if just_paid %}
+    <div style="background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--blue);
+                border-radius: 12px; padding: 16px 18px; margin-bottom: 20px;">
+        <div style="font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 4px;">
+            One more thing worth 20 seconds: who else runs your week?</div>
+        <p style="font-size: 13.5px; color: var(--text-dim); line-height: 1.55; margin: 0 0 10px;">
+            Add a co-parent, sitter, or grandparent and they get the same briefing you do,
+            every morning. Nothing for them to install or sign up for.</p>
+        <a href="{{ url_for('settings_recipients') }}" class="home4-row nav"
+           style="display: inline-flex; width: auto; padding: 9px 18px; border-radius: 999px;
+                  background: var(--blue); color: #fff; font-weight: 700; font-size: 13.5px;
+                  text-decoration: none;">Add them now</a>
+        <span style="font-size: 12.5px; color: var(--text-mute); margin-left: 10px;">or later, from Recipients below</span>
+    </div>
+    {% endif %}
+
     {# Ten-second status line: derived in the route from the next dated events
        + open action count. No AI call. Empty string -> the row is skipped. #}
     {% if status_line %}
