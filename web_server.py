@@ -6433,18 +6433,28 @@ def admin_september_sim():
 
 
 def _run_class_audit_job(user_id, start_date, end_date, max_emails,
-                         result_path):
+                         result_path, runs=1):
     """Daemon-thread body for the September class audit (brief B8). Never
     raises out of the thread — a failure writes an error result so the
-    poller sees it."""
+    poller sees it.
+
+    runs > 1 uses the per-class median+band path (aggregate_class_audit_multi,
+    same pattern as the sim's &runs=N): the replayed parser and scanner run at
+    production temperature, so a SINGLE run carries unmeasured variance — the
+    quotable number is a median of N with the per-run counts visible."""
     import json as _json
     import september_class_audit as sca
     payload = {'status': 'running', 'user_id': user_id,
                'start': start_date, 'end': end_date}
     try:
-        result = sca.run_class_audit(
-            user_id=user_id, start_date=start_date, end_date=end_date,
-            max_emails=max_emails)
+        if runs and int(runs) > 1:
+            result = sca.run_class_audit_multi(
+                user_id=user_id, start_date=start_date, end_date=end_date,
+                runs=int(runs), max_emails=max_emails)
+        else:
+            result = sca.run_class_audit(
+                user_id=user_id, start_date=start_date, end_date=end_date,
+                max_emails=max_emails)
         payload = {'status': 'done', 'result': result}
     except Exception as e:
         import traceback
@@ -6470,7 +6480,12 @@ def admin_september_class_audit():
 
       Trigger (202 + daemon thread, result written to disk):
         /admin/september-class-audit?key=...&user=EMAIL
-            &start=2025-08-15&end=2025-10-01[&max=500]
+            &start=2025-08-15&end=2025-10-01[&max=500][&runs=3]
+
+      &runs=N (clamped to [1,5]) runs the audit N times and reports the
+      per-class MEDIAN full_rate with its min-max band and per-run counts —
+      the quotable form, since the replayed parser runs at production
+      temperature and a single run carries unmeasured variance.
 
       Poll newest result (scorecard + counts by default):
         /admin/september-class-audit?key=...&status=1
@@ -6509,7 +6524,7 @@ def admin_september_class_audit():
         full = request.args.get('full') in ('1', 'true', 'yes', 'on')
         if payload.get('status') == 'done' and not full:
             r = payload.get('result') or {}
-            return {
+            resp = {
                 'status': 'done',
                 'user_id': r.get('user_id'),
                 'window': r.get('window'),
@@ -6518,7 +6533,16 @@ def admin_september_class_audit():
                 'scorecard': r.get('scorecard'),
                 'safety': r.get('safety'),
                 'result_file': os.path.basename(files[0]),
-            }, 200
+            }
+            if r.get('runs'):
+                # Median-of-N aggregate: the per-class median+band+per-run
+                # counts ARE the summary. Single-run payloads have no 'runs'
+                # key, so their dry-poll shape is unchanged.
+                resp['runs'] = r.get('runs')
+                resp['degraded_runs'] = r.get('degraded_runs')
+                resp['classes'] = r.get('classes')
+                resp['per_run'] = r.get('per_run')
+            return resp, 200
         return payload, 200
 
     # --- trigger mode -----------------------------------------------------
@@ -6546,6 +6570,15 @@ def admin_september_class_audit():
         max_emails = sca.MAX_EMAILS_PER_RUN
     max_emails = max(1, min(max_emails, sca.MAX_EMAILS_HARD_CEILING))
 
+    # &runs=N -> per-class median+band instead of a single point estimate.
+    # Clamped by september_class_audit to [1, MULTI_RUN_MAX] (same bound as
+    # the sim's &runs).
+    try:
+        audit_runs = int(request.args.get('runs', '1'))
+    except (TypeError, ValueError):
+        audit_runs = 1
+    audit_runs = max(1, min(audit_runs, sca.MULTI_RUN_MAX))
+
     ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
     result_path = os.path.join(
         results_dir, f"classaudit_{ts}_{user['id'][:8]}.json")
@@ -6558,7 +6591,8 @@ def admin_september_class_audit():
 
     threading.Thread(
         target=_run_class_audit_job,
-        args=(user['id'], start_date, end_date, max_emails, result_path),
+        args=(user['id'], start_date, end_date, max_emails, result_path,
+              audit_runs),
         daemon=True, name='september-class-audit',
     ).start()
 
@@ -6567,6 +6601,7 @@ def admin_september_class_audit():
         'user': user_email,
         'window': {'start': start_date, 'end_exclusive': end_date},
         'max_emails': max_emails,
+        'runs': audit_runs,
         'result_file': os.path.basename(result_path),
         'poll': ('/admin/september-class-audit?key=...&status=1'
                  '  (add &full=1 for per-email detail)'),

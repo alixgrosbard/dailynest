@@ -14,8 +14,19 @@ import json
 import re
 
 from digest_qa_checks import Finding, classify_finding
+# One shared Opus-rejects-temperature guard for every measurement instrument
+# (sim grader, class-audit passes, this review) so the rule can't drift.
+# sim_september is stdlib-only at module level, so this import is safe here.
+from sim_september import _model_accepts_temperature
 
 REVIEW_MODEL = "claude-sonnet-4-6"
+
+# Determinism (2026-07-30): the nightly review is a MEASUREMENT instrument,
+# not the product, so its sampling is pinned to 0 — same reasoning as
+# sim_september's grader. Before this it ran at the model default (temp=1.0),
+# so re-reviewing the same digest could produce different findings. Omitted
+# entirely for Opus-class models, which 400 on any temperature.
+REVIEW_TEMPERATURE = 0.0
 _VALID_SEVERITY = {"low", "medium", "high", "catastrophic"}
 
 # The rubric. Plain-English findings, JSON out. Covers wrong-kid, wrong-section,
@@ -111,14 +122,19 @@ def review_digest(client, digest_text, user="", model=REVIEW_MODEL, today=None):
     zero = {"input_tokens": 0, "output_tokens": 0}
     anchor = _date_anchor_prefix(today)
     try:
-        resp = client.messages.create(
-            model=model,
-            max_tokens=1024,
-            messages=[{
+        create_kwargs = {
+            "model": model,
+            "max_tokens": 1024,
+            "messages": [{
                 "role": "user",
                 "content": f"{anchor}{RUBRIC}\n\n--- DIGEST (rendered text) ---\n{digest_text}",
             }],
-        )
+        }
+        # Measurement call: pinned for reproducible findings (see
+        # REVIEW_TEMPERATURE). Opus-class models reject the kwarg — omit it.
+        if _model_accepts_temperature(model):
+            create_kwargs["temperature"] = REVIEW_TEMPERATURE
+        resp = client.messages.create(**create_kwargs)
     except Exception as e:
         print(f"[spotcheck] review call failed for {user or '?'}: {e}")
         return [], zero

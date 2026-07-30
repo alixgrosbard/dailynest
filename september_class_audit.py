@@ -102,6 +102,35 @@ DEMAND_BATCH_SIZE = 8
 MAX_EMAILS_PER_RUN = 200
 MAX_EMAILS_HARD_CEILING = 1000
 
+# --- MEASUREMENT DETERMINISM (2026-07-30) -----------------------------------
+# The tag + demand passes are MEASUREMENT calls — they decide what the
+# scorecard grades — so they are pinned to temperature 0, the same mechanism
+# sim_september uses for its grader (default constant + _UNSET sentinel +
+# the Opus rejects-temperature guard, config-null escape hatch). Before this,
+# both passes ran at the model default (temp=1.0) and the audit's numbers were
+# irreproducible: the first run's "0% on all five classes" was quoted to the
+# founder with unmeasured error bars (see scratchpad class_audit_comparison,
+# 2026-07-29/30).
+#
+# The REPLAYED scanner + parser are deliberately NOT pinned — this reuses
+# sim_september's documented decision exactly (sim_september.py:125-128, :652):
+# the replay must measure the same stochastic pipeline customers get, so its
+# run-to-run variance is SURFACED, not hidden, via run_class_audit_multi
+# (median-of-N with per-run counts, the sim's aggregate_multi_run pattern).
+# Config override: claude.class_audit_temperature (present-but-null = omit the
+# kwarg so the model default applies; absent = 0.0).
+DEFAULT_AUDIT_TEMPERATURE = 0.0
+
+# Sentinel distinguishing "temperature arg omitted" (use the 0.0 default) from
+# "temperature explicitly None" (omit the kwarg entirely — the config-null
+# escape hatch AND the Opus path, which 400s on any temperature). Same idiom
+# as sim_september._UNSET.
+_UNSET = object()
+
+# N-run bounds for the median-of-N governance path — single-sourced from the
+# sim so the two instruments can never drift apart on what "runs=3" means.
+from sim_september import MULTI_RUN_DEFAULT, MULTI_RUN_MAX  # noqa: E402
+
 _WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
              'saturday', 'sunday')
 
@@ -139,11 +168,22 @@ Use an empty list for untagged emails.
 """
 
 
-def _default_tag_batch(entries, model, client=None):
-    """Tag one batch of {'subject','sender','snippet'} dicts. Injectable."""
+def _default_tag_batch(entries, model, client=None, temperature=_UNSET):
+    """Tag one batch of {'subject','sender','snippet'} dicts. Injectable.
+
+    `temperature` pins the tag pass's sampling (it is a measurement call).
+    Three cases, kept distinct via the _UNSET sentinel — same contract as
+    sim_september._default_grade_batch:
+      - omitted (default): DEFAULT_AUDIT_TEMPERATURE (0.0) — deterministic.
+      - explicit None: OMIT the kwarg (config-null escape hatch / Opus, which
+        400s on any temperature).
+      - a number: pass it through.
+    """
     import anthropic
     if client is None:
         client = anthropic.Anthropic(timeout=120.0)
+    if temperature is _UNSET:
+        temperature = DEFAULT_AUDIT_TEMPERATURE
     lines = []
     for i, e in enumerate(entries, 1):
         lines.append(
@@ -153,9 +193,13 @@ def _default_tag_batch(entries, model, client=None):
             f"Snippet: {(e.get('snippet') or '')[:300]}\n"
         )
     prompt = _TAG_SYSTEM + "\n\n" + "\n".join(lines)
-    response = client.messages.create(
-        model=model, max_tokens=2000,
-        messages=[{"role": "user", "content": prompt}])
+    create_kwargs = {
+        'model': model, 'max_tokens': 2000,
+        'messages': [{"role": "user", "content": prompt}],
+    }
+    if temperature is not None:
+        create_kwargs['temperature'] = temperature
+    response = client.messages.create(**create_kwargs)
     try:
         from claude_usage import log as _log_claude
         _log_claude(response, caller='september_class_audit_tagger',
@@ -202,12 +246,15 @@ Return ONLY valid JSON:
 _BODY_HEAD = 6000
 
 
-def _default_demand_batch(entries, model, client=None):
+def _default_demand_batch(entries, model, client=None, temperature=_UNSET):
     """Demand pass for one batch of {'subject','sender','body','date'} dicts.
-    Injectable."""
+    Injectable. `temperature` pins the demand pass's sampling (measurement
+    call) — same three-case _UNSET contract as _default_tag_batch."""
     import anthropic
     if client is None:
         client = anthropic.Anthropic(timeout=120.0)
+    if temperature is _UNSET:
+        temperature = DEFAULT_AUDIT_TEMPERATURE
     lines = []
     for i, e in enumerate(entries, 1):
         lines.append(
@@ -218,9 +265,13 @@ def _default_demand_batch(entries, model, client=None):
             f"Body:\n{(e.get('body') or '')[:_BODY_HEAD]}\n"
         )
     prompt = _DEMAND_SYSTEM + "\n\n" + "\n".join(lines)
-    response = client.messages.create(
-        model=model, max_tokens=3000,
-        messages=[{"role": "user", "content": prompt}])
+    create_kwargs = {
+        'model': model, 'max_tokens': 3000,
+        'messages': [{"role": "user", "content": prompt}],
+    }
+    if temperature is not None:
+        create_kwargs['temperature'] = temperature
+    response = client.messages.create(**create_kwargs)
     try:
         from claude_usage import log as _log_claude
         _log_claude(response, caller='september_class_audit_demands',
@@ -561,6 +612,23 @@ def run_class_audit(user_id, start_date, end_date,
     # class_audit_model overrides when a cheaper family is wanted.
     audit_model = (config.get('claude', {}).get('class_audit_model')
                    or model)
+    # Audit-pass temperature (tag + demand are measurement calls; see
+    # DEFAULT_AUDIT_TEMPERATURE). config.claude.class_audit_temperature
+    # overrides; present-but-null means "model default" (omit the kwarg).
+    # Opus-class audit models REJECT temperature — omit it there too rather
+    # than 400 every batch (sim's dead-scoreboard lesson, 2026-07-26). The
+    # value actually sent is reported as audit_temperature_sent. The replayed
+    # scanner + parser stay at production temperature ON PURPOSE (sim parity;
+    # variance is surfaced by run_class_audit_multi, not hidden).
+    _claude_cfg = config.get('claude', {}) or {}
+    if 'class_audit_temperature' in _claude_cfg:
+        audit_temperature = _claude_cfg.get('class_audit_temperature')
+    else:
+        audit_temperature = DEFAULT_AUDIT_TEMPERATURE
+    if sim._model_accepts_temperature(audit_model):
+        audit_temperature_sent = audit_temperature
+    else:
+        audit_temperature_sent = None
 
     if real_db is None:
         real_db = Database()
@@ -618,7 +686,8 @@ def run_class_audit(user_id, start_date, end_date,
     # --- AI pass 1: tag EVERY in-window email -----------------------------
     if tag_batch is None:
         def tag_batch(entries, mdl):
-            return _default_tag_batch(entries, mdl)
+            return _default_tag_batch(entries, mdl,
+                                      temperature=audit_temperature_sent)
     tags_by_id = {}
     tag_failures = 0
     for i in range(0, len(meta), TAG_BATCH_SIZE):
@@ -712,7 +781,8 @@ def run_class_audit(user_id, start_date, end_date,
     # --- AI pass 2: demands for tagged + captured emails ------------------
     if demand_batch is None:
         def demand_batch(entries, mdl):
-            return _default_demand_batch(entries, mdl)
+            return _default_demand_batch(entries, mdl,
+                                         temperature=audit_temperature_sent)
     full_by_id = {em.get('id'): em for em in kid_emails}
     demand_targets = [m for m in tagged_meta
                       if m.get('id') in captured_set
@@ -792,6 +862,11 @@ def run_class_audit(user_id, start_date, end_date,
         'window': {'start': start_date, 'end_exclusive': end_date},
         'model': model,
         'audit_model': audit_model,
+        # Float actually sent to the tag/demand passes, or None when omitted
+        # (config null / Opus-class audit model). The replayed scanner+parser
+        # run at production temperature by design — see the determinism block
+        # at the top of this module.
+        'audit_temperature_sent': audit_temperature_sent,
         'generated_at': datetime.now(timezone.utc).isoformat(),
         'window_truncated': window_truncated,
         'counts': {
@@ -837,3 +912,76 @@ def run_class_audit(user_id, start_date, end_date,
             'shadow_db_path': shadow_path,
         },
     }
+
+
+# ----------------------------------------------------------------------------
+# Median-of-N (the sim's aggregate_multi_run pattern, applied per class).
+# The replayed scanner + parser run at production temperature, so a SINGLE
+# audit run is a coin flip on the stochastic margins; the governance number is
+# the per-class MEDIAN full_rate across N runs, published WITH the min-max
+# band and the raw per-run counts so variance is visible in every result.
+# ----------------------------------------------------------------------------
+
+def aggregate_class_audit_multi(run_results):
+    """Roll N single-run class-audit results (from run_class_audit) into a
+    per-class median+band summary. Pure math over already-computed scorecards
+    — triggers NO audit runs itself.
+
+    Per class: median/min/max full_rate across runs, the raw per-run
+    full_rate values, and each run's verdict counts. Runs whose full_rate is
+    None (nothing measurable) are excluded from the median/band but still
+    visible in the values list. A degraded run (failed tag/demand batches)
+    degrades the whole aggregate — a partly-unmeasured band must never read
+    as a clean N-run number (same loudness rule as the sim's
+    grading_failures)."""
+    import sim_september as sim
+    run_results = list(run_results or [])
+    classes = {}
+    for cls in SEPTEMBER_CLASSES:
+        cards = [((r.get('scorecard') or {}).get(cls) or {})
+                 for r in run_results]
+        vals = [c.get('full_rate') for c in cards]
+        present = [v for v in vals if v is not None]
+        classes[cls] = {
+            'full_rate_median': sim._median(present),
+            'full_rate_min': (min(present) if present else None),
+            'full_rate_max': (max(present) if present else None),
+            'full_rate_values': vals,
+            'per_run_counts': [c.get('counts') for c in cards],
+            'per_run_measurable': [c.get('measurable') for c in cards],
+        }
+    degraded_runs = sum(1 for r in run_results
+                        if r.get('audit_status') != 'ok')
+    return {
+        'runs': len(run_results),
+        'degraded_runs': degraded_runs,
+        'audit_status': ('degraded' if degraded_runs else 'ok'),
+        'classes': classes,
+        'per_run': [{'run': i,
+                     'audit_status': r.get('audit_status'),
+                     'audit_temperature_sent': r.get('audit_temperature_sent'),
+                     'counts': r.get('counts')}
+                    for i, r in enumerate(run_results, 1)],
+        # Full first run kept for per-email drill-down (same shape the
+        # single-run consumers already read).
+        'first_run': (run_results[0] if run_results else None),
+    }
+
+
+def run_class_audit_multi(user_id, start_date, end_date,
+                          runs=MULTI_RUN_DEFAULT, **kwargs):
+    """Run the full class audit `runs` times and aggregate into a per-class
+    median+band summary (aggregate_class_audit_multi). `runs` is clamped to
+    [1, MULTI_RUN_MAX]. All other kwargs pass through to run_class_audit
+    (injectable seams included, so this is testable offline). Each run is a
+    fresh shadow DB; nothing accumulates across runs."""
+    runs = max(1, min(int(runs or MULTI_RUN_DEFAULT), MULTI_RUN_MAX))
+    results = []
+    for _ in range(runs):
+        results.append(run_class_audit(user_id, start_date, end_date,
+                                       **kwargs))
+    agg = aggregate_class_audit_multi(results)
+    agg['user_id'] = user_id
+    agg['window'] = {'start': start_date, 'end_exclusive': end_date}
+    agg['generated_at'] = datetime.now(timezone.utc).isoformat()
+    return agg
