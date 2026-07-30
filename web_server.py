@@ -31308,6 +31308,11 @@ _KNOWN_FLAGS = (
     # production", which is exactly the ambiguity that wasted a verification
     # cycle tonight). Every new flag belongs here the day it ships.
     ('PROFILE_SIGNAL_KID_RESOLUTION_ENABLED', 'bool', None),
+    # Step-4 same-school sibling tie-breaker (grade token in the email picks
+    # WHICH sibling, staleness-guarded). Only reachable when the resolution
+    # flag above is also on — chained so /admin/flags shows the dependency.
+    ('PROFILE_SIGNAL_GRADE_SCOPE_ENABLED', 'bool',
+     'PROFILE_SIGNAL_KID_RESOLUTION_ENABLED'),
     ('CLOSURE_SCHEDULE_CHANGE_ROUTING', 'bool', None),
     ('CLOSURE_DAY_MERGE_ABSTAIN', 'bool', None),
     ('FIRST_SESSION_MARKING', 'bool', None),

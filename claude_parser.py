@@ -4416,6 +4416,18 @@ class ClaudeParser:
             resolve_profile_signal_kid_with_db as _ar_resolve_profile_kid,
         )
         merged_signals = {}
+        # Source-email lookup for step-4 GRADE SCOPE (same-school sibling
+        # tie-breaker, PROFILE_SIGNAL_GRADE_SCOPE_ENABLED, default OFF): the
+        # resolver needs the email's own text to read a grade token. Built
+        # only when resolution is on; fail-open to empty (grade scope then
+        # simply never fires and the abstain drops the signal as today).
+        _gs_email_by_gid = {}
+        try:
+            if _ar_profile_resolution_enabled():
+                _gs_email_by_gid = {e.get('id'): e for e in (emails or [])
+                                    if isinstance(e, dict) and e.get('id')}
+        except Exception:
+            _gs_email_by_gid = {}
         for sig in all_results['kid_profile_signals']:
             kid = (sig.get('child') or '').strip()
             resolution_source = 'kid_named'
@@ -4431,10 +4443,18 @@ class ClaudeParser:
                 resolved = rsource = rdetail = None
                 try:
                     if _ar_profile_resolution_enabled():
+                        _src_em = _gs_email_by_gid.get(
+                            sig.get('gmail_id') or '') or {}
+                        _em_text = ''
+                        if _src_em:
+                            _em_text = ((_src_em.get('subject') or '') + '\n'
+                                        + (_src_em.get('body')
+                                           or _src_em.get('snippet') or ''))
                         resolved, rsource, rdetail = _ar_resolve_profile_kid(
                             self.db, self.user_id,
                             sig.get('source_sender') or '',
-                            self.known_children)
+                            self.known_children,
+                            email_text=_em_text, signal=sig)
                 except Exception as _pse:
                     print(f"[profile-signal] resolve skipped (non-fatal): {_pse}")
                     resolved = rsource = rdetail = None

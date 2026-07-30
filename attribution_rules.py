@@ -2907,6 +2907,8 @@ PROFILE_RESOLUTION_SOURCES = (
     'sender_binding',           # 1. user-corrected sender -> kid binding
     'learned_school_binding',   # 2. learned domain -> school -> single kid
     'sender_school_name',       # 3. kid's school named in the sender string
+    'grade_scope',              # 4. same-school sibling tie broken by a grade
+                                #    token in the email (flag-gated, see below)
 )
 
 
@@ -2922,18 +2924,243 @@ def profile_signal_child_is_unresolved(child) -> bool:
     return (child or '').strip().lower() in PROFILE_SIGNAL_UNRESOLVED_CHILD
 
 
+# ---------------------------------------------------------------------------
+# GRADE-SCOPED SIBLING RESOLUTION (step 4, flag-gated — 2026-07-30)
+#
+# THE CLASS: siblings at the SAME school (founder household: Jack grade 1 +
+# Lucie Pre-K, both ECFS) make every sender-based store abstain BY DESIGN —
+# the sender maps to both kids, so a kid-specific email's profile signal
+# lands Unknown and is dropped. The tie-breaker the sender can't provide is
+# usually IN the email: "Dear 1S Families ... first grade" is Jack's; the
+# "Pre-K ... Transition Schedule" is Lucie's.
+#
+# Step 4 breaks EXACTLY that tie: when (and only when) a school store
+# narrowed the sender to a MULTI-kid same-school set, a single unambiguous
+# grade token from the email (the signal's own extracted grade/classroom
+# fields, plus subject+body) may pick which sibling. It runs strictly AFTER
+# steps 1-3, so it can only turn a would-be abstain into a resolution —
+# never override a user-corrected binding or an existing unique resolution
+# (founder law: this only fills in where today we'd emit blank/Unknown).
+# A user-corrected MULTI-kid binding (multi_kid_binding) is deliberately NOT
+# grade-scoped: that abstain is itself a user statement.
+#
+# STALENESS GUARD (grades go stale — entered at signup, kids advance): a
+# resolution is offered only when the candidates' stored grades differ by
+# >= 2, so an off-by-one-year error cannot flip the answer: shifting every
+# kid's true grade by +1 still leaves at most ONE candidate matching the
+# token under either the stored or stored+1 reading. For gap-1 sibling sets
+# (K + 1st) no token can uniquely match under BOTH readings, so grade scope
+# structurally never fires there — abstain. Any candidate with an unknown /
+# not-enrolled grade also abstains (uniqueness can't be verified).
+#
+# ABSTAIN on everything else: no grade token, MULTIPLE distinct grade tokens
+# (a whole-school newsletter names many grades), token matching no candidate
+# or several, rising-grade language near the token ("rising first graders"
+# in spring is the current K kid). Precision over recall throughout — a
+# wrong kid is worse than no kid.
+#
+# Flag: PROFILE_SIGNAL_GRADE_SCOPE_ENABLED (default OFF, read at call time).
+# Only reachable when PROFILE_SIGNAL_KID_RESOLUTION_ENABLED is also on (the
+# whole resolver is behind that gate at the call site). OFF = byte-identical.
+# ---------------------------------------------------------------------------
+
+PROFILE_SIGNAL_GRADE_SCOPE_ENV = 'PROFILE_SIGNAL_GRADE_SCOPE_ENABLED'
+
+
+def profile_signal_grade_scope_enabled() -> bool:
+    """Default-OFF flag for step-4 grade-scoped sibling resolution. Read at
+    CALL time so a Render env flip takes effect on the next run."""
+    return (os.environ.get(PROFILE_SIGNAL_GRADE_SCOPE_ENV, '') or ''
+            ).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+_SPELLED_GRADE_ORDINALS = {
+    'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
+    'sixth': 6, 'seventh': 7, 'eighth': 8, 'ninth': 9, 'tenth': 10,
+    'eleventh': 11, 'twelfth': 12,
+}
+
+# Grade-token patterns for EMAIL TEXT. Precision-first: "kindergarten" must
+# be the word (a bare "K" is an initial or a 5K race); "pre-k" needs its
+# prefix; digit grades need the "grade" anchor word.
+_GS_PREK_RE = re.compile(r'\bpre[\s\-]?k(?:indergarten)?\b', re.IGNORECASE)
+# Lookbehinds keep "Pre-Kindergarten" (the hyphen makes a word boundary)
+# from ALSO firing this pattern and turning one pre-k mention into two
+# conflicting ranks.
+_GS_KINDER_RE = re.compile(
+    r'(?<!pre-)(?<!pre\s)\bkindergart(?:en|eners?|ners?)\b', re.IGNORECASE)
+_GS_DIGIT_ORD_RE = re.compile(
+    r'\b(\d{1,2})(?:st|nd|rd|th)[\s\-]+grade(?:rs?)?\b', re.IGNORECASE)
+_GS_SPELLED_ORD_RE = re.compile(
+    r'\b(' + '|'.join(_SPELLED_GRADE_ORDINALS) + r')[\s\-]+grade(?:rs?)?\b',
+    re.IGNORECASE)
+_GS_GRADE_N_RE = re.compile(r'\bgrade[\s\-]+(\d{1,2})\b', re.IGNORECASE)
+# Classroom section codes ("Dear 1S Families", "the 3B class"): digit 1-8 +
+# ONE UPPERCASE letter (case-sensitive, like grade_utils._DIV_ABBREV_RE),
+# and ONLY when immediately followed by a classroom-context word — a bare
+# "1S" in prose is too risky. K/D/H letters excluded ("5K" race, "3D",
+# "4H club").
+_GS_CLASSROOM_RE = re.compile(
+    r'\b([1-8])([A-CE-GI-JL-Z])\b\s+(\w+)')
+_GS_CLASSROOM_CONTEXT = frozenset({
+    'families', 'family', 'class', 'classes', 'classroom', 'students',
+    'parents', 'kids', 'room', 'grade'})
+# Rising-grade language: a grade token in a rising context describes NEXT
+# year's grade, so it must not resolve against CURRENT stored grades.
+# Narrow on purpose (no 'welcome'/'orientation' — those also headline
+# current-grade mail); skipping too much only costs an abstain, never a
+# wrong kid.
+_GS_RISING_BEFORE_RE = re.compile(
+    r'\b(?:rising|incoming|entering)\b[^.!?\n]{0,30}$', re.IGNORECASE)
+_GS_RISING_NEAR_RE = re.compile(
+    r'\bnext\s+(?:school\s+)?year\b|\bnext\s+fall\b', re.IGNORECASE)
+
+
+def _gs_rising_context(text, start, end):
+    """True when a grade token at [start:end) sits in rising-grade context."""
+    before = text[max(0, start - 40):start]
+    if _GS_RISING_BEFORE_RE.search(before):
+        return True
+    window = text[max(0, start - 120):min(len(text), end + 120)]
+    return bool(_GS_RISING_NEAR_RE.search(window))
+
+
+def _email_grade_ranks(text):
+    """Every DISTINCT grade rank the text names (children.grade int scale:
+    pre-k=-1, K=0, 1..12), rising-context tokens skipped. Pure."""
+    ranks = set()
+    if not text:
+        return ranks
+    t = str(text)
+
+    def _scan(pattern, to_rank):
+        for m in pattern.finditer(t):
+            if _gs_rising_context(t, m.start(), m.end()):
+                continue
+            r = to_rank(m)
+            if r is not None:
+                ranks.add(r)
+
+    _scan(_GS_PREK_RE, lambda m: -1)
+    _scan(_GS_KINDER_RE, lambda m: 0)
+    _scan(_GS_DIGIT_ORD_RE,
+          lambda m: int(m.group(1)) if 1 <= int(m.group(1)) <= 12 else None)
+    _scan(_GS_SPELLED_ORD_RE,
+          lambda m: _SPELLED_GRADE_ORDINALS.get(m.group(1).lower()))
+    _scan(_GS_GRADE_N_RE,
+          lambda m: int(m.group(1)) if 1 <= int(m.group(1)) <= 12 else None)
+    _scan(_GS_CLASSROOM_RE,
+          lambda m: (int(m.group(1))
+                     if m.group(3).lower() in _GS_CLASSROOM_CONTEXT
+                     else None))
+    return ranks
+
+
+def _signal_grade_ranks(signal):
+    """Grade ranks carried by the signal's own extracted fields (the model's
+    reading of THIS email): `grade` via grade_utils' parser, `classroom` via
+    the section-code shape ('1S' -> 1)."""
+    ranks = set()
+    if not isinstance(signal, dict):
+        return ranks
+    try:
+        from grade_utils import kid_grade_rank
+        r = kid_grade_rank(signal.get('grade'))
+        if isinstance(r, int):
+            ranks.add(r)
+    except Exception:
+        pass
+    room = str(signal.get('classroom') or '').strip()
+    m = re.fullmatch(r'([1-8])[A-Za-z]', room)
+    if m:
+        ranks.add(int(m.group(1)))
+    return ranks
+
+
+def _grade_scope_token_rank(signal, email_text):
+    """The single unambiguous grade rank across ALL sources, or None.
+    Two distinct ranks anywhere (signal contradicting body, a newsletter
+    naming several grades) -> None: ambiguity always abstains."""
+    ranks = _signal_grade_ranks(signal) | _email_grade_ranks(email_text)
+    if len(ranks) == 1:
+        return next(iter(ranks))
+    return None
+
+
+def _grade_scope_pick(candidate_names, children, token_rank):
+    """The ONE candidate the token resolves, or None (abstain).
+
+    Guards, in order: every candidate's stored grade must parse to an int
+    (unknown / not-enrolled -> abstain); stored grades must pairwise differ
+    by >= 2 (the staleness guard — an off-by-one-year error cannot flip the
+    answer); exactly one candidate matches the token under the stored OR
+    stored+1 (year-stale) reading."""
+    try:
+        from grade_utils import kid_grade_rank
+    except Exception:
+        return None
+    wanted = {(n or '').strip() for n in (candidate_names or []) if n}
+    kid_ranks = {}
+    for c in (children or []):
+        if not isinstance(c, dict):
+            continue
+        n = (c.get('name') or '').strip()
+        if n not in wanted:
+            continue
+        raw = c.get('current_grade')
+        if raw in (None, ''):
+            raw = c.get('grade')
+        r = kid_grade_rank(raw)
+        if not isinstance(r, int):
+            return None          # unknown / not-enrolled grade: can't verify
+        kid_ranks[n] = r
+    if len(kid_ranks) != len(wanted) or len(kid_ranks) < 2:
+        return None
+    rs = sorted(kid_ranks.values())
+    if min(b - a for a, b in zip(rs, rs[1:])) < 2:
+        return None              # staleness guard: gap-1 grades can flip
+    matches = [n for n, r in kid_ranks.items() if token_rank in (r, r + 1)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def resolve_profile_signal_kid(sender, children, corrected_bindings=None,
-                               learned_school=None):
+                               learned_school=None, email_text=None,
+                               signal=None):
     """Which registered kid does an unknown-kid profile signal belong to?
 
-    Pure function (no DB, no env). Returns (kid_name, source, detail) on a
-    UNIQUE match, or (None, None, reason) when we abstain. `source` is one of
-    PROFILE_RESOLUTION_SOURCES; `detail` records what matched so a wrong write
-    is auditable and revocable.
+    Pure function (no DB; the only env read is the step-4 flag). Returns
+    (kid_name, source, detail) on a UNIQUE match, or (None, None, reason)
+    when we abstain. `source` is one of PROFILE_RESOLUTION_SOURCES; `detail`
+    records what matched so a wrong write is auditable and revocable.
+
+    `email_text` (subject+body of the signal's source email) and `signal`
+    (the kid_profile_signal dict) feed ONLY step 4, the flag-gated
+    grade-scoped sibling tie-breaker (PROFILE_SIGNAL_GRADE_SCOPE_ENABLED,
+    default OFF — see the block comment above). Omitting them, or leaving
+    the flag off, keeps this function byte-identical to before they existed.
 
     Abstain reasons: no_registered_kids / no_sender / multi_kid_binding /
     multi_kid_school / multi_kid_school_name / no_match.
     """
+    def _multi_school_abstain(tied_kids, reason):
+        """A school store narrowed the sender to SEVERAL same-school kids —
+        the sibling class. Step 4 (flag-gated) may break the tie with a
+        single unambiguous grade token; every other outcome returns the
+        original abstain reason unchanged. Fail-open: any error abstains."""
+        try:
+            if profile_signal_grade_scope_enabled():
+                g = _grade_scope_token_rank(signal, email_text)
+                if g is not None:
+                    pick = _grade_scope_pick(tied_kids, children, g)
+                    if pick:
+                        return (pick, 'grade_scope',
+                                f'grade_rank={g} '
+                                f'candidates={sorted(tied_kids)}')
+        except Exception as _gs_err:
+            print(f"[profile-signal] grade scope failed open: {_gs_err}")
+        return (None, None, reason)
     registered = {}
     for c in (children or []):
         if not isinstance(c, dict):
@@ -2980,7 +3207,7 @@ def resolve_profile_signal_kid(sender, children, corrected_bindings=None,
             return (at_school[0], 'learned_school_binding',
                     f'domain={domain} school={learned_school}')
         if len(at_school) > 1:
-            return (None, None, 'multi_kid_school')
+            return _multi_school_abstain(at_school, 'multi_kid_school')
 
     # 3. The kid's registered school, distinctively named in the SENDER.
     match = match_school_kid(children, sender=sender)
@@ -2994,14 +3221,16 @@ def resolve_profile_signal_kid(sender, children, corrected_bindings=None,
                     break
             return (kids[0], 'sender_school_name', f'school={school}')
         if len(kids) > 1:
-            return (None, None, 'multi_kid_school_name')
+            return _multi_school_abstain(kids, 'multi_kid_school_name')
 
     return (None, None, 'no_match')
 
 
-def resolve_profile_signal_kid_with_db(db, user_id, sender, children):
+def resolve_profile_signal_kid_with_db(db, user_id, sender, children,
+                                       email_text=None, signal=None):
     """DB-backed wrapper around resolve_profile_signal_kid: reads the two
     stores (corrected bindings, learned domain->school) and delegates.
+    email_text/signal ride through untouched for step-4 grade scope.
 
     Fully fail-open -- any error abstains, which keeps today's behavior
     (the signal is dropped) and can never raise into the pipeline.
@@ -3026,7 +3255,8 @@ def resolve_profile_signal_kid_with_db(db, user_id, sender, children):
             learned_school = None
         return resolve_profile_signal_kid(
             sender, children, corrected_bindings=corrected,
-            learned_school=learned_school)
+            learned_school=learned_school, email_text=email_text,
+            signal=signal)
     except Exception as _e:
         print(f"[profile-signal] resolution failed (non-fatal): {_e}")
         return (None, None, 'error')
