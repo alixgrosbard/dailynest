@@ -156,3 +156,15 @@ def test_add_event_dedups_against_existing(client, temp_db, monkeypatch):
         n = conn.execute("SELECT count(*) FROM pending_events "
                          "WHERE user_id=?", (uid,)).fetchone()[0]
     assert n == 1
+
+
+def test_enrollment_pill_registered_and_unchained(client, monkeypatch):
+    """R10: registry absence reads as "unknown in production". ENROLLMENT_PILL
+    is chained to nothing, so its effective state is its own."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('ENROLLMENT_PILL_ENABLED', '1')
+    monkeypatch.delenv('PROGRAM_PREFIX_ENABLED', raising=False)
+    d = client.get('/admin/flags?key=test-admin-key-only').get_json()
+    f = d['flags']['ENROLLMENT_PILL_ENABLED']
+    assert f['set'] and f['on'] and f['effective']
+    assert 'chained_to' not in f

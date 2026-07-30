@@ -2484,6 +2484,24 @@ def _pill_evidence_bar_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _enrollment_pill_enabled() -> bool:
+    """ENROLLMENT_PILL_ENABLED — name the kid when the row names a PROGRAM /
+    VENUE / DIVISION / GRADE that the household's STORED enrollment maps to
+    (founder decision: "Name the kid when knowable. Abstention is for real
+    ambiguity only").
+
+    DEFAULT OFF and gated on NOTHING else, so its blast radius is exactly one
+    thing. Read at call time — a Render env-var flip takes effect on the next
+    render with no redeploy. OFF = byte-identical render (pinned by
+    tests/test_enrollment_pill.py::TestFlagOffByteIdentical).
+
+    When OFF the resolver still SHADOW-LOGS what a flip would name
+    ('would-name:enrolled-program' in digest_quality_events), so the effect is
+    measurable from a day of real sends before flipping."""
+    v = (os.environ.get('ENROLLMENT_PILL_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
 # mechanical garbage that the parser passes through verbatim.
@@ -8579,6 +8597,61 @@ class DigestSender:
         except Exception:
             pass
 
+    def _v2_enrollment_context(self):
+        """(children, kid_profiles_by_name, corrected_bindings) for the
+        enrollment pill, loaded ONCE per DigestSender (a digest with 30 program
+        rows hits the DB once). Fail-safe to ([], {}, {}) — the resolver treats
+        an empty roster as "no match", i.e. today's behavior."""
+        cached = getattr(self, '_enrollment_ctx_cache', None)
+        if cached is not None:
+            return cached
+        children, profiles, bindings = [], {}, {}
+        try:
+            if self.db and self.user_id:
+                children = self.db.get_user_children(self.user_id) or []
+                for c in children:
+                    nm = str((c or {}).get('name') or '').strip()
+                    if not nm or not hasattr(self.db, 'get_kid_profile'):
+                        continue
+                    try:
+                        prof = self.db.get_kid_profile(self.user_id, nm)
+                        if prof:
+                            profiles[nm] = prof
+                    except Exception:
+                        pass
+                if hasattr(self.db, 'get_user_corrected_bindings'):
+                    bindings = self.db.get_user_corrected_bindings(self.user_id) or {}
+        except Exception as e:
+            print(f"[enrollment-pill] context load skipped (non-fatal): {e}")
+            children, profiles, bindings = [], {}, {}
+        self._enrollment_ctx_cache = (children, profiles, bindings)
+        return self._enrollment_ctx_cache
+
+    def _v2_enrollment_pill(self, item: dict, title: str, raw: str):
+        """ENROLLMENT_PILL — the kid (or comma-joined kids) this row's PROGRAM /
+        VENUE / DIVISION / GRADE maps to in stored enrollment, else None.
+
+        Pure delegation to enrollment_attribution.resolve_enrolled_kids, which
+        owns the matching rules and the whole-household vetoes. Called on the row
+        the renderer is ABOUT to emit, so it fixes rows already in the DB (the
+        parser passes only reshape newly-extracted ones). Fail-open: any error
+        returns None and the resolver's existing chain runs unchanged."""
+        try:
+            children, profiles, bindings = self._v2_enrollment_context()
+            if not children:
+                return None
+            from enrollment_attribution import resolve_enrolled_kids
+            # The row's headline may already have been rewritten by CHANGE 1
+            # (org prefix) before we got here, so pass the FINAL title as the
+            # headline override — the decision is made on the bytes the parent
+            # will actually read.
+            return resolve_enrolled_kids(
+                item, children, profiles=profiles, corrected_bindings=bindings,
+                current_label=raw, headline=title)
+        except Exception as e:
+            print(f"[enrollment-pill] skipped (non-fatal): {e}")
+            return None
+
     def _v2_resolve_pill(self, item: dict, title: str = None):
         """CHANGE 2 — resolve the attribution pill for a row. Returns a
         (pill, title) tuple:
@@ -8640,6 +8713,34 @@ class DigestSender:
                         detail='would-demote:inferred')
         except Exception:
             pass
+        # ENROLLMENT PILL (ENROLLMENT_PILL_ENABLED, default OFF). Placed FIRST,
+        # ahead of every other branch, because this is the layer that CHOOSES the
+        # rendered label and the class being fixed is "the row names a program we
+        # know the kid for, and we printed Family or nothing anyway". Runs only
+        # on a generic label (the named-kid floor is inside
+        # resolve_enrolled_kids), and only when the row makes no whole-household
+        # claim. Deliberately NOT chained behind BLANK_ATTRIBUTION / 2b: naming a
+        # knowable kid is orthogonal to abstaining on an unknowable one, and
+        # binding them would make one flag's state silently decide the other's.
+        # Fail-open at every level; when the flag is OFF we only shadow-log.
+        try:
+            _en = self._v2_enrollment_pill(item, title, raw)
+            if _en and _en.get('label'):
+                if _enrollment_pill_enabled() or getattr(
+                        self, '_force_enrollment_pill', False):
+                    self._v2_log_pill_decision(
+                        item, _en['label'], f"kid:{_en.get('source') or 'enrolled'}")
+                    return (_en['label'], title)
+                print(f"[enrollment-pill] would-name {_en['label']!r} "
+                      f"source={_en.get('source')} matched={_en.get('matched')!r} "
+                      f"was={raw or '(blank)'!r} "
+                      f"sender={(item.get('source_sender') or '')!r}")
+                if self.db and self.user_id and hasattr(self.db, 'log_quality_event'):
+                    self.db.log_quality_event(
+                        user_id=self.user_id, kind='pill_decision',
+                        detail=f"would-name:{_en.get('source') or 'enrolled'}")
+        except Exception as _en_e:
+            print(f"[enrollment-pill] branch skipped (non-fatal): {_en_e}")
         if not _blank_attribution_enabled():
             return (raw or 'Family', title)
         # FAMILY-AS-CATCH-ALL, render side (founder 2026-07-26: "we made a

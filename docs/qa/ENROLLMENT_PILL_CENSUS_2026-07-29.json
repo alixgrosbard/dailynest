@@ -1,0 +1,272 @@
+{
+ "baseline_fleet_delivered_2026_07_29": {
+  "rows": 161,
+  "named": 121,
+  "family": 19,
+  "nopill": 21,
+  "source": "docs/qa/PILL_BASELINE_2026-07-29_prefix.json (892b5e3)"
+ },
+ "households": [
+  {
+   "user": "laurajill.altman",
+   "enrollment_premise": "Nora does theater at Plymouth Performing Arts Center and gymnastics at Precision; Beau does neither.",
+   "before_flag_off": {
+    "rows": 7,
+    "family": 3,
+    "named": 0,
+    "nopill": 4,
+    "names": {}
+   },
+   "after_flag_on": {
+    "rows": 7,
+    "family": 2,
+    "named": 5,
+    "nopill": 0,
+    "names": {
+     "Nora": 5
+    }
+   },
+   "rows_before": [
+    {
+     "row": "Plymouth Performing Arts Center: Honk JR, Camp Performance",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Plymouth Performing Arts Center: Xanadu JR, Camp Performance",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Jungle Book Kids, Camp Performance",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Wizard of Oz Young Performers Edition Performance",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    },
+    {
+     "row": "Review Precision Gymnastics fall recreational schedule and register",
+     "delivered_2026_07_29": "Family",
+     "label": "(blank)"
+    },
+    {
+     "row": "Family Funday at Dan & Neha's",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    },
+    {
+     "row": "Watch for tickets to go on sale for Kids' Night on Broadway",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    }
+   ],
+   "rows_after": [
+    {
+     "row": "Plymouth Performing Arts Center: Honk JR, Camp Performance",
+     "delivered_2026_07_29": "blank",
+     "label": "Nora"
+    },
+    {
+     "row": "Plymouth Performing Arts Center: Xanadu JR, Camp Performance",
+     "delivered_2026_07_29": "blank",
+     "label": "Nora"
+    },
+    {
+     "row": "Jungle Book Kids, Camp Performance",
+     "delivered_2026_07_29": "blank",
+     "label": "Nora"
+    },
+    {
+     "row": "Wizard of Oz Young Performers Edition Performance",
+     "delivered_2026_07_29": "Family",
+     "label": "Nora"
+    },
+    {
+     "row": "Review Precision Gymnastics fall recreational schedule and register",
+     "delivered_2026_07_29": "Family",
+     "label": "Nora"
+    },
+    {
+     "row": "Family Funday at Dan & Neha's",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    },
+    {
+     "row": "Watch for tickets to go on sale for Kids' Night on Broadway",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    }
+   ]
+  },
+  {
+   "user": "heather.n.soffer",
+   "enrollment_premise": "Charles + Luca both at Spring Lake Day Camp; Charles in the Junior Camp / Preschool division and entering Kindergarten, Luca in Senior Camp.",
+   "before_flag_off": {
+    "rows": 6,
+    "family": 2,
+    "named": 1,
+    "nopill": 3,
+    "names": {
+     "Charles": 1,
+     "Luca": 1
+    }
+   },
+   "after_flag_on": {
+    "rows": 6,
+    "family": 0,
+    "named": 4,
+    "nopill": 2,
+    "names": {
+     "Charles": 4,
+     "Luca": 1
+    }
+   },
+   "rows_before": [
+    {
+     "row": "No stuffed animals or toys to Junior Camp",
+     "delivered_2026_07_29": "Family",
+     "label": "(blank)"
+    },
+    {
+     "row": "Review Kindergarten 2026 transition schedule attachment and arrange pickup",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    },
+    {
+     "row": "Spring Lake Day Camp: Summer Camp 2026 End Date (Preschool Location)",
+     "delivered_2026_07_29": "blank",
+     "label": "Family"
+    },
+    {
+     "row": "Spring Lake Day Camp: Last day of camp",
+     "delivered_2026_07_29": "Charles,Luca",
+     "label": "Charles,Luca"
+    },
+    {
+     "row": "Monitor your child for pertussis symptoms",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Contact your healthcare provider",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    }
+   ],
+   "rows_after": [
+    {
+     "row": "No stuffed animals or toys to Junior Camp",
+     "delivered_2026_07_29": "Family",
+     "label": "Charles"
+    },
+    {
+     "row": "Review Kindergarten 2026 transition schedule attachment and arrange pickup",
+     "delivered_2026_07_29": "Family",
+     "label": "Charles"
+    },
+    {
+     "row": "Spring Lake Day Camp: Summer Camp 2026 End Date (Preschool Location)",
+     "delivered_2026_07_29": "blank",
+     "label": "Charles"
+    },
+    {
+     "row": "Spring Lake Day Camp: Last day of camp",
+     "delivered_2026_07_29": "Charles,Luca",
+     "label": "Charles,Luca"
+    },
+    {
+     "row": "Monitor your child for pertussis symptoms",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Contact your healthcare provider",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    }
+   ]
+  },
+  {
+   "user": "anne.s.bruder",
+   "enrollment_premise": "Caroline + Teddy BOTH at Camp Ramapo, so theme days belong to both.",
+   "before_flag_off": {
+    "rows": 4,
+    "family": 1,
+    "named": 0,
+    "nopill": 3,
+    "names": {}
+   },
+   "after_flag_on": {
+    "rows": 4,
+    "family": 0,
+    "named": 4,
+    "nopill": 0,
+    "names": {
+     "Caroline": 4,
+     "Teddy": 4
+    }
+   },
+   "rows_before": [
+    {
+     "row": "Ramapo Camp Office: Superhero Day",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Ramapo Camp Office: Camouflage Day",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Ramapo Camp Office: Week 7 Theme Day: Tie-Dye Day",
+     "delivered_2026_07_29": "blank",
+     "label": "(blank)"
+    },
+    {
+     "row": "Week 8 Theme Day: Ramapo Green Out",
+     "delivered_2026_07_29": "Family",
+     "label": "Family"
+    }
+   ],
+   "rows_after": [
+    {
+     "row": "Ramapo Camp Office: Superhero Day",
+     "delivered_2026_07_29": "blank",
+     "label": "Caroline,Teddy"
+    },
+    {
+     "row": "Ramapo Camp Office: Camouflage Day",
+     "delivered_2026_07_29": "blank",
+     "label": "Caroline,Teddy"
+    },
+    {
+     "row": "Ramapo Camp Office: Week 7 Theme Day: Tie-Dye Day",
+     "delivered_2026_07_29": "blank",
+     "label": "Caroline,Teddy"
+    },
+    {
+     "row": "Week 8 Theme Day: Ramapo Green Out",
+     "delivered_2026_07_29": "Family",
+     "label": "Caroline,Teddy"
+    }
+   ]
+  }
+ ],
+ "totals": {
+  "before_flag_off": {
+   "rows": 17,
+   "named": 1,
+   "family": 6,
+   "nopill": 10
+  },
+  "after_flag_on": {
+   "rows": 17,
+   "named": 13,
+   "family": 2,
+   "nopill": 2
+  }
+ }
+}

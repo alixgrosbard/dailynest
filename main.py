@@ -1720,6 +1720,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          subject_override: str = None,
                          force_unknown_pillless: bool = False,
                          force_todo_surface: bool = False,
+                         force_enrollment_pill: bool = False,
                          _inbox_health_failures: list = None):
     """
     Run the digest workflow for a specific multi-user platform user.
@@ -1747,6 +1748,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     can preview the finished blank-attribution rule without flipping the
     prod env var. Still a no-op unless BLANK_ATTRIBUTION is on. Default
     False = deployed behavior.
+
+    force_enrollment_pill (admin preview only): force ENROLLMENT_PILL_ENABLED ON
+    for this single render, so a real user's before/after can be read off the
+    rendered bytes without flipping the prod env var. Default False = deployed
+    behavior.
 
     force_todo_surface (admin preview only): force the TODO_SURFACE gate ON
     for this single run — BOTH the durable open-actions re-load here and the
@@ -3723,6 +3729,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # resolver reads self._force_unknown_pillless; still a no-op unless
         # BLANK_ATTRIBUTION is also on. Default False = current behavior.
         sender._force_unknown_pillless = bool(force_unknown_pillless)
+        # ENROLLMENT_PILL preview (&force_enrollment_pill=1 on /admin/send-digest):
+        # name the kid from stored enrollment for this single render. Independent
+        # of the flags above; default False = deployed behavior.
+        sender._force_enrollment_pill = bool(force_enrollment_pill)
         # TODO_SURFACE preview: the render-side 'Ongoing' gate also honors the
         # force (main.py's durable re-load above already did).
         sender._force_todo_surface = bool(force_todo_surface)

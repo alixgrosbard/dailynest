@@ -28348,11 +28348,15 @@ def admin_send_digest(email):
     # user's real to-do list without the fleet env flip.
     force_todo = str(request.args.get('force_todo_surface') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
+    # ?force_enrollment_pill=1 forces ENROLLMENT_PILL_ENABLED ON for THIS render
+    # only — the before/after on a real user's bytes without a prod env flip.
+    force_enroll = str(request.args.get('force_enrollment_pill') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -28364,7 +28368,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
@@ -30961,6 +30965,10 @@ _KNOWN_FLAGS = (
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
     ('UNKNOWN_PILLLESS_ENFORCED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
+    # Name the kid from stored enrollment when the row names a program/venue/
+    # division/grade. Chained to NOTHING on purpose (see
+    # digest_sender._enrollment_pill_enabled).
+    ('ENROLLMENT_PILL_ENABLED', 'bool', None),
     ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
     ('HOSTNOTE_DESC_GUARD', 'bool', None),
     ('QUIET_SUMMARY_COHERENCE', 'bool', None),
