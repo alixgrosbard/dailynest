@@ -31057,6 +31057,21 @@ _KNOWN_FLAGS = (
     # division/grade. Chained to NOTHING on purpose (see
     # digest_sender._enrollment_pill_enabled).
     ('ENROLLMENT_PILL_ENABLED', 'bool', None),
+    # Registered 2026-07-30: these six shipped today WITHOUT registry entries,
+    # so /admin/flags could not report their state and the founder's own env
+    # changes were unverifiable (R10 says registry absence means "unknown in
+    # production", which is exactly the ambiguity that wasted a verification
+    # cycle tonight). Every new flag belongs here the day it ships.
+    ('PROFILE_SIGNAL_KID_RESOLUTION_ENABLED', 'bool', None),
+    ('CLOSURE_SCHEDULE_CHANGE_ROUTING', 'bool', None),
+    ('CLOSURE_DAY_MERGE_ABSTAIN', 'bool', None),
+    ('FIRST_SESSION_MARKING', 'bool', None),
+    ('SEASON_START_EXTRACTION', 'bool', None),
+    ('YOUTH_SPORT_CLASSIFIER_FIX', 'bool', None),
+    ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
+    ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
+    ('HERO_LABEL_CUT_ELLIPSIS', 'bool', None),
+    ('TEXT_DATE_AUTHORITY', 'bool', None),
     ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
     ('HOSTNOTE_DESC_GUARD', 'bool', None),
     ('QUIET_SUMMARY_COHERENCE', 'bool', None),
