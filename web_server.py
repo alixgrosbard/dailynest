@@ -31275,6 +31275,12 @@ _KNOWN_FLAGS = (
     # Was registered 'bool' since it was added, so /admin/flags reported it OFF
     # while the code ran it ON. Found 2026-07-30 by the inverted-flag guard test.
     ('CAMP_MILESTONE_PROMPT', 'killsw', None),
+    # Default OFF (claude_parser._dedup_cross_date_guard_enabled): same-email
+    # rows whose dates differ AND are both grounded in the email text never
+    # merge in dedup Strategy 1 (the phase-in day-grid 13->6 silent delete).
+    # Parse-layer sibling of DISTINCT_DAY_MERGE_ABSTAIN. Measure on the
+    # September class audit before flipping.
+    ('DEDUP_CROSS_DATE_GUARD', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     ('DATE_PROVENANCE_ENABLED', 'bool', None),

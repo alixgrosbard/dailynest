@@ -9,7 +9,7 @@ import os
 import re
 from datetime import datetime, timedelta
 from time_utils import today_iso, local_now
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 import anthropic
 
@@ -294,6 +294,37 @@ def _text_date_authority_enabled() -> bool:
     import os as _os
     v = (_os.environ.get('TEXT_DATE_AUTHORITY') or '').strip().lower()
     return v not in ('0', 'false', 'no', 'off')
+
+
+def _dedup_cross_date_guard_enabled() -> bool:
+    """DEDUP_CROSS_DATE_GUARD. Default OFF; set 1/true/yes/on to enable.
+
+    _dedupe_events Strategy 1 merges any two rows that share a gmail_id and
+    have similar titles, WITHOUT looking at their dates — and normalize()
+    strips the group/section/room tokens that tell a phase-in day-grid's rows
+    apart. The keeper heuristic then walks the survivor forward through the
+    series, silently deleting real days (measured: a 13-row phase-in grid
+    reached the digest as 6). With this guard ON, two rows from the same
+    email whose dates are BOTH present, DIFFER, and are BOTH grounded in the
+    source email text (date_provenance.date_in_source — pure, no per-user
+    gate) never merge in Strategy 1.
+
+    The grounding condition is what keeps Strategy 1's deliberate job intact:
+    it exists to collapse hallucinated-date twins ("this Sunday" fabrications),
+    and the upstream defense (date_provenance.strip_guessed_dates) runs only
+    for the provenance cohort — so an unconditional date-differ abstain would
+    resurface wrong-dated duplicate rows for everyone else. If either date is
+    ungrounded (likely hallucinated), or the source email text isn't
+    available, today's merge behavior is kept exactly.
+
+    Same abstain principle as DISTINCT_DAY_MERGE_ABSTAIN (digest_sender.py,
+    render layer, actions/RSVP-attach); this is its parse-layer sibling for
+    _dedupe_events Strategy 1. Different layers, both needed — do not unify.
+
+    Default OFF so it can be measured on the September class audit before the
+    founder flips it. Read at call time; OFF = byte-identical."""
+    from user_config import env_flag
+    return env_flag('DEDUP_CROSS_DATE_GUARD', default_on=False)
 
 
 def _title_date_contradiction(title, assigned_iso):
@@ -5714,7 +5745,7 @@ class ClaudeParser:
 
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
-        all_results['events'] = self._dedupe_events(all_results['events'])
+        all_results['events'] = self._dedupe_events(all_results['events'], emails)
         all_results['events'] = self._dedupe_one_off_events_across_emails(all_results['events'])
         all_results['action_items'] = self._dedupe_actions_by_full_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_actions_by_full_key(all_results['schedule_changes'], 'change')
@@ -8376,8 +8407,14 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         else:
             return "No major items found in recent emails. Enjoy the quiet!"
 
-    def _dedupe_events(self, events: List[Dict]) -> List[Dict]:
+    def _dedupe_events(self, events: List[Dict],
+                       emails: Optional[List[Dict]] = None) -> List[Dict]:
         """Remove duplicate events.
+
+        `emails` (optional) is the raw source-email list; when present it
+        feeds the DEDUP_CROSS_DATE_GUARD grounding check (see
+        _dedup_cross_date_guard_enabled). Omitting it keeps the guard
+        inert (merge behavior unchanged), never raises.
 
         Three strategies, in order of priority:
         1. SAME-EMAIL FABRICATED-DATE DEDUP: if two events share a gmail_id AND
@@ -8440,6 +8477,35 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             except Exception as _ds_err:
                 print(f"[parser] day-grid series detect failed open: {_ds_err}")
 
+        # DEDUP_CROSS_DATE_GUARD support: gmail_id -> source email, so the
+        # cross-day abstain can check both dates against the email's own text.
+        cross_date_guard_on = _dedup_cross_date_guard_enabled()
+        _emails_by_id: Dict[str, Dict] = {}
+        if cross_date_guard_on:
+            for _em in (emails or []):
+                _g = (_em.get('id') or _em.get('gmail_id')
+                      or _em.get('source_email_id'))
+                if _g:
+                    _emails_by_id[_g] = _em
+
+        def both_dates_grounded(src_gid: str, d1: str, d2: str) -> bool:
+            """True only when the source email is available AND both dates are
+            grounded in its subject+body (date_provenance.date_in_source, the
+            same haystack strip_guessed_dates uses). Fail-open to False on any
+            error — False = keep today's merge behavior."""
+            try:
+                em = _emails_by_id.get(src_gid)
+                if not em:
+                    return False
+                from date_provenance import date_in_source, email_iso
+                text = ((em.get('subject') or '') + '\n'
+                        + (em.get('body') or em.get('snippet') or ''))
+                miso = email_iso(em.get('date') or '')
+                return (date_in_source(d1, miso, text)
+                        and date_in_source(d2, miso, text))
+            except Exception:
+                return False
+
         unique = []
         for event in events:
             date = (event.get('date') or '')[:10]
@@ -8482,6 +8548,21 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                     gid and existing_gid and gid == existing_gid
                     and is_similar(norm, existing_norm)
                 )
+                # Cross-day guard (DEDUP_CROSS_DATE_GUARD, default OFF):
+                # two rows from the same email whose dates are BOTH present,
+                # DIFFER, and are BOTH grounded in the email's own text are
+                # a series (phase-in day grid, multi-day schedule), not a
+                # hallucinated twin — normalize() stripped the group/section
+                # tokens that told them apart, and the keeper walk below
+                # would delete real days (13 rows -> 6). If either date is
+                # ungrounded (the fabricated relative-date case Strategy 1
+                # exists for) or either date is missing, today's merge
+                # behavior is kept exactly.
+                if (cross_date_guard_on and same_email_match
+                        and date and existing_date
+                        and date != existing_date
+                        and both_dates_grounded(gid, date, existing_date)):
+                    same_email_match = False
 
                 # Strategy 2/3: same date + SAME real thing. Uses the precision-
                 # biased title test (word-sets equal or a >=2-word subset, with a
