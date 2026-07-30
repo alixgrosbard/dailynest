@@ -145,8 +145,60 @@ def seeded_db(db_path):
         created=_ANCIENT)
 
     # ---- Year-bearing forms must still correct. ----------------------------
+    # "Return the form due ..." is also a standing regression guard: the first
+    # cut of the terminal-cue abstention matched the bare imperative verb
+    # "Return" and swallowed this correction.
     _ac(db, uid, 'year-num', f"Return the form due {TITLE_D.strftime('%m-%d-%Y')}")
     _ac(db, uid, 'year-iso', f"Concert on {TITLE_D.isoformat()}")
+
+    # ---- ABSTAIN: TERMINAL / RESUME dates. -----------------------------------
+    # Real rows from the first fleet dry run (2026-07-29). The stored date is
+    # already right; the title's date is when the thing reopens.
+    #   emily.silnicki   stored 2026-12-22  "Closed for Winter Break (through Jan 3)"
+    #   emily.silnicki   stored 2026-11-25  "Closed for Thanksgiving (through Nov 29)"
+    #   beckykatzdavis   stored 2027-01-03  "No Clinics End (Holiday Break resumes Jan 4)"
+    _ev(db, uid, 'real-through-winter',
+        f"Closed for Winter Break (through {_md(_d(60))})", created=_ANCIENT)
+    _ev(db, uid, 'real-through-thanksgiving',
+        f"Closed for Thanksgiving (through {_md(_d(50))})", created=_ANCIENT)
+    _ac(db, uid, 'real-resumes',
+        f"No Clinics End (Holiday Break resumes {_md(_d(50))})",
+        created=_ANCIENT)
+
+    # ---- ABSTAIN: SUPERSEDED / MOVED-FROM dates. ---------------------------
+    #   juliegessin  stored 2026-09-03  "NORY UES Summer Camp (transferred from June 19)"
+    _ac(db, uid, 'real-transferred-from',
+        f"NORY UES Summer Camp (transferred from {_md(_d(20))})",
+        created=_ANCIENT)
+    # ...but the SAME phrase alongside a real date must still correct to the real
+    # one. juliegessin stored 2026-09-04, "Ari camp day - September 3
+    # (transferred from June 19)" -> September 3 is right.
+    _ac(db, uid, 'real-transferred-keeps',
+        f"Ari camp day - {_md(TITLE_D)} (transferred from {_md(_d(20))})",
+        created=_ANCIENT)
+
+    # ---- ABSTAIN: ranges written as TWO FULL DATES. ------------------------
+    # The stored date is the range END; the title's first date is the START, so
+    # a "correction" moves a camp session's row from its last day to its first.
+    #   grace.b.ormond   stored 2026-08-20  "... Monday, June 29th, 2026 - Thursday, August 20th, 2026"
+    #   joshmohrer       stored 2026-08-05  "... Tuesday, August 4th - Wednesday, August 5th"
+    #   francesmfontaine stored 2026-09-04  "Family Camp Week 11 (08/31/2026-09/04/2026)"
+    _a, _b = TITLE_D, STORED_D
+    _ev(db, uid, 'real-range-two-full-dates',
+        f"Riley Ormond 6 Weeks {_a.strftime('%A')}, {_md(_a)}th, {_a.year}"
+        f" - {_b.strftime('%A')}, {_md(_b)}th, {_b.year}", created=_ANCIENT)
+    _ev(db, uid, 'real-range-no-years',
+        f"Hershey Park & Safari Overnight {_d(44).strftime('%A')}, "
+        f"{_md(_d(44))}th - {_b.strftime('%A')}, {_md(_b)}th", created=_ANCIENT)
+    _ac(db, uid, 'real-range-slashes',
+        f"Family Camp Week 11 ({_d(41).strftime('%m/%d/%Y')}"
+        f"-{_b.strftime('%m/%d/%Y')})", created=_ANCIENT)
+
+    # ---- The already-past title date: its own bucket, needs its own param. --
+    # Correcting this REMOVES the item from the digest, so it is held back.
+    # created_at precedes the title's date, so it is NOT the §6 class.
+    _ac(db, uid, 'now-past', f"Pajama day was {_md(_d(-5))}",
+        created=_d(-40).isoformat() + ' 12:00:00')
 
     # ---- Skip buckets ------------------------------------------------------
     _ac(db, uid, 'skip-dismissed', ANCHOR_TASK, dismissed=True)
@@ -183,6 +235,10 @@ def _get(client, admin_key, **kw):
 
 def _by_id(body):
     return {c['row_id']: c for c in (body.get('candidates') or [])}
+
+
+def _now_past_by_id(body):
+    return {c['row_id']: c for c in (body.get('now_past_candidates') or [])}
 
 
 def _stored(db_path, kind, rid):
@@ -312,6 +368,137 @@ def test_grade_pair_abstains(client, admin_key, seeded_db):
     _, body = _get(client, admin_key, user='allison@x.com', execute=1)
     assert 'abstain-grades' not in _by_id(body)
     assert _stored(db_path, 'event', 'abstain-grades') == STORED_EVENT
+
+
+# --- abstentions added after the first fleet dry run (2026-07-29) ------------
+# 10 of the 47 candidates would have written a WRONG date. One test per real row.
+
+@pytest.mark.parametrize('row_id,kind', [
+    ('real-through-winter', 'event'),        # "Closed for Winter Break (through Jan 3)"
+    ('real-through-thanksgiving', 'event'),  # "Closed for Thanksgiving (through Nov 29)"
+    ('real-resumes', 'action'),              # "...(Holiday Break resumes Jan 4)"
+])
+def test_terminal_or_resume_date_abstains(client, admin_key, seeded_db,
+                                          row_id, kind):
+    """The title's date is when the thing ENDS or REOPENS. The stored date is
+    already correct; correcting moves the event onto its own end date."""
+    db_path, _ = seeded_db
+    _, body = _get(client, admin_key, user='allison@x.com', execute=1)
+    assert row_id not in _by_id(body)
+    assert row_id not in _now_past_by_id(body)
+    assert _stored(db_path, kind, row_id) == (
+        STORED_EVENT if kind == 'event' else STORED_ACTION)
+
+
+def test_superseded_moved_from_date_abstains(client, admin_key, seeded_db):
+    """"(transferred from June 19)" says in words that the date is the OLD one."""
+    db_path, _ = seeded_db
+    _, body = _get(client, admin_key, user='allison@x.com', execute=1)
+    assert 'real-transferred-from' not in _by_id(body)
+    assert _stored(db_path, 'action', 'real-transferred-from') == STORED_ACTION
+
+
+def test_superseded_cue_does_not_veto_a_real_date_in_the_same_title(
+        client, admin_key, seeded_db):
+    """Scoped to the date AFTER the cue: "Ari camp day - September 3 (transferred
+    from June 19)" still corrects to September 3. Proves the abstention is not a
+    blanket veto on any title containing the phrase."""
+    db_path, _ = seeded_db
+    _, body = _get(client, admin_key, user='allison@x.com', execute=1)
+    assert _by_id(body)['real-transferred-keeps']['title_date'] == \
+        TITLE_D.isoformat()
+    assert _stored(db_path, 'action', 'real-transferred-keeps') == \
+        TITLE_D.isoformat()
+
+
+@pytest.mark.parametrize('row_id,kind', [
+    ('real-range-two-full-dates', 'event'),  # "June 29th, 2026 - August 20th, 2026"
+    ('real-range-no-years', 'event'),        # "August 4th - Wednesday, August 5th"
+    ('real-range-slashes', 'action'),        # "(08/31/2026-09/04/2026)"
+])
+def test_two_date_range_abstains(client, admin_key, seeded_db, row_id, kind):
+    """A range written as two full dates. The stored date is the range END, so
+    taking the title's first date moves the row from its last day to its first."""
+    db_path, _ = seeded_db
+    _, body = _get(client, admin_key, user='allison@x.com', execute=1)
+    assert row_id not in _by_id(body)
+    assert row_id not in _now_past_by_id(body)
+    assert _stored(db_path, kind, row_id) == (
+        STORED_EVENT if kind == 'event' else STORED_ACTION)
+
+
+# --- the already-past title date: its own bucket ------------------------------
+
+def test_already_past_title_date_is_bucketed_not_corrected(
+        client, admin_key, seeded_db):
+    """Writing a past date REMOVES the item from the digest. That is an expiry
+    decision, not a date correction, so the tool reports it and stops."""
+    db_path, _ = seeded_db
+    r, body = _get(client, admin_key, user='allison@x.com', execute=1)
+    assert r.status_code == 200
+    assert 'now-past' not in _by_id(body)
+    assert body['correctable_but_now_past'] == 1
+    c = _now_past_by_id(body)['now-past']
+    assert c['title_date'] == _d(-5).isoformat()
+    assert c['title_date_already_past'] is True
+    assert _stored(db_path, 'action', 'now-past') == STORED_ACTION
+
+
+def test_already_past_bucket_is_visible_in_the_dry_run(client, admin_key):
+    """Shown in full so the founder can read them; only ACTING needs the param."""
+    _, body = _get(client, admin_key, user='allison@x.com')
+    assert body['include_now_past'] is False
+    assert len(body['now_past_candidates']) == 1
+    assert 'Pajama day was' in body['now_past_candidates'][0]['title']
+
+
+def test_already_past_is_not_counted_as_correctable(client, admin_key):
+    assert 'now-past' not in {
+        c['row_id'] for c in _get(client, admin_key,
+                                  user='allison@x.com')[1]['candidates']}
+
+
+def test_include_now_past_is_required_to_act(client, admin_key, seeded_db):
+    db_path, _ = seeded_db
+    _, body = _get(client, admin_key, user='allison@x.com',
+                   include_now_past=1, execute=1)
+    assert body['include_now_past'] is True
+    assert body['correctable_but_now_past'] == 0
+    assert _by_id(body)['now-past']['title_date_already_past'] is True
+    assert _stored(db_path, 'action', 'now-past') == _d(-5).isoformat()
+
+
+def test_per_user_block_reports_the_past_bucket(client, admin_key):
+    _, body = _get(client, admin_key, user='all')
+    assert body['per_user'][0]['correctable_but_now_past'] == 1
+
+
+# --- the safe shapes must still correct --------------------------------------
+
+def test_three_representative_safe_shapes_still_correct(client, admin_key,
+                                                        seeded_db):
+    """The abstentions added on 2026-07-29 must not have eaten the 27 candidates
+    the hand-read cleared. Three representative shapes: a month-name date, a
+    month-name date on an event with a time, and a year-bearing numeric date."""
+    db_path, _ = seeded_db
+    _, body = _get(client, admin_key, user='allison@x.com', execute=1)
+    got = _by_id(body)
+    for rid in ('anchor-pajamas', 'anchor-event', 'year-num'):
+        assert rid in got, f'{rid} stopped being correctable'
+        assert got[rid]['title_date'] == TITLE_D.isoformat()
+    assert _stored(db_path, 'action', 'anchor-pajamas') == TITLE_D.isoformat()
+    assert _stored(db_path, 'action', 'year-num') == TITLE_D.isoformat()
+    assert _stored(db_path, 'event', 'anchor-event') == (
+        TITLE_D.isoformat() + ' 09:30:00')
+
+
+def test_response_lists_every_abstention_class(client, admin_key):
+    _, body = _get(client, admin_key, user='allison@x.com')
+    joined = ' | '.join(body['abstains_on'])
+    for token in ('month-name ranges', 'two full dates',
+                  'bare hyphenated number pairs', 'terminal / resume',
+                  'superseded'):
+        assert token in joined
 
 
 def test_title_with_no_date_is_untouched(client, admin_key, seeded_db):

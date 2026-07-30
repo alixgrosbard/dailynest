@@ -13148,10 +13148,20 @@ def admin_title_date_correct():
     only ever sees NEW mail. Rows stored before it landed stay wrong and are
     what customers are reading in UPCOMING digests. This walks stored rows and
     applies the SAME detector -- claude_parser._title_date_contradiction, no
-    second implementation -- so the two can never disagree. That detector
-    ABSTAINS on month-name ranges ("July 6-10") and on bare hyphenated number
-    pairs ("Ages 6-13", "Grades 4-6"), which is what stops it fabricating a date
-    out of a child's age.
+    second implementation -- so the two can never disagree.
+
+    That detector's abstentions are the safety here, and they were bought with
+    real rows. It abstains on month-name ranges ("July 6-10"), on ranges written
+    as two full dates ("June 29th, 2026 - August 20th, 2026",
+    "08/31/2026-09/04/2026"), on bare hyphenated number pairs ("Ages 6-13",
+    "Grades 4-6" -- these fabricated a date out of a child's AGE), on terminal /
+    resume dates ("Closed for Winter Break (through Jan 3)" stored on Dec 22 is
+    already right), and on superseded dates ("transferred from June 19"). The
+    last three classes came from hand-reading all 47 candidates of the first
+    fleet dry run (2026-07-29): 10 of them would have written a WRONG date.
+
+    Every one of those abstentions lives in the DETECTOR, not here, so new mail
+    gets the same treatment. Nothing in this endpoint special-cases a title.
 
     Not a scanner rule: no tier, no filter, no guard, nothing runs in the
     pipeline. One admin-triggered UPDATE of one date column per row.
@@ -13166,6 +13176,13 @@ def admin_title_date_correct():
       * rows whose STORED date is already in the past -- skipped by default
         (they cannot appear in an upcoming digest). &include_past=1 widens.
       * rows with no parseable stored date ('TBD', NULL) -- nothing to contradict.
+      * rows whose TITLE date has ALREADY PASSED -- held in their own bucket,
+        'correctable_but_now_past', shown in full but never written without
+        &include_now_past=1. Writing a past date REMOVES the item from the digest,
+        so this is an expiry decision wearing a date-correction's clothes, and it
+        is not one a date tool should make silently. 10 of the first fleet dry
+        run's 47 candidates were this shape, including the founder's own pajama
+        anchor now that July 10 has passed.
 
     Runaway guard: more than 120 correctable rows and it refuses to write
     anything, returning the count (a class that big has not been reviewed).
@@ -13175,6 +13192,9 @@ def admin_title_date_correct():
       /admin/title-date-correct?key=...&user=all                -> dry run, fleet
       /admin/title-date-correct?key=...&user=<email>&execute=1  -> apply + log
       /admin/title-date-correct?key=...&user=all&include_past=1 -> widen scope
+      ...&include_now_past=1  -> ALSO act on already-past title dates (expires
+                                 those items from the digest; read the bucket
+                                 first)
 
     Every applied correction writes an editor_actions row with action=
     'title_date_correct' and from_value = the EXACT previous column value, which
@@ -13192,6 +13212,13 @@ def admin_title_date_correct():
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
     include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    # Two DIFFERENT scopes, easy to confuse:
+    #   include_past      -> widen to rows whose STORED date is already past.
+    #   include_now_past  -> act on rows whose TITLE date is already past, which
+    #                        means the write REMOVES the item from the digest.
+    include_now_past = (
+        request.args.get('include_now_past') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
 
     from claude_parser import _title_date_contradiction
@@ -13227,6 +13254,7 @@ def admin_title_date_correct():
                    'skipped_title_date_before_creation': 0,
                    'skipped_stored_date_past': 0}
         cands = []
+        now_past = []
         rows = []
         try:
             with db._connection() as conn:
@@ -13278,7 +13306,7 @@ def admin_title_date_correct():
             if past and not include_past:
                 buckets['skipped_stored_date_past'] += 1
                 continue
-            cands.append({
+            row = {
                 'stored_date_in_past': past,
                 'user': uemail,
                 'user_id': uid,
@@ -13292,12 +13320,30 @@ def admin_title_date_correct():
                 'created_at': r.get('created_at'),
                 'stored_raw': stored,
                 'end_raw': r.get('end_time'),
-            })
+            }
+            # The title's date has ALREADY PASSED. Writing it removes the item
+            # from the digest, which is an expiry decision wearing a
+            # date-correction's clothes: the honest reading is that the item is
+            # STALE, not misdated. Held in its own bucket, shown in full, and
+            # acted on ONLY with the explicit &include_now_past=1. Deliberately
+            # NOT in the shared detector: at parse time a just-arrived email
+            # naming a past date IS stale news and dropping out is the intended
+            # behaviour (see claude_parser._text_date_authority_enabled). What is
+            # different here is retro-expiring a row a customer has been reading
+            # for weeks, with no Hidden-footer entry to recover it from.
+            if fixed < today_floor:
+                row['title_date_already_past'] = True
+                (cands if include_now_past else now_past).append(row)
+            else:
+                cands.append(row)
         return {'user': uemail, 'correctable': len(cands),
-                'candidates': cands, 'skipped': buckets}
+                'candidates': cands, 'skipped': buckets,
+                'correctable_but_now_past': len(now_past),
+                'now_past_candidates': now_past}
 
     per_user = []
     all_cands = []
+    all_now_past = []
     agg_skipped = {'skipped_dismissed': 0, 'skipped_hidden': 0,
                    'skipped_title_date_before_creation': 0,
                    'skipped_stored_date_past': 0}
@@ -13310,9 +13356,13 @@ def admin_title_date_correct():
         for kk, vv in (r.get('skipped') or {}).items():
             agg_skipped[kk] = agg_skipped.get(kk, 0) + vv
         all_cands += r.get('candidates') or []
-        if email != 'all' or r.get('correctable') or r.get('error'):
+        all_now_past += r.get('now_past_candidates') or []
+        if (email != 'all' or r.get('correctable')
+                or r.get('correctable_but_now_past') or r.get('error')):
             per_user.append({'user': r.get('user'),
                              'correctable': r.get('correctable', 0),
+                             'correctable_but_now_past':
+                                 r.get('correctable_but_now_past', 0),
                              'skipped': r.get('skipped') or {},
                              **({'error': r['error']} if r.get('error') else {})})
 
@@ -13325,12 +13375,25 @@ def admin_title_date_correct():
         'execute': execute,
         'dry_run': not execute,
         'include_past': include_past,
+        'include_now_past': include_now_past,
         'detector': 'claude_parser._title_date_contradiction',
         'abstains_on': ['month-name ranges ("July 6-10")',
+                        'ranges written as two full dates ("June 29th, 2026 - '
+                        'August 20th, 2026", "08/31/2026-09/04/2026")',
                         'bare hyphenated number pairs ("Ages 6-13")',
+                        'terminal / resume dates ("closed through Jan 3", '
+                        '"resumes Jan 4", "ends Aug 20")',
+                        'superseded dates ("transferred from June 19")',
                         'weekdays and relative phrases'],
         'users_scanned': len(target_users),
         'correctable': len(all_cands),
+        'correctable_but_now_past': len(all_now_past),
+        'now_past_note': ('these rows have a title date that has ALREADY PASSED, '
+                          'so writing it would remove the item from the digest. '
+                          'That is an expiry decision, not a date correction, so '
+                          'it needs &include_now_past=1 to act on. The honest '
+                          'reading of these rows is STALE, not misdated.'),
+        'now_past_candidates': [_public(c) for c in all_now_past],
         'skipped': agg_skipped,
         'skipped_note': ('skipped_title_date_before_creation is the separate '
                          'unverifiable class (evening handoff §6) and is NEVER '

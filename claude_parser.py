@@ -326,6 +326,15 @@ def _title_date_contradiction(title, assigned_iso):
         # correctable. Slash/dot forms and year-bearing dates are unaffected.
         if _dr.bare_hyphen_pair_without_month(title):
             return (None, '')
+        # A range written as TWO FULL dates ("Monday, June 29th, 2026 -
+        # Thursday, August 20th, 2026", "(08/31/2026-09/04/2026)") is the same
+        # abstention as the compact "July 6-10" form, which names_a_date_range
+        # above already covers. Here the stored date is usually the range END, so
+        # taking the title's first date moves a camp session's row from its last
+        # day to its first. Found by hand-reading the first fleet dry run
+        # (2026-07-29): 4 of 47 candidates.
+        if _dr.names_a_two_date_range(title):
+            return (None, '')
         resolved, cue = _dr.resolve_reference(title, anchor)
         # Explicit calendar classes ONLY. A weekday or a relative phrase does
         # not out-rank an assigned date; an explicit month/day does.
@@ -352,6 +361,23 @@ def _title_date_contradiction(title, assigned_iso):
             if best:
                 resolved = best[1]
         if resolved.isoformat() == anchor:
+            return (None, '')
+        # The two cue-scoped abstentions run LAST, because both ask the same
+        # question about the date we just settled on: is this date the one the
+        # title says the thing ENDS/RESUMES on, or the one it moved OFF? Both
+        # compare month/day only — the cue's date and ours are year-normalized by
+        # different rules, and the year is not what makes these wrong.
+        #
+        # TERMINAL/RESUME: "Closed for Winter Break (through Jan 3)" stored on
+        # Dec 22 is already right; Jan 3 is when it reopens. 3 of 47 candidates.
+        term = _dr.terminal_month_day(title, anchor)
+        if term and (resolved.month, resolved.day) == term:
+            return (None, '')
+        # SUPERSEDED: "(transferred from June 19)" — the title says in words that
+        # this date is the OLD one. Scoped to the date AFTER the cue, so "Ari camp
+        # day - September 3 (transferred from June 19)" still corrects to Sep 3.
+        sup = _dr.superseded_month_day(title, anchor)
+        if sup and (resolved.month, resolved.day) == sup:
             return (None, '')
         return (resolved.isoformat(), cue)
     except Exception:

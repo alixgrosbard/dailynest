@@ -314,6 +314,117 @@ def bare_hyphen_pair_without_month(text) -> bool:
         return False
 
 
+# --- Correction-time abstentions, round 2 (2026-07-29) -----------------------
+# The FIRST fleet dry run of the stored-date repair tool produced 47 candidates.
+# Read by hand, 20 of them should never have been offered. Three classes, every
+# one with real customer rows behind it. They live HERE, beside the other two
+# abstentions, because BOTH callers must inherit them: the parse-time title-date
+# rule and the retro repair tool. A class fixed in one and not the other is how
+# new mail keeps getting these wrong.
+
+# 1. TERMINAL / RESUME dates. The date names when something ENDS or STARTS BACK
+#    UP, not when the item happens. "Closed for Winter Break (through Jan 3)"
+#    stored on Dec 22 is CORRECT — Dec 22 is when the closure begins; correcting
+#    it moves the event onto its own end date. Real rows (2026-07-29 dry run):
+#    stored 2026-12-22 -> "…(through Jan 3)"; stored 2026-11-25 -> "…(through
+#    Nov 29)"; stored 2027-01-03 -> "No Clinics End (Holiday Break resumes
+#    Jan 4)".
+#    The verb cues are deliberately the -s / -ing forms ONLY, never the bare
+#    imperative. "Return the health form due 08-08-2026" and "End of year party
+#    June 12" are ordinary action titles whose first word is the verb, and a bare
+#    'return' / 'end' cue swallowed both in the first cut of this rule (caught by
+#    running the currently-safe candidates back through it). "School returns
+#    Jan 5" and "Camp ends Aug 20" — the shapes we actually mean — always carry
+#    the inflection.
+_TERMINAL_CUE_RE = re.compile(
+    r'\b(?:through|thru|until|till|resumes|resuming|reopens|reopening|'
+    r're-opens|re-opening|returns|returning|ends|ending|back\s+on)\b', re.I)
+
+# 2. SUPERSEDED / MOVED-FROM dates. The title says outright that this date is the
+#    OLD one. Real rows: "NORY UES Summer Camp (transferred from June 19)" stored
+#    2026-09-03 (June 19 is what it moved OFF); and "Ari camp day - September 3
+#    (transferred from June 19)" stored 2026-09-04, where September 3 IS the
+#    right correction. So the abstention is scoped to the date that FOLLOWS the
+#    cue, never to every date in the title.
+_SUPERSEDED_CUE_RE = re.compile(
+    r'\b(?:transferred\s+from|moved\s+from|rescheduled\s+from|'
+    r'changed\s+from|switched\s+from|was\s+originally|originally\s+scheduled|'
+    r'originally|previously|formerly|instead\s+of)\b', re.I)
+
+# 3. RANGES WRITTEN AS TWO FULL DATES. names_a_date_range catches the compact
+#    form ("July 6-10") but not two spelled-out dates each carrying its own year,
+#    nor two slash-dates. In these the stored date is the range END and the
+#    title's first date is the START, so a "correction" silently swaps end for
+#    start — a behavior change nobody agreed to. Real rows: "Riley Ormond 6 Weeks
+#    Monday, June 29th, 2026 - Thursday, August 20th, 2026" stored 2026-08-20;
+#    "…Tuesday, August 4th - Wednesday, August 5th" stored 2026-08-05; "Family
+#    Camp Week 11 (08/31/2026-09/04/2026)" stored 2026-09-04.
+_MD_NAME_TOKEN = (r'(?:' + _MONTH_ALT + r')\.?\s+\d{1,2}' + _ORDINAL +
+                  r'(?:\s*,?\s*\d{4})?')
+_SLASH_TOKEN = r'\d{1,2}/\d{1,2}(?:/\d{2,4})?'
+# The join: a dash of any width, or the words. The optional word after it absorbs
+# a weekday that introduces the second date ("- Thursday, August 20th").
+_RANGE_JOIN = (r'\s*(?:[-–—]|\bto\b|\bthrough\b|\bthru\b|\buntil\b)\s*'
+               r'(?:[A-Za-z]{3,9}\.?,?\s*)?')
+_TWO_DATE_RANGE_RE = re.compile(
+    r'(?:' + _MD_NAME_TOKEN + _RANGE_JOIN + _MD_NAME_TOKEN + r')'
+    r'|(?:' + _SLASH_TOKEN + _RANGE_JOIN + _SLASH_TOKEN + r')', re.I)
+
+
+def names_a_two_date_range(text) -> bool:
+    """True when `text` names a range as TWO full dates — two month-name dates or
+    two slash-dates joined by a dash / "to" / "through". Complements
+    names_a_date_range, which only catches the compact "July 6-10" shape.
+
+    A caller that must land on ONE day cannot do it from either form without
+    guessing, and here the guess is worse than usual: the stored date is
+    typically the range END, so "correcting" to the start moves a camp session's
+    row from its last day to its first. Pure; never raises."""
+    try:
+        return bool(text) and bool(_TWO_DATE_RANGE_RE.search(text))
+    except Exception:
+        return False
+
+
+def _month_day_after_cue(text, cue_re, anchor_iso):
+    """(month, day) of the first explicit calendar date that FOLLOWS a cue match,
+    or None. Year is deliberately dropped: the caller compares against a date it
+    has already year-normalized, so comparing month/day sidesteps two different
+    year-rolling rules disagreeing. Pure; never raises."""
+    try:
+        t = text or ''
+        m = cue_re.search(t)
+        if not m:
+            return None
+        resolved, cue = resolve_reference(t[m.end():], anchor_iso)
+        if resolved is None or cue not in ('md_name', 'md_num', 'iso'):
+            return None
+        return (resolved.month, resolved.day)
+    except Exception:
+        return None
+
+
+def terminal_month_day(text, anchor_iso):
+    """(month, day) of the date following a TERMINAL/RESUME cue ('through',
+    'until', 'resumes', 'reopens', 'ends', 'back on'), or None.
+
+    A correcting caller abstains when this equals the date it was about to write:
+    that date is when the thing ENDS or RESUMES, not when the item happens.
+    Scoped to the date after the cue so a title carrying both a real date and a
+    terminal one keeps its correctable date. Pure; never raises."""
+    return _month_day_after_cue(text, _TERMINAL_CUE_RE, anchor_iso)
+
+
+def superseded_month_day(text, anchor_iso):
+    """(month, day) of the date following a MOVED-FROM cue ('transferred from',
+    'rescheduled from', 'originally', 'instead of', ...), or None.
+
+    A correcting caller abstains when this equals the date it was about to write:
+    the title says in words that this date is the one the event moved OFF.
+    Pure; never raises."""
+    return _month_day_after_cue(text, _SUPERSEDED_CUE_RE, anchor_iso)
+
+
 def resolve_reference(text, anchor_iso):
     """Deterministically resolve the FIRST date reference in `text` against the
     anchor. Returns (resolved_date_or_None, cue_tag). Pure; ladder order matches
