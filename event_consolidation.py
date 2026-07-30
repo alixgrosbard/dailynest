@@ -71,6 +71,51 @@ def _camp_drift_collapse_enabled():
         in ('1', 'true', 'yes', 'on'))
 
 
+def _closure_day_merge_abstain_enabled():
+    """CLOSURE_DAY_MERGE_ABSTAIN — DEFAULT OFF, read at call time.
+
+    Independent of CLOSURE_SCHEDULE_CHANGE_ROUTING on purpose (R6): that flag
+    routes closures to `schedule_changes`; this one stops the FINAL
+    consolidate_event_lists pass from re-collapsing the two days that flag's
+    own dedup protection deliberately kept apart (digest_sender
+    `_v2_dedup_events`, closure branch). Either can be rolled back alone.
+
+    ON = two closure-class rows on DIFFERENT calendar days are never the same
+    event. OFF = byte-identical to today.
+    """
+    return os.environ.get('CLOSURE_DAY_MERGE_ABSTAIN', '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _is_closure_row(row):
+    """True iff the row's TITLE says school is not in session that day.
+
+    Deliberately reuses digest_sender's `_is_closure_text` (the same
+    high-precision vocabulary rule 7c and the closure twin-dedup already use)
+    rather than minting a second regex that can drift out of step. Imported
+    lazily — event_consolidation is only ever called from the render path, so
+    digest_sender is already loaded, and the module stays importable on its own.
+    Fail-open: any error returns False, which means "not closure-class", which
+    means the merge rules behave exactly as they do today.
+    """
+    try:
+        from digest_sender import _is_closure_text
+        return bool(_is_closure_text(row.get('title') or ''))
+    except Exception:
+        return False
+
+
+def _closure_days_differ(a, b):
+    """True iff BOTH rows carry a real calendar day and those days differ.
+
+    Both-dated is load-bearing: a DATELESS prep/logistics row must keep folding
+    into its dated parent (the camp cross-bin same-source path), and '' != a real
+    date would otherwise read as "different days".
+    """
+    da, db = _get_date(a)[:10], _get_date(b)[:10]
+    return bool(da) and bool(db) and da != db
+
+
 def _norm_ws(s):
     """Whitespace + case normalized text for byte-identity comparison."""
     return ' '.join((s or '').split()).lower()
@@ -387,6 +432,30 @@ def _same_event(a, b, reg_lowers=frozenset()):
     # distinct-titled distinct-kid pair (Hazel's swim vs Etta's swim) always
     # stands alone. See _cross_kid_fold_blocked for the anchor.
     if _cross_kid_fold_blocked(a, b, reg_lowers):
+        return False
+    # CLOSURE DAY ABSTAIN (CLOSURE_DAY_MERGE_ABSTAIN, default OFF). Two rows
+    # that BOTH say school is not in session, on DIFFERENT calendar days, are
+    # two days off — two separate childcare decisions — not one fact in two
+    # shapes. Without this, the non-camp branch below (which has no date gate at
+    # all, by design, so a re-scanned invite with a drifted date still folds)
+    # merged "No school" Sep 23 with "No school" Sep 24 into ONE row, undoing
+    # the protection CLOSURE_SCHEDULE_CHANGE_ROUTING had already built into
+    # _v2_dedup_events. Back-to-school calendars are full of two-day closures,
+    # conference-day pairs and staggered starts.
+    #
+    # Deliberately narrow — the ONLY merge paths this can change an answer on:
+    #   * the non-camp title-overlap branch (the reproduced defect), and
+    #   * the camp _cross_date_fold branch (same class, same harm: an
+    #     after-school program's own "No school" notices on adjacent days).
+    # It CANNOT touch: the camp-prep fold or the thread+placeholder fold (both
+    # require the SAME day), the camp cross-bin same-source fold (requires one
+    # DATELESS row), same-day closure twin dedup (same day), or any pair where
+    # either side is not closure-class — an early dismissal beside a closure,
+    # a spirit day, a camp first-day, a drifted birthday invite. Those all stay
+    # byte-identical.
+    if (_closure_day_merge_abstain_enabled()
+            and _closure_days_differ(a, b)
+            and _is_closure_row(a) and _is_closure_row(b)):
         return False
     # CAMP-PREP FOLD (Track C, founder 2026-06-23). Prep instructions in a camp's
     # bus/welcome/packing email are often extracted WITHOUT the camp sender, so
