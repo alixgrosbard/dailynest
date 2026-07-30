@@ -1687,6 +1687,36 @@ def _summary_truncation_guard_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _hero_label_cut_ellipsis_enabled() -> bool:
+    """HERO_LABEL_CUT_ELLIPSIS — DEFAULT OFF. Makes the countdown hero's
+    "Next up: ..." label ADMIT that it was cut.
+
+    #267 class A, the case the ellipsis discriminator misses. The digest ROW
+    title is cut by _v2_new_title_cap, which always appends "..." — so there a
+    trailing ellipsis really does mean "the renderer did this". The hero
+    narrative instead labels the item with subject_voice._short_thing, a 34-char
+    word-boundary cut that appends NOTHING: "Complete the Over the Counter
+    Medication Form" renders as "Next up: Lucie's Complete the Over the Counter
+    on August 6." and "Confirm which weeks Riley is attending Camp Ramaquois..."
+    as "Next up: Lucie's Confirm which weeks Riley on August 6." (the founder's
+    own 2026-07-19 sighting). Both read as a sentence the parser broke, which is
+    how this class kept getting misfiled and fixed in the wrong layer.
+
+    When ON: a label _short_thing actually shortened gets a trailing ellipsis, so
+    a cut label can never masquerade as the whole title (founder rule, 2026-07-19:
+    "a cut title must LOOK cut"). Labels that fit are untouched.
+
+    Scope is the hero narrative ONLY. The other two _short_thing callers are the
+    voice SUBJECT and the "Also: ..." PREHEADER, both of which carry an explicit
+    no-ellipsis contract (title_utils preheader_clean, FIX 2a) — adding one there
+    would contradict a founder decision, so it is deliberately not done here.
+
+    Read at call time so a Render env-var flip takes effect on the next send with
+    no redeploy. OFF = byte-identical. Fail-open at the call site."""
+    v = (os.environ.get('HERO_LABEL_CUT_ELLIPSIS') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _false_quiet_actions_check_enabled() -> bool:
     """FALSE_QUIET_ACTIONS_CHECK (default OFF). Extends the _false_quiet guard in
     _v2_narrative_html to also fire when the digest contains action items but no
@@ -16205,6 +16235,16 @@ class DigestSender:
             import subject_voice as _sv_hz
             raw_title = (item.get('title') or item.get('task') or '').strip()
             core = _sv_hz._short_thing(raw_title) or 'something'
+            # HERO_LABEL_CUT_ELLIPSIS (default OFF): _short_thing's 34-char cut
+            # appends nothing, so a shortened label reads as a complete phrase
+            # ("Next up: Lucie's Confirm which weeks Riley on August 6."). Mark
+            # the cut. Fail-open: any error keeps the label exactly as today.
+            if core != 'something' and _hero_label_cut_ellipsis_enabled():
+                try:
+                    if _sv_hz.short_thing_was_cut(raw_title):
+                        core = core.rstrip(' ,;:-') + '…'
+                except Exception as _hl_e:
+                    print(f"[hero-label] cut mark skipped (non-fatal): {_hl_e}")
             poss = self._v2_horizon_kid_possessive(
                 item.get('child') or item.get('child_name'))
             # HORIZON_ACTION_POSS_FIX (default OFF): an action item whose

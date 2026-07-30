@@ -422,6 +422,62 @@ def _content_quality_fixes_enabled() -> bool:
     return env_flag('CONTENT_QUALITY_FIXES', default_on=False)
 
 
+def _title_completeness_prompt_enabled() -> bool:
+    """TITLE_COMPLETENESS_PROMPT — DEFAULT OFF. Gates the TITLE COMPLETENESS
+    prompt block (`_TITLE_COMPLETENESS_RULE`) that forbids emitting a title/task
+    which stops mid-phrase.
+
+    This is the PARSER half of the truncated-title class (#267 class C). The
+    renderer's own cuts are already boundary-aware and ellipsed (digest_sender.
+    _v2_new_title_cap, 120 chars), so a rendered title SHORTER than that cap
+    which reads mid-sentence was stored incomplete by extraction — no render
+    guard can recover the missing words. Anchors (2026-07-28 repair queue,
+    FUTURE-dated rows, so they are in live upcoming digests): "Return to
+    SchoolDoc account to update any health" and "Check in with Camp Nurse with
+    child" — both rendered VERBATIM, neither carried an ellipsis.
+
+    Read at call time so a Render env-var flip takes effect on the next parse
+    with no redeploy. OFF = byte-identical prompt to today."""
+    from user_config import env_flag
+    return env_flag('TITLE_COMPLETENESS_PROMPT', default_on=False)
+
+
+# The TITLE COMPLETENESS text, stored as a constant so the gating test can
+# assert exact presence/absence. Leading AND trailing "\n" so it slots between
+# the EVENT TITLE QUALITY block and "ACTION-EVENT LINKING rules:" byte-cleanly
+# (blank line either side); when the block is '' the surrounding prompt is
+# BYTE-IDENTICAL to today.
+_TITLE_COMPLETENESS_RULE = (
+    "\n"
+    "TITLE COMPLETENESS rule (applies to BOTH the event `title` and the action\n"
+    "`task`):\n"
+    "- A title is a COMPLETE phrase or it is nothing. It must read on its own\n"
+    "  with no missing tail. NEVER stop mid-phrase to keep a title short.\n"
+    "- NEVER end a title on a word that promises more text the reader never\n"
+    "  gets: a preposition (with, to, for, of, in, on, at, by, from, about),\n"
+    "  an article (a, an, the), a conjunction (and, or, but), an auxiliary\n"
+    "  (is, are, will, has, have, can), or a bare determiner/modifier\n"
+    "  (any, every, all, each, some, other).\n"
+    "- NEVER end a title on a NOUN MODIFIER whose head noun is missing:\n"
+    "  - NO:  \"Return to SchoolDoc account to update any health\"\n"
+    "    YES: \"Return to SchoolDoc account to update health information\"\n"
+    "  - NO:  \"Check in with Camp Nurse with child\"\n"
+    "    YES: \"Check in with the camp nurse with your child's medications\"\n"
+    "- If the source line you are quoting is ITSELF cut off (an email body that\n"
+    "  ends mid-sentence, a clipped subject, a wrapped table cell), do NOT copy\n"
+    "  the fragment. Either finish the phrase from elsewhere in the SAME email,\n"
+    "  or write a shorter title that IS complete. Never invent the missing words.\n"
+    "- Never signal incompleteness with punctuation. A title must not end in\n"
+    "  \"...\", an ellipsis character, a dash, a comma, or an open parenthesis.\n"
+    "  The digest adds its own ellipsis when IT shortens a title; a title that\n"
+    "  arrives already ellipsed is indistinguishable from that and cannot be\n"
+    "  repaired downstream.\n"
+    "- SELF-CHECK before emitting: read the title back. If a listener would ask\n"
+    "  \"...update any health WHAT?\", it is incomplete. Shorten until it is a\n"
+    "  whole phrase. A SHORTER COMPLETE title always beats a longer cut one.\n"
+)
+
+
 def _shared_camp_fanout_enabled() -> bool:
     """Default-OFF flag. On = a post-extraction pass attributes a camp-WIDE item
     ('Water Day', 'Camp Closed') from a camp that 2+ registered kids attend to
@@ -6225,6 +6281,13 @@ Return ONLY this JSON shape, no other text:
                              if _season_start_extraction_enabled()
                              else _RULE_4_RECURRENCE_BASE)
 
+        # TITLE COMPLETENESS (#267 class C — the parser storing a title that
+        # stops mid-phrase). Rides TITLE_COMPLETENESS_PROMPT, default OFF, read
+        # at call time. Flag OFF = '' = byte-identical prompt.
+        title_completeness_block = (_TITLE_COMPLETENESS_RULE
+                                    if _title_completeness_prompt_enabled()
+                                    else '')
+
         prompt = f"""{self._role_header()}
 
 {personalization}{child_profiles_block}{sender_kid_bindings_block}{history_priors_block}{user_name_guard}TODAY'S DATE: {self._prompt_today_display()}
@@ -7069,7 +7132,7 @@ EVENT TITLE QUALITY rules:
 - NEVER dump raw data into the title. Mailing addresses go in `location`,
   not the title ("send checks to Camp Cedar" — NOT the full street address).
 - Strip trailing marketing suffixes ("... EVENT", "... PERK", "... SALE").
-
+{title_completeness_block}
 ACTION-EVENT LINKING rules:
 - The action_items schema has a `related_event_title` field. Populate it
   ONLY when the action is a PREREQUISITE for an event you are also

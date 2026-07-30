@@ -416,6 +416,33 @@ def _short_thing(text: str) -> str:
     return _strip_dangling_tail(cut)
 
 
+def short_thing_was_cut(text: str) -> bool:
+    """True when _short_thing() DROPPED words from `text`.
+
+    THE TRUNCATION DISCRIMINATOR HAS A THIRD CASE (#267). The digest row title
+    is cut by digest_sender._v2_new_title_cap, which ALWAYS appends "..." — so
+    "ends in an ellipsis = the renderer cut it" holds there. _short_thing's
+    34-char label cut appends NOTHING, so its output ("Confirm which weeks
+    Riley", "Complete the Over the Counter") reads exactly like a title the
+    PARSER stored incomplete. That is a renderer cut wearing the parser class's
+    clothes, and it is why this predicate exists: it lets a caller mark the cut
+    instead of guessing which layer produced the fragment.
+
+    Reports the sanitize/normalize pipeline's own answer (it calls _short_thing)
+    rather than re-deriving the cut, so it can never disagree with what was
+    actually rendered. The dangling-tail retreat counts as a cut too — a word
+    was dropped either way. Pure; never raises (False on any error, which is the
+    fail-open direction: the caller then leaves the label exactly as today)."""
+    try:
+        core, _ = _normalize_title(text or '')
+        t = _sanitize_slot(core)
+        t = _TRAILING_DATE_RE.sub('', t).strip(' .,:;-')
+        out = _short_thing(text)
+        return bool(t) and bool(out) and len(out) < len(t)
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Single-item composer
 # ---------------------------------------------------------------------------
