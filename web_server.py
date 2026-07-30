@@ -31489,6 +31489,11 @@ _KNOWN_FLAGS = (
     # render-time dedup (digest_sender.py, 2026-07-29 repair-queue classes)
     ('CROSS_BIN_RESTATEMENT_DRIFT', 'bool', None),
     ('DISTINCT_DAY_MERGE_ABSTAIN', 'bool', None),
+    # storage-time dedup vs machine-hidden rows (database.py, 2026-07-30
+    # Aug 14 tombstone incident): a dedup hit against a judge-hidden row
+    # resurrects it instead of swallowing the re-arrival. Parent dismissals
+    # and parent-derived hides keep suppressing in both flag states.
+    ('DEDUP_RESURRECT_MACHINE_HIDES', 'bool', None),
     # September phase-in class (founder Pre-K specimen, 2026-07-16):
     # other-group rows hidden recoverably (group_scope.py) + same-day
     # generic/specific twin fold (claude_parser._dedupe_events series arm;

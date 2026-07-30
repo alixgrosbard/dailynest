@@ -425,6 +425,137 @@ def _reason_is_floored(reason: str) -> bool:
     return False
 
 
+def _dedup_resurrect_machine_hides_enabled() -> bool:
+    """Default-OFF flag (DEDUP_RESURRECT_MACHINE_HIDES). The Aug 14 tombstone
+    incident (2026-07-30): storage-time dedup in add_pending_event /
+    add_action_item matches new arrivals against existing rows REGARDLESS of
+    hidden_at, so a machine-hidden row (e.g. hidden_reason='judge_relevance')
+    permanently swallows every future arrival of the same item — one wrong
+    machine guess is irreversible, on every email ("Last Day of Camp Aug 14"
+    re-sent three times, swallowed three times).
+
+    ON = a dedup hit against a MACHINE-hidden row (hidden_at set,
+    dismissed_at NULL, user_unhidden_at NULL, hidden_reason in the
+    resurrectable set below) RESURRECTS the row: hidden_at/hidden_reason are
+    cleared, the prior reason is recorded in `resurrected_from` for audit, and
+    the normal dedup merge/return continues. Rationale: a re-arrival (the
+    school reminding again, the parent re-texting the flyer) is evidence the
+    machine hide was wrong.
+
+    A row DISMISSED by the parent keeps suppressing re-adds in BOTH flag
+    states — a dismissal is the parent's own decision. A row the parent
+    explicitly unhid (user_unhidden_at set) is already visible; normal dedup.
+
+    Read at call time so a Render env flip takes effect on the next scan with
+    no redeploy. OFF = byte-identical to today (the swallow)."""
+    import os as _os
+    return (_os.environ.get('DEDUP_RESURRECT_MACHINE_HIDES', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# Which hidden_reason values a fresh dedup hit may resurrect. EXPLICIT
+# ALLOWLIST on purpose: an unknown/future reason defaults to today's behavior
+# (keep suppressing) — the conservative direction. Full live vocabulary as of
+# 2026-07-30, with the classification decision per reason:
+#
+#   reason                          writer                       class      resurrect?
+#   ------------------------------  ---------------------------  ---------  ----------
+#   judge_relevance                 judge_consumer/judge_sweep   MACHINE    YES — AI relevance guess; re-arrival is the counter-signal (the incident)
+#   judge_relevance:topic_rematch   main.py born-hide pass       MACHINE    YES — derived purely from judge hides (get_hidden_topics seeds ONLY from judge_relevance*)
+#   grade_mismatch                  pipeline filter (B-9)        MACHINE    no — deterministic; the filter re-fires on the same content, re-arrival isn't counter-evidence
+#   marketing_sender                attribution_rules + admin    MACHINE    no — bulk mail re-sends by nature; repetition is the medium, not a relevance signal (also footer-excluded)
+#   marketing_content               family_filters               MACHINE    no — same bulk/commercial class
+#   marketing_cleanup               admin cleanup endpoint       MACHINE    no — same
+#   transactional_cleanup           admin cleanup endpoint       MACHINE    no — same
+#   sender_cleanup                  admin cleanup endpoint       MACHINE    no — same
+#   legal_boilerplate               family_filters / main.py     MACHINE    no — boilerplate repeats inherently
+#   boilerplate_fineprint           family_filters               MACHINE    no — same
+#   out_of_season                   date_sanity                  MACHINE    no — deterministic date rule, re-fires on same content
+#   family_noise                    membership_org_filter et al  MACHINE    no — conservative flag-gated filter; re-runs per arrival
+#   other_group                     group_scope                  MACHINE    no — deterministic group-scope rule
+#   expired_moment                  todo_hygiene                 MACHINE    no — deterministic time-based; hygiene re-applies anyway
+#   superseded_by_fresher           event_reconcile              MACHINE    no — a fresher-source row EXISTS and is visible; resurrecting the loser would duplicate
+#   source_overextraction           admin repair endpoint        HUMAN-ADJ  no — founder-triggered repair decision
+#   render_sanity                   digest_sender render guard   MACHINE    no — row is defective at render; a re-arrival merge doesn't prove it renders now
+#   editor:<class>                  qc_quality_review            MACHINE    no (for now) — AI editor; 'editor:duplicate' especially must never resurrect. Candidate for later inclusion of non-duplicate classes.
+#   critic_cleanup:<reason>         radar_critic_sweep           MACHINE    no (for now) — same posture as editor:*
+#   user_undo                       db.undo_sms_source           PARENT     NEVER — the parent's own UNDO of an SMS-minted item
+#   unknown                         main.py fallback             ?          no — unclassifiable, stay suppressive
+#   (LUP learned patterns)          digest_sender render-time    PARENT     n/a — LUP hides at RENDER time and never writes hidden_reason; derived from the parent's own dismiss history, so if it ever gains a stored reason it must stay suppressive
+RESURRECTABLE_HIDE_REASONS = frozenset({'judge_relevance'})
+RESURRECTABLE_HIDE_REASON_PREFIXES = ('judge_relevance:',)
+
+
+def _hide_reason_is_resurrectable(reason) -> bool:
+    """True iff a dedup hit against a row hidden under `reason` may resurrect
+    it. Explicit allowlist (see the classification table above): unknown or
+    empty reasons stay suppressive."""
+    r = (reason or '').strip().lower()
+    if not r:
+        return False
+    if r in RESURRECTABLE_HIDE_REASONS:
+        return True
+    return any(r.startswith(p) for p in RESURRECTABLE_HIDE_REASON_PREFIXES)
+
+
+def _maybe_resurrect_hidden_row(cursor, table: str, id_col: str,
+                                row_id: str) -> bool:
+    """Called at every storage-time dedup hit, right before the existing row's
+    id is returned. When DEDUP_RESURRECT_MACHINE_HIDES is ON and the matched
+    row is MACHINE-hidden under a resurrectable reason (see table above),
+    clear the hide so the re-arrival makes the item visible again. Records
+    the prior reason in `resurrected_from` for audit.
+
+    Guards, in order:
+      * flag OFF                      -> no-op (byte-identical pinned)
+      * row visible (hidden_at NULL)  -> no-op (normal dedup)
+      * dismissed_at set              -> no-op (parent decision, pinned)
+      * user_unhidden_at set          -> no-op (parent already recovered it;
+                                        belt-and-braces — such a row is
+                                        normally visible anyway)
+      * reason not in allowlist       -> no-op (stays suppressive)
+
+    Fully fail-open: any error keeps today's behavior (the swallow) and never
+    raises into the dedup path. Returns True iff a resurrection happened."""
+    if not _dedup_resurrect_machine_hides_enabled():
+        return False
+    try:
+        cursor.execute(
+            f"SELECT hidden_at, hidden_reason, dismissed_at, user_unhidden_at "
+            f"FROM {table} WHERE {id_col} = ?",
+            (row_id,),
+        )
+        r = cursor.fetchone()
+        if not r:
+            return False
+        hidden_at, hidden_reason = r[0], r[1]
+        dismissed_at, user_unhidden_at = r[2], r[3]
+        if hidden_at is None:
+            return False
+        if dismissed_at is not None:
+            return False
+        if user_unhidden_at is not None:
+            return False
+        if not _hide_reason_is_resurrectable(hidden_reason):
+            return False
+        cursor.execute(
+            f"UPDATE {table} SET hidden_at = NULL, hidden_reason = NULL, "
+            f"resurrected_from = ? WHERE {id_col} = ?",
+            (hidden_reason, row_id),
+        )
+        cursor.connection.commit()
+        print(f"[dedup] resurrected hidden row {row_id} "
+              f"(was hidden_reason={hidden_reason}) on re-arrival")
+        return True
+    except Exception as e:
+        # Fail-open: an error must keep the item exactly as it was (the
+        # existing swallow), never break storage.
+        print(f"[dedup] resurrect check failed for {table}.{row_id} "
+              f"(non-fatal, keeping current state): "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return False
+
+
 def _names_exactly_one_registered_kid(text: str, children) -> bool:
     """True iff `text` (a title/task) names EXACTLY ONE registered first name.
     Reuses attribution_rules' word-boundary + common-word-possessive detector so
@@ -2190,6 +2321,18 @@ class Database:
                         print(f"[DB Migration] Added user_unhidden_at column to {table}")
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
+                # DEDUP_RESURRECT_MACHINE_HIDES (2026-07-30 Aug 14 tombstone):
+                # when a dedup hit resurrects a machine-hidden row, the prior
+                # hidden_reason is preserved here for audit. NULL = the row was
+                # never resurrected.
+                try:
+                    cursor.execute(f"SELECT resurrected_from FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN resurrected_from TEXT")
+                        print(f"[DB Migration] Added resurrected_from column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.resurrected_from warning: {e}")
 
             # PILL_EVIDENCE_BAR (2026-07-08): attribution_evidence records WHY a
             # row is attributed to its kid, stamped at parse time after all
@@ -6102,6 +6245,11 @@ class Database:
                             f"dropped drifted copy dated {date_part} "
                             f"(email={source_email_id})"
                         )
+                        # Tombstone fix: a machine-hidden survivor is
+                        # resurrected by the re-arrival (flag-gated, fail-open).
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'])
                         return row['event_id']
 
         # Dedupe: check if this user already has a similar event on the same date.
@@ -6170,6 +6318,12 @@ class Database:
                                 list(updates.values()) + [row['event_id']]
                             )
                             conn.commit()
+                        # Tombstone fix (Aug 14 incident): if the matched row
+                        # was machine-hidden, this re-arrival is evidence the
+                        # hide was wrong — resurrect it (flag-gated, fail-open).
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'])
                         return row['event_id']
 
         # Fix #2 (2026-06-04): demote an obvious activity_type='camp' OVER-tag
@@ -6233,6 +6387,10 @@ class Database:
                 )
                 if existing and existing[0]:
                     conn.commit()
+                    # Tombstone fix: the index-level dedup can also swallow a
+                    # re-arrival against a machine-hidden row (flag-gated).
+                    _maybe_resurrect_hidden_row(
+                        cursor, 'pending_events', 'event_id', existing[0])
                     return existing[0]
                 # Index says a row exists but the SELECT couldn't find
                 # it. Should be unreachable; the log above flags it.
@@ -6816,6 +6974,11 @@ class Database:
                 )
                 for _row in cursor.fetchall():
                     if _normalize_event_title(_row['task'] or '') == _stage1_norm:
+                        # Tombstone fix (Aug 14 incident): a machine-hidden
+                        # match is resurrected by the re-arrival (flag-gated,
+                        # fail-open). Applies at every dedup stage.
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'action_items', 'item_id', _row['item_id'])
                         return _row['item_id']
 
             # Stage 2b — EXACT-text twin dedup across source emails
@@ -6859,6 +7022,8 @@ class Database:
                             f"item_id={row['item_id']} - returning "
                             f"existing to prevent reminder-spam dups"
                         )
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'action_items', 'item_id', row['item_id'])
                         return row['item_id']
 
             # Stage 2c — AMOUNT-SIGNATURE dedup (2026-06-28 Frances spot-check:
@@ -6900,6 +7065,9 @@ class Database:
                                 f"existing item_id={row['item_id']} "
                                 f"(task={row['task']!r}) - returning existing"
                             )
+                            _maybe_resurrect_hidden_row(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'])
                             return row['item_id']
 
             # Stage 2
@@ -6945,6 +7113,9 @@ class Database:
                                 f"{existing_task!r}, deadline={date_part}) "
                                 f"- returning existing to preserve dismiss"
                             )
+                            _maybe_resurrect_hidden_row(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'])
                             return row['item_id']
 
             # INSERT — same connection so the dedup SELECTs and the
