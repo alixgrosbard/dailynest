@@ -908,11 +908,21 @@ def _dedicated_user_submitted_prompt_enabled() -> bool:
     shared-prompt-with-exemptions path (today's behavior, byte-identical).
     ON = the new dedicated prompt in _parse_user_submitted_batch.
 
-    Stays OFF until /admin/sms/extraction-bench confirms the new prompt
-    returns every dated item on the frozen founder screenshots — no real
-    inbound SMS should hit an unproven prompt. I have no local
-    ANTHROPIC_API_KEY, so this can only be proven server-side, on Render,
-    where the key lives; that is what the bench is for."""
+    PROVEN AND LIVE 2026-07-30. /admin/sms/extraction-bench ran all four
+    frozen founder screenshots against the real model with this prompt:
+    verdict PASS on every one, including the camp newsletter that had
+    returned 2 of 4 dated items three separate times (raw pre-guard
+    capture confirmed the model itself now returns all four, so nothing
+    downstream was ever eating them — it was the shared inbox-scanning
+    prompt's curation instinct). SMS_DEDICATED_EXTRACTION_PROMPT=1 is set
+    in Render.
+
+    Kept as an env flag rather than hardcoded so it stays a one-flip
+    rollback (house pattern). The DEFAULT is still False so tests and any
+    unconfigured environment keep the old path; production is switched on
+    by the env var. Before changing this prompt, re-run the bench —
+    that is the standing gate, and it is the only thing that catches
+    under-extraction, since every offline test injects the parsed result."""
     from user_config import env_flag
     return env_flag('SMS_DEDICATED_EXTRACTION_PROMPT', default_on=False)
 
