@@ -1027,6 +1027,16 @@ def run_class_audit(user_id, start_date, end_date,
                                       temperature=audit_temperature_sent)
     tags_by_id = {}
     tag_failures = 0
+    # Diagnosability (2026-07-30): batch failures were print-only, so a
+    # 20/20-failed run reported "degraded" with no reachable cause (Render
+    # logs are not queryable from the outside). Carry the first few
+    # exception strings in the payload itself.
+    first_errors = []
+
+    def _note_error(stage, exc):
+        if len(first_errors) < 5:
+            first_errors.append(f'{stage}: {type(exc).__name__}: {exc}'[:400])
+
     for i in range(0, len(meta), TAG_BATCH_SIZE):
         chunk = meta[i:i + TAG_BATCH_SIZE]
         try:
@@ -1037,6 +1047,7 @@ def run_class_audit(user_id, start_date, end_date,
         except Exception as e:
             print(f'[class-audit] tag batch {i // TAG_BATCH_SIZE} '
                   f'failed: {e}')
+            _note_error(f'tag_batch_{i // TAG_BATCH_SIZE}', e)
             tag_failures += 1
             continue
         rows = {}
@@ -1096,6 +1107,7 @@ def run_class_audit(user_id, start_date, end_date,
             b = parse_fn(parser, chunk) or {}
         except Exception as e:
             print(f'[class-audit] parse batch {i // bsize} failed: {e}')
+            _note_error(f'parse_batch_{i // bsize}', e)
             continue
         _stamp_ids_all(b, chunk)
         for k in parsed:
@@ -1169,6 +1181,7 @@ def run_class_audit(user_id, start_date, end_date,
         except Exception as e:
             print(f'[class-audit] demand batch {i // DEMAND_BATCH_SIZE} '
                   f'failed: {e}')
+            _note_error(f'demand_batch_{i // DEMAND_BATCH_SIZE}', e)
             demand_failures += 1
             continue
         rows = {}
@@ -1249,6 +1262,9 @@ def run_class_audit(user_id, start_date, end_date,
             'extracted_kid_profile_signals':
                 len(parsed['kid_profile_signals']),
             'max_emails_cap': max_emails,
+            # First few batch-failure exceptions (tag/parse/demand), so a
+            # degraded run carries its own cause. [] on a clean run.
+            'first_errors': first_errors,
         },
         # A failed tag/demand batch means UNMEASURED emails, never zeros.
         'audit_status': ('degraded' if (tag_failures or demand_failures)
