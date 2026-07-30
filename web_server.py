@@ -11257,6 +11257,44 @@ def admin_fulfill_floor_shadow():
     }), 200
 
 
+@app.route('/admin/unhide-user-submitted')
+def admin_unhide_user_submitted():
+    """REPAIR for the Aug 14 incident (2026-07-30): clear judge hides on
+    rows the parent sent us herself (SMS photo/note, save@ forward).
+
+    The judge hid a camp date she personally texted in, so it never
+    reached her digest — and dedup made it permanent, swallowing every
+    re-send as a duplicate of the hidden row. The judge is now exempt for
+    user-submitted content, but that fix is forward-only; this reverses
+    what is already stuck.
+
+    NEVER touches a row she dismissed herself — only our own machine
+    guess is reversed.
+
+      /admin/unhide-user-submitted?key=...                 -> dry run
+      /admin/unhide-user-submitted?key=...&execute=1       -> clear them
+      &email=<addr>  -> scope to one user (omit = all users)
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    email = (request.args.get('email') or '').strip().lower()
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+    res = db.unhide_user_submitted_judge_drops(
+        execute=execute, user_id=scope_uid)
+    res['email'] = email or 'ALL'
+    return jsonify(res), 200
+
+
 @app.route('/admin/durable-judgment/mass-unhide')
 def admin_durable_judgment_mass_unhide():
     """ESCAPE HATCH (durable-judgment F6): reverse the content-following

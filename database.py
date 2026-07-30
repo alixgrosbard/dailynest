@@ -9260,6 +9260,61 @@ class Database:
             print(f"[DB] get_user_unhidden_topics failed: {e}")
         return out
 
+    def unhide_user_submitted_judge_drops(self, execute: bool = False,
+                                          user_id: str = None) -> dict:
+        """REPAIR for the Aug 14 incident (2026-07-30): clear judge hides on
+        rows the PARENT sent us herself.
+
+        The relevance judge hid "Last Day of Camp" (Aug 14) with reason
+        'judge_relevance' even though its source was her own texted photo,
+        so a date she personally supplied never reached her digest. The
+        judge is now exempted for user-submitted content in both judge
+        paths, but that fix is forward-only — rows already hidden stay
+        hidden, and dedup makes each one permanent (every re-send is
+        swallowed as a duplicate of the hidden row).
+
+        SCOPE, deliberately narrow:
+          - hidden_reason LIKE 'judge_relevance%'  (our machine guess)
+          - AND source_email_id LIKE 'sms-%' or 'fwd-%'  (she sent it)
+          - AND dismissed_at IS NULL  (never overrides HER OWN decision)
+
+        A dismissal is the parent's call and is left alone; only our own
+        guess is reversed. dry-run (default) returns count + sample."""
+        res = {'count': 0, 'events': 0, 'actions': 0, 'sample': [],
+               'executed': bool(execute)}
+        _src = ("(source_email_id LIKE 'sms-%' "
+                "OR source_email_id LIKE 'fwd-%')")
+        _where = (f"hidden_at IS NOT NULL "
+                  f"AND hidden_reason LIKE 'judge_relevance%' "
+                  f"AND dismissed_at IS NULL AND {_src}")
+        try:
+            _uf = " AND user_id = ?" if user_id else ""
+            _args = [user_id] if user_id else []
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                for table, title_col, date_col, kind in (
+                        ('pending_events', 'title', 'start_time', 'event'),
+                        ('action_items', 'task', 'deadline', 'action')):
+                    rows = conn.execute(
+                        f"SELECT {title_col} AS title, {date_col} AS d, "
+                        f"hidden_reason FROM {table} "
+                        f"WHERE {_where}{_uf}", _args).fetchall()
+                    res['count'] += len(rows)
+                    res['events' if kind == 'event' else 'actions'] = len(rows)
+                    for r in rows[:20]:
+                        res['sample'].append(
+                            {'kind': kind, 'title': r['title'],
+                             'date': r['d'], 'reason': r['hidden_reason']})
+                    if execute and rows:
+                        conn.execute(
+                            f"UPDATE {table} SET hidden_at = NULL, "
+                            f"hidden_reason = NULL "
+                            f"WHERE {_where}{_uf}", _args)
+        except Exception as e:                        # noqa: BLE001
+            print(f"[unhide-user-submitted] failed (non-fatal): {e}")
+            res['error'] = str(e)
+        return res
+
     def mass_unhide_topic_rematch(self, execute: bool = False,
                                   user_id: str = None) -> dict:
         """ESCAPE HATCH (durable-judgment F6): clear every born-hide

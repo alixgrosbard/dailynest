@@ -1141,3 +1141,47 @@ def test_judge_sweep_skips_user_submitted_rows(monkeypatch):
         dry_run=True)
     assert called['judged'] is False, 'the judge must never see her own text'
     assert summary.get('skipped_user_submitted') == 1
+
+
+# ---- the repair for rows already stuck hidden (Aug 14 incident) -----------
+
+def test_unhide_repair_clears_our_guess_but_never_her_decision(temp_db):
+    """Scope proof. The judge's hide on HER OWN submission is reversed;
+    a row she dismissed herself is untouched; a hide on a normal scanned
+    email is untouched."""
+    import uuid as _uuid
+    uid = temp_db.create_user(email='p@example.com', google_id='g1',
+                              display_name='T')
+    ids = {}
+    for name, src, reason, dismissed in (
+            ('her_text_judge_hidden', 'sms-MM5a89', 'judge_relevance', None),
+            ('her_text_she_dismissed', 'sms-MM777', 'judge_relevance',
+             '2026-07-28'),
+            ('scanned_email_hidden', '19fafa4a', 'judge_relevance', None)):
+        eid = str(_uuid.uuid4())
+        ids[name] = eid
+        temp_db.add_pending_event(eid, name, '2026-08-14', all_day=True,
+                                  child_name='Jack', source_email_id=src,
+                                  user_id=uid)
+        with temp_db._connection() as c:
+            c.execute("UPDATE pending_events SET hidden_at = ?, "
+                      "hidden_reason = ?, dismissed_at = ? "
+                      "WHERE event_id = ?",
+                      ('2026-07-28', reason, dismissed, eid))
+
+    dry = temp_db.unhide_user_submitted_judge_drops(execute=False,
+                                                    user_id=uid)
+    assert dry['executed'] is False
+    assert dry['count'] == 1, 'only the un-dismissed user-submitted row'
+    assert dry['sample'][0]['title'] == 'her_text_judge_hidden'
+
+    run = temp_db.unhide_user_submitted_judge_drops(execute=True,
+                                                    user_id=uid)
+    assert run['count'] == 1
+    with temp_db._connection() as c:
+        state = {r[0]: (r[1], r[2]) for r in c.execute(
+            "SELECT title, hidden_at, dismissed_at FROM pending_events "
+            "WHERE user_id = ?", (uid,)).fetchall()}
+    assert state['her_text_judge_hidden'][0] is None      # un-hidden
+    assert state['her_text_she_dismissed'][0] is not None  # HER call, kept
+    assert state['scanned_email_hidden'][0] is not None    # out of scope
