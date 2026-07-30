@@ -168,3 +168,52 @@ def test_enrollment_pill_registered_and_unchained(client, monkeypatch):
     f = d['flags']['ENROLLMENT_PILL_ENABLED']
     assert f['set'] and f['on'] and f['effective']
     assert 'chained_to' not in f
+
+
+def test_kill_switches_are_not_registered_as_feature_flags():
+    """A flag whose CODE default is ON must be registered 'killsw', not 'bool'.
+
+    Registering a kill switch as a feature flag INVERTS what /admin/flags
+    reports: unset reads as OFF while the code treats unset as ON. That
+    happened on 2026-07-30 with TEXT_DATE_AUTHORITY and produced a confident,
+    wrong report that a live wrong-date correction was disabled. /admin/flags
+    is the only sanctioned way to read prod flag state (R10), so an inverted
+    entry is worse than a missing one.
+
+    Decided from the env READ itself, in a tight window, not a loose context
+    scan (the first version of this test used 800 chars and false-positived on
+    two neighbouring functions):
+      kill switch  -> env_flag(..., default_on=True)  |  v not in ('0', ...)
+      feature flag -> env_flag(...)                   |  v in ('1', ...)
+    """
+    import re
+    from pathlib import Path
+    import web_server
+
+    root = Path(web_server.__file__).parent
+    sources = {}
+    for p in root.glob('*.py'):
+        if p.name.startswith('test_'):
+            continue
+        try:
+            sources[p.name] = p.read_text()
+        except Exception:
+            pass
+
+    offenders = []
+    for flag, kind, _chain in web_server._KNOWN_FLAGS:
+        if kind != 'bool':
+            continue
+        for fname, txt in sources.items():
+            for m in re.finditer(
+                    r"(env_flag\(\s*['\"]%s['\"][^)]*\)"
+                    r"|os\.environ\.get\(\s*['\"]%s['\"])" % (
+                        re.escape(flag), re.escape(flag)), txt):
+                window = txt[m.start():m.start() + 260]
+                if 'default_on=True' in window or "not in ('0'" in window \
+                        or 'not in ("0"' in window:
+                    offenders.append(f"{flag} (bool) reads as a kill switch in {fname}")
+
+    assert not offenders, (
+        "kill switches registered as feature flags — /admin/flags would report "
+        "them INVERTED: " + "; ".join(sorted(set(offenders))))

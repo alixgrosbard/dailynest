@@ -31035,7 +31035,10 @@ _KNOWN_FLAGS = (
     # extraction / parser
     ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
     ('RELATIVE_DAY_NORMALIZATION', 'bool', None),
-    ('CAMP_MILESTONE_PROMPT', 'bool', None),
+    # KILL SWITCH (claude_parser: `return v not in ('0','false','no','off')`).
+    # Was registered 'bool' since it was added, so /admin/flags reported it OFF
+    # while the code ran it ON. Found 2026-07-30 by the inverted-flag guard test.
+    ('CAMP_MILESTONE_PROMPT', 'killsw', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     ('DATE_PROVENANCE_ENABLED', 'bool', None),
@@ -31071,7 +31074,11 @@ _KNOWN_FLAGS = (
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     ('HERO_LABEL_CUT_ELLIPSIS', 'bool', None),
-    ('TEXT_DATE_AUTHORITY', 'bool', None),
+    # KILL SWITCH, not a feature flag: claude_parser._text_date_authority_enabled
+    # is "Default ON; 0/false/no/off kills". Registered as 'bool' first, which
+    # made /admin/flags report it OFF when unset — the exact inversion that had
+    # me telling the founder her live wrong-date correction was disabled.
+    ('TEXT_DATE_AUTHORITY', 'killsw', None),
     ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
     ('HOSTNOTE_DESC_GUARD', 'bool', None),
     ('QUIET_SUMMARY_COHERENCE', 'bool', None),
