@@ -3014,6 +3014,47 @@ _GS_RISING_BEFORE_RE = re.compile(
     r'\b(?:rising|incoming|entering)\b[^.!?\n]{0,30}$', re.IGNORECASE)
 _GS_RISING_NEAR_RE = re.compile(
     r'\bnext\s+(?:school\s+)?year\b|\bnext\s+fall\b', re.IGNORECASE)
+# RANGE/SPAN rejection (principal review, 2026-07-30): school-footer
+# boilerplate emits a LONE token that defeats the multi-token abstain
+# because only one end of the range is a detectable grade — "a Pre-K
+# through 12 school" reads as a single -1, and the masthead is on EVERY
+# email, so a sibling tie would scope to the youngest off boilerplate
+# alone. A grade token joined to another grade/number by a range connector
+# (dash/en/em dash, "through", "thru", "to") describes the SCHOOL or a
+# band, never one child — reject that token (only that token: a real
+# "Dear first grade families" elsewhere in the same email still counts).
+_GS_RANGE_AFTER_RE = re.compile(
+    r'^\s*(?:[-–—]|\bthrough\b|\bthru\b|\bto\b)\s*'
+    r'(?:\d{1,2}(?:st|nd|rd|th)?\b|k\b|pre[\s\-]?k\b|kindergart\w*)',
+    re.IGNORECASE)
+_GS_RANGE_BEFORE_RE = re.compile(
+    r'(?:\b\d{1,2}(?:st|nd|rd|th)?|\bpre[\s\-]?k|\bk|kindergart\w*)\s*'
+    r'(?:[-–—]|\bthrough\b|\bthru\b|\bto\b)\s*$', re.IGNORECASE)
+# A range shape INSIDE a raw string (the signal's own `grade` field can
+# carry the masthead too — "PreK-8" would otherwise parse as pre-k).
+_GS_RANGE_SHAPED_RE = re.compile(
+    r'(?:[-–—]|\bthrough\b|\bthru\b|\bto\b)\s*'
+    r'(?:\d{1,2}(?:st|nd|rd|th)?\b|k\b)'
+    r'|(?:\d{1,2}|\bk)\s*(?:[-–—]|\bthrough\b|\bthru\b|\bto\b)',
+    re.IGNORECASE)
+
+
+def _gs_range_shaped(raw):
+    """True when a raw grade STRING carries a range shape. 'pre-k' is first
+    folded to a hyphen-free token so its own internal hyphen never reads as
+    a range connector ('Pre-K' is clean; 'PreK-8' is a span)."""
+    probe = re.sub(r'pre[\s\-]?k', 'PK', str(raw or ''), flags=re.IGNORECASE)
+    return bool(_GS_RANGE_SHAPED_RE.search(probe))
+
+
+def _gs_in_grade_range(text, start, end):
+    """True when the token at [start:end) is one END of a grade range/span
+    ("Pre-K through 12", "PreK-8", "Grade 3-5", "2 to 5")."""
+    after = text[end:end + 24]
+    if _GS_RANGE_AFTER_RE.search(after):
+        return True
+    before = text[max(0, start - 24):start]
+    return bool(_GS_RANGE_BEFORE_RE.search(before))
 
 
 def _gs_rising_context(text, start, end):
@@ -3037,6 +3078,8 @@ def _email_grade_ranks(text):
         for m in pattern.finditer(t):
             if _gs_rising_context(t, m.start(), m.end()):
                 continue
+            if _gs_in_grade_range(t, m.start(), m.end()):
+                continue      # one end of a school/band span, not a child
             r = to_rank(m)
             if r is not None:
                 ranks.add(r)
@@ -3064,10 +3107,12 @@ def _signal_grade_ranks(signal):
     if not isinstance(signal, dict):
         return ranks
     try:
-        from grade_utils import kid_grade_rank
-        r = kid_grade_rank(signal.get('grade'))
-        if isinstance(r, int):
-            ranks.add(r)
+        raw_grade = str(signal.get('grade') or '')
+        if raw_grade and not _gs_range_shaped(raw_grade):
+            from grade_utils import kid_grade_rank
+            r = kid_grade_rank(raw_grade)
+            if isinstance(r, int):
+                ranks.add(r)
     except Exception:
         pass
     room = str(signal.get('classroom') or '').strip()

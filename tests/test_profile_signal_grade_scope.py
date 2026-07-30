@@ -223,6 +223,66 @@ def test_classroom_code_needs_its_context_word(grade_on):
     assert _resolve(email_text="Order form 1S must be returned.")[0] is None
 
 
+# ============ range/span rejection (principal review, 2026-07-30) ==========
+# School-footer boilerplate emits a LONE token because only one end of a
+# range is a detectable grade — and the masthead is on EVERY email, so a
+# sibling tie would scope to the youngest off boilerplate alone. A grade
+# token joined to another grade/number by a range connector describes the
+# SCHOOL or a band, never one child.
+
+def test_school_footer_prek_through_12_abstains(grade_on):
+    kid, _, _ = _resolve(email_text="Ethical Culture Fieldston School is a "
+                                    "Pre-K through 12 school.")
+    assert kid is None
+
+
+def test_school_footer_prek_dash_8_abstains(grade_on):
+    kid, _, _ = _resolve(email_text="ECFS, a PreK-8 independent school.")
+    assert kid is None
+
+
+def test_school_footer_prek_endash_12_abstains(grade_on):
+    kid, _, _ = _resolve(email_text="A Pre-K–12 school in the Bronx.")
+    assert kid is None
+
+
+def test_grade_band_3_to_5_abstains_even_when_it_would_match(grade_on):
+    # Kids where rank 3 WOULD uniquely match — the band must still abstain.
+    kids = [{"name": "Maya", "school": ECFS, "grade": 3},
+            {"name": "Lucie", "school": ECFS, "grade": -1}]
+    kid, _, _ = _resolve(email_text="Grade 3-5 families please note the "
+                                    "gym schedule.", children=kids)
+    assert kid is None
+    kid, _, _ = _resolve(email_text="A reminder for grades 2 to 5.",
+                         children=kids)
+    assert kid is None
+
+
+def test_spelled_range_through_abstains(grade_on):
+    kid, _, _ = _resolve(email_text="Aftercare serves kindergarten through "
+                                    "5th grade.")
+    assert kid is None
+
+
+def test_range_rejection_spares_a_real_token_in_the_same_email(grade_on):
+    # The rejection must nuke ONLY the ranged token: the masthead's span is
+    # ignored while the genuine "first grade" greeting still resolves.
+    kid, source, _ = _resolve(
+        email_text="Dear first grade families, picture day is Friday.\n\n"
+                   "Ethical Culture Fieldston School, a PreK-8 "
+                   "independent school.")
+    assert (kid, source) == ("Jack", "grade_scope")
+
+
+def test_range_shaped_signal_grade_field_abstains(grade_on):
+    # The model can leak the masthead into the signal's own grade field;
+    # "PreK-8" must not parse as pre-k.
+    assert _resolve(signal={"grade": "PreK-8"})[0] is None
+    assert _resolve(signal={"grade": "Pre-K through 12"})[0] is None
+    # ...while a clean signal grade still resolves.
+    assert _resolve(signal={"grade": "Pre-K"})[0] == "Lucie"
+
+
 # =================== never overrides, never widens scope ===================
 
 def test_unique_user_binding_wins_even_when_token_disagrees(grade_on):
