@@ -122,7 +122,7 @@ class TestBuilder:
     def test_kid_without_school_gets_add_it_hook(self):
         kid = _advancing(school='')
         _s, _h, text = build_fall_check_email('Sarah', [kid])
-        assert "add it in Settings" in text
+        assert "add it on your dashboard" in text
 
     def test_mixed_family_renders_all_surfaces(self):
         kids = [_advancing('Jack', '2nd grade', 'ECFS'),

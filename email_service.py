@@ -1024,8 +1024,8 @@ def _render_grade_kid_surfaces(kid_lines):
             sentence = f"{name} is starting {label} at {school}."
         elif label:
             sentence = (f"{name} is starting {label} (we don't have their "
-                        f"school yet, add it in Settings so nothing gets "
-                        f"missed).")
+                        f"school yet, add it on your dashboard so nothing "
+                        f"gets missed).")
         elif school:
             sentence = f"{name} is set for the new year at {school}."
         else:
@@ -1173,7 +1173,8 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
                               intro_line: str = None,
                               closing_line: str = None,
                               cta_label: str = None,
-                              cta_url: str = None) -> str:
+                              cta_url: str = None,
+                              extras_html: str = '') -> str:
     """Branded shell mirroring _build_reauth_rescue_html (cream bg, Fraunces
     two-tone headline, blue pill CTA to Settings, unsubscribe footer). No
     preview card / pricing line. No em-dashes.
@@ -1239,6 +1240,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
 
         {kid_block_html}
         {unknown_para_html}
+        {extras_html}
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
           {closing_line}
@@ -1272,6 +1274,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
 def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
                               settings_url: str, intro: str = None,
                               closing_line: str = None,
+                              extras_text: str = '',
                               cta_label_text: str = None,
                               cta_url: str = None) -> str:
     """Plain-text fallback for the grade-advance email. No em-dashes.
@@ -1288,6 +1291,8 @@ def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
         parts.append("")
     if unknown_para_text:
         parts.append(unknown_para_text)
+    if extras_text:
+        parts.append(extras_text)
         parts.append("")
     parts.append(closing_line or
                  "If anything's off, just reply to this email or fix it in Settings.")
@@ -1351,6 +1356,62 @@ FALL_CHECK_INTRO = (
     "confirm we have your kids right so nothing lands under the wrong name:")
 
 
+# Two things customers own but rarely use. Named in the fall-check email.
+# Both verified live 2026-07-30: /texting -> 200, /upload -> ungated for every
+# signed-in customer. Forwarding is intentionally absent, see the note in
+# build_fall_check_email.
+FALL_CHECK_TEXTING_URL = 'https://dailynest.io/texting'
+FALL_CHECK_UPLOAD_URL = 'https://dailynest.io/upload'
+
+FALL_CHECK_EXTRAS_TEXT = (
+    "Two things worth setting up before the flood starts:\n\n"
+    "  Get a text the night before. When something needs you tomorrow, a "
+    "form, an early dismissal, a spirit day, we text you the evening "
+    "before instead of hoping you scroll back. You can text us things "
+    "too. Set it up: " + FALL_CHECK_TEXTING_URL + "\n\n"
+    "  Upload the calendar they never emailed you. The paper year-at-a-"
+    "glance from the folder, the class list PDF, the sports schedule. "
+    "Send us the file and every date in it lands in your digest: "
+    + FALL_CHECK_UPLOAD_URL
+)
+
+
+def _fall_check_extras_html() -> str:
+    """The two-capability block. Card per item, coral rule, matching the
+    brand pullquote pattern. Inline styles only, no em-dashes."""
+    def _card(title, body, href, cta):
+        return (
+            '<div style="border-left:3px solid #E8726A;padding:2px 0 2px 16px;'
+            'margin:0 0 20px 0;">'
+            '<p style="font-family:Nunito,sans-serif;font-size:15px;'
+            'font-weight:800;color:#1a1a1f;margin:0 0 5px 0;">' + title + '</p>'
+            '<p style="font-family:Nunito,sans-serif;font-size:14.5px;'
+            'line-height:1.55;color:#3A3A44;margin:0 0 8px 0;">' + body + '</p>'
+            '<a href="' + href + '" style="font-family:Nunito,sans-serif;'
+            'font-size:13.5px;font-weight:700;color:#4A7AE5;'
+            'text-decoration:none;">' + cta + ' &rarr;</a>'
+            '</div>')
+    return (
+        '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+        'line-height:1.6;color:#1a1a1f;margin:26px 0 16px 0;font-weight:400;">'
+        'Two things worth setting up before the flood starts.</p>'
+        + _card(
+            'Get a text the night before',
+            "When something needs you tomorrow, a form, an early dismissal, "
+            "a spirit day, we text you the evening before instead of hoping "
+            "you scroll back. You can text us things too.",
+            FALL_CHECK_TEXTING_URL, 'Set up texts')
+        + _card(
+            'Upload the calendar they never emailed you',
+            "The paper year-at-a-glance from the folder. The class list PDF. "
+            "The sports schedule. Send us the file and every date in it "
+            "lands in your digest.",
+            FALL_CHECK_UPLOAD_URL, 'Upload a document'))
+
+
+FALL_CHECK_EXTRAS_HTML = _fall_check_extras_html()
+
+
 def build_fall_check_email(first_name: str, kid_lines,
                            settings_url: str = GRADE_ADVANCE_SETTINGS_URL):
     """Render the EARLY fall-check email for ONE family. Returns
@@ -1374,6 +1435,12 @@ def build_fall_check_email(first_name: str, kid_lines,
     closing = ("If anything's off, or we're missing a child, just reply to "
                "this email or update it from your dashboard.")
     dash_url = 'https://dailynest.io/dashboard'
+    # Two capabilities most customers do not know they have (founder call
+    # 2026-07-30). BOTH are verified live before being named here: /texting
+    # returns 200 and /upload is ungated for every signed-in customer.
+    # Forwarding is deliberately NOT mentioned. forward_in.forward_in_enabled()
+    # is False, so a forwarded email would land nowhere. Add it here only
+    # after FORWARD_IN_ENABLED is flipped on and tested end to end.
     html = _build_grade_advance_html(
         safe_first, surfaces['kid_block_html'], surfaces['unknown_para_html'],
         settings_url,
@@ -1383,11 +1450,13 @@ def build_fall_check_email(first_name: str, kid_lines,
         closing_line=closing,
         cta_label='Open your dashboard &rarr;',
         cta_url=dash_url,
+        extras_html=FALL_CHECK_EXTRAS_HTML,
     )
     text = _build_grade_advance_text(
         safe_first, surfaces['text_lines'], surfaces['unknown_para_text'],
         settings_url, intro=FALL_CHECK_INTRO,
-        closing_line=closing, cta_label_text='Open your dashboard',
+        closing_line=closing, extras_text=FALL_CHECK_EXTRAS_TEXT,
+        cta_label_text='Open your dashboard',
         cta_url=dash_url)
     return subject, html, text
 

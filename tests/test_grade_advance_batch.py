@@ -171,7 +171,7 @@ class TestEmailRender:
                  'school': '', 'skipped': False}]
         _s, _h, text = build_grade_advance_email('Sarah', kids)
         assert 'Lucie is starting kindergarten' in text
-        assert "we don't have their school yet, add it in Settings" in text
+        assert "we don't have their school yet, add it on your dashboard" in text
 
     def test_not_in_school_yet_goes_to_nudge_paragraph(self):
         kids = [{'first_name': 'Spencer', 'name': 'Spencer',
@@ -212,7 +212,7 @@ class TestEmailRender:
                  'school': '', 'skipped': False}]
         _s, html, text = build_grade_advance_email('Hassib', kids)
         expected = ("Peter is starting 7th grade (we don't have their school "
-                    "yet, add it in Settings so nothing gets missed).")
+                    "yet, add it on your dashboard so nothing gets missed).")
         assert expected in text
         assert expected in html
 
@@ -235,7 +235,7 @@ class TestEmailRender:
                  'skip_reason': 'parent_confirmed_this_season'}]
         _s, _h, text = build_grade_advance_email('Sarah', kids)
         assert ("Lucie is starting Pre-K (we don't have their school yet, add "
-                "it in Settings so nothing gets missed).") in text
+                "it on your dashboard so nothing gets missed).") in text
 
     def test_unknown_grade_paragraph_single_kid(self):
         # (c) one unknown-grade kid gets the separate nudge paragraph.
