@@ -503,6 +503,30 @@ def _named_kid_attr_override_enabled() -> bool:
     return env_flag('NAMED_KID_ATTR_OVERRIDE', default_on=False)
 
 
+def _title_kid_override_enabled() -> bool:
+    """Default-OFF flag (TITLE_KID_OVERRIDE_ENABLED). On = the title-explicit
+    kid consistency pass (attribution_rules.apply_title_kid_override): an
+    item whose OWN TITLE possessive/"for X"-names exactly one registered kid
+    gets that kid, even over a different registered-kid label inherited from
+    email-level attribution. Anchor: the Magnus Health per-kid alerts
+    (2026-07-30, delivered wrong-kid — "Complete Charles's ... form" labeled
+    Luca; the correctly-labeled twin from Charles's own alert then rendered
+    beside it because render dedup rightly refuses to fold different kids).
+
+    Related-but-different neighbors, kept separate on purpose:
+      - NAMED_KID_ATTR_OVERRIDE (apply_explicit_name_attribution): bare
+        whole-word name evidence, and its flag also activates the generic
+        FILL branch (which fills Family). This pass demands the stricter
+        ownership frame and never touches Family.
+      - CONTENT_QUALITY_FIXES FIX-1 (resolve_title_body_kid_mismatch): keyed
+        on the DESCRIPTION naming a different kid; this pass is keyed on the
+        TITLE alone.
+
+    Read at call time. OFF = byte-identical."""
+    from user_config import env_flag
+    return env_flag('TITLE_KID_OVERRIDE_ENABLED', default_on=False)
+
+
 def _content_quality_fixes_enabled() -> bool:
     """Batch flag for the 2026-07-08 spot-check content-quality fixes. In this
     parser it gates FIX 1 (title-body kid-mismatch resolver). DEFAULT OFF, read
@@ -5575,6 +5599,38 @@ class ClaudeParser:
                     print(f"[parser] to-do promotion: {promoted} dated to-do(s) surfaced as events")
             except Exception as _promo_e:
                 print(f"[parser] to-do promotion skipped (non-fatal): {_promo_e}")
+
+            # TITLE-EXPLICIT KID CONSISTENCY (TITLE_KID_OVERRIDE_ENABLED,
+            # default OFF). The corrective last word: an item whose OWN title
+            # possessive/"for X"-names exactly one registered kid gets that
+            # kid, whatever earlier mechanism labeled it (Magnus Health
+            # wrong-kid anchor — see _title_kid_override_enabled). Runs after
+            # every kid-assigning pass above + to-do promotion, and BEFORE
+            # evidence stamping so the stamped evidence describes the FINAL
+            # label. (6f structural-clue routing runs later but cannot
+            # collide: its promote branch only touches Family/Unknown and its
+            # grade branch only titles with a grade token and no named kid.)
+            # Never overrides a user-corrected sender->kid binding. Fail-open.
+            try:
+                if _title_kid_override_enabled():
+                    from attribution_rules import apply_title_kid_override
+                    _tko_bindings = {}
+                    try:
+                        if self.db and self.user_id and hasattr(
+                                self.db, 'get_user_corrected_bindings'):
+                            _tko_bindings = self.db.get_user_corrected_bindings(
+                                self.user_id) or {}
+                    except Exception as _tkb_e:
+                        print(f"[parser] title-kid binding fetch skipped "
+                              f"(non-fatal): {_tkb_e}")
+                    _tko = apply_title_kid_override(
+                        all_results, self.known_children or [],
+                        corrected_bindings=_tko_bindings)
+                    if _tko:
+                        print(f"[parser] title-kid override: {_tko} item(s) "
+                              f"corrected to the title-named kid")
+            except Exception as _tko_e:
+                print(f"[parser] title-kid override skipped (non-fatal): {_tko_e}")
 
             # PILL_EVIDENCE_BAR evidence stamping (2026-07-08). Runs AFTER every
             # attribution pass + to-do promotion settle, so it labels the FINAL

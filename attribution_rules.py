@@ -1294,7 +1294,12 @@ def _possessive_or_for_names(text, first_names):
     found = []
     for low_first, disp in first_names:
         esc = re.escape(low_first)
-        pat = r"\b" + esc + r"(?:'s|’s)\b|\bfor\s+" + esc + r"\b"
+        poss = r"(?:'s|’s)\b"
+        if low_first.endswith('s'):
+            # s-ending names also take the bare-apostrophe possessive
+            # ("Charles' form") — same ownership claim, same evidence class.
+            poss = r"(?:(?:'|’)s?)(?!\w)"
+        pat = r"\b" + esc + poss + r"|\bfor\s+" + esc + r"\b"
         if re.search(pat, low):
             if disp not in found:
                 found.append(disp)
@@ -1406,6 +1411,133 @@ def resolve_title_body_kid_mismatch(parsed_data, known_children):
         return changed
     except Exception as _e:
         print(f"[attribution] title/body mismatch pass skipped (non-fatal): {_e}")
+        return 0
+
+
+def apply_title_kid_override(parsed_data, known_children,
+                             corrected_bindings=None):
+    """TITLE-EXPLICIT KID CONSISTENCY — the corrective last word on item
+    attribution (flag TITLE_KID_OVERRIDE_ENABLED, default OFF; the caller
+    owns the flag; pure + fail-open here).
+
+    THE CLASS (live wrong-kid on delivered bytes, 2026-07-30,
+    heather.n.soffer): Magnus Health sent per-kid alerts; Luca's alert email
+    listed CHARLES's form in the body, so email-level attribution stored
+    "Complete Charles's ... Authorized Student Pickup form" with
+    child_name=Luca. The later Charles-alert email minted the correctly
+    labeled twin, and render dedup RIGHTLY refuses to fold rows with
+    different kids — the customer saw the task twice, one wrong kid. The
+    wrong label is the root; the visible dup is downstream.
+
+    THE SANCTIONED EXCEPTION TO FILL-ONLY: this pass CAN flip an existing
+    non-blank label — that is its purpose — so the evidence bar is the
+    strictest we have: the item's OWN TITLE must name EXACTLY ONE registered
+    kid in the PROMINENT ownership frame ("Charles's" / "Charles'" / "for
+    Charles"), via the SAME comparator FIX-1 uses (_possessive_or_for_names
+    — one implementation, no drift). A title that headlines a kid's name in
+    possessive form is about that kid; per the founder's "name the kid when
+    knowable" plus this delivered wrong-kid case, that outweighs any
+    email-level inference. Everything weaker abstains.
+
+    Rules, per item (events 'title' + action_items 'task' ONLY — never
+    schedule_changes, never stored 'coming_up' rows, so a user-edited stored
+    row is structurally out of reach):
+      * exactly ONE registered kid in the ownership frame; zero or 2+ -> no-op.
+      * any OTHER registered kid bare-named in the title ("Charles and
+        Luca's forms") -> no-op (the current kid may be the second subject).
+      * current label a DIFFERENT registered kid -> OVERRIDE to the title
+        kid; blank/Unknown -> FILL. Family/Both stays untouched (a
+        family-wide item may name one kid incidentally). A specific
+        non-registered label stays untouched (not ours to reinterpret).
+      * USER CORRECTION GUARD: if the user corrected this item's sender
+        domain to bind to the CURRENT kid (sender_kid_bindings,
+        source='correction' — the only correction store visible at parse
+        time; stored-row edits live in editor_actions and are out of scope
+        because 'coming_up' is excluded), the current label is user-backed
+        -> no-op.
+      * party-invite recovery rows are skipped (their synthesized title
+        possessive-names the HONOREE by construction; recovery's 'Family'
+        is authoritative — same precedent as _enforce_title_name_routing).
+
+    Provenance: kid_resolution_source='title_explicit' (registered in
+    PROFILE_RESOLUTION_SOURCES) + kid_resolution_detail naming old/new, plus
+    the item-level _routing_source='title_explicit'. Returns count changed."""
+    try:
+        first_names = _registered_first_names(known_children)
+        if not first_names:
+            return 0
+        registered_lowers = {lf for lf, _ in first_names}
+        try:
+            from sender_utils import extract_domain
+        except Exception:
+            extract_domain = None
+        changed = 0
+        for key, title_field in (('events', 'title'),
+                                 ('action_items', 'task')):
+            items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                if it.get('_recovered_from') == 'party_invite':
+                    continue
+                title = str(it.get(title_field) or '')
+                if not title.strip():
+                    continue
+                frame = _possessive_or_for_names(title, first_names)
+                if len(frame) != 1:
+                    continue          # zero or several framed kids: no claim
+                target = frame[0]
+                # Any OTHER registered kid bare-named in the same title is a
+                # second subject ("Charles and Luca's forms") -> abstain.
+                low_title = title.lower()
+                others_named = False
+                for low_first, disp in first_names:
+                    if disp == target:
+                        continue
+                    if re.search(r'\b' + re.escape(low_first) + r'\b',
+                                 low_title):
+                        others_named = True
+                        break
+                if others_named:
+                    continue
+                cur = (it.get('child') or it.get('child_name') or '').strip()
+                cur_l = cur.lower()
+                if cur_l == target.lower():
+                    continue          # already right
+                if cur_l in ('family', 'both'):
+                    continue          # family-wide claim stays
+                if cur_l in ('', 'unknown'):
+                    old_label = cur or 'blank'
+                elif cur_l in registered_lowers:
+                    # User-correction guard before overriding a real kid.
+                    if corrected_bindings and extract_domain:
+                        try:
+                            dom = extract_domain(
+                                it.get('source_sender') or '')
+                            bound = {str(k or '').strip().lower()
+                                     for k in (corrected_bindings.get(dom)
+                                               or set())}
+                            if cur_l in bound:
+                                continue      # current label is user-backed
+                        except Exception:
+                            pass
+                    old_label = cur
+                else:
+                    continue          # specific non-registered label: hands off
+                it['child'] = target
+                it['child_name'] = target
+                it['_routing_source'] = 'title_explicit'
+                it['kid_resolution_source'] = 'title_explicit'
+                it['kid_resolution_detail'] = (
+                    f'old={old_label} new={target}')
+                changed += 1
+                print(f"[attribution] title-explicit kid: {old_label!r} -> "
+                      f"{target!r} on {title[:60]!r}")
+        return changed
+    except Exception as _e:
+        print(f"[attribution] title-kid override skipped (non-fatal): {_e}")
         return 0
 
 
@@ -2909,6 +3041,9 @@ PROFILE_RESOLUTION_SOURCES = (
     'sender_school_name',       # 3. kid's school named in the sender string
     'grade_scope',              # 4. same-school sibling tie broken by a grade
                                 #    token in the email (flag-gated, see below)
+    'title_explicit',           # item-level: the item's OWN title possessive/
+                                # "for X"-names exactly one registered kid
+                                # (apply_title_kid_override, flag-gated)
 )
 
 

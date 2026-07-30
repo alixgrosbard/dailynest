@@ -31422,6 +31422,12 @@ _KNOWN_FLAGS = (
     # attribution
     ('EXPLICIT_NAME_ATTRIBUTION', 'bool', None),
     ('NAMED_KID_ATTR_OVERRIDE', 'bool', 'EXPLICIT_NAME_ATTRIBUTION'),
+    # Title-explicit kid consistency (Magnus Health wrong-kid anchor,
+    # 2026-07-30): the item's own title possessive-names one registered kid
+    # -> that kid wins over email-level attribution. Stricter evidence bar
+    # than NAMED_KID_ATTR_OVERRIDE (ownership frame required, Family never
+    # touched) and independent of it.
+    ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
