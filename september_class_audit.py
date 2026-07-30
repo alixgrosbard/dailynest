@@ -15,7 +15,13 @@ as sim_september.py), this:
        first_session     — announces the first class/session/day of a program
   2. Replays the CAPTURED emails through today's scanner+parser (write-free,
      shadow DB) keeping ALL parser output keys — including schedule_changes
-     and kid_profile_signals, which sim_september discards.
+     and kid_profile_signals, which sim_september discards. Since 2026-07-30
+     this includes the SHARED production post-extraction pipeline
+     (ClaudeParser.run_post_extraction_pipeline): before that the audit
+     scored raw _parse_batch output, so every parse_emails-only pass
+     (completeness, first-session marking, routing, validators, dedup) was
+     invisible to it — first_session read 0% while the marking pass was
+     live in production.
   3. Runs a DEMAND pass (AI, full body) on tagged+captured emails: what does
      this email's class concretely demand (teacher names, ramp dates, closure
      dates, deadline/start/slot triple, first-session phrase)?
@@ -479,9 +485,22 @@ def _stamp_ids_all(batch_result, batch):
     """Stamp gmail_id on every output key we score, including
     kid_profile_signals (which main._stamp_source_ids does not cover).
     source_sender rides along because the profile-signal kid resolver keys
-    off it — same field claude_parser.parse_emails stamps in production."""
+    off it — same field claude_parser.parse_emails stamps in production.
+    The four item kinds also get source_sender + source_subject_full
+    (production's merge loop stamps both, and the shared post-extraction
+    pipeline's sender-based passes read source_sender — without it those
+    passes would silently no-op here, the same drift class this file was
+    fixed for on 2026-07-30)."""
     from main import _stamp_source_ids
     _stamp_source_ids(batch_result, batch)  # events/actions/changes/brings
+    by_id = {(e.get('id') or ''): e for e in batch}
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring'):
+        for item in (batch_result.get(key) or []):
+            src = by_id.get(item.get('gmail_id') or '')
+            if src:
+                item.setdefault('source_sender', src.get('sender', ''))
+                item.setdefault('source_subject_full', src.get('subject', ''))
     for item in (batch_result.get('kid_profile_signals') or []):
         num = item.get('source_email_num')
         try:
@@ -656,6 +675,7 @@ def run_class_audit(user_id, start_date, end_date,
     bsize = getattr(parser, 'batch_size', 10) or 10
     parsed = {k: [] for k in ('events', 'action_items', 'schedule_changes',
                               'items_to_bring', 'kid_profile_signals')}
+    window_max_date = None
     for i in range(0, len(kid_emails), bsize):
         chunk = kid_emails[i:i + bsize]
         # Replay clock (same as sim_september): anchor the parser's TODAY to
@@ -664,6 +684,8 @@ def run_class_audit(user_id, start_date, end_date,
                        for e in chunk]
         batch_dates = [d for d in batch_dates if d]
         parser.as_of_date = max(batch_dates) if batch_dates else None
+        if parser.as_of_date:
+            window_max_date = max(window_max_date or '', parser.as_of_date)
         try:
             b = parse_fn(parser, chunk) or {}
         except Exception as e:
@@ -672,6 +694,20 @@ def run_class_audit(user_id, start_date, end_date,
         _stamp_ids_all(b, chunk)
         for k in parsed:
             parsed[k].extend(b.get(k) or [])
+
+    # --- the SHARED post-extraction pipeline (2026-07-30 instrument fix) --
+    # Production's parse_emails runs a long post-extraction pipeline after
+    # raw batch extraction (completeness pass, party/camp/FIRST-SESSION
+    # backstops, routing, validators, dedup). This audit used to score raw
+    # _parse_batch output, so every one of those passes was INVISIBLE to it
+    # — first_session measured 0% while the marking pass was live. Run the
+    # exact shared method production runs, anchored to the window's newest
+    # send date so the in-era past-date filter behaves like a send on that
+    # day would have. Deliberately NOT wrapped in try/except: a pipeline
+    # crash must fail the run loudly, not quietly regress the scorecard
+    # back to raw-extraction numbers.
+    parser.as_of_date = window_max_date
+    parsed = parser.run_post_extraction_pipeline(parsed, kid_emails)
 
     # --- AI pass 2: demands for tagged + captured emails ------------------
     if demand_batch is None:
@@ -773,6 +809,14 @@ def run_class_audit(user_id, start_date, end_date,
         # Which write gate this run measured (GAP 1a fix is flag-gated).
         'flags': {
             'profile_signal_kid_resolution': _profile_resolution_flag_state(),
+        },
+        # Instrument provenance (2026-07-30): this run scored the SHARED
+        # production post-extraction pipeline, not raw _parse_batch output.
+        # Scorecards from runs before this field existed are NOT comparable
+        # (they measured extraction only).
+        'pipeline': {
+            'post_extraction': 'production',
+            'as_of_date': (window_max_date or '')[:10] or None,
         },
         'scorecard': scorecard,
         'emails': email_rows,

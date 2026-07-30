@@ -4075,6 +4075,18 @@ class ClaudeParser:
             return self.as_of_date
         return today_iso(self.timezone)
 
+    def _pipeline_today(self) -> str:
+        """Parent-local 'today' for the post-extraction date filters
+        (past-date drop, urgency-from-deadline). Honors the as_of_date
+        replay clock exactly like _prompt_today_iso, so a replay instrument
+        (september_class_audit) running run_post_extraction_pipeline over a
+        2025 corpus filters against the corpus's own era instead of dropping
+        every event as 'past'. Production is byte-identical: as_of_date is
+        never set outside the sim/audit harnesses."""
+        if self.as_of_date:
+            return str(self.as_of_date)[:10]
+        return today_iso(getattr(self, 'timezone', None))
+
     def _prompt_today_display(self) -> str:
         """Human-readable 'Weekday, Month DD, YYYY' for TODAY'S DATE.
 
@@ -4450,6 +4462,70 @@ class ClaudeParser:
                 na_by_url[key] = na
         all_results['notable_announcements'] = list(na_by_url.values())
 
+        # ============ POST-EXTRACTION PIPELINE (shared) ============
+        # Everything from the completeness second-pass through the final
+        # dedup lives in run_post_extraction_pipeline, so the replay
+        # instruments (september_class_audit) can run the SAME passes
+        # production runs. The 2026-07-30 first_session finding was an
+        # instrument gap of exactly this shape: the audit called
+        # _parse_batch directly and never saw any of these passes.
+        all_results = self.run_post_extraction_pipeline(all_results, emails)
+
+        # Generate conversational summary. Hero generation moved to
+        # digest_sender.py:_v2_compose_daily_headline as a deterministic
+        # state-driven template lookup (May 9 2026) — no more LLM hero
+        # text. parsed_data['hero_coral'] / ['hero_blue'] are no longer
+        # written; the renderer ignores them either way.
+        narrative_block = self._generate_conversational_summary(all_results, emails)
+        if isinstance(narrative_block, dict):
+            all_results['summary'] = narrative_block.get('summary') or ''
+        else:
+            # Backwards compat: function previously returned a string.
+            all_results['summary'] = narrative_block or ''
+
+        # Finding #8: nothing may silently stay processed-but-unparsed. Any
+        # gmail id that a batch couldn't parse (single-email max_tokens overflow
+        # or a genuinely malformed non-truncated response) was recorded in
+        # self._dropped_email_ids. Delete those processed_emails dedup rows so
+        # the next scheduled scan re-ingests and re-parses them (with a smaller
+        # batch, since the scanner re-batches). Fail-soft: a delete error must
+        # not break the digest — the ids stay logged for ops either way.
+        dropped_ids = [i for i in (getattr(self, '_dropped_email_ids', None) or []) if i]
+        if dropped_ids and self.db and self.user_id:
+            try:
+                n = self.db.forget_processed_email_ids(self.user_id, dropped_ids)
+                print(f"    [parser] forgot {n} processed_emails row(s) for "
+                      f"re-parse next scan: {dropped_ids}")
+            except Exception as _fe:
+                print(f"    [parser] forget_processed_email_ids failed "
+                      f"(ids stay logged): {_fe}")
+
+        return all_results
+
+    def run_post_extraction_pipeline(self, all_results, emails):
+        """The post-extraction pipeline production runs after raw batch
+        extraction: the completeness second-pass, the deterministic
+        recovery backstops (party invite / camp / first-session), the
+        routing + validator steps (0..7) and the final dedup. Extracted
+        VERBATIM from parse_emails (2026-07-30) so replay instruments
+        (september_class_audit) run the exact pipeline production runs
+        instead of scoring raw _parse_batch output.
+
+        Mutates and returns `all_results`. Items must already carry
+        gmail_id / source_sender (parse_emails' merge loop stamps them;
+        september_class_audit._stamp_ids_all mirrors that stamping).
+
+        NOT in here (parse_emails-only, by design): the metadata merges
+        (entities / kid_profile_signals / class_life / media_links /
+        notable_announcements — persistence-side; the class audit mirrors
+        the kid_profile_signals write gate in its scorer instead, so it
+        can still report 'extracted but write-gate blocked'), the
+        conversational summary, and the dropped-batch forget.
+
+        Clock: the date filters in here use _pipeline_today(), which
+        honors the as_of_date replay clock exactly like _prompt_today_iso
+        — byte-identical in production, where as_of_date is never set.
+        """
         # ============ COMPLETENESS — exhaustive second-pass ============
         # Multi-item emails (teacher "this week" updates, camp emails, long
         # newsletters) make the regular parse pass SAMPLE — it grabs one
@@ -4813,7 +4889,8 @@ class ClaudeParser:
         # 5. Filter past deadlines/dates (today and future only).
         #    V11: "today" in the PARENT's tz, not the server's UTC day.
         #    B-32: keep in-progress multi-day ranges (end_date still future).
-        today = today_iso(self.timezone)
+        #    Replay-aware: _pipeline_today honors as_of_date (sim/audit).
+        today = self._pipeline_today()
         all_results['events'] = self._keep_current_or_future(
             all_results['events'], today
         )
@@ -5596,36 +5673,6 @@ class ClaudeParser:
         all_results['action_items'] = self._dedupe_actions_by_full_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_actions_by_full_key(all_results['schedule_changes'], 'change')
         all_results['items_to_bring'] = self._dedupe_actions_by_full_key(all_results['items_to_bring'], 'item')
-
-        # Generate conversational summary. Hero generation moved to
-        # digest_sender.py:_v2_compose_daily_headline as a deterministic
-        # state-driven template lookup (May 9 2026) — no more LLM hero
-        # text. parsed_data['hero_coral'] / ['hero_blue'] are no longer
-        # written; the renderer ignores them either way.
-        narrative_block = self._generate_conversational_summary(all_results, emails)
-        if isinstance(narrative_block, dict):
-            all_results['summary'] = narrative_block.get('summary') or ''
-        else:
-            # Backwards compat: function previously returned a string.
-            all_results['summary'] = narrative_block or ''
-
-        # Finding #8: nothing may silently stay processed-but-unparsed. Any
-        # gmail id that a batch couldn't parse (single-email max_tokens overflow
-        # or a genuinely malformed non-truncated response) was recorded in
-        # self._dropped_email_ids. Delete those processed_emails dedup rows so
-        # the next scheduled scan re-ingests and re-parses them (with a smaller
-        # batch, since the scanner re-batches). Fail-soft: a delete error must
-        # not break the digest — the ids stay logged for ops either way.
-        dropped_ids = [i for i in (getattr(self, '_dropped_email_ids', None) or []) if i]
-        if dropped_ids and self.db and self.user_id:
-            try:
-                n = self.db.forget_processed_email_ids(self.user_id, dropped_ids)
-                print(f"    [parser] forgot {n} processed_emails row(s) for "
-                      f"re-parse next scan: {dropped_ids}")
-            except Exception as _fe:
-                print(f"    [parser] forget_processed_email_ids failed "
-                      f"(ids stay logged): {_fe}")
-
         return all_results
 
     @staticmethod
@@ -9586,7 +9633,8 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         # Parent-local "today", not server UTC — a west-of-UTC parent's 7 PM
         # digest runs after midnight UTC, so server time would judge a slip due
         # TODAY (their date) as "yesterday" and drop it (audit Finding #7).
-        today_str = today_iso(getattr(self, 'timezone', None))
+        # Replay-aware: _pipeline_today honors as_of_date (sim/audit).
+        today_str = self._pipeline_today()
         kept = []
         for it in items:
             d = (it.get(deadline_field) or '').strip()
@@ -9610,7 +9658,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         """
         if not items:
             return items
-        today_str = today_iso(getattr(self, 'timezone', None))  # parent-local
+        today_str = self._pipeline_today()  # parent-local; replay-aware
         for it in items:
             d = (it.get(deadline_field) or '').strip()
             if not d:

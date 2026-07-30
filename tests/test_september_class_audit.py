@@ -463,3 +463,139 @@ def test_demand_batch_failure_marks_demand_failed(real_db, tmp_path):
     assert wb['counts']['DEMAND_FAILED'] == 1
     assert wb['measurable'] == 0
     assert wb['full_rate'] is None
+
+
+# ---------------------------------------------------------------------------
+# The audit runs the SAME post-extraction pipeline production runs
+# (2026-07-30 instrument fix). Before this, the audit scored raw
+# _parse_batch output, so every parse_emails-only pass — completeness,
+# party/camp/FIRST-SESSION backstops, routing, validators, dedup — was
+# invisible to it: first_session read 0% on the corpus while the marking
+# pass was live and proven in production. These fixtures mirror the two
+# real corpus receipts (NYC Elite Oct 1 gymnastics: no event at all;
+# Empire Sep 23: an event, nothing marked it FIRST).
+# ---------------------------------------------------------------------------
+
+_FS_ELITE_SENDER = 'NYC Elite Gymnastics <info@nycelitegymnastics.com>'
+_FS_EMPIRE_SENDER = 'New York Empire Baseball <mailer@leagueapps.com>'
+
+_FS_META = [
+    {'id': 'e1', 'sender': _FS_ELITE_SENDER,
+     'subject': 'Fall gymnastics classes begin next week',
+     'snippet': 'classes begin Wednesday, October 1st',
+     'date': 'Wed, 17 Sep 2025 09:00:00 -0400'},
+    {'id': 'b1', 'sender': _FS_EMPIRE_SENDER,
+     'subject': 'Event Reminder: After School Practice on Tuesday at 3:30 PM',
+     'snippet': 'first practice of the season',
+     'date': 'Tue, 16 Sep 2025 10:00:00 -0400'},
+]
+
+_FS_FULL = {
+    'e1': {'id': 'e1', 'sender': _FS_ELITE_SENDER,
+           'subject': 'Fall gymnastics classes begin next week',
+           'body': ("We can't wait to see everyone back in the gym. "
+                    "Fall gymnastics classes begin Wednesday, October 1st. "
+                    "See you there!"),
+           'date': 'Wed, 17 Sep 2025 09:00:00 -0400'},
+    'b1': {'id': 'b1', 'sender': _FS_EMPIRE_SENDER,
+           'subject': ('Event Reminder: After School Practice on Tuesday '
+                       'at 3:30 PM'),
+           'body': ('Our first practice of the season is Tuesday, '
+                    'September 23 at 3:30 PM at Field 2.'),
+           'date': 'Tue, 16 Sep 2025 10:00:00 -0400'},
+}
+
+
+def _fs_fetch_metadata(query, cap):
+    return list(_FS_META)[:cap]
+
+
+def _fs_fetch_full(scanner, ids):
+    return [_FS_FULL[i] for i in ids if i in _FS_FULL]
+
+
+def _fs_classify(scanner, meta):
+    return [m['id'] for m in meta], [], {}
+
+
+def _fs_parse(parser, chunk):
+    # Mirrors the corpus shape: NO event for the Elite email (was
+    # EXTRACTED_NONE), a plain unmarked event for Empire (was
+    # EXTRACTED_PARTIAL). The pipeline's first-session pass must repair both.
+    out = {'events': [], 'action_items': [], 'schedule_changes': [],
+           'items_to_bring': [], 'kid_profile_signals': []}
+    for i, em in enumerate(chunk, 1):
+        if em['id'] == 'b1':
+            out['events'].append({'title': 'After School Practice',
+                                  'date': '2025-09-23',
+                                  'source_email_num': i})
+    return out
+
+
+def _fs_tag(entries, model):
+    return {'emails': [{'email_index': i, 'classes': ['first_session']}
+                       for i, _ in enumerate(entries, 1)]}
+
+
+def _fs_demand(entries, model):
+    rows = []
+    for i, e in enumerate(entries, 1):
+        subj = (e.get('subject') or '').lower()
+        rows.append({'email_index': i, 'teacher_names': [],
+                     'kid_named_in_body': False, 'phase_in_dates': [],
+                     'closure_dates': [], 'signup_deadline': None,
+                     'season_start_date': None, 'recurring_slot': None,
+                     'first_session_date': ('2025-10-01'
+                                            if 'gymnastics' in subj
+                                            else '2025-09-23')})
+    return {'emails': rows}
+
+
+def _fs_run(real_db_tuple, tmp_path):
+    return _run(real_db_tuple, tmp_path,
+                fetch_metadata=_fs_fetch_metadata,
+                fetch_full=_fs_fetch_full,
+                classify_fn=_fs_classify,
+                parse_fn=_fs_parse,
+                tag_batch=_fs_tag,
+                demand_batch=_fs_demand)
+
+
+def test_first_session_scores_full_through_the_audit_path(
+        real_db, tmp_path, monkeypatch):
+    """With FIRST_SESSION_MARKING on (prod state), BOTH corpus shapes now
+    score EXTRACTED_FULL through the audit path — the mint (Elite) and the
+    mark (Empire) happen in the shared pipeline the audit now runs. The Oct 1
+    minted event also proves the replay clock: the pipeline's past-date
+    filter ran in the corpus's own era instead of dropping every 2025 row."""
+    monkeypatch.setenv('FIRST_SESSION_MARKING', '1')
+    result = _fs_run(real_db, tmp_path)
+    fs = result['scorecard']['first_session']
+    assert fs['tagged'] == 2
+    assert fs['counts']['EXTRACTED_FULL'] == 2, fs
+    assert fs['full_rate'] == 1.0
+    # Provenance: the run says which pipeline it measured.
+    assert result['pipeline']['post_extraction'] == 'production'
+    assert result['pipeline']['as_of_date'] == '2025-09-17'
+
+
+def test_first_session_flag_off_still_reads_the_gap(
+        real_db, tmp_path, monkeypatch):
+    """Flag OFF: the audit honestly reports what production would ship —
+    the Elite email extracts nothing (NONE) and the Empire event exists but
+    is unmarked (PARTIAL). Same fixtures, only the flag differs."""
+    monkeypatch.delenv('FIRST_SESSION_MARKING', raising=False)
+    result = _fs_run(real_db, tmp_path)
+    fs = result['scorecard']['first_session']
+    assert fs['counts']['EXTRACTED_NONE'] == 1
+    assert fs['counts']['EXTRACTED_PARTIAL'] == 1
+    assert fs['counts']['EXTRACTED_FULL'] == 0
+
+
+def test_audit_real_db_untouched_with_pipeline(real_db, tmp_path,
+                                               monkeypatch):
+    """The shared pipeline (which can touch learned-sender tables etc.)
+    still only ever writes to the SHADOW db — the read-only contract holds."""
+    monkeypatch.setenv('FIRST_SESSION_MARKING', '1')
+    result = _fs_run(real_db, tmp_path)
+    assert result['safety']['state_untouched'] is True
