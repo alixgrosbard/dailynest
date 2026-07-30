@@ -96,6 +96,42 @@ def test_env_flag_on_renders_home_v4(app, temp_db, monkeypatch):
     assert 'where it belongs' in html
 
 
+# ---------------- texting row (2026-07-29 fix) ----------------
+# Founder: a friend on the live dashboard "wasn't able to click on it to
+# sign up." The row was a dead <div> — no href, cursor:default — a
+# leftover from before the opt-in page existed, and it was never wired up
+# once /settings/account#sms-optin shipped. This hits EVERY customer:
+# home_v4.html is the live /dashboard template, not a preview.
+
+def test_texting_row_is_a_real_link_to_the_optin_page(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    assert 'cursor: default' not in html.split('Texting')[0][-400:] \
+        or '/settings/account#sms-optin' in html
+    assert 'href="/settings/account#sms-optin"' in html
+
+
+def test_texting_row_shows_on_when_already_opted_in(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    temp_db.update_user(uid, phone='+15551234567',
+                        sms_opted_in_at='2026-07-20 10:00:00')
+    html = _render_dashboard(app, uid)
+    assert 'href="/settings/account#sms-optin"' in html
+    assert 'home4-row-value">On</span>' in html
+
+
+def test_texting_row_has_no_value_badge_when_not_opted_in(app, temp_db,
+                                                          monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid)
+    row_start = html.index('sms-optin')
+    row_html = html[row_start:row_start + 300]
+    assert 'home4-row-value">On</span>' not in row_html
+
+
 # ---------------- kid-card content ----------------
 
 def test_missing_camp_shows_add_it_line(app, temp_db, monkeypatch):
