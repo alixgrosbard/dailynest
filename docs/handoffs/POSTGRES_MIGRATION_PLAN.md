@@ -1069,6 +1069,71 @@ trivially).
   field diff on every table is affordable — no sampling needed anywhere in this dataset.
 - Nothing reads from Postgres in production yet.
 
+**Started 2026-07-30, after explicit hub go-ahead** (this is the first Phase 2 work — the prior
+autonomy grant covered Phase 1 only, and the hub separately confirmed on this date that backfill
+itself, being read-only against SQLite, is safe to build and run anytime; Phase 3's dual-write is
+the part gated on the September burn-in, see below).
+
+**Orphan status, re-confirmed live by the hub on 2026-07-30 (the July 18 numbers were stale):**
+`pending_events`, `action_items`, `digest_history`, `processed_emails`, and `watched_senders` are
+now all at ZERO orphans. What remains: 22 `user_tokens` rows, 3 `children` rows, 2 `digest_jobs`
+rows — roughly 1-2 distinct deleted users behind them, mostly dead encrypted-token rows for
+accounts that no longer exist. **Decision: do not block backfill on this.** Backfill runs with
+skip-and-log — every skipped row logged with table + user_id + the offending FK value, folded
+into this script's own verification report rather than a separate manual step. The leftover rows
+are dead data; cleanup happens later via a small, separately-approved script — not bundled into
+backfill.
+
+**Built: `scripts/postgres_backfill.py`.** Generic, schema-driven — derives table insert order via
+topological sort over Postgres's real FK constraints (introspected from `information_schema`, not
+hand-maintained) and skip-and-logs any row whose FK doesn't resolve, rather than hardcoding the
+specific tables the July/July-30 scans happened to find. Every table's parent-key set
+(`users.id`, `households.id`, `digest_parents.parent_id`, `radar_items.item_id`,
+`observations.obs_id`) is read from SQLite up front, so dry-run's skip predictions are exact
+without ever writing to Postgres — a row's FK validity is known before any INSERT is attempted,
+not discovered by catching a runtime violation. `--execute` additionally wraps every insert in a
+`SAVEPOINT` so anything the precheck didn't anticipate only drops that one row, never the whole
+table's batch. IDENTITY columns (33 of them, all named `id`, replacing SQLite's
+`INTEGER PRIMARY KEY AUTOINCREMENT`) are backfilled with the SQLite row's own id via
+`INSERT ... OVERRIDING SYSTEM VALUE`, then each table's identity sequence is bumped to `MAX(id)`
+once via `pg_get_serial_sequence` + `setval` — confirmed directly (not assumed) that skipping this
+step leaves the sequence unmoved and a later default-id insert would collide. An independent
+verification pass runs automatically after `--execute`: re-queries the ACTUAL Postgres row count
+per table (not this script's own insert/skip counters) and compares against
+`source_count - skipped_count`, non-zero-exiting on any shortfall — this is the plan's
+"per-table row-count diff (exact match required)" step, run automatically rather than left as a
+separate manual task someone has to remember.
+
+**Tested locally, not yet run against real data.** Built a throwaway SQLite DB (via the real
+`Database` class) with two paired users (one carrying the same abandoned-solo-household pattern
+`delete_user`'s fix had to account for), a child, an orphaned `user_tokens` row (references a
+`user_id` that doesn't exist), and two `claude_calls` rows (to exercise the IDENTITY-column path)
+— ran dry-run and `--execute` against the local `dailynest_test` Postgres instance. Confirmed: the
+topological order places every parent table before its dependents (asserted directly, not
+eyeballed — `users` before `households`/`children`/`user_tokens`, `digest_parents` before
+`item_assignments`, `radar_items`/`observations` before `obs_links`); the orphaned row was skipped
+and logged, not inserted; both `claude_calls` rows landed with their original ids (1, 2) and the
+sequence's `nextval()` correctly returned 3 afterward; the verification pass reported clean; and —
+confirmed directly, not assumed — opening the SQLite source with `mode=ro` genuinely blocks a
+write attempt at the driver level (`sqlite3.OperationalError: attempt to write a readonly
+database`), not just "the code happens not to call .commit()." Local `dailynest_test` Postgres
+data cleaned up after each test run.
+
+**Practical execution path — recorded because it isn't obvious from the code alone:** this script
+must run ON RENDER, not from a laptop — the production SQLite file only exists on the web
+service's persistent disk (`/var/data/dailynest.db`), and there is no path from this working
+environment to that disk or to the `ADMIN_KEY` (by design; never handed over, per house rule).
+Also: `render.yaml`'s `autoDeploy: false` (the founder's 2026-07-29 call) means this script isn't
+live anywhere until it's manually deployed — merging it to `main` is necessary but not sufficient.
+The report file defaults to `/tmp/dailynest_backfill_reports/` (deliberately outside the git repo
+— the skip log carries real `user_id`s once this runs for real; it must never be committed to git
+as-is). **Not yet run against `dailynest_dev_pg` or any real data** — next step is deploying this
+script and running it (dry-run first) against the real production SQLite file, targeting the
+existing `dailynest_dev_pg` instance (confirmed clean — 0 rows in `users`/`households`/
+`pending_events` as of this check — no prior test-run contamination to worry about) as the
+rehearsal target, before any real production-tier Postgres instance is provisioned closer to
+actual Phase 4 cutover.
+
 ### Phase 3 — Dual-write, SQLite still authoritative for reads
 
 - Every write path (`database.py`'s public methods) writes to both stores.
@@ -1076,6 +1141,16 @@ trivially).
   continuously to catch drift.
 - This is where any write path Phase 1's translation missed shows up as a diff, not a silent
   gap — that's the point of running it for days, not hours.
+
+**Sequencing constraint from the hub, 2026-07-30, non-negotiable:** Phase 3 must NOT start
+during the fall email crunch — back-to-school capture (CA ~Aug 10, NYC early September) is the
+company's critical seasonal window, and dual-write means adding a second database to every
+production write path, which is not an acceptable risk to introduce during it. Plan Phase 3 to
+start only after the September burn-in is confirmed green. **The dual-write CODE can be built
+now** (per the same go-ahead that authorized Phase 2) — it just must not be turned on (no live
+double-write) until that window has passed. Whatever kill-switch/flag idiom gates this should
+default OFF and stay OFF through back-to-school, same house pattern as
+`MEMBERSHIP_ORG_FILTER_ENABLED`/`REFERRAL_FLOW_ENABLED` elsewhere in this codebase.
 
 ### Cutover checklist — acceptance criteria (added 2026-07-18, per hub directive)
 
