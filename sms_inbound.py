@@ -32,6 +32,7 @@ Safety posture (mirrors forward_in):
 import os
 import json
 import re
+from datetime import datetime, timedelta
 
 import date_provenance
 import sms_moments
@@ -531,6 +532,100 @@ def _looks_like_question(text: str) -> bool:
     return (text or '').strip().endswith('?')
 
 
+# ---------------------------------------------------------------------------
+# DAY QUERIES: "what's happening tomorrow?" (founder asked for this twice in
+# two screenshots before it existed, 2026-07-29/30 — she reached for the
+# product that wasn't built and got told "coming soon", then got the
+# couldn't-find-anything reply because her second try had no question mark).
+#
+# Answered from her ALREADY-STORED items. No model call, so no new
+# extraction risk and no chance of inventing a date: if it isn't in her
+# digest, we say so rather than guessing.
+# ---------------------------------------------------------------------------
+
+_TODAY_RE = re.compile(r'\btoday\b|\btonight\b', re.I)
+_TOMORROW_RE = re.compile(r'\btomorrow\b|\btmrw\b|\btmw\b', re.I)
+# The ASK shapes, with or without a question mark. "Thanks what's happening
+# tomorrow" has none, which is exactly why it fell through to the parser.
+_DAY_QUERY_RE = re.compile(
+    r"\b("
+    r"what'?s?\s+(happening|going\s+on|up|on\s+deck|the\s+plan)|"
+    r"what\s+(do|does|is|are|need|s)\b|"
+    r"anything\s+(happening|going\s+on|due|i\s+need)|"
+    r"any(thing)?\s+(plans|events)|"
+    r"do\s+i\s+need|"
+    r"remind\s+me\s+what|"
+    r"whats\b"
+    r")", re.I)
+
+
+def _asks_about_day(text: str):
+    """Returns 'today', 'tomorrow', or None.
+
+    Requires BOTH a day word and an asking shape, so "library books
+    tomorrow" (a statement handing us an item) is NOT treated as a
+    question — that distinction is the whole reason this is narrow."""
+    t = (text or '').strip()
+    if not t:
+        return None
+    day = ('tomorrow' if _TOMORROW_RE.search(t)
+           else 'today' if _TODAY_RE.search(t) else None)
+    if not day:
+        return None
+    if not (_DAY_QUERY_RE.search(t) or t.rstrip().endswith('?')):
+        return None
+    return day
+
+
+def _answer_day_query(db, user, day: str, tz_name: str = None) -> str:
+    """Her items for today/tomorrow, read straight from the digest state."""
+    try:
+        import pytz
+        tz = pytz.timezone((tz_name or 'America/New_York').strip())
+        now = datetime.now(tz)
+    except Exception:
+        now = datetime.now()
+    target = now.date() + timedelta(days=1 if day == 'tomorrow' else 0)
+    iso = target.strftime('%Y-%m-%d')
+    label = 'Tomorrow' if day == 'tomorrow' else 'Today'
+    try:
+        events = db.get_moment_candidate_events(user['id'], iso) or []
+        actions = db.get_moment_candidate_actions(user['id'], iso) or []
+    except Exception as e:                            # noqa: BLE001
+        print(f"[sms] day query failed (non-fatal): {e}")
+        events, actions = [], []
+
+    parts = []
+    for a in actions:                                 # to-dos lead
+        t = _sms_phrase(_clean_text(a.get('task') or ''))
+        if t:
+            parts.append(t)
+    for e in events:
+        t = _sms_phrase(_clean_text(e.get('title') or ''))
+        if t:
+            parts.append(t)
+    # Same-title dedupe (an emailed item and a texted one can both exist).
+    seen, uniq = set(), []
+    for t in parts:
+        k = re.sub(r'[^a-z0-9]+', '', t.lower())
+        if k and k not in seen:
+            seen.add(k)
+            uniq.append(t)
+
+    if not uniq:
+        return (f"{label} looks clear. Nothing in your digest needs "
+                f"anything from you.")
+    if len(uniq) == 1:
+        return f"{label}: {uniq[0]}."
+    if len(uniq) == 2:
+        return f"{label}: {uniq[0]} and {uniq[1]}."
+    return f"{label}: " + ', '.join(uniq[:-1]) + f", and {uniq[-1]}."
+
+
+def _clean_text(s: str) -> str:
+    return re.sub(r'\s+', ' ', (s or '')).strip()
+
+
 def _grounded(date_str: str, received_iso: str, body_text: str) -> bool:
     """FAIL-CLOSED wrapper around date_provenance.date_in_source for the SMS
     auto-commit gate (principal gate 2026-07-19). date_in_source is fail-OPEN
@@ -652,11 +747,105 @@ _ITEM_BUCKETS = (
 # nothing-pending fallback is already a sane message. This set is only the
 # words that mean NOTHING but "closing the loop," with no other meaning
 # anywhere else in the routing chain.
+# ---- OPT-OUT INTENT -------------------------------------------------------
+# Twilio Advanced Opt-Out only auto-handles the EXACT carrier keywords
+# (STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT). A parent who types
+# "stop texting me" or "take me off this list" got the couldn't-find-a-date
+# reply AND stayed subscribed — found by the inbound reply audit,
+# 2026-07-30. Anyone asking to be left alone must be, in plain words,
+# whether or not they guessed the magic keyword.
+_CARRIER_STOP_WORDS = frozenset({
+    'stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit', 'revoke',
+    'optout', 'opt out',
+})
+_STOP_INTENT_RE = re.compile(
+    r"stop\s+(texting|messaging|sending|the\s+texts?)|"
+    r"take\s+me\s+off|"
+    r"(don'?t|do\s+not)\s+(text|message)\s+me|"
+    r"no\s+more\s+texts?|"
+    r"leave\s+me\s+alone|"
+    r"remove\s+(me|my\s+number)|"
+    r"unsubscribe\s+me", re.I)
+
+REPLY_OPTED_OUT = ("You're unsubscribed. No more texts from DailyNest. "
+                   "Your email digest is unchanged.")
+
+
+def _is_carrier_stop(text: str) -> bool:
+    """The EXACT keywords Twilio itself intercepts. We mirror the opt-out
+    into our own records so the nightly tick agrees with Twilio, but we
+    send NO reply — Twilio already sends its own confirmation, and a
+    second one would be a duplicate."""
+    return (text or '').strip().lower().rstrip('.!,') in _CARRIER_STOP_WORDS
+
+
+def _asks_to_stop(text: str) -> bool:
+    """Plain-English opt-out intent that Twilio does NOT catch."""
+    return bool(_STOP_INTENT_RE.search(text or ''))
+
+
+# HELP/INFO are also intercepted and answered BY TWILIO. We must not reply
+# (that would double-text), and must not treat them as an opt-out either.
+_CARRIER_HELP_WORDS = frozenset({
+    'help', 'info', 'start', 'unstop',
+})
+
+
+def _is_carrier_help(text: str) -> bool:
+    return (text or '').strip().lower().rstrip('.!?,') in _CARRIER_HELP_WORDS
+
+
+# An iPhone tapback on an SMS thread arrives as a literal TEXT message
+# ("Liked \u201cWater Day tomorrow!\u201d"). Running it through extraction
+# produced the couldn't-find-anything reply for what was really a thumbs-up
+# on our own text — found by the inbound reply audit, 2026-07-30.
+_TAPBACK_RE = re.compile(
+    r'^(liked|loved|laughed at|emphasized|questioned|disliked)\s+[\u201c"]',
+    re.I)
+
+# Nothing but emoji / punctuation. Same class: no content, so the honest
+# answer is silence, not an apology for finding nothing.
+_NO_WORDS_RE = re.compile(r'^[\W_]+$', re.UNICODE)
+
+
+def _is_reaction_or_noise(text: str) -> bool:
+    t = (text or '').strip()
+    if not t:
+        return False
+    if _TAPBACK_RE.match(t):
+        return True
+    # No letters or digits anywhere = emoji, punctuation, or a stray tap.
+    return bool(_NO_WORDS_RE.match(t)) and not any(c.isalnum() for c in t)
+
+
+# "hi" / "who is this?" / "wrong number" deserve a real orientation, not a
+# failed-parse apology. Someone confused about who is texting them should
+# be told, not handed instructions for a product they don't recognize.
+_GREETING_WORDS = frozenset({
+    'hi', 'hello', 'hey', 'hi there', 'hello?', 'hey there', 'yo',
+})
+_IDENTITY_RE = re.compile(
+    r"who\s+(is\s+)?(this|dis)|what\s+is\s+this|wrong\s+number|"
+    r"who\s+are\s+you|why\s+(do|are)\s+you\s+(keep\s+)?text", re.I)
+
+REPLY_ORIENT = (
+    "This is DailyNest. I text you the night before your kid needs "
+    "something, and you can text me flyers or reminders to add to your "
+    "digest. Ask me \"what's happening tomorrow\" any time. Reply STOP to "
+    "opt out.")
+
+
+def _needs_orientation(text: str) -> bool:
+    t = (text or '').strip().lower().rstrip('.!?,')
+    return t in _GREETING_WORDS or bool(_IDENTITY_RE.search(text or ''))
+
+
 _CLOSER_WORDS = frozenset({
     'thanks', 'thank you', 'thanks!', 'thank you!', 'ty', 'thx', 'tysm',
     'k', 'kk', 'got it', 'gotcha', 'sounds good', 'perfect',
     'great', 'cool', 'np', 'no problem', "you're welcome", 'yw', 'good',
     'nice', 'awesome', 'appreciate it', 'appreciated', 'much appreciated',
+    'lol', 'haha', 'hahaha', 'ha', 'lmao', 'amazing', 'love it', 'yay',
 })
 
 
@@ -1196,6 +1385,71 @@ def _process_inbound_sms(params: dict, db, *,
         _mark_processed(db, owner_uid, sms_id, 'Undo', user.get('phone'))
         return result
 
+    # ---- OPT-OUT comes first; nothing may reinterpret it ---------------------
+    if _is_carrier_stop(body_text):
+        # Twilio already blocked the number and sent its own confirmation.
+        # Mirror it into OUR records so the nightly tick stops trying, and
+        # stay silent rather than double-texting.
+        try:
+            db.add_sms_optout(from_phone, owner_uid)
+            db.clear_user_sms_optin(user['id'])
+        except Exception as e:                        # noqa: BLE001
+            log(f"opt-out mirror failed: {type(e).__name__}: {e}")
+        _mark_processed(db, owner_uid, sms_id, 'Opt-out', from_phone)
+        result['status'] = 'opted_out_carrier_keyword'
+        return result
+
+    if _is_carrier_help(body_text):
+        # Twilio answers HELP itself. Silence here prevents a double reply.
+        _mark_processed(db, owner_uid, sms_id, 'Carrier keyword', from_phone)
+        result['status'] = 'carrier_keyword'
+        return result
+
+    if _asks_to_stop(body_text):
+        # Plain English, which Twilio does NOT intercept. Honor it in our
+        # records and confirm in words, since no carrier message is coming.
+        try:
+            db.add_sms_optout(from_phone, owner_uid)
+            db.clear_user_sms_optin(user['id'])
+        except Exception as e:                        # noqa: BLE001
+            log(f"opt-out failed: {type(e).__name__}: {e}")
+        _reply(send_sms, user, REPLY_OPTED_OUT, log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Opt-out', from_phone)
+        result['status'] = 'opted_out_intent'
+        return result
+
+    # ---- A DAY QUERY is answered from her stored items -----------------------
+    # "What's happening tomorrow?" — the thing she reached for twice before
+    # it existed. Answered before the parser ever runs, from the digest
+    # state, so there is no extraction risk and no invented dates. Media
+    # excluded: a photo is content, even if captioned like a question.
+    _day = _asks_about_day(body_text)
+    if _day and not (params.get('NumMedia') or '0').strip('0 '):
+        _reply(send_sms, user,
+               _answer_day_query(db, user, _day, user.get('timezone')),
+               log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Day query', user.get('phone'))
+        result['status'] = f'answered_{_day}'
+        return result
+
+    # ---- Tapbacks and emoji-only messages get silence ------------------------
+    # An iPhone "Liked" on an SMS thread arrives as real text; it is a
+    # reaction to OUR message, never content of her own.
+    if (_is_reaction_or_noise(body_text)
+            and not (params.get('NumMedia') or '0').strip('0 ')):
+        _mark_processed(db, owner_uid, sms_id, 'Reaction', user.get('phone'))
+        result['status'] = 'reaction_ignored'
+        return result
+
+    # ---- "hi" / "who is this?" gets oriented, not an apology -----------------
+    if (_needs_orientation(body_text)
+            and not (params.get('NumMedia') or '0').strip('0 ')):
+        _reply(send_sms, user, REPLY_ORIENT, log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Orientation',
+                        user.get('phone'))
+        result['status'] = 'oriented'
+        return result
+
     # ---- A bare courtesy closer gets silence, not a failed-parse apology -----
     # ("Thanks." / "Ok!" / "Got it") — only when there's no photo, since a
     # photo is always fresh content even if captioned "thanks".
@@ -1510,6 +1764,36 @@ def _process_inbound_sms(params: dict, db, *,
         return result
 
     result['events'], result['actions'] = events, actions
+
+    # DID ANY OF IT ACTUALLY LAND? ingest returns the EXISTING row when
+    # dedup matches, so "events or actions" being truthy does NOT mean we
+    # stored anything new — texting a flyer already in her digest replied
+    # "Got it. Added: ..." for two items that were already there
+    # (founder question 2026-07-30; the dedup itself is correct, the reply
+    # was the lie). Ground truth: count rows carrying THIS message's
+    # source id. Zero means everything was already known.
+    _newly_stored = None
+    try:
+        with db._connection() as _c:
+            _newly_stored = (
+                _c.execute("SELECT COUNT(*) FROM pending_events "
+                           "WHERE user_id = ? AND source_email_id = ?",
+                           (owner_uid, sms_id)).fetchone()[0]
+                + _c.execute("SELECT COUNT(*) FROM action_items "
+                             "WHERE user_id = ? AND source_email_id = ?",
+                             (owner_uid, sms_id)).fetchone()[0])
+    except Exception as e:                            # noqa: BLE001
+        # Fail-open: if we can't tell, keep the old (over-claiming) wording
+        # rather than wrongly telling her nothing was added.
+        log(f"newly-stored check failed (non-fatal): {type(e).__name__}: {e}")
+        _newly_stored = None
+
+    if (events or actions) and _newly_stored == 0 and not has_held:
+        # Everything she sent was already in her digest. Say so — that's
+        # reassurance ("it's handled"), not an error.
+        _reply(send_sms, user, REPLY_ALREADY, log, result)
+        result['status'] = 'already_have_it'
+        return result
 
     if events or actions:
         _tz = user.get('timezone')

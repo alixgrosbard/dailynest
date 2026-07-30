@@ -326,8 +326,11 @@ def test_inbound_logging_never_breaks_the_webhook(temp_db, monkeypatch):
     monkeypatch.setattr(temp_db, 'log_sms',
                         lambda **kw: (_ for _ in ()).throw(RuntimeError('x')))
     parser = _FakeParser({'events': [], 'action_items': []})
+    # Body must reach the PARSER for this test to mean anything. 'hello'
+    # was fine until 2026-07-30, when bare greetings started short-
+    # circuiting to an orientation reply before the parser ever ran.
     result = sms_inbound.process_inbound_sms(
-        _params(body='hello'), temp_db,
+        _params(body='some flyer text with nothing extractable'), temp_db,
         parser_factory=lambda u, d: parser, send_sms=_SmsSink())
     assert result['status'] == 'nothing_found'
 

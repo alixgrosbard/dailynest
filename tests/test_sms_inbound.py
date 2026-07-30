@@ -681,7 +681,11 @@ def test_thanks_after_a_question_deferral_does_not_apologize(temp_db):
     r1 = sms_inbound.process_inbound_sms(
         _params(body='What do I need to know for tomorrow?',
                 message_sid='SM-q'), temp_db, send_sms=sink1)
-    assert r1['status'] == 'question_deferred'
+    # As of 2026-07-30 this exact question is ANSWERED from her stored
+    # items rather than deferred (it was the question she reached for
+    # twice before the feature existed). Either way, what matters for
+    # THIS test is what happens to the "Thanks." that follows.
+    assert r1['status'] in ('answered_tomorrow', 'question_deferred')
     sink2 = _SmsSink()
     r2 = sms_inbound.process_inbound_sms(
         _params(body='Thanks.', message_sid='SM-thanks'), temp_db,
@@ -689,3 +693,206 @@ def test_thanks_after_a_question_deferral_does_not_apologize(temp_db):
     assert r2['status'] == 'closer_acknowledged'
     assert sink2.bodies == []
     assert not any("couldn't find" in b for b in sink2.bodies)
+
+
+# ===========================================================================
+# Inbound reply audit, 2026-07-30. Found ON PURPOSE by enumerating the
+# input space rather than waiting for the next founder screenshot. Every
+# class below previously got "Hmm, I couldn't find a date or to-do in that
+# one" -- an apology for finding nothing in a message that never contained
+# anything to find.
+# ===========================================================================
+
+# ---- opt-out must win over every other interpretation ---------------------
+
+def test_plain_english_opt_out_is_honored(temp_db):
+    """THE SERIOUS ONE. Twilio only auto-handles the exact keyword STOP.
+    'stop texting me' previously got the couldn't-find reply AND left her
+    subscribed."""
+    uid = _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='please stop texting me'), temp_db, send_sms=sink)
+    assert result['status'] == 'opted_out_intent'
+    assert 'unsubscribed' in sink.bodies[0].lower()
+    assert temp_db.get_user(uid)['sms_opted_in_at'] is None
+    assert temp_db.is_phone_opted_out(PHONE) is True
+
+
+def test_carrier_stop_mirrors_to_our_records_silently(temp_db):
+    """Twilio blocks the number and sends its OWN confirmation, so we must
+    stay silent -- but our records have to agree, or the nightly tick keeps
+    trying to text someone Twilio is refusing to deliver to."""
+    uid = _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='STOP'), temp_db, send_sms=sink)
+    assert result['status'] == 'opted_out_carrier_keyword'
+    assert sink.bodies == []          # no double-text
+    assert temp_db.get_user(uid)['sms_opted_in_at'] is None
+    assert temp_db.is_phone_opted_out(PHONE) is True
+
+
+def test_help_is_left_to_twilio_without_a_double_reply(temp_db):
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='HELP'), temp_db, send_sms=sink)
+    assert result['status'] == 'carrier_keyword'
+    assert sink.bodies == []
+
+
+def test_stop_by_the_store_is_not_an_opt_out(temp_db):
+    """'stop by the store tomorrow' is a real errand, not a STOP."""
+    assert sms_inbound._asks_to_stop('stop by the store tomorrow') is False
+    assert sms_inbound._is_carrier_stop('stop by the store tomorrow') is False
+
+
+# ---- reactions and noise -------------------------------------------------
+
+def test_iphone_tapback_gets_silence(temp_db):
+    """An iPhone 'Liked' on an SMS thread arrives as literal text. It's a
+    reaction to OUR message, never content of hers."""
+    _opted_in_user(temp_db)
+    for body in ('Liked "Water Day tomorrow!"',
+                 'Loved "Water Day tomorrow!"',
+                 'Emphasized "Due tomorrow: Sign the slip."',
+                 'Laughed at "Water Day tomorrow!"'):
+        sink = _SmsSink()
+        result = sms_inbound.process_inbound_sms(
+            _params(body=body, message_sid=f'SM{hash(body) % 99999}'),
+            temp_db, send_sms=sink)
+        assert result['status'] == 'reaction_ignored', body
+        assert sink.bodies == [], body
+
+
+def test_emoji_only_gets_silence(temp_db):
+    _opted_in_user(temp_db)
+    for body in ('\U0001F44D', '❤️', '?', '...'):
+        sink = _SmsSink()
+        result = sms_inbound.process_inbound_sms(
+            _params(body=body, message_sid=f'SM{hash(body) % 99999}'),
+            temp_db, send_sms=sink)
+        assert result['status'] == 'reaction_ignored', body
+        assert sink.bodies == [], body
+
+
+# ---- orientation ---------------------------------------------------------
+
+def test_who_is_this_gets_oriented_not_apologized_to(temp_db):
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Who is this?'), temp_db, send_sms=sink)
+    assert result['status'] == 'oriented'
+    body = sink.bodies[0]
+    assert 'This is DailyNest' in body
+    assert 'STOP' in body            # every orientation names the exit
+    assert "couldn't find" not in body
+
+
+def test_greeting_gets_oriented(temp_db):
+    _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='hi'), temp_db, send_sms=sink)
+    assert result['status'] == 'oriented'
+
+
+# ---- day queries: the thing she reached for twice ------------------------
+
+def test_day_query_without_a_question_mark_is_answered(temp_db):
+    """The exact founder screenshot 2026-07-30: 'Thanks what's happening
+    tomorrow' had no question mark, so it fell through to the parser and
+    got the couldn't-find reply."""
+    import uuid as _uuid
+    from datetime import datetime as _dt, timedelta as _td
+    uid = _opted_in_user(temp_db)
+    temp_db.update_user(uid, timezone='America/New_York')
+    import pytz
+    tmr = (_dt.now(pytz.timezone('America/New_York')).date()
+           + _td(days=1)).strftime('%Y-%m-%d')
+    temp_db.add_action_item(str(_uuid.uuid4()), "Sign Jack's slip", uid,
+                            deadline=tmr, child_name='Jack',
+                            source_email_id='g-1')
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body="Thanks what's happening tomorrow"), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'answered_tomorrow'
+    assert "Sign Jack's slip" in sink.bodies[0]
+    assert "couldn't find" not in sink.bodies[0]
+
+
+def test_empty_day_says_clear_not_broken(temp_db):
+    uid = _opted_in_user(temp_db)
+    temp_db.update_user(uid, timezone='America/New_York')
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='anything tomorrow?'), temp_db, send_sms=sink)
+    assert result['status'] == 'answered_tomorrow'
+    assert 'clear' in sink.bodies[0].lower()
+
+
+def test_a_statement_naming_a_day_is_not_a_day_query():
+    """'library books tomorrow' hands us an item; it must still be parsed
+    and added, never answered as a question."""
+    assert sms_inbound._asks_about_day('library books tomorrow') is None
+    assert sms_inbound._asks_about_day('bring cupcakes today') is None
+    assert sms_inbound._asks_about_day("what's happening tomorrow") == \
+        'tomorrow'
+
+
+# ---- texting something already in her digest (founder question 2026-07-30) --
+
+def test_texting_an_item_already_in_the_digest_says_so(temp_db):
+    """Dedup was already correct (no double rows), but the reply LIED: it
+    said "Got it. Added: ..." for two items that were already there.
+    ingest returns the EXISTING row on a dedup match, so a truthy return
+    never meant anything was stored."""
+    import uuid as _uuid
+    uid = _opted_in_user(temp_db)
+    temp_db.update_user(uid, timezone='America/New_York')
+    temp_db.add_pending_event(str(_uuid.uuid4()), 'Back to School Night',
+                              '2026-08-14', all_day=True, child_name='Jack',
+                              source_email_id='gmail-abc', user_id=uid)
+    temp_db.add_action_item(str(_uuid.uuid4()), 'Sign the permission slip',
+                            uid, deadline='2026-08-14', child_name='Jack',
+                            source_email_id='gmail-abc')
+    parser = _FakeParser({
+        'events': [{'title': 'Back to School Night', 'date': '2026-08-14',
+                    'child': 'Jack', 'all_day': True}],
+        'action_items': [{'task': 'Sign the permission slip',
+                          'deadline': '2026-08-14', 'child': 'Jack'}],
+        'schedule_changes': [], 'items_to_bring': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Back to School Night is August 14',
+                message_sid='SM-dupe'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'already_have_it'
+    assert 'already in your Digest' in sink.bodies[0]
+    assert 'Added' not in sink.bodies[0]
+    # And still exactly one of each -- dedup itself was never the bug.
+    with temp_db._connection() as c:
+        assert c.execute("SELECT COUNT(*) FROM pending_events "
+                         "WHERE user_id = ?", (uid,)).fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM action_items "
+                         "WHERE user_id = ?", (uid,)).fetchone()[0] == 1
+
+
+def test_a_genuinely_new_item_still_says_added(temp_db):
+    """The honesty fix must not swing the other way and under-claim."""
+    uid = _opted_in_user(temp_db)
+    temp_db.update_user(uid, timezone='America/New_York')
+    parser = _FakeParser({
+        'events': [], 'schedule_changes': [], 'items_to_bring': [],
+        'action_items': [{'task': 'Return library books',
+                          'deadline': '2026-08-20', 'child': 'Jack'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Return library books August 20',
+                message_sid='SM-new'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'added'
+    assert 'Added' in sink.bodies[0]
