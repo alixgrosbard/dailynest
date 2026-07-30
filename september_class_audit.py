@@ -538,6 +538,91 @@ def _all_text(extracted):
     return ' '.join(parts).lower()
 
 
+def compute_dup_metrics(events, max_examples=5):
+    """Deterministic same-email duplicate census over the FINAL post-pipeline
+    EVENTS — the flip-condition instrument for DEDUP_CROSS_DATE_GUARD
+    (2026-07-30). Read-only, pure, no model calls.
+
+    Why: the audit could already show "did the grid days come back", but was
+    blind to the guard's RESIDUAL RISK in the other direction — a near-date
+    twin where both dates read as grounded (date_in_source's relative-token
+    path) makes the guard abstain, so a possibly wrong-dated duplicate
+    survives to the digest. This counts exactly that class.
+
+    Method: group surviving events by gmail_id; count unordered pairs whose
+    titles the parser's OWN Strategy-1 comparator calls similar
+    (claude_parser._dedup_normalize_title + _dedup_titles_similar, imported —
+    never reimplemented, so instrument and dedup cannot drift). Buckets:
+
+      same_date_pairs  — both dates present and equal (the phase-in same-day
+                         twin class; PHASE_IN_DAY_COLLAPSE's territory)
+      cross_date_pairs — both dates present and DIFFERENT: either a real
+                         series the guard correctly preserved, or the
+                         wrong-dated-duplicate residual. This is the number
+                         that must not silently inflate when the guard flips.
+      undated_pairs    — at least one side missing a date (neither bucket's
+                         claim can be made; kept visible, never folded in)
+
+    Returns {'events_counted', 'emails_with_pairs', 'same_date_pairs',
+             'cross_date_pairs', 'undated_pairs', 'per_email': {gid: {...}}}.
+    """
+    from collections import defaultdict
+    from claude_parser import _dedup_normalize_title, _dedup_titles_similar
+
+    by_gid = defaultdict(list)
+    counted = 0
+    for ev in (events or []):
+        if not isinstance(ev, dict):
+            continue
+        counted += 1
+        gid = ev.get('gmail_id') or ev.get('source_email_id') or ''
+        if gid:
+            by_gid[gid].append(ev)
+
+    totals = {'same_date_pairs': 0, 'cross_date_pairs': 0, 'undated_pairs': 0}
+    per_email = {}
+    for gid in sorted(by_gid):
+        evs = by_gid[gid]
+        if len(evs) < 2:
+            continue
+        norms = [_dedup_normalize_title(e.get('title') or '') for e in evs]
+        counts = {'same_date_pairs': 0, 'cross_date_pairs': 0,
+                  'undated_pairs': 0}
+        examples = []
+        for i in range(len(evs)):
+            for j in range(i + 1, len(evs)):
+                if not _dedup_titles_similar(norms[i], norms[j]):
+                    continue
+                di = _norm_date(evs[i].get('date'))
+                dj = _norm_date(evs[j].get('date'))
+                if not di or not dj:
+                    bucket = 'undated_pairs'
+                elif di == dj:
+                    bucket = 'same_date_pairs'
+                else:
+                    bucket = 'cross_date_pairs'
+                counts[bucket] += 1
+                if len(examples) < max_examples:
+                    examples.append({
+                        'bucket': bucket,
+                        'titles': [evs[i].get('title') or '',
+                                   evs[j].get('title') or ''],
+                        'dates': [di or None, dj or None],
+                    })
+        if any(counts.values()):
+            per_email[gid] = {'events': len(evs), **counts,
+                              'examples': examples}
+            for k in totals:
+                totals[k] += counts[k]
+
+    return {
+        'events_counted': counted,
+        'emails_with_pairs': len(per_email),
+        **totals,
+        'per_email': per_email,
+    }
+
+
 def _class_demanded(cls, demands):
     """(has_demands, detail) for one class from a demand-pass dict — the SAME
     thresholds the captured-path branches below apply before scoring (a
@@ -1030,6 +1115,17 @@ def run_class_audit(user_id, start_date, end_date,
     parser.as_of_date = window_max_date
     parsed = parser.run_post_extraction_pipeline(parsed, kid_emails)
 
+    # --- duplicate census over the FINAL output (guard flip-condition) ----
+    # Deterministic, read-only. Computed AFTER the shared pipeline so it
+    # measures what actually survives to the digest; see compute_dup_metrics
+    # for the buckets and why cross_date_pairs is the number the
+    # DEDUP_CROSS_DATE_GUARD flip must not silently inflate.
+    try:
+        dup_metrics = compute_dup_metrics(parsed.get('events'))
+    except Exception as e:
+        print(f'[class-audit] dup metrics failed (reported null): {e}')
+        dup_metrics = None
+
     # --- AI pass 2: demands for tagged + captured emails ------------------
     # Exonerate-dropped mode (CLASS_AUDIT_EXONERATE_DROPPED, default OFF):
     # also fetch bodies for tagged-but-DROPPED emails and run the same demand
@@ -1174,6 +1270,11 @@ def run_class_audit(user_id, start_date, end_date,
             'season_start_extraction': _flag_state(
                 'claude_parser', '_season_start_extraction_enabled'),
             'class_audit_exonerate_dropped': exonerate_dropped,
+            # The dup_metrics block is this flag's flip condition — a
+            # scorecard's duplicate counts are meaningless without knowing
+            # which dedup behavior produced them.
+            'dedup_cross_date_guard': _flag_state(
+                'claude_parser', '_dedup_cross_date_guard_enabled'),
         },
         # Instrument provenance (2026-07-30): this run scored the SHARED
         # production post-extraction pipeline, not raw _parse_batch output.
@@ -1183,6 +1284,9 @@ def run_class_audit(user_id, start_date, end_date,
             'post_extraction': 'production',
             'as_of_date': (window_max_date or '')[:10] or None,
         },
+        # Same-email duplicate census over the final events (null only if
+        # the census itself crashed — never silently absent).
+        'dup_metrics': dup_metrics,
         'scorecard': scorecard,
         'emails': email_rows,
         'safety': {

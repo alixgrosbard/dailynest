@@ -296,6 +296,40 @@ def _text_date_authority_enabled() -> bool:
     return v not in ('0', 'false', 'no', 'off')
 
 
+def _dedup_normalize_title(title: str) -> str:
+    """Strategy-1 title normalization for _dedupe_events. Extracted VERBATIM
+    from the closure inside _dedupe_events (2026-07-30, behavior unchanged)
+    so september_class_audit's dup_metrics can measure surviving same-email
+    near-twins with the EXACT comparator the dedup itself uses — a
+    reimplementation would drift. Any change here changes both."""
+    t = (title or '').strip().lower()
+    t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
+    t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
+    t = re.sub(r'[^\w\s]', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t
+
+
+_DEDUP_TITLE_STOPWORDS = {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on',
+                          'at', 'to', 'for', 'with', 'is'}
+
+
+def _dedup_titles_similar(a: str, b: str) -> bool:
+    """Strategy-1 similarity over titles ALREADY normalized by
+    _dedup_normalize_title: substring, or word overlap >= max(2, 60% of the
+    shorter word set). Extracted verbatim from _dedupe_events' is_similar
+    closure — see _dedup_normalize_title's docstring for why."""
+    if a in b or b in a:
+        return True
+    wa = set(a.split()) - _DEDUP_TITLE_STOPWORDS
+    wb = set(b.split()) - _DEDUP_TITLE_STOPWORDS
+    if not wa or not wb:
+        return False
+    shorter = min(len(wa), len(wb))
+    overlap = len(wa & wb)
+    return overlap >= max(2, shorter * 0.6)
+
+
 def _dedup_cross_date_guard_enabled() -> bool:
     """DEDUP_CROSS_DATE_GUARD. Default OFF; set 1/true/yes/on to enable.
 
@@ -8430,26 +8464,11 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         import re
         from canonical_assembly import _same_event_title
 
-        def normalize(title: str) -> str:
-            t = (title or '').strip().lower()
-            t = re.sub(r'^[a-z0-9]+\s*--\s*', '', t)
-            t = re.sub(r'\b(class|classroom|grade|section|group|room)\b', '', t)
-            t = re.sub(r'[^\w\s]', ' ', t)
-            t = re.sub(r'\s+', ' ', t).strip()
-            return t
-
-        def words(s: str) -> set:
-            return set(s.split()) - {'the', 'a', 'an', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'is'}
-
-        def is_similar(a: str, b: str) -> bool:
-            if a in b or b in a:
-                return True
-            wa, wb = words(a), words(b)
-            if not wa or not wb:
-                return False
-            shorter = min(len(wa), len(wb))
-            overlap = len(wa & wb)
-            return overlap >= max(2, shorter * 0.6)
+        # Extracted to module level 2026-07-30 (verbatim, behavior unchanged)
+        # so the September class audit's dup_metrics can reuse the EXACT
+        # Strategy-1 comparator instead of reimplementing it.
+        normalize = _dedup_normalize_title
+        is_similar = _dedup_titles_similar
 
         today_str = today_iso(self.timezone)
 
