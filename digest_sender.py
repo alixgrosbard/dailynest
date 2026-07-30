@@ -2075,6 +2075,46 @@ def _row_title_echo_suppress_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _kid_name_stopwords_derived_enabled() -> bool:
+    """KID_NAME_STOPWORDS_DERIVED — DEFAULT OFF. Founder directive 2026-07-30:
+    "do not ignore peoples' kids names."
+
+    Five render-time token-overlap comparisons in this file hardcoded the
+    FOUNDER's two children's first names ('jack', 'lucie') as stopwords, fleet
+    wide. Two consequences, both measured (tests/test_kid_name_stopwords.py):
+
+      * Every OTHER family had the tokens 'jack' and 'lucie' deleted from their
+        comparisons even when Jack was a classmate, a birthday host, a coach.
+      * Every other family was DENIED the protection the literal actually
+        bought: a shared first name is a long, non-generic token, so two
+        unrelated items belonging to the same child ("Charles -- Swim Group" and
+        "Charles -- Art Show") look like the same item. In the completeness
+        floor that means the second one is judged already-rendered and never
+        re-added — a silent omission from the very pass whose job is to stop
+        silent omissions. The founder's household was immune; nobody else was.
+
+    ON: the same subtraction, DERIVED from `children` for the user being
+    rendered. For the founder's household the derived set IS {'jack','lucie'},
+    so her render is unchanged; every other family finally gets the same
+    treatment for their own roster, and nobody's name is discarded from another
+    family's comparison.
+
+    Read at call time. OFF = byte-identical to today (every call site falls back
+    to _FOUNDER_KID_STOPWORDS_LEGACY, the exact literal it replaced).
+    """
+    v = (os.environ.get('KID_NAME_STOPWORDS_DERIVED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# The ONE quarantined copy of the founder-name literal that used to be inlined
+# into five separate stopword sets in this file. It exists solely as the
+# flag-OFF path of _kid_stop_tokens, so `KID_NAME_STOPWORDS_DERIVED` unset
+# reproduces today's bytes exactly. Nothing else may reference it, and no other
+# stopword set in this module may contain a human first name — pinned by
+# tests/test_kid_name_stopwords.py::test_no_hardcoded_first_name_in_stopword_sets.
+_FOUNDER_KID_STOPWORDS_LEGACY = frozenset({'jack', 'lucie'})
+
+
 def _schedule_change_truncation_guard_enabled() -> bool:
     """SCHEDULE_CHANGE_TRUNCATION_GUARD — DEFAULT OFF. The red-flag
     schedule-change banner (_v2_render_schedule_changes_block) renders the
@@ -5017,6 +5057,55 @@ class DigestSender:
             return names
         except Exception:
             return []
+
+    def _kid_stop_tokens(self) -> frozenset:
+        """The kid-name tokens to drop before a title token-overlap comparison.
+
+        Flag OFF -> _FOUNDER_KID_STOPWORDS_LEGACY, i.e. the founder's own kids'
+        first names, exactly as five stopword sets in this file hardcoded them.
+
+        Flag ON  -> the first names of THIS user's registered children, from
+        `children.name`. Same subtraction, correct roster. For the founder the
+        two sets are identical, so her rendered bytes do not move; for everyone
+        else their own kids' names stop being treated as proof that two items
+        are the same item, and 'jack'/'lucie' stop being deleted from families
+        those names have nothing to do with.
+
+        Why the OWN-kid names are the right thing to drop here (the design
+        question, answered with the probe in tests/test_kid_name_stopwords.py):
+        all five call sites already gate on the effective kid, or on the
+        honoree-possessive guard, or on a distinctive-token guard. What the name
+        token adds is a long, non-generic word shared by everything that child
+        does, which is exactly the shape these overlap rules read as "same
+        item". It is NOT what keeps two different children's items apart: the
+        cross-kid merge ("Soccer practice for Jack" vs "... for Lucie", both
+        stored child='Family') fires from the 50%-with-floor-2 overlap rule and
+        happens identically for a Charles/Luca family whose names were never in
+        the literal. That class is real and is reported separately; keeping the
+        names here would not fix it and would cost the same-kid protection.
+
+        Source is `children` (the roster the parent declared), not
+        `kid_profiles`: profile rows are keyed by child_name and can carry
+        parser-invented name variants, which would start deleting real
+        classmates' names. Nicknames are deliberately NOT included — an
+        unstripped token can only keep two items apart, which is the safe
+        direction. Fail-open to the empty set.
+        """
+        if not _kid_name_stopwords_derived_enabled():
+            return _FOUNDER_KID_STOPWORDS_LEGACY
+        cached = getattr(self, '_kid_stop_tokens_cache', None)
+        if cached is not None:
+            return cached
+        try:
+            tokens = frozenset(
+                n.strip().lower()
+                for n in (self._v2_registered_kid_first_names() or [])
+                if (n or '').strip())
+        except Exception as e:
+            print(f"[kid-stopwords] derivation skipped (non-fatal): {e}")
+            tokens = frozenset()
+        self._kid_stop_tokens_cache = tokens
+        return tokens
 
     def _v2_compose_voice(self, parsed_data: Dict):
         """Compute the assistant-voice subject + preheader companion.
@@ -14249,12 +14338,16 @@ class DigestSender:
             r"^(?:please\s+)?(?:rsvp(?:\s+(?:for|to|by))?|sign[\s-]?up(?:\s+for)?"
             r"|register\s+for|complete|submit|return|confirm|reply\s+to)\b", _re_rsvp.I)
         _STOP = {'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of', 'in',
-                 'is', 'on', 'at', 'be', 'this', 'that', 'party', 'family',
-                 'jack', 'lucie'}
+                 'is', 'on', 'at', 'be', 'this', 'that', 'party', 'family'}
+        # An action only ever matches an event with the SAME effective kid (the
+        # gate below), so this household's own kid names add no identity to the
+        # overlap test. KID_NAME_STOPWORDS_DERIVED off -> the founder-name
+        # literal that used to sit inside _STOP.
+        _kid_stop = self._kid_stop_tokens()
 
         def _core_words(t):
             core = _VERB.sub('', (t or '')).strip()
-            return set(self._v2_normalize_text(core).split()) - _STOP
+            return set(self._v2_normalize_text(core).split()) - _STOP - _kid_stop
 
         remaining = []
         for a in actions:
@@ -14280,7 +14373,8 @@ class DigestSender:
                             and titles_name_different_days(a.get('task'),
                                                            e.get('title'))):
                         continue
-                    ew = set(self._v2_normalize_text(e.get('title') or '').split()) - _STOP
+                    ew = (set(self._v2_normalize_text(e.get('title') or '').split())
+                          - _STOP - _kid_stop)
                     shorter = min(len(aw), len(ew))
                     if shorter >= 2 and len(aw & ew) >= max(2, int(shorter * 0.6)):
                         matched = e
@@ -15961,7 +16055,7 @@ class DigestSender:
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
-            'family', 'jack', 'lucie',  # already matched via effective_kid
+            'family',
         }
         events_sorted = sorted(events, key=lambda e: (e.get('date') or ''))
         kept = []  # list of (effective_kid, word_set, date_iso, title)
@@ -15970,7 +16064,11 @@ class DigestSender:
         for ev in events_sorted:
             kid = self._v2_effective_kid(ev)
             norm_full = self._v2_normalize_text(ev.get('title') or '')
-            words = set(norm_full.split()) - STOP
+            # Only rows with the SAME effective kid are compared below (and the
+            # honoree-possessive guard separates two different "X's ..." rows),
+            # so this household's own kid names carry no identity here. Flag OFF
+            # -> the founder-name literal that used to sit inside STOP.
+            words = set(norm_full.split()) - STOP - self._kid_stop_tokens()
             date_iso = (ev.get('date') or '')[:10]
             # Literal-duplicate guard: identical (kid, full normalized title,
             # date). Catches exact dups the word-overlap rule misses when the
@@ -16131,10 +16229,18 @@ class DigestSender:
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
-            'family', 'jack', 'lucie',
+            'family',
         }
-        today_words = set(self._v2_normalize_text(today_ev.get('title') or '').split()) - STOP
-        past_words = set(self._v2_normalize_text(past_anchor.get('title') or '').split()) - STOP
+        # This household's own kid names, per the flag. The distinctive-token
+        # guard at the bottom of this function is what separates two same-kid
+        # items ("Russell's 7th Birthday" vs "Celina's 4th Birthday"); a shared
+        # sibling name is not evidence of sameness. Flag OFF -> the founder-name
+        # literal that used to sit inside STOP.
+        _kid_stop = self._kid_stop_tokens()
+        today_words = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
+                       - STOP - _kid_stop)
+        past_words = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
+                      - STOP - _kid_stop)
         if not today_words or not past_words:
             return False
         shared = today_words & past_words
@@ -16176,13 +16282,19 @@ class DigestSender:
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
-            'family', 'jack', 'lucie', 'today', 'tomorrow',
+            'family', 'today', 'tomorrow',
         }
-        hero_words = set(self._v2_normalize_text(hero_text).split()) - STOP
+        # This household's own kid names, per the flag: the hero line is prefixed
+        # with the kid ("Lucie's Complete the ...") and most shadowed titles name
+        # a kid too, so the name is the one token guaranteed to be shared and
+        # tells us nothing about whether they are the same item. Flag OFF -> the
+        # founder-name literal that used to sit inside STOP.
+        _kid_stop = self._kid_stop_tokens()
+        hero_words = set(self._v2_normalize_text(hero_text).split()) - STOP - _kid_stop
         if not hero_words:
             return False
         for st in shadowed:
-            st_words = set(self._v2_normalize_text(st).split()) - STOP
+            st_words = set(self._v2_normalize_text(st).split()) - STOP - _kid_stop
             if not st_words:
                 continue
             shared = hero_words & st_words
@@ -19915,17 +20027,26 @@ class DigestSender:
                        'summer', 'fall', 'winter', 'playground', 'share', 'after',
                        'before', 'morning', 'day', 'club'}
             _CF_STOP = {'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of',
-                        'in', 'is', 'on', 'at', 'be', 'this', 'that', 'family',
-                        'jack', 'lucie'}
+                        'in', 'is', 'on', 'at', 'be', 'this', 'that', 'family'}
 
             def _cf_poss(t):
                 m = _cf_re.search(r"\b([A-Za-z]+)'s\b", t or '')
                 return m.group(1).lower() if m else ''
 
+            # THE SITE THAT MATTERS MOST. _cf_already treats ONE shared >=5-char
+            # non-generic token as proof an item is already on screen, and it
+            # only ever compares two items with the same effective kid — so an
+            # unstripped kid name makes "Charles -- Swim Group" and
+            # "Charles -- Art Show" the same item, and the near-term row this
+            # floor exists to rescue is never re-added. The founder's household
+            # was the only one protected from that. Flag OFF -> the founder-name
+            # literal that used to sit inside _CF_STOP.
+            _cf_kid_stop = self._kid_stop_tokens()
+
             def _cf_key(e):
                 t = e.get('title') or e.get('task') or ''
                 full = self._v2_normalize_text(t)
-                words = set(full.split()) - _CF_STOP
+                words = set(full.split()) - _CF_STOP - _cf_kid_stop
                 d = (e.get('start_time') or e.get('date') or e.get('deadline') or '')[:10]
                 return (self._v2_effective_kid(e), words, _cf_poss(t), full, d)
 

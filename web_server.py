@@ -31096,6 +31096,9 @@ _KNOWN_FLAGS = (
     # render-time dedup (digest_sender.py, 2026-07-29 repair-queue classes)
     ('CROSS_BIN_RESTATEMENT_DRIFT', 'bool', None),
     ('DISTINCT_DAY_MERGE_ABSTAIN', 'bool', None),
+    # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
+    # in five render-time comparisons (founder directive 2026-07-30)
+    ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),
