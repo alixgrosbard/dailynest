@@ -490,7 +490,13 @@ def _kid_lines(kids):
 
 def build_judge_user_message(entity: dict, kids: list) -> str:
     """Assemble the per-item prompt body. ``entity`` keys: title, sender, subject,
-    excerpt, date, place (all optional except title). Pure."""
+    excerpt, date, place (all optional except title). Pure.
+
+    CACHE INVALIDATION SURFACE (judge_verdict_cache): the cache key is a hash
+    of this function's OUTPUT. Any input that can change a verdict MUST flow
+    through the returned string — a judge input read from anywhere else
+    (a per-user setting, a global) would make cached verdicts silently stale.
+    """
     e = entity or {}
     lines = [
         "FAMILY CHILDREN:",
@@ -908,7 +914,13 @@ not in the email.
 
 def build_enrichment_user_message(entity: dict, kids: list, full_source: str) -> str:
     """Second-pass prompt: same item, but the thin excerpt is replaced by the FULL
-    source body and prefaced with the enrichment note. Pure."""
+    source body and prefaced with the enrichment note. Pure.
+
+    CACHE INVALIDATION SURFACE (judge_verdict_cache): the cache key is a hash
+    of this function's OUTPUT. Any input that can change a verdict MUST flow
+    through the returned string — a judge input read from anywhere else
+    (a per-user setting, a global) would make cached verdicts silently stale.
+    """
     enriched = dict(entity or {})
     enriched["excerpt"] = (full_source or "").strip()
     base = build_judge_user_message(enriched, kids)
