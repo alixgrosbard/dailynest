@@ -106,7 +106,7 @@ def test_env_flag_on_renders_home_v4(app, temp_db, monkeypatch):
 def test_texting_row_is_a_real_link_to_the_optin_page(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db)
-    html = _render_dashboard(app, uid)
+    html = _render_dashboard(app, uid, '?sms_preview=1')
     assert 'cursor: default' not in html.split('Texting')[0][-400:] \
         or '/settings/account#sms-optin' in html
     assert 'href="/settings/account#sms-optin"' in html
@@ -117,7 +117,7 @@ def test_texting_row_shows_on_when_already_opted_in(app, temp_db, monkeypatch):
     uid = _make_user(temp_db)
     temp_db.update_user(uid, phone='+15551234567',
                         sms_opted_in_at='2026-07-20 10:00:00')
-    html = _render_dashboard(app, uid)
+    html = _render_dashboard(app, uid, '?sms_preview=1')
     assert 'href="/settings/account#sms-optin"' in html
     assert 'home4-row-value">On</span>' in html
 
@@ -126,7 +126,7 @@ def test_texting_row_has_no_value_badge_when_not_opted_in(app, temp_db,
                                                           monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db)
-    html = _render_dashboard(app, uid)
+    html = _render_dashboard(app, uid, '?sms_preview=1')
     row_start = html.index('sms-optin')
     row_html = html[row_start:row_start + 300]
     assert 'home4-row-value">On</span>' not in row_html
@@ -1206,10 +1206,24 @@ def test_hidden_page_email_token_hides_restore_dismissed_link(app, temp_db, monk
 
 # ---------------- texting + recipients ----------------
 
-def test_texting_row_in_beta(app, temp_db, monkeypatch):
+def test_texting_is_invisible_to_customers_outside_the_pilot(app, temp_db, monkeypatch):
+    """2026-07-30. The row and blurb had no gate, so every customer read "we
+    text you the night before" and "you can text back too" while sending is
+    gated on SMS_ENABLED + the pilot allowlist and inbound 404s when off. The
+    tests above pass ?sms_preview=1, the product's own QA hatch; this one is
+    the default customer, and she must see none of it."""
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db)
     html = _render_dashboard(app, uid)
+    assert 'One number, both directions.' not in html
+    assert 'we text you the night before' not in html
+    assert 'sms-optin' not in html
+
+
+def test_texting_row_in_beta(app, temp_db, monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db)
+    html = _render_dashboard(app, uid, '?sms_preview=1')
     assert 'In Beta' in html
     assert 'One number, both directions.' in html
     assert 'we text you the night before' in html

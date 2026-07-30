@@ -95,6 +95,23 @@
 </div>
 {% endif %}
 
+{#- CANCEL vs DELETE 2026-07-30. Cancelling always worked, but only from
+    inside the Stripe portal behind a dashboard row labelled "Billing", which
+    reads like invoices. The only button on THIS page was "Delete my account",
+    which revokes Google access and erases everything, permanently. So a
+    customer who just wanted to stop paying met the destructive option first
+    and the correct one second. Cancel now sits above Delete, in the same
+    place she looks, and says plainly what it keeps. -#}
+{% if user_role != 'partner' %}
+<div class="card">
+    <h2 style="font-size: 17px; margin-bottom: 8px;">Cancel my subscription</h2>
+    <p class="text-muted" style="margin-bottom: 16px; font-size: 14px;">Stop billing at the end of your current period. Your account, your kids and your past digests stay exactly as they are, and you can start again whenever you want.</p>
+    <form action="{{ url_for('billing_portal') }}" method="POST" style="margin:0;">
+        <button type="submit" class="btn">Cancel my subscription</button>
+    </form>
+</div>
+{% endif %}
+
 <!-- Danger zone -->
 <div class="card danger-zone">
     <h2 style="font-size: 17px; margin-bottom: 8px;">Delete my account</h2>

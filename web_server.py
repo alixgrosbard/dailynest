@@ -3670,6 +3670,10 @@ def dashboard():
 
         return render_template('home_v4.html',
                               user=user,
+                              # Texting row + blurb are gated on this from
+                              # 2026-07-30; without it the dashboard promised
+                              # a pilot-only feature to every customer.
+                              show_sms_section=_sms_section_visible(user),
                               sms_optin_just_saved=_sms_just_saved,
                               sms_from_number=os.environ.get('TWILIO_PHONE_NUMBER', '').strip(),
                               children=children,
@@ -4291,6 +4295,10 @@ def settings_account():
     from deletion_flow import deletion_flow_enabled
     return render_template('settings_account.html',
                           user=user,
+                          # 2026-07-30: the Cancel card is hidden for a
+                          # partner, who has no subscription of their own —
+                          # same rule the dashboard's Billing row already uses.
+                          user_role=(user.get('role') if user else None),
                           show_sms_section=_sms_section_visible(user),
                           # What she just typed, when the forgot-the-checkbox
                           # trap sent her back here (settings_sms) — a
@@ -4779,7 +4787,15 @@ def settings_learning():
     No link from /settings until D.4 + allowlist re-enable.
     """
     db = Database()
-    user_id = session['user_id']
+    # HOUSEHOLD SCOPE FIX 2026-07-30. This page used to read and write
+    # session['user_id']. The household digest run uses primary_user_id as
+    # the owning user for kid lookups, learned patterns and preferences
+    # (main.py run_digest_for_household), so a PARTNER editing this page
+    # was writing to a row the digest never reads: their changes were
+    # silently discarded, in exactly the households we sold the two-inbox
+    # plan to. Same helper the dashboard already uses.
+    user_id = _resolve_state_owner_uid(db, db.get_user(session['user_id'])) \
+        or session['user_id']
 
     active = db.get_active_patterns(user_id) or []
     candidate = db.get_candidate_patterns(user_id) or []
@@ -5017,7 +5033,15 @@ def _lup_format_evidence(pattern: dict, mode: str) -> str:
 def settings_priorities():
     """Manage personalization: priorities, watch keywords, skip topics."""
     db = Database()
-    user_id = session['user_id']
+    # HOUSEHOLD SCOPE FIX 2026-07-30. This page used to read and write
+    # session['user_id']. The household digest run uses primary_user_id as
+    # the owning user for kid lookups, learned patterns and preferences
+    # (main.py run_digest_for_household), so a PARTNER editing this page
+    # was writing to a row the digest never reads: their changes were
+    # silently discarded, in exactly the households we sold the two-inbox
+    # plan to. Same helper the dashboard already uses.
+    user_id = _resolve_state_owner_uid(db, db.get_user(session['user_id'])) \
+        or session['user_id']
 
     if request.method == 'POST':
         def _parse_list(raw: str):
@@ -5071,7 +5095,15 @@ def settings_senders():
         the user tries to add a sender from a blocked domain.
     """
     db = Database()
-    user_id = session['user_id']
+    # HOUSEHOLD SCOPE FIX 2026-07-30. This page used to read and write
+    # session['user_id']. The household digest run uses primary_user_id as
+    # the owning user for kid lookups, learned patterns and preferences
+    # (main.py run_digest_for_household), so a PARTNER editing this page
+    # was writing to a row the digest never reads: their changes were
+    # silently discarded, in exactly the households we sold the two-inbox
+    # plan to. Same helper the dashboard already uses.
+    user_id = _resolve_state_owner_uid(db, db.get_user(session['user_id'])) \
+        or session['user_id']
 
     if request.method == 'POST':
         sender_pattern = request.form.get('sender_pattern', '').strip()
@@ -6940,7 +6972,12 @@ def trigger_digest():
     )
     thread.start()
 
-    flash('Digest is being generated. This page will update when it\'s ready.', 'success')
+    # 2026-07-30: this used to say "This page will update when it's ready."
+    # It cannot. The polling UI lived in dashboard_v3.html (7 references to
+    # digest_job) and did not survive the v4 rewrite, which has none, so the
+    # customer sat watching a page that was never going to change. Promising
+    # the arrival in her inbox is both true and the thing she actually wants.
+    flash('Digest is on its way. It usually lands in your inbox within a minute.', 'success')
     return redirect(url_for('dashboard', digest_job=job_id))
 
 

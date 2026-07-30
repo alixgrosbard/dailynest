@@ -494,16 +494,28 @@
            to sign up, 2026-07-29). Now a real link, matching the same
            #sms-optin target the (rollback-only) dashboard_v3.html pill has
            used since the opt-in page shipped. #}
+        {#- GATED 2026-07-30. The row and blurb had NO condition, so every
+            customer read "we text you the night before" and "you can text
+            back too" while sending is gated on SMS_ENABLED plus membership in
+            the pilot allowlist and inbound on SMS_INBOUND_ENABLED. For anyone
+            outside the pilot that described a product they do not have, and
+            the row led to an account page whose SMS section does not render
+            for them either. Same condition the account page uses, so the two
+            surfaces now agree. -#}
+        {% if show_sms_section %}
         <a href="{{ url_for('settings_account') }}#sms-optin" class="home4-row">
             <span class="home4-row-label">Texting <span class="home4-beta">In Beta</span></span>
             {% if user.sms_opted_in_at %}<span class="home4-row-value">On</span>{% endif %}
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
+        {% endif %}
     </div>
+    {% if show_sms_section %}
     <div class="home4-smsblurb">
         <div class="t">One number, both directions.</div>
-        <div class="b">When tomorrow needs a costume, a form, or an early pickup, we text you the night before. You can text back too: send &ldquo;remind me to return library books Friday&rdquo; and it lands in your digest. Sending photos of flyers is in beta, so it&rsquo;s still learning. Texting is on or off per person.</div>
+        <div class="b">When tomorrow needs a costume, a form, or an early pickup, we text you the night before. You can text back too: send &ldquo;remind me to return library books Friday&rdquo; and it lands in your digest. Texting is on or off per person.</div>
     </div>
+    {% endif %}
 
     {# ===== 4. DAILYNEST & YOU ===== #}
     <div class="home4-eyebrow">DailyNest &amp; you</div>
