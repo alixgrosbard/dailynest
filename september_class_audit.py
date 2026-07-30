@@ -746,16 +746,21 @@ def run_class_audit(user_id, start_date, end_date,
 
     # --- deterministic scoring --------------------------------------------
     # Same resolver the parser uses for unknown-kid profile signals, reading
-    # the SHADOW db (bindings/learned senders were copied by _seed_shadow_db).
-    # Flag-gated exactly like production, so the audit reports what the live
-    # write gate would actually do today.
+    # the REAL db (read-only: two SELECTs per signal). It must NOT read the
+    # shadow: _seed_shadow_db copies children/watched_senders/priorities but
+    # never sender_kid_bindings or learned_senders, so a shadow-backed
+    # resolver structurally abstains on its two binding paths and the audit
+    # under-reports the live write gate (2026-07-30 finding: this is why the
+    # fixture-proven GAP 1a fix showed a zero here). Production resolution
+    # consults the customer's real stores, so scoring against real_db is the
+    # honest measurement. Flag-gated exactly like production.
     def _resolve_signal_kid(sig):
         from attribution_rules import (profile_signal_resolution_enabled,
                                        resolve_profile_signal_kid_with_db)
         if not profile_signal_resolution_enabled():
             return None
         return resolve_profile_signal_kid_with_db(
-            shadow_db, shadow_user_id, sig.get('source_sender') or '',
+            real_db, user_id, sig.get('source_sender') or '',
             known_children)[0]
 
     email_rows = []
@@ -809,6 +814,12 @@ def run_class_audit(user_id, start_date, end_date,
         # Which write gate this run measured (GAP 1a fix is flag-gated).
         'flags': {
             'profile_signal_kid_resolution': _profile_resolution_flag_state(),
+            # Where the scorer's resolver read its binding stores. 'real_db'
+            # = the customer's actual sender_kid_bindings + learned_senders
+            # (read-only), matching production. Runs before 2026-07-30 read
+            # the shadow DB, which never holds those tables — their
+            # welcome_back rows under-report and are not comparable.
+            'profile_resolver_reads': 'real_db',
         },
         # Instrument provenance (2026-07-30): this run scored the SHARED
         # production post-extraction pipeline, not raw _parse_batch output.

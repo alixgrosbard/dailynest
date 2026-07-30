@@ -599,3 +599,122 @@ def test_audit_real_db_untouched_with_pipeline(real_db, tmp_path,
     monkeypatch.setenv('FIRST_SESSION_MARKING', '1')
     result = _fs_run(real_db, tmp_path)
     assert result['safety']['state_untouched'] is True
+
+
+# 2026-07-30 instrument-gap regression: the scorer's resolver reads REAL-db
+# binding stores.
+#
+# _seed_shadow_db copies children/watched_senders/priorities but NEVER
+# sender_kid_bindings or learned_senders, so a shadow-backed resolver
+# structurally abstains on any sender whose domain does not literally name
+# the kid's school. That is the real ECFS shape (sshugar@ecfs.org vs
+# school='Ethical Culture Fieldston School'): the live GAP 1a fix resolves it
+# via the learned school binding in the customer's real DB, but the audit
+# scored it write_gate_blocked and reported welcome_back 0% — while the
+# pre-existing e2e fixture kept passing because its office@dalton.org sender
+# resolves via the school-NAME-in-sender path, which needs no stores at all.
+# These tests pin the ECFS shape: bindings live ONLY in the real DB, and the
+# audit must still see the resolution.
+# ---------------------------------------------------------------------------
+
+_ECFS_META = [
+    {'id': 'wb-ecfs', 'sender': 'Sarah Shugar <sshugar@ecfs.org>',
+     'subject': '1S Update — welcome back!',
+     'snippet': 'Welcome to 1S! A note from your class teacher',
+     'date': 'Fri, 5 Sep 2025 09:00:00 -0400'},
+]
+
+_ECFS_FULL = {
+    'wb-ecfs': {'id': 'wb-ecfs',
+                'sender': 'Sarah Shugar <sshugar@ecfs.org>',
+                'subject': '1S Update — welcome back!',
+                'body': "Welcome back! Your child's teacher is Ms. Shugar.",
+                'date': 'Fri, 5 Sep 2025 09:00:00 -0400'},
+}
+
+
+def _ecfs_parse(parser, chunk):
+    out = {'events': [], 'action_items': [], 'schedule_changes': [],
+           'items_to_bring': [], 'kid_profile_signals': []}
+    for i, em in enumerate(chunk, 1):
+        if em['id'] == 'wb-ecfs':
+            # The mail-merged shape: teacher extracted, kid never named.
+            out['kid_profile_signals'].append(
+                {'child': 'Unknown', 'teacher': 'Ms. Shugar',
+                 'source_email_num': i})
+    return out
+
+
+def _ecfs_demand(entries, model):
+    rows = []
+    for i, e in enumerate(entries, 1):
+        rows.append({'email_index': i, 'teacher_names': ['Sarah Shugar'],
+                     'kid_named_in_body': False, 'phase_in_dates': [],
+                     'closure_dates': [], 'signup_deadline': None,
+                     'season_start_date': None, 'recurring_slot': None,
+                     'first_session_date': None})
+    return {'emails': rows}
+
+
+@pytest.fixture
+def ecfs_real_db(tmp_path):
+    db = Database(db_path=str(tmp_path / 'real.db'))
+    uid = db.create_user(email='parent@example.com', google_id='g-2',
+                         display_name='Sam Parent')
+    # School name shares NO token with the sender domain, so the
+    # school-name-in-sender path cannot fire. Only the learned binding can.
+    db.add_child(uid, name='Lucie',
+                 school='Ethical Culture Fieldston School', grade=1)
+    db.upsert_learned_sender(
+        uid, 'ecfs.org', 'school:Ethical Culture Fieldston School')
+    return db, uid
+
+
+def _run_ecfs(real_db_tuple, tmp_path):
+    db, uid = real_db_tuple
+    (tmp_path / 'shadow').mkdir(exist_ok=True)
+    return sca.run_class_audit(
+        uid, '2025-09-01', '2025-10-01',
+        real_db=db,
+        fetch_metadata=lambda q, cap: list(_ECFS_META)[:cap],
+        fetch_full=lambda sc, ids: [_ECFS_FULL[i] for i in ids
+                                    if i in _ECFS_FULL],
+        classify_fn=lambda sc, meta: ([m['id'] for m in meta], [], {}),
+        parse_fn=_ecfs_parse,
+        tag_batch=lambda entries, mdl: {'emails': [
+            {'email_index': i, 'classes': ['welcome_back']}
+            for i in range(1, len(entries) + 1)]},
+        demand_batch=_ecfs_demand,
+        shadow_dir=str(tmp_path / 'shadow'),
+    )
+
+
+def test_resolver_reads_real_db_bindings_flag_on(ecfs_real_db, tmp_path,
+                                                 monkeypatch):
+    monkeypatch.setenv('PROFILE_SIGNAL_KID_RESOLUTION_ENABLED', '1')
+    result = _run_ecfs(ecfs_real_db, tmp_path)
+    wb = result['scorecard']['welcome_back']
+    assert wb['counts']['EXTRACTED_FULL'] == 1, wb
+    assert wb['full_rate'] == 1.0
+    # Receipts: extracted, writable, and resolved (unknown child -> kid).
+    row = result['emails'][0]['results']['welcome_back']['detail']
+    assert row['teacher_signal_extracted'] is True
+    assert row['teacher_signal_would_write'] is True
+    assert row['teacher_signal_kid_resolved'] is True
+    # The run must SAY which stores it measured against.
+    assert result['flags']['profile_signal_kid_resolution'] is True
+    assert result['flags']['profile_resolver_reads'] == 'real_db'
+    # Read-only: two SELECTs per signal, real DB untouched.
+    assert result['safety']['state_untouched'] is True
+
+
+def test_resolver_flag_off_still_reports_write_gate_blocked(
+        ecfs_real_db, tmp_path, monkeypatch):
+    monkeypatch.delenv('PROFILE_SIGNAL_KID_RESOLUTION_ENABLED',
+                       raising=False)
+    result = _run_ecfs(ecfs_real_db, tmp_path)
+    wb = result['scorecard']['welcome_back']
+    assert wb['counts']['EXTRACTED_PARTIAL'] == 1
+    detail = wb['examples']['EXTRACTED_PARTIAL'][0]['detail']
+    assert detail['write_gate_blocked'] is True
+    assert result['flags']['profile_signal_kid_resolution'] is False
