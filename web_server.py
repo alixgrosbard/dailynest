@@ -2966,6 +2966,35 @@ def onboard_schedule():
             _form_cadence = (request.form.get('billing_cadence') or '').strip().lower()
             if _form_cadence not in ('monthly', 'annual'):
                 _form_cadence = session.get('signup_cadence') or 'annual'
+
+            # CARD-FREE TRIAL (founder 2026-07-30, CARD_FREE_TRIAL_ENABLED,
+            # default OFF). When on, the flow ends HERE: no Stripe, no card.
+            # The trial runs on users.trial_ends_at (stamped at signup), the
+            # first digest fires now, and the entitlement gate stops sends
+            # when the trial lapses without a subscription. The chosen cadence
+            # is remembered so the later add-card flow can honor it.
+            from billing import card_free_trial_enabled
+            if card_free_trial_enabled():
+                import entitlement as _ent
+                if not _ent.enforcement_enabled():
+                    # Loud, per-signup, and deliberately not fatal: blocking
+                    # the signup would punish the customer for our config.
+                    print("[Onboarding] WARNING: CARD_FREE_TRIAL_ENABLED is on "
+                          "but ENTITLEMENT_ENFORCEMENT_ENABLED is off — "
+                          f"no-card signup {user_id} will never stop receiving "
+                          "digests when the trial ends. Flip the entitlement "
+                          "gate.")
+                session['signup_cadence'] = _form_cadence
+                _fire_first_digest_async(user_id, source='onboarding_no_card')
+                try:
+                    if hasattr(app, '_scheduler') and app._scheduler:
+                        app._scheduler.update_user_schedule(user_id)
+                except Exception as _se:
+                    print(f"[Onboarding] no-card scheduler registration failed "
+                          f"for {user_id}: {_se}")
+                flash('You\'re in. Your first digest is on its way.', 'success')
+                return redirect(url_for('dashboard', first_digest='1'))
+
             _plan = session.get('signup_plan')
             # _resolve_price_id keys individual-monthly off plan=='monthly',
             # so mirror the chosen cadence into plan for the individual tier.
@@ -3698,6 +3727,12 @@ def dashboard():
                               # the card vanishes on the next natural visit.
                               just_paid=(request.args.get('first_digest') == '1'
                                          and household_member_count == 1),
+                              # CARD-FREE TRIAL (2026-07-30): a no-card user
+                              # sees how long the trial has left and where to
+                              # add the card. None for everyone else, so the
+                              # template renders nothing for card-on-file or
+                              # grandfathered accounts.
+                              trial_no_card=_trial_no_card_state(user),
                               # 2026-07-30: open to EVERY customer, matching
                               # onboarding, which offers text reminders to
                               # every new signup with no condition. Gated only
@@ -4292,6 +4327,33 @@ def settings():
     a handful of POST handlers redirect(url_for('settings')) on error, and
     older templates still reference it. All of them land on the home."""
     return redirect(url_for('dashboard'))
+
+
+def _trial_no_card_state(user):
+    """Days left for an in-trial account with NO card on file, else None.
+
+    Exists for the card-free trial (CARD_FREE_TRIAL_ENABLED): those accounts
+    have a trial_ends_at and no stripe_subscription_id, and the dashboard is
+    the only surface that can ask for the card before the entitlement gate
+    stops their digests. Returns {'days_left': int, 'ends': 'Month D'} or
+    None. None for: card on file, grandfathered, no trial stamp, trial over
+    (the banner's job is prevention; the expired state needs its own louder
+    treatment when it actually exists in the wild).
+    """
+    try:
+        if not user or user.get('stripe_subscription_id') or user.get('grandfathered'):
+            return None
+        raw = user.get('trial_ends_at')
+        if not raw:
+            return None
+        from datetime import datetime as _dt
+        end = _dt.fromisoformat(raw) if isinstance(raw, str) else raw
+        left = (end - _dt.now()).days
+        if left < 0:
+            return None
+        return {'days_left': max(left, 0), 'ends': end.strftime('%B %-d')}
+    except Exception:
+        return None
 
 
 def _sms_channel_live() -> bool:

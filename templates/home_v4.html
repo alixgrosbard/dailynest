@@ -375,6 +375,24 @@
         dashboard visit after payment. Gated on the first_digest=1 arrival
         param plus a solo household, so it shows exactly once and never to an
         already-paired account. -#}
+    {#- CARD-FREE TRIAL banner (2026-07-30). Renders ONLY for an in-trial
+        account with no card on file, i.e. signups made while
+        CARD_FREE_TRIAL_ENABLED was on. States the days left plainly and
+        links the existing checkout. Deliberately calm: the entitlement gate
+        is what enforces the deadline; this banner's job is that the deadline
+        is never a surprise. -#}
+    {% if trial_no_card %}
+    <div style="background: var(--cream-deep); border: 1px solid var(--line);
+                border-radius: 12px; padding: 13px 16px; margin-bottom: 18px;
+                display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <span style="font-size: 13.5px; color: var(--text-dim);">
+            <strong style="color: var(--ink);">{{ trial_no_card.days_left }} day{{ '' if trial_no_card.days_left == 1 else 's' }} left in your free trial.</strong>
+            Add a card by {{ trial_no_card.ends }} to keep your digests coming.</span>
+        <a href="{{ url_for('billing_setup_required') }}"
+           style="font-size: 13px; font-weight: 800; color: var(--blue); text-decoration: none; white-space: nowrap;">Add card &rarr;</a>
+    </div>
+    {% endif %}
+
     {% if just_paid %}
     <div style="background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--blue);
                 border-radius: 12px; padding: 16px 18px; margin-bottom: 20px;">

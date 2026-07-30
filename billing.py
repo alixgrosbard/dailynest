@@ -46,6 +46,26 @@ EXTENDED_TRIAL_COHORTS = ('mothersday_2026', 'demo_funnel')
 TRIAL_DAYS = 30
 
 
+def card_free_trial_enabled() -> bool:
+    """CARD_FREE_TRIAL_ENABLED — default OFF, read at call time.
+
+    Founder 2026-07-30: "Ok we can try not requiring a credit card." When ON,
+    onboarding skips Stripe Checkout entirely: the schedule step completes the
+    account, the first digest fires, and the trial runs on users.trial_ends_at
+    alone. The card is asked for later, from the dashboard, before the trial
+    ends.
+
+    FLIP PRECONDITION, enforced softly in the onboarding route: the
+    entitlement gate (ENTITLEMENT_ENFORCEMENT_ENABLED, shipped dark
+    2026-07-29) must be ON at the same time. It is what stops digests for an
+    expired trial with no card. With this flag on and that one off, every
+    no-card signup keeps receiving digests forever, free — the route logs a
+    loud warning on every signup in that state rather than silently leaking.
+    """
+    return (os.environ.get('CARD_FREE_TRIAL_ENABLED') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
 def trial_days_for_cohort(cohort) -> int:
     """Single source of truth for trial length. 30 days for everyone.
 

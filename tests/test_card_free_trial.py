@@ -1,0 +1,97 @@
+"""CARD_FREE_TRIAL_ENABLED (default OFF) — founder 2026-07-30: "Ok we can try
+not requiring a credit card."
+
+The contract: flag ON means onboarding ends at the schedule step with no
+Stripe, the first digest fires, and the trial runs on users.trial_ends_at.
+The entitlement gate (shipped dark 2026-07-29) is what stops digests when a
+no-card trial lapses, which makes it a flip precondition, not an optional
+extra.
+"""
+import os
+import re
+
+import pytest
+
+ROOT = os.path.join(os.path.dirname(__file__), '..')
+
+
+def _read(rel):
+    with open(os.path.join(ROOT, rel), encoding='utf-8') as fh:
+        return fh.read()
+
+
+class TestFlagDefaultsOff:
+    def test_default_off(self, monkeypatch):
+        monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
+        import billing
+        assert billing.card_free_trial_enabled() is False
+
+    def test_reads_at_call_time(self, monkeypatch):
+        import billing
+        monkeypatch.setenv('CARD_FREE_TRIAL_ENABLED', '1')
+        assert billing.card_free_trial_enabled() is True
+        monkeypatch.setenv('CARD_FREE_TRIAL_ENABLED', '0')
+        assert billing.card_free_trial_enabled() is False
+
+
+class TestOnboardingBranch:
+    def test_no_card_branch_exists_and_skips_stripe(self):
+        src = _read('web_server.py')
+        i = src.index('card_free_trial_enabled()')
+        window = src[i:i + 1800]
+        assert '_fire_first_digest_async' in window, \
+            'the no-card path must still fire the first digest'
+        assert "redirect(url_for('dashboard', first_digest='1'))" in window, \
+            'the no-card path must land on the dashboard like billing_success does'
+        # The Stripe call must come AFTER the branch, not inside it.
+        assert 'create_checkout_session' not in window.split('return redirect')[0]
+
+    def test_the_branch_checks_the_entitlement_precondition(self):
+        """With CARD_FREE_TRIAL on and the entitlement gate off, every no-card
+        signup receives digests forever, free. The route must at least warn
+        loudly per signup rather than leak silently."""
+        src = _read('web_server.py')
+        i = src.index('card_free_trial_enabled()')
+        window = src[i:i + 1800]
+        assert 'enforcement_enabled()' in window
+        assert 'WARNING' in window
+
+    def test_entitlement_treats_an_in_trial_no_card_user_as_entitled(self):
+        """The gate must not cut off the trial it is guarding. The predicate's
+        trial arm is what makes the whole design work."""
+        import entitlement
+        sql = entitlement.entitled_sql('u')
+        assert 'trial_ends_at' in sql
+        assert 'IS NOT NULL' in sql
+
+
+class TestDashboardBanner:
+    def test_banner_renders_from_trial_no_card_state(self):
+        html = _read('templates/home_v4.html')
+        assert '{% if trial_no_card %}' in html
+        assert 'left in your free trial' in html
+        assert "url_for('billing_setup_required')" in html
+
+    def test_state_helper_returns_none_for_card_on_file(self):
+        import web_server
+        assert web_server._trial_no_card_state(
+            {'stripe_subscription_id': 'sub_x',
+             'trial_ends_at': '2099-01-01 00:00:00'}) is None
+
+    def test_state_helper_returns_none_for_grandfathered(self):
+        import web_server
+        assert web_server._trial_no_card_state(
+            {'grandfathered': 1, 'trial_ends_at': '2099-01-01 00:00:00'}) is None
+
+    def test_state_helper_counts_days_for_a_no_card_trial(self):
+        import web_server
+        out = web_server._trial_no_card_state(
+            {'trial_ends_at': '2099-01-01 00:00:00'})
+        assert out and out['days_left'] > 0
+
+    def test_state_helper_returns_none_when_the_trial_is_over(self):
+        """The banner prevents; it does not nag the already-expired. That
+        state belongs to the entitlement gate and a louder treatment."""
+        import web_server
+        assert web_server._trial_no_card_state(
+            {'trial_ends_at': '2020-01-01 00:00:00'}) is None
