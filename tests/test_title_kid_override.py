@@ -96,6 +96,51 @@ def test_provenance_source_is_registered():
     assert 'title_explicit' in PROFILE_RESOLUTION_SOURCES
 
 
+# ------------- anchors ported from the retired override paths --------------
+# (consolidation ruling 2026-07-30: NAMED_KID_ATTR_OVERRIDE's branch and
+# FIX-1's reattribute branch (a) were deleted; this pass is the one override
+# path, so their anchor inputs are pinned HERE with the same outcomes.)
+
+def test_ported_hannahs_inhaler_tagged_lily():
+    # ex-NAMED_KID_ATTR_OVERRIDE anchor (possessive-framed -> covered).
+    kids = [{'name': 'Hannah'}, {'name': 'Lily'}]
+    res = _results(actions=[{
+        'task': "Upload Hannah's Inhaler Prescription Form",
+        'child': 'Lily', 'gmail_id': 'g', 'source_sender': 'x@school.org'}])
+    assert apply_title_kid_override(res, kids) == 1
+    assert res['action_items'][0]['child'] == 'Hannah'
+    assert res['action_items'][0]['kid_resolution_source'] == 'title_explicit'
+
+
+def test_ported_two_possessives_left_alone():
+    # ex-NAMED_KID_ATTR_OVERRIDE passing-mention anchor: "Bring Jack's
+    # cleats to Lucie's tryout" frames TWO registered kids -> no-op.
+    kids = [{'name': 'Jack'}, {'name': 'Lucie'}]
+    res = _results(events=[_ev("Bring Jack's cleats to Lucie's tryout",
+                               'Lucie')])
+    assert apply_title_kid_override(res, kids) == 0
+    assert res['events'][0]['child'] == 'Lucie'
+
+
+def test_ported_fix1_title_names_y_reattributes():
+    # ex-FIX-1 branch (a): title "Complete Luca's enrollment form" tagged
+    # Charles -> Luca (now via the title frame, this pass).
+    res = _results(events=[_ev("Complete Luca's enrollment form", 'Charles')])
+    assert apply_title_kid_override(res, KIDS) == 1
+    ev = res['events'][0]
+    assert ev['child'] == 'Luca'
+    assert ev['kid_resolution_detail'] == 'old=Charles new=Luca'
+
+
+def test_ported_fix1_title_for_y_reattributes():
+    # ex-FIX-1 branch (a), "for <name>" form.
+    res = _results(actions=[{
+        'task': 'Sign the permission slip for Luca', 'child': 'Charles',
+        'gmail_id': 'g', 'source_sender': 'x@school.org'}])
+    assert apply_title_kid_override(res, KIDS) == 1
+    assert res['action_items'][0]['child'] == 'Luca'
+
+
 # ------------------------------- abstains ----------------------------------
 
 def test_unregistered_name_never_fires():

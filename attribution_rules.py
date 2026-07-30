@@ -1172,8 +1172,7 @@ _NAME_BEARING_FIELDS = ('title', 'task', 'change', 'item', 'description', 'honor
 _GENERIC_FILL_FIELDS = ('title', 'task', 'change', 'item', 'honoree')
 
 
-def apply_explicit_name_attribution(parsed_data, known_children,
-                                    allow_specific_override=False):
+def apply_explicit_name_attribution(parsed_data, known_children):
     """Post-extraction validator: an explicit REGISTERED kid name written in an
     item's OWN text is the strongest attribution signal and WINS over guesses
     derived from sender/camp/school priors.
@@ -1189,28 +1188,21 @@ def apply_explicit_name_attribution(parsed_data, known_children,
         invited" when the item was Family/Unknown).
       * 0 registered names         -> leave untouched (no guessing).
 
-    NAMED-KID OVERRIDE (allow_specific_override=True; caller gates on
-    NAMED_KID_ATTR_OVERRIDE): relaxes the cardinal-sin guard for ONE narrow,
-    safe case — when the item's text names EXACTLY ONE registered kid X AND the
-    item currently carries a DIFFERENT registered kid Y (both on roster, X != Y),
-    correct Y -> X. This fixes the wrong-kid medical mis-tags (Hannah's-inhaler
-    -> tagged Lily, Bodie's-inhaler -> tagged Lyla, etc.). It STILL bails the
-    passing-mention case ("Bring Jack's cleats to Lucie's tryout" names TWO
-    registered kids -> len != 1 -> not "exactly one" -> left as-is) and never
-    touches a current tag that isn't itself a registered kid.
+    FILL-ONLY, by consolidation ruling (2026-07-30): a CONFIDENT specific
+    prior is NEVER overridden here — the cardinal-sin guard is absolute in
+    this pass. The former NAMED_KID_ATTR_OVERRIDE branch (Y->X correction on
+    bare whole-word name evidence) was RETIRED with its flag; the ONLY
+    override path is now apply_title_kid_override (TITLE_KID_OVERRIDE_
+    ENABLED), which demands the stricter ownership frame ("Hannah's" /
+    "for Hannah") in the item's own TITLE. Its anchors (Hannah's-inhaler
+    tagged Lily, the Magnus Health forms) are all title-framed, so nothing
+    the old branch corrected goes uncovered — see git history for the
+    deleted branch.
 
-    HARD SAFETY (2026-06-28 adversarial review):
-      - With allow_specific_override=False (default), NEVER override a CONFIDENT
-        specific prior — the item is left ALONE even if the text names a
-        different kid (byte-identical to the original pass).
-      - The override only fires for an EXACTLY-ONE-registered-kid title that
-        currently carries a DIFFERENT REGISTERED kid. A two-kid title or a
-        non-registered current tag is never touched.
-      - COMMON-WORD names (Will/Grace/June/Mark/...) require possessive or
-        "for <name>" context (see _COMMON_WORD_NAMES) so ordinary words don't
-        route.
-      - Only ever routes to a name that is BOTH on the roster AND literally
-        present in the item's own text. Never invents a kid.
+    COMMON-WORD names (Will/Grace/June/Mark/...) require possessive or
+    "for <name>" context (see _COMMON_WORD_NAMES) so ordinary words don't
+    route. Only ever routes to a name that is BOTH on the roster AND
+    literally present in the item's own text. Never invents a kid.
 
     Pure/deterministic — reads NO env (the caller owns the flag). Fail-open: any
     exception leaves parsed_data untouched. Returns the count of items changed."""
@@ -1218,7 +1210,6 @@ def apply_explicit_name_attribution(parsed_data, known_children,
         first_names = _registered_first_names(known_children)
         if not first_names:
             return 0
-        registered_lowers = {lf for lf, _ in first_names}
         changed = 0
         for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring', 'coming_up'):
             items = parsed_data.get(key) if isinstance(parsed_data, dict) else None
@@ -1229,26 +1220,10 @@ def apply_explicit_name_attribution(parsed_data, known_children,
                     continue
                 cur = (it.get('child') or it.get('child_name') or '').strip()
                 cur_l = cur.lower()
-                blob = ' '.join(str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
-                names = _registered_names_in_text(blob, first_names)
                 if cur_l and cur_l not in ('family', 'unknown', 'both'):
-                    # CONFIDENT specific prior. Default: leave alone
-                    # (cardinal-sin protection). Override: correct a WRONG
-                    # registered-kid tag ONLY when the text names exactly one
-                    # registered kid that differs from the current tag.
-                    if not allow_specific_override:
-                        continue
-                    if cur_l not in registered_lowers:
-                        continue  # current tag isn't a registered kid -> hands off
-                    if len(names) != 1:
-                        continue  # need EXACTLY one named registered kid
-                    x = names[0]
-                    if x.lower() == cur_l:
-                        continue  # already correct
-                    it['child'] = x
-                    it['child_name'] = x
-                    it['_routing_source'] = 'explicit_name_corrected'
-                    changed += 1
+                    # CONFIDENT specific prior: leave alone, always
+                    # (cardinal-sin protection; overrides live in
+                    # apply_title_kid_override only).
                     continue
                 # GENERIC attribution: fill it in. CM-3 — scan the name-anchoring
                 # fields (title/task/change/honoree) but NOT 'description', so an
@@ -1341,16 +1316,20 @@ def resolve_title_body_kid_mismatch(parsed_data, known_children):
     registered kid X whose DESCRIPTION prominently names a DIFFERENT single
     registered kid Y ("Complete Luca's ... form" on an item tagged Charles).
 
-    For each item currently attributed to a registered kid X:
+    DESCRIPTION-STRIP ONLY, by consolidation ruling (2026-07-30). For each
+    item currently attributed to a registered kid X:
       * Find the DISTINCT registered kids named in the DESCRIPTION in possessive
         or "for <name>" form (_possessive_or_for_names). Consider only the case
         of EXACTLY ONE such kid Y, and only when Y != X (both on roster).
-      * (a) If the TITLE (title/task/change) ALSO names Y (not X) in that same
-            prominent form -> REATTRIBUTE the item to Y. Title wins: the
-            item's headline is about Y, so X was the wrong tag.
-      * (b) Otherwise (title names X, or names no kid) -> KEEP X, but STRIP the
-            conflicting possessive sentence from the rendered description so the
-            parent sees a consistent item. Full text stays via See email.
+      * If the TITLE also names Y (not X) in that prominent form -> NO-OP:
+        the title-framed shape is apply_title_kid_override's jurisdiction
+        (TITLE_KID_OVERRIDE_ENABLED), the single override path. Stripping
+        the Y-sentence here would erase the true subject's evidence. The
+        former branch (a) that reattributed this shape was RETIRED; see git
+        history.
+      * Otherwise (title names X, or names no kid) -> KEEP X, but STRIP the
+        conflicting possessive sentence from the rendered description so the
+        parent sees a consistent item. Full text stays via See email.
 
     No-op when the names agree, when the description names 2+ kids (ambiguous —
     a comma-multi item is intentionally left alone), or when Y isn't on the
@@ -1390,16 +1369,11 @@ def resolve_title_body_kid_mismatch(parsed_data, known_children):
                 title_names_y = any(k.lower() == y.lower() for k in title_kids)
                 title_names_x = any(k.lower() == cur_l for k in title_kids)
                 if title_names_y and not title_names_x:
-                    # (a) Title is about Y -> reattribute. Title wins.
-                    it['child'] = y
-                    it['child_name'] = y
-                    it['_routing_source'] = 'title_body_mismatch_reattributed'
-                    changed += 1
-                    print(f"[attribution] title/body mismatch: reattributed "
-                          f"{cur!r} -> {y!r} (title names {y}); "
-                          f"title={title_blob[:60]!r}")
+                    # Title-framed Y is apply_title_kid_override's shape (the
+                    # one override path). Hands off — stripping Y's sentence
+                    # here would erase the true subject's evidence.
                     continue
-                # (b) Title names X or no kid -> keep X, strip the conflicting
+                # Title names X or no kid -> keep X, strip the conflicting
                 # sentence naming Y from the rendered description.
                 new_desc, stripped = _strip_sentences_naming_kid(desc, y)
                 if stripped:

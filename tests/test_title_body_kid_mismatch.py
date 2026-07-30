@@ -2,9 +2,13 @@
 
 The Charles/Luca case: an item tagged registered kid X whose description
 prominently names a DIFFERENT single registered kid Y in possessive/"for Y"
-form. Two branches: (a) title also names Y -> reattribute to Y; (b) title names
-X or no kid -> keep X, strip the conflicting sentence. No-op when names agree or
-the description names 2+ kids.
+form. DESCRIPTION-STRIP ONLY since the 2026-07-30 consolidation ruling: the
+former branch (a) (title also frames Y -> reattribute) was RETIRED — that
+shape is apply_title_kid_override's jurisdiction now (the one override
+path; its ported anchors live in tests/test_title_kid_override.py). Here:
+title names X or no kid -> keep X, strip the conflicting sentence; title
+frames Y -> NO-OP (hands off to the override pass). No-op when names agree
+or the description names 2+ kids.
 """
 
 import os
@@ -26,28 +30,32 @@ def _event(child, title, description):
             'description': description}
 
 
-class TestBranchAReattribute:
-    def test_title_names_y_reattributes(self):
-        # Item tagged Charles, but both title AND body are about Luca.
+class TestTitleFramedShapeIsHandsOff:
+    """Branch (a) RETIRED: when the TITLE frames Y, this pass must do
+    NOTHING — no reattribution (that moved to apply_title_kid_override) and
+    no description strip (that would erase the true subject's evidence).
+    The same inputs' override outcomes are pinned in
+    tests/test_title_kid_override.py (ported)."""
+
+    def test_title_names_y_is_a_noop(self):
         pd = {'events': [_event(
             'Charles',
             "Complete Luca's enrollment form",
             "Complete Luca's enrollment form before the first day.")]}
+        before = dict(pd['events'][0])
         n = resolve_title_body_kid_mismatch(pd, CHILDREN)
-        assert n == 1
-        ev = pd['events'][0]
-        assert ev['child'] == 'Luca'
-        assert ev['child_name'] == 'Luca'
-        assert ev['_routing_source'] == 'title_body_mismatch_reattributed'
+        assert n == 0
+        assert pd['events'][0] == before
 
-    def test_title_for_y_reattributes(self):
+    def test_title_for_y_is_a_noop(self):
         pd = {'action_items': [{
             'child': 'Charles', 'child_name': 'Charles',
             'task': "Sign the permission slip for Luca",
             'description': "Sign the permission slip for Luca by Friday."}]}
+        before = dict(pd['action_items'][0])
         n = resolve_title_body_kid_mismatch(pd, CHILDREN)
-        assert n == 1
-        assert pd['action_items'][0]['child'] == 'Luca'
+        assert n == 0
+        assert pd['action_items'][0] == before
 
 
 class TestBranchBStrip:

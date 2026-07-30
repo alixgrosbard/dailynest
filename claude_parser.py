@@ -472,35 +472,21 @@ def _family_catch_all_demotion_enabled() -> bool:
 
 
 def _explicit_name_attribution_enabled() -> bool:
-    """Default-OFF flag. On = a post-extraction pass lets an explicit REGISTERED
-    kid name written in an item's OWN text win over guesses derived from the
-    sender/camp/school priors (fixes "Eliana's bus tagged Ari" and
-    "Ari and Isabelle invited" rendering only Ari). Wrong-kid attribution is the
-    cardinal sin, so this ships dark. Read at call time so a Render env flip takes
-    effect on the next parse with no redeploy. OFF = byte-identical to today.
+    """Default-OFF flag (EXPLICIT_NAME_ATTRIBUTION). On = a post-extraction
+    GENERIC-FILL pass: an explicit REGISTERED kid name written in an item's
+    OWN text fills a blank/Family/Unknown attribution (fixes "Ari and
+    Isabelle invited" rendering only Ari). Wrong-kid attribution is the
+    cardinal sin, so this ships dark. Read at call time so a Render env flip
+    takes effect on the next parse with no redeploy.
 
-    EITHER of two independent env flags enables the pass:
-      - EXPLICIT_NAME_ATTRIBUTION (original, GENERIC-fill behavior)
-      - NAMED_KID_ATTR_OVERRIDE  (named-kid floor: ALSO corrects a wrong
-        registered-kid tag Y->X when the text names exactly one registered kid X)
-    Whichever flag is set turns the pass on; the override-vs-fill behavior inside
-    apply_explicit_name_attribution is governed by NAMED_KID_ATTR_OVERRIDE."""
-    import os as _os
-    def _truthy(name):
-        return (_os.environ.get(name, '') or '').strip().lower() \
-            in ('1', 'true', 'yes', 'on')
-    return _truthy('EXPLICIT_NAME_ATTRIBUTION') or _truthy('NAMED_KID_ATTR_OVERRIDE')
-
-
-def _named_kid_attr_override_enabled() -> bool:
-    """Default-OFF flag (NAMED_KID_ATTR_OVERRIDE). On = the explicit-name pass
-    additionally CORRECTS a wrong registered-kid tag (Y->X) when an item's text
-    names exactly one registered kid X != the current registered kid Y. Fixes the
-    wrong-kid medical mis-tags (Hannah's-inhaler tagged Lily, Bodie's-inhaler
-    tagged Lyla, etc.). Higher-risk than the generic-fill, so it's a SEPARATE
-    flag from the hide floor. Read at call time. OFF = generic-fill only."""
+    Consolidation ruling 2026-07-30: the second env term
+    (NAMED_KID_ATTR_OVERRIDE, the Y->X correction on bare whole-word name
+    evidence) was RETIRED with its branch — flag and code deleted together,
+    per the delete-both-or-neither house rule. The ONLY override path is now
+    apply_title_kid_override (TITLE_KID_OVERRIDE_ENABLED), which demands the
+    stricter possessive/"for X" ownership frame in the item's own title."""
     from user_config import env_flag
-    return env_flag('NAMED_KID_ATTR_OVERRIDE', default_on=False)
+    return env_flag('EXPLICIT_NAME_ATTRIBUTION', default_on=False)
 
 
 def _title_kid_override_enabled() -> bool:
@@ -513,14 +499,15 @@ def _title_kid_override_enabled() -> bool:
     Luca; the correctly-labeled twin from Charles's own alert then rendered
     beside it because render dedup rightly refuses to fold different kids).
 
-    Related-but-different neighbors, kept separate on purpose:
-      - NAMED_KID_ATTR_OVERRIDE (apply_explicit_name_attribution): bare
-        whole-word name evidence, and its flag also activates the generic
-        FILL branch (which fills Family). This pass demands the stricter
-        ownership frame and never touches Family.
-      - CONTENT_QUALITY_FIXES FIX-1 (resolve_title_body_kid_mismatch): keyed
-        on the DESCRIPTION naming a different kid; this pass is keyed on the
-        TITLE alone.
+    THE ONLY OVERRIDE PATH (consolidation ruling 2026-07-30, nets flags
+    down): NAMED_KID_ATTR_OVERRIDE (bare whole-word Y->X in
+    apply_explicit_name_attribution) was retired — branch and flag deleted
+    together — and CONTENT_QUALITY_FIXES FIX-1 shrank to description-strip
+    only. Their override anchors (Hannah's-inhaler tagged Lily, "Complete
+    Luca's enrollment form", "for Luca") are all ownership-framed, so this
+    pass covers them; the bare-name shapes ("Expect Bodie to bring home...")
+    are FILL cases still owned by EXPLICIT_NAME_ATTRIBUTION's generic
+    branch, untouched.
 
     Read at call time. OFF = byte-identical."""
     from user_config import env_flag
@@ -5391,16 +5378,16 @@ class ClaudeParser:
                 print(f"[parser] collective-kids skipped (non-fatal): {_ck_e}")
 
             # Explicit-name attribution (default-OFF, EXPLICIT_NAME_ATTRIBUTION).
-            # The strongest signal: a registered kid NAMED in the item's own text
-            # wins over the sender/camp/school priors above. Runs LAST so it
-            # overrides every prior guess. 1 named kid -> that kid; 2+ -> comma-
-            # joined (multi-pill); 0 -> untouched. Fail-open inside the function.
+            # GENERIC-FILL only: a registered kid NAMED in the item's own text
+            # fills a blank/Family/Unknown attribution. 1 named kid -> that kid;
+            # 2+ -> comma-joined (multi-pill); 0 -> untouched. Overriding a
+            # specific prior is apply_title_kid_override's job alone (the
+            # TITLE_KID_OVERRIDE_ENABLED block below). Fail-open inside.
             try:
                 if _explicit_name_attribution_enabled():
                     from attribution_rules import apply_explicit_name_attribution
                     name_routed = apply_explicit_name_attribution(
-                        all_results, self.known_children or [],
-                        allow_specific_override=_named_kid_attr_override_enabled())
+                        all_results, self.known_children or [])
                     if name_routed:
                         print(f"[parser] explicit-name attribution: {name_routed} item(s) routed by name in text")
             except Exception as _name_e:

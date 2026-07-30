@@ -31421,12 +31421,12 @@ _KNOWN_FLAGS = (
     ('SC_MARKETING_HIDE', 'bool', None),
     # attribution
     ('EXPLICIT_NAME_ATTRIBUTION', 'bool', None),
-    ('NAMED_KID_ATTR_OVERRIDE', 'bool', 'EXPLICIT_NAME_ATTRIBUTION'),
+    # NAMED_KID_ATTR_OVERRIDE retired 2026-07-30 (consolidation ruling):
+    # branch + flag deleted together. The one override path is below.
     # Title-explicit kid consistency (Magnus Health wrong-kid anchor,
-    # 2026-07-30): the item's own title possessive-names one registered kid
-    # -> that kid wins over email-level attribution. Stricter evidence bar
-    # than NAMED_KID_ATTR_OVERRIDE (ownership frame required, Family never
-    # touched) and independent of it.
+    # 2026-07-30): the item's own title possessive/"for X"-names one
+    # registered kid -> that kid wins over email-level attribution. Family
+    # never touched; the ONLY pass allowed to flip a specific label.
     ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
