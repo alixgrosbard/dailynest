@@ -2118,6 +2118,152 @@ def _is_closure_text(text: str) -> bool:
         return False
 
 
+def _distinct_day_merge_abstain_enabled() -> bool:
+    """DISTINCT_DAY_MERGE_ABSTAIN — DEFAULT OFF. One switch for the
+    JUMBLED-ITEM class (repair queue 2026-07-28, allisonrothbart: "the Aug 13
+    camp item appears to have two completely different dress-up day
+    instructions jumbled together").
+
+    Two camp notices that share a boilerplate prep frame ("Plan and pack X for
+    camper for <day> (<theme> dress-up day)") clear the word-overlap bar in
+    _v2_dedup_actions and _v2_attach_rsvp_actions_to_events even though the
+    DISCRIMINATOR — the day each notice names — is right there in the title.
+    Reproduced on the render path with default flags: the two notices either
+    collapse (one silently lost) or fold into ONE row carrying both.
+
+    ON: those two existing merge predicates ABSTAIN when both titles name a
+    calendar day and the days disagree. Abstain-only — it can never merge, drop,
+    hide or re-date anything, so the worst case is a duplicate row we would have
+    collapsed, never a lost item. Read at call time. OFF = byte-identical."""
+    v = (os.environ.get('DISTINCT_DAY_MERGE_ABSTAIN') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _cross_bin_restatement_drift_enabled() -> bool:
+    """CROSS_BIN_RESTATEMENT_DRIFT — DEFAULT OFF. One switch for the
+    SAME-EVENT-ON-TWO-ADJACENT-DAYS class (repair queue 2026-07-28,
+    beckykatzdavis: "the Aug 19 and Aug 20 entries are both labeled as the SMNS
+    2s Playground Playdate for Millie").
+
+    Measured on the render path (9-configuration matrix, 2026-07-29): every
+    event/event and action/action adjacent-day twin ALREADY collapses. The one
+    surviving shape is an EVENT plus its restatement ACTION one day apart —
+    _v2_dedup_action_event_same_email refuses it at the `a_date != e_date ->
+    keep both` line, and the only pass that would catch it (the default-OFF
+    INSTRUCTION_CROSS_DEDUP) is too blunt: it also eats a genuine "RSVP for X"
+    chore.
+
+    ON: that one line tolerates a +/-1 day drift, and ONLY when the action's
+    noun-core is EXACTLY EQUAL to the event's (the pass's existing strictest
+    branch). A chore that adds any word of its own — rsvp, pack, bring, sign up
+    — is not set-equal, so it can never be eaten. Only ACTIONS are dropped, so
+    two-day events and consecutive closures (event rows) are untouched by
+    construction. Read at call time. OFF = byte-identical."""
+    v = (os.environ.get('CROSS_BIN_RESTATEMENT_DRIFT') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# --- the day a title NAMES (shared by the two abstaining merge predicates) ---
+# Deliberately narrow: a bare ordinal only counts as a day-of-month when a month
+# name, a weekday, or "on the" sits next to it, so "Charlie's 4TH Birthday" (an
+# age) and "Camp Week 3" (a session) are NOT read as days. That precision is
+# what keeps the founder's known-good folds ("Charlie's 4th Birthday" event +
+# "RSVP for Charlie's 4th Birthday Party") merging.
+_DDA_WEEKDAY_RE = re.compile(
+    r'\b(mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?|sun)(?:day)?\b', re.I)
+_DDA_WEEKDAY_CANON = {
+    'mon': 'monday', 'tue': 'tuesday', 'tues': 'tuesday',
+    'wed': 'wednesday', 'wednes': 'wednesday', 'thu': 'thursday',
+    'thur': 'thursday', 'thurs': 'thursday', 'fri': 'friday',
+    'sat': 'saturday', 'satur': 'saturday', 'sun': 'sunday',
+}
+_DDA_MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+               'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+_DDA_MONTH_DAY_RE = re.compile(
+    r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+    r'(\d{1,2})(?:st|nd|rd|th)?\b', re.I)
+_DDA_DAY_MONTH_RE = re.compile(
+    r'\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?'
+    r'(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b', re.I)
+_DDA_SLASH_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b')
+_DDA_FRACTION_DAY_RE = re.compile(r'\d{1,2}/\d{1,2}\s*(?:day|hour)s?\b', re.I)
+_DDA_ANCHORED_ORDINAL_RE = re.compile(
+    r'\b(?:(?:mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?|sun)(?:day)?|on\s+the)'
+    r',?\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b', re.I)
+
+
+def _dates_within_days(a: str, b: str, n: int) -> bool:
+    """True iff both 'YYYY-MM-DD' strings parse and are <= n days apart.
+    Fail-safe: anything unparseable returns False (no collapse)."""
+    try:
+        da = datetime.strptime((a or '')[:10], '%Y-%m-%d').date()
+        db = datetime.strptime((b or '')[:10], '%Y-%m-%d').date()
+        return abs((da - db).days) <= n
+    except Exception:
+        return False
+
+
+def _named_days(text: str) -> tuple:
+    """The calendar day(s) a title NAMES: (weekday_names, (month, day) pairs).
+
+    `month` is None when the text names a day-of-month without a month
+    ("Friday the 12th"). Empty sets mean the title names no day, which is the
+    common case and always ends in "don't abstain"."""
+    s = text or ''
+    weekdays = set()
+    for m in _DDA_WEEKDAY_RE.finditer(s):
+        weekdays.add(_DDA_WEEKDAY_CANON.get(m.group(1).lower(),
+                                            m.group(1).lower()))
+    dates = set()
+    for m in _DDA_MONTH_DAY_RE.finditer(s):
+        dates.add((_DDA_MONTHS[m.group(1).lower()[:3]], int(m.group(2))))
+    for m in _DDA_DAY_MONTH_RE.finditer(s):
+        dates.add((_DDA_MONTHS[m.group(2).lower()[:3]], int(m.group(1))))
+    for m in _DDA_SLASH_RE.finditer(s):
+        mo, dy = int(m.group(1)), int(m.group(2))
+        if not (1 <= mo <= 12 and 1 <= dy <= 31):
+            continue
+        # "1/2 day" / "1/2 days" is a HALF DAY, not January 2nd — very common in
+        # school copy, and reading it as a date would invent a day conflict.
+        if _DDA_FRACTION_DAY_RE.match(s, m.start()):
+            continue
+        dates.add((mo, dy))
+    for m in _DDA_ANCHORED_ORDINAL_RE.finditer(s):
+        dates.add((None, int(m.group(1))))
+    return weekdays, {d for d in dates if 1 <= d[1] <= 31}
+
+
+def _days_conflict(da: set, db: set) -> bool:
+    """True iff two (month, day) sets share no COMPATIBLE pair. A None month is
+    a wildcard, so ("Friday the 10th") matches ("July 10th")."""
+    for ma, dy_a in da:
+        for mb, dy_b in db:
+            if dy_a == dy_b and (ma is None or mb is None or ma == mb):
+                return False
+    return True
+
+
+def titles_name_different_days(a: str, b: str) -> bool:
+    """True iff BOTH titles name a calendar day and those days DISAGREE — the
+    signal that two same-dated notices are two DIFFERENT notices ("... for
+    Friday July 10th (Jammin' in our Jammies)" vs "... for Thursday July 9th
+    (Super Hero Day)").
+
+    Requires both sides to name a day: an item and its own restatement usually
+    name the same day or no day at all, so those still merge. Fail-safe: any
+    error returns False (no abstention, today's behavior)."""
+    try:
+        wa, da = _named_days(a)
+        wb, db = _named_days(b)
+        if wa and wb and not (wa & wb):
+            return True
+        if da and db and _days_conflict(da, db):
+            return True
+        return False
+    except Exception:
+        return False
+
+
 # Words that are Capitalized in prose but are NOT proper-noun content: calendar
 # words + articles. A multi-word run made only of these is not gated.
 _GROUNDING_COMMON_WORDS = frozenset({
@@ -13931,6 +14077,17 @@ class DigestSender:
                         continue
                     if self._v2_effective_kid(e) != akid:
                         continue
+                    # DISTINCT_DAY_MERGE_ABSTAIN (default OFF): never nest a
+                    # notice for ONE day under an event describing ANOTHER day.
+                    # Anchor (allisonrothbart, repair queue 2026-07-28): the
+                    # "Super Hero dress-up day (Thursday July 9th)" to-do folded
+                    # under the "Jammin' in our Jammies (Friday July 10th)"
+                    # event because both were stored on Aug 13 and share the
+                    # prep frame — one row carrying two different instructions.
+                    if (_distinct_day_merge_abstain_enabled()
+                            and titles_name_different_days(a.get('task'),
+                                                           e.get('title'))):
+                        continue
                     ew = set(self._v2_normalize_text(e.get('title') or '').split()) - _STOP
                     shorter = min(len(aw), len(ew))
                     if shorter >= 2 and len(aw & ew) >= max(2, int(shorter * 0.6)):
@@ -14608,7 +14765,7 @@ class DigestSender:
             'celebration', 'bring', 'send', 'return', 'complete', 'submit',
             'pay', 'confirm', 'fill', 'out', 'your', 'please',
         }
-        seen = []  # (kid_lower, word_set, distinctive_set)
+        seen = []  # (kid_lower, word_set, distinctive_set, raw_task_text)
         deduped = []
         # EXACT-text belt (2026-06-12 spot-check, karina.rousou x5 reminder
         # spam): five daily reminder emails stored the same task verbatim,
@@ -14654,8 +14811,21 @@ class DigestSender:
                 continue
             distinctive = words - GENERIC
             is_dup = False
-            for prev_kid, prev_words, prev_distinct in seen:
+            for prev_kid, prev_words, prev_distinct, prev_text in seen:
                 if prev_kid != kid:
+                    continue
+                # DISTINCT_DAY_MERGE_ABSTAIN (default OFF): two notices that
+                # NAME DIFFERENT DAYS are different notices, however much of the
+                # boilerplate prep frame they share. Anchor (allisonrothbart,
+                # repair queue 2026-07-28): "Plan and pack pajamas ... for
+                # Friday July 10th (Jammin' in our Jammies dress-up day)" and
+                # "... for Thursday July 9th (Super Hero dress-up day)" both
+                # stored on Aug 13 — the second was DROPPED here, a real notice
+                # lost. Same shape as the existing digit series-discriminator
+                # above ("Slot 1" vs "Slot 2"), extended to named days.
+                if (_distinct_day_merge_abstain_enabled()
+                        and titles_name_different_days(a.get('task'),
+                                                       prev_text)):
                     continue
                 # Different distinctive subjects (Mia's party vs Jack's party)
                 # are never the same to-do, however much generic overlap.
@@ -14675,7 +14845,7 @@ class DigestSender:
                     break
             if not is_dup:
                 deduped.append(a)
-                seen.append((kid, words, distinctive))
+                seen.append((kid, words, distinctive, a.get('task') or ''))
         return deduped
 
     def _v2_promote_near_term_kids(self, coming_up, cap, kid_names=None, today_str=None):
@@ -15277,7 +15447,21 @@ class DigestSender:
                             if not (_family_side and a_core == e_core):
                                 continue
                         if a_date and e_date and a_date != e_date:
-                            continue                # different date -> keep both
+                            # CROSS_BIN_RESTATEMENT_DRIFT (default OFF): the
+                            # measured cause of "the same event on two adjacent
+                            # days" (beckykatzdavis, Aug 19 + Aug 20 SMNS
+                            # playdate). ONE email split into an event and a
+                            # restatement action whose dates drifted by a day
+                            # lands here and both ship. Tolerate a 1-day drift
+                            # for an EXACT core restatement only — the pass's
+                            # strictest branch, which no chore with a word of
+                            # its own ("RSVP for X") can satisfy. Wider drift,
+                            # and the looser SUBSET branch below, still keep
+                            # both rows.
+                            if not (_cross_bin_restatement_drift_enabled()
+                                    and a_core == e_core
+                                    and _dates_within_days(a_date, e_date, 1)):
+                                continue            # different date -> keep both
                         # (1) exact title-core restatement (original behavior), OR
                         # (2) the action's words are a SUBSET of the event's
                         #     title+description core (singular-normalized) -- a pure

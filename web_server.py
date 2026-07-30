@@ -30975,6 +30975,9 @@ _KNOWN_FLAGS = (
     ('CAMP_THEME_DAY_COLLAPSE', 'bool', None),
     ('CAMP_PREP_FOLD', 'bool', None),
     ('CONSOLIDATION_OVERMERGE_GUARD', 'bool', None),
+    # render-time dedup (digest_sender.py, 2026-07-29 repair-queue classes)
+    ('CROSS_BIN_RESTATEMENT_DRIFT', 'bool', None),
+    ('DISTINCT_DAY_MERGE_ABSTAIN', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),
