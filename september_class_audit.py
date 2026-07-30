@@ -282,6 +282,15 @@ signature identifying the class teacher). [] if none.
 body (not "your child"/"your student").
 - phase_in_dates: every date of a staggered-start / phase-in / ramp schedule \
 (YYYY-MM-DD). [] if the email has no phase-in schedule.
+- family_group: the group/cohort THIS family's child is explicitly assigned \
+in the email ("Your child is in GROUP A" -> "A"), or null if the email \
+assigns none. Read the body, not the schedule.
+- phase_in_grid: for a staggered-start / phase-in schedule, one row per \
+(date, cohort) cell AS WRITTEN (a PDF-attachment day grid counts): \
+{"date": "YYYY-MM-DD", "groups": ["A"] or ["A","B"] or ["all"], \
+"start_time": "8:45am" or null, "end_time": "10:00am" or null, \
+"note": "no lunch" or null}. groups is ["all"] when the row applies to \
+everyone / the whole group. [] if the email has no phase-in schedule.
 - closure_dates: every no-school / closure / early-dismissal / PD-day / \
 holiday-closing date (YYYY-MM-DD). [] if none.
 - signup_deadline: registration/sign-up deadline date (YYYY-MM-DD) or null.
@@ -297,12 +306,30 @@ if a date is genuinely unresolvable, omit it. Do not invent facts.
 
 Return ONLY valid JSON:
 {"emails": [{"email_index": <1-based int>, "teacher_names": [],
-"kid_named_in_body": false, "phase_in_dates": [], "closure_dates": [],
-"signup_deadline": null, "season_start_date": null, "recurring_slot": null,
+"kid_named_in_body": false, "phase_in_dates": [], "family_group": null,
+"phase_in_grid": [], "closure_dates": [], "signup_deadline": null,
+"season_start_date": null, "recurring_slot": null,
 "first_session_date": null}]}
 """
 
 _BODY_HEAD = 6000
+_PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'   # gmail_client.py's append marker
+
+
+def _demand_body(body):
+    """The body slice the demand pass reads. A flat [:6000] cut was blind to
+    PDF-attachment text appended past the head — exactly where a phase-in
+    day grid lives — which is how a tagged phase_in email came back with no
+    concrete demands (measurable=0). Keep the head AND, when the PDF marker
+    falls beyond it, splice in the attachment section (same budget)."""
+    body = body or ''
+    if len(body) <= _BODY_HEAD:
+        return body
+    head = body[:_BODY_HEAD]
+    idx = body.find(_PDF_MARKER)
+    if idx >= 0 and idx + len(_PDF_MARKER) > _BODY_HEAD:
+        return head + '\n' + body[idx:idx + _BODY_HEAD]
+    return head
 
 
 def _default_demand_batch(entries, model, client=None, temperature=_UNSET):
@@ -321,7 +348,7 @@ def _default_demand_batch(entries, model, client=None, temperature=_UNSET):
             f"Sent: {e.get('date') or 'unknown'}\n"
             f"Subject: {e.get('subject') or ''}\n"
             f"Sender: {e.get('sender') or ''}\n"
-            f"Body:\n{(e.get('body') or '')[:_BODY_HEAD]}\n"
+            f"Body:\n{_demand_body(e.get('body'))}\n"
         )
     prompt = _DEMAND_SYSTEM + "\n\n" + "\n".join(lines)
     create_kwargs = {
@@ -386,6 +413,114 @@ def _item_dates(items, *fields):
             if d:
                 out.add(d)
     return out
+
+
+def _time_to_hm(s):
+    """'8:45am' / '08:45' / '8:45 AM' / '9am' -> zero-padded 'HH:MM' (24h);
+    '' when no clock time is present."""
+    s = str(s or '')
+    m = re.search(r'\b(\d{1,2}):(\d{2})\s*(am|pm)?\b', s, re.IGNORECASE)
+    if m:
+        h, mm, ap = int(m.group(1)), int(m.group(2)), (m.group(3) or '')
+    else:
+        m = re.search(r'\b(\d{1,2})\s*(am|pm)\b', s, re.IGNORECASE)
+        if not m:
+            return ''
+        h, mm, ap = int(m.group(1)), 0, m.group(2)
+    ap = ap.lower()
+    if ap == 'pm' and h != 12:
+        h += 12
+    elif ap == 'am' and h == 12:
+        h = 0
+    if not 0 <= h <= 23 or not 0 <= mm <= 59:
+        return ''
+    return f'{h:02d}:{mm:02d}'
+
+
+def _score_phase_in_grid(demands, grid, events, changes):
+    """Grid-aware phase_in scoring (the founder Pre-K specimen class). A
+    phase-in email with a day grid + a stated family group demands:
+
+      * a per-day item for the FAMILY'S group on every grid date the family
+        participates in (whole-group rows count for everyone),
+      * NO extracted row scoped exclusively to OTHER groups ("Lunch for
+        Group B only" shown to a Group A family is a wrong item),
+      * the grid's start time visible on each covered day (in the item's own
+        date stamp or its title),
+      * ONE row per day (the same-day generic/specific twin pair is the
+        day-redundancy defect — measured, so it can never look fine).
+
+    Group parsing is group_scope.mentioned_groups — the SAME implementation
+    the pipeline's scope pass uses, so scorer and pipeline cannot drift."""
+    from group_scope import mentioned_groups
+
+    fam = str(demands.get('family_group') or '').strip().upper() or None
+
+    def _row_groups(row):
+        return {str(g or '').strip().upper()
+                for g in (row.get('groups') or []) if str(g or '').strip()}
+
+    def _applies(row):
+        gs = _row_groups(row)
+        return (not fam) or (not gs) or ('ALL' in gs) or (fam in gs)
+
+    relevant = [r for r in grid if _applies(r)]
+    rel_dates = sorted({_norm_date(r.get('date')) for r in relevant})
+    if not rel_dates:
+        return {'verdict': 'NO_DEMANDS', 'detail': {}}
+
+    items = list(events or []) + list(changes or [])
+
+    def _text(it):
+        return ' '.join(str(it.get(f) or '')
+                        for f in ('title', 'change', 'description'))
+
+    def _fam_scoped(it):
+        if not fam:
+            return True
+        gs, has_all = mentioned_groups(_text(it))
+        return (not gs) or has_all or (fam in gs)
+
+    fam_items = [it for it in items if _fam_scoped(it)]
+    other_group_rows = [str(it.get('title') or it.get('change') or '')
+                        for it in items if not _fam_scoped(it)]
+    have = {_norm_date(it.get('date')) for it in fam_items
+            if _norm_date(it.get('date'))}
+    covered = [d for d in rel_dates if d in have]
+    missing = [d for d in rel_dates if d not in have]
+
+    time_misses = []
+    for r in relevant:
+        want = _time_to_hm(r.get('start_time'))
+        d = _norm_date(r.get('date'))
+        if not want or d not in have:
+            continue     # a wholly missing day is already in dates_missing
+        hit = False
+        for it in fam_items:
+            if _norm_date(it.get('date')) != d:
+                continue
+            if want in (_time_to_hm(str(it.get('date') or '')[10:]),
+                        _time_to_hm(it.get('title'))):
+                hit = True
+                break
+        if not hit:
+            time_misses.append(f"{d} {r.get('start_time')}")
+
+    duplicate_days = sorted(
+        d for d in rel_dates
+        if sum(1 for it in fam_items if _norm_date(it.get('date')) == d) > 1)
+
+    detail = {'graded_by': 'grid', 'family_group': fam,
+              'dates_demanded': rel_dates, 'dates_covered': covered,
+              'dates_missing': missing,
+              'other_group_rows': other_group_rows,
+              'time_misses': time_misses,
+              'duplicate_days': duplicate_days}
+    if not covered:
+        return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
+    if missing or other_group_rows or time_misses or duplicate_days:
+        return {'verdict': 'EXTRACTED_PARTIAL', 'detail': detail}
+    return {'verdict': 'EXTRACTED_FULL', 'detail': detail}
 
 
 def _all_text(extracted):
@@ -502,6 +637,17 @@ def score_email_class(cls, demands, extracted, captured, resolve_kid=None):
         return {'verdict': 'EXTRACTED_NONE', 'detail': detail}
 
     if cls == 'phase_in':
+        # Grid-aware path (specimen class): when the demand pass produced a
+        # day grid spanning >= 2 days, grade the family's-group coverage,
+        # other-group leakage, times, and day redundancy. Falls back to the
+        # legacy union-of-dates check when no grid came back.
+        grid = [r for r in (demands.get('phase_in_grid') or [])
+                if isinstance(r, dict) and _norm_date(r.get('date'))]
+        if len({_norm_date(r.get('date')) for r in grid}) >= 2:
+            try:
+                return _score_phase_in_grid(demands, grid, events, changes)
+            except Exception as e:
+                print(f'[class-audit] grid scorer failed, falling back: {e}')
         dates = sorted({_norm_date(d) for d in
                         (demands.get('phase_in_dates') or []) if d})
         if len(dates) < 2:

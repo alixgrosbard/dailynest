@@ -31339,6 +31339,12 @@ _KNOWN_FLAGS = (
     # render-time dedup (digest_sender.py, 2026-07-29 repair-queue classes)
     ('CROSS_BIN_RESTATEMENT_DRIFT', 'bool', None),
     ('DISTINCT_DAY_MERGE_ABSTAIN', 'bool', None),
+    # September phase-in class (founder Pre-K specimen, 2026-07-16):
+    # other-group rows scoped out (group_scope.py) + one row per grid day
+    # (claude_parser._dedupe_events series arm). Independent flags on purpose
+    # — each is its own one-flip rollback.
+    ('PHASE_IN_GROUP_SCOPE', 'bool', None),
+    ('PHASE_IN_DAY_COLLAPSE', 'bool', None),
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
     # in five render-time comparisons (founder directive 2026-07-30)
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),

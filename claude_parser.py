@@ -966,6 +966,28 @@ def _multi_date_list_extraction_enabled() -> bool:
     return env_flag('MULTI_DATE_LIST_EXTRACTION', default_on=False)
 
 
+def _phase_in_day_collapse_enabled() -> bool:
+    """Default-OFF flag (PHASE_IN_DAY_COLLAPSE). September phase-in class,
+    defect 2 (founder Pre-K specimen, 2026-07-16): one phase-in email minted
+    TWO rows for the same day — the family's group-specific timed row
+    ("Group A (8:45–10:00am)") AND a generic row ("Group A & B — shortened
+    day, no lunch"). The owning pass is _dedupe_events' same-email arm, and it
+    fails BOTH ways on a day grid: clock-time tokens dilute the same-day
+    pair's word overlap below the 60% floor (no collapse), while the shared
+    series stem pushes DIFFERENT days' rows above it (date-blind Strategy 1
+    silently deletes real days — measured: the 13 specimen rows come out as 6
+    in date order).
+
+    ON = _dedupe_events detects same-email DAY-GRID SERIES (>=3 rows, >=2
+    distinct days, similar stems via group_scope.detect_day_grid_series) and
+    inside a series: never merges across distinct days, and collapses
+    same-day twins ONLY group-aware (whole-group/'A & B' folds into the
+    specific 'Group A' timed row, its note preserved in the description;
+    disjoint groups both survive). Read at call time. OFF = byte-identical."""
+    from user_config import env_flag
+    return env_flag('PHASE_IN_DAY_COLLAPSE', default_on=False)
+
+
 def _closure_schedule_change_routing_enabled() -> bool:
     """Default-OFF flag (CLOSURE_SCHEDULE_CHANGE_ROUTING). One switch, two
     layers:
@@ -5666,6 +5688,28 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] camp-recap fold (6h) failed: {e}")
 
+        # 6i. PHASE-IN GROUP SCOPING (PHASE_IN_GROUP_SCOPE, default OFF).
+        #     September phase-in class, defect 1 (founder Pre-K specimen):
+        #     the body says "Your child is in GROUP A" yet "Lunch for Group B
+        #     only" shipped to this family. When the body unambiguously
+        #     assigns a group, rows scoped EXCLUSIVELY to other groups are
+        #     reframed (only the airtight "<noun> for Group X only"
+        #     complement, events only) or hidden recoverably
+        #     (hidden_reason='other_group' -> the Hidden footer). Runs BEFORE
+        #     step-7 dedup so a reframed same-day row can fold into the
+        #     family's timed row. Skips user_submitted (a deliberate forward
+        #     is never filtered). Flag OFF = byte-identical. Fail-open.
+        try:
+            import group_scope as _gs_mod
+            if (_gs_mod.group_scope_enabled()
+                    and not getattr(self, 'user_submitted', False)):
+                _gs = _gs_mod.apply_group_scope(all_results, emails)
+                if _gs.get('hidden') or _gs.get('reframed'):
+                    print(f"[parser] group-scope (6i): hid {_gs.get('hidden', 0)}, "
+                          f"reframed {_gs.get('reframed', 0)} other-group row(s)")
+        except Exception as e:
+            print(f"[parser] group-scope pass (6i) failed: {e}")
+
         # 7. Dedup AFTER routing — attribution is now stable enough to use
         #    as a dedup key. (date, kid, normalized_text)
         all_results['events'] = self._dedupe_events(all_results['events'])
@@ -8382,6 +8426,19 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             except ValueError:
                 return -1
 
+        # PHASE-IN DAY-GRID SERIES (PHASE_IN_DAY_COLLAPSE, default OFF).
+        # Stamp same-email multi-day series so the loop below can treat them
+        # date-aware: inside a series, distinct days NEVER merge (each is a
+        # real row of the grid) and same-day generic/specific twins collapse
+        # group-aware. See _phase_in_day_collapse_enabled for the specimen.
+        _series_on = False
+        if _phase_in_day_collapse_enabled():
+            try:
+                from group_scope import detect_day_grid_series
+                _series_on = detect_day_grid_series(events) > 0
+            except Exception as _ds_err:
+                print(f"[parser] day-grid series detect failed open: {_ds_err}")
+
         unique = []
         for event in events:
             date = (event.get('date') or '')[:10]
@@ -8393,6 +8450,25 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 existing_date = (existing.get('date') or '')[:10]
                 existing_norm = normalize(existing.get('title', ''))
                 existing_gid = existing.get('gmail_id') or ''
+
+                # Series arm — fully owns the decision for a series pair;
+                # the date-blind default arms below never see it.
+                if _series_on:
+                    _sa = event.get('_day_grid_series')
+                    _sb = existing.get('_day_grid_series')
+                    if _sa and _sb and _sa == _sb:
+                        if date != existing_date:
+                            continue      # distinct days: both are real
+                        try:
+                            from group_scope import collapse_same_day_pair
+                            _merged = collapse_same_day_pair(event, existing)
+                        except Exception:
+                            _merged = None
+                        if _merged is not None:
+                            unique[i] = _merged
+                            is_dup = True
+                            break
+                        continue          # same day, disjoint groups: keep both
 
                 # Strategy 1: same source email + similar title = same event,
                 # regardless of date. This catches "this Sunday" hallucinations
