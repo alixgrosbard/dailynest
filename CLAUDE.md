@@ -4,7 +4,7 @@
 
 ## What DailyNest is
 
-A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $240/year, 14-day free trial. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
+A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $240/year ($20/month billed annually, or $24/month), **30-day free trial** (was 14; changed 2026-07-30, single source of truth is `billing.TRIAL_DAYS`). One plan covers both parents' inboxes — the separate household tier was retired 2026-07-29. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
 
 ## Brand
 
@@ -65,7 +65,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 
 | File | What it does |
 |---|---|
-| `web_server.py` | All Flask routes — customer dashboard, onboarding, admin, billing, blog. Very long file (~22,000 lines, ~200 routes on this branch) but flat and grep-able. |
+| `web_server.py` | All Flask routes — customer dashboard, onboarding, admin, billing, blog. Very long file (~33,000 lines, ~360 routes as of 2026-07-30) but flat and grep-able. Verify with `wc -l` before quoting a number; it grows weekly. |
 | `main.py` | Per-user digest pipeline entry point (`run_digest_for_user`). |
 | `database.py` | All SQLite schema + access methods. Migrations live inline inside `_init_db()`. |
 | `scheduler.py` | APScheduler setup. **Per-user digest jobs.** Don't touch unless you understand the file lock + catch-up logic. |
@@ -90,7 +90,8 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `templates/settings_learning.html` | "What DailyNest has learned" page. User-facing audit + revoke surface for LUP. |
 | `templates/admin_dashboard.html` | The `/admin` page. Briefing card + Content Pipeline card at the top. |
 | `templates/dashboard.html` | Customer dashboard (v2 layout). No longer rendered to anyone — kept on disk only as a rollback artifact. The `dashboard()` route in `web_server.py` hardcodes `use_v3=True` for everyone. |
-| `templates/dashboard_v3.html` | Customer dashboard v3 (cleaner layout, action pills row, "On Deck this week" section). Live for ALL users as of May 9, 2026; the `dashboard()` route hardcodes `use_v3=True` (the `DASHBOARD_V3_ALLOWLIST` constant was retired 2026-07-06). |
+| `templates/home_v4.html` | **The live customer home.** Settings-first layout. Rendered when the `HOME_V4` env flag is on (read at call time, so it can be reverted to `dashboard_v3.html` fleet-wide with no redeploy) or `?home_v4=1` forces a preview. `_home_v4_settings.html` is its settings partial. Do not assume it is on — check `/admin/flags`. |
+| `templates/dashboard_v3.html` | Customer dashboard v3. **Superseded by `home_v4.html`; kept on disk as the one-flip rollback target.** The `dashboard()` route still hardcodes `use_v3=True`, so this is what renders if `HOME_V4` is off. |
 | `render.yaml` | Documents all Render services (web + 3 cron). |
 
 ## Database tables (SQLite)
@@ -129,17 +130,22 @@ action items, kids, dismissals, calendar adds). The pairing flow lives in
 `web_server.py:household_invite` (POST /household/invite) + `auth.py:_handle_pair_callback`.
 
 Billing tiers:
-- `individual` — default new customers ($20/month billed annually, or $24/month)
-- `household` — paired non-grandfathered ($25/month billed annually, or $28/month)
+- `individual` — every new customer ($20/month billed annually, or $24/month). **This is now the only price.**
+- `household` — **RETIRED 2026-07-29.** Pairing is free. `billing.upgrade_to_household` no longer
+  touches Stripe or changes the tier (the function name is kept because four call sites reference
+  it and "this household now has two members" is still meaningful). `_resolve_price_id` folds a
+  stale `?plan=household` link onto the single price, mapping cadence explicitly so a monthly
+  chooser is not silently billed annually. Existing rows may still carry `billing_tier='household'`.
 - `grandfathered` — pre-2026-04-28 users, preserved across pairing at no upcharge
 
-The pairing UI is the `templates/dashboard_v3.html` "Add another inbox" pill +
-modal + dismissable banner, all gated on
-`household_member_count == 1 AND user_role == 'primary'`. Once paired (count=2),
-all three surfaces disappear.
+**Latent, unresolved:** existing paired customers sit on a free Stripe promo coupon, but the
+subscription underneath still points at the retired $25/$28 price. If any of those coupons has a
+duration other than `forever`, that customer gets billed the retired rate when it lapses. Needs a
+check in the Stripe dashboard. Roadmap P2.
 
-The homepage `templates/landing.html` has a "Scan one inbox / Scan both parents' inboxes"
-tier toggle so new visitors can sign up directly for the household plan.
+The co-parent ask is no longer a mid-onboarding screen. It is a one-time card on the dashboard's
+first visit after payment, gated on the `first_digest=1` arrival param plus a solo household.
+The homepage tier toggle was removed with the tier.
 
 ## Render services
 
@@ -154,10 +160,31 @@ Both live in the `DailyNest` project on dashboard.render.com.
 | Cron | `cron` | `dailynest-lup-aggregator` (manual create after LUP Phase B push) | `python cron_lup_aggregator.py`, daily 03:00 UTC | Polls `/admin/lup/run-aggregator` paginated until done. Phase B = Candidate-only; no rendering effects yet. No disk. |
 | Cron | `cron` | `dailynest-regression-checks` (manual create after this commit) | `python cron_regression_checks.py`, daily 12:00 UTC | Hits `/admin/regression-checks/run-and-alert`. Runs every Recurrence check SQL from the Production Log Notion DB; emails `NOTIFY_EMAIL` if any fail. No alert dedup — chronic failures send one email per day, which is the intended pressure. No disk. |
 | Cron | `cron` | `dailynest-sender-bindings` (manual create after Phase 1 push) | `python cron_sender_bindings.py`, daily 04:00 UTC | Hits `/admin/sender-bindings/aggregate?user_id=all&execute=1`. Aggregates `sender_kid_signals` (populated by smart_scanner during normal scans) into auto-bindings on `sender_kid_bindings`. Never overwrites user-corrections. Thresholds: ≥5 distinct emails of evidence + dominant kid claims ≥70% of resolvable signals. No disk. |
+| Cron | `cron` | `dailynest-marketing-learn` | see `render.yaml` | Added after this table was first written. Read `render.yaml` for its schedule + trigger URL. |
+| Cron | `cron` | `dailynest-watchdog` | see `render.yaml` | Missed-digest watchdog. Read `render.yaml` for its schedule + trigger URL. |
+| Cron | `cron` | `dailynest-digest-qa` | see `render.yaml` | Nightly digest spot-check / QA grading (moved to the 3:30 AM ET quiet window 2026-07-29). Read `render.yaml` for its schedule + trigger URL. |
+
+**`render.yaml` is the source of truth for this table, not this table.** It has drifted before.
+Nine cron services exist as of 2026-07-30; if you are counting, count there.
 
 **Render cron caveat:** changes to `render.yaml` only auto-update services that already exist. New services from new yaml blocks must be created manually via the "+ New service" flow. Don't use the Blueprint flow on this project — it would try to recreate the existing web service.
 
 ## Env vars (set in Render dashboard, never in git)
+
+> **THE CODE DEFAULT IS NOT THE PROD VALUE.** The list below is nowhere near complete — dozens of
+> behavior flags have shipped since it was written, and it will keep falling behind. **The source
+> of truth for what is actually on is `/admin/flags?key=$ADMIN_KEY`**, which reports every
+> registered flag's set/on/effective state as the running process sees it, with chained gates
+> resolved. Never state a flag's live state by reading its `os.environ.get(..., default)` line.
+> If you cannot reach `/admin/flags` (no `ADMIN_KEY` in session, the normal case) you have exactly
+> two honest moves: say you cannot verify it, or ask Alix. This has been gotten wrong repeatedly.
+>
+> Flags built and awaiting a founder flip as of 2026-07-30: `CAMP_SERIES_FOLD`,
+> `ENTITLEMENT_ENFORCEMENT_ENABLED`, `CARD_FREE_TRIAL_ENABLED` (the last
+> two must both be on, and enforcement must never be off while card-free is on),
+> `DEDUP_CROSS_DATE_GUARD`, `DEDUP_RESURRECT_MACHINE_HIDES`, `MISSED_DIGEST_ALERT_ENABLED`,
+> `ROW_TITLE_ECHO_SUPPRESS`, `KID_NAME_STOPWORDS_DERIVED`, `JUDGE_VERDICT_CACHE_ENABLED`,
+> `JUDGE_HAIKU_SHADOW_ENABLED`, `TITLE_COMPLETENESS_PROMPT`.
 
 Web service:
 - `ANTHROPIC_API_KEY`
@@ -178,8 +205,7 @@ Web service:
 - `SMS_DEDICATED_EXTRACTION_PROMPT` (set to `1` in Render 2026-07-30) — texted/forwarded content (SMS photos, notes, save@ forwards) is parsed by its OWN ~60-line extraction prompt in `claude_parser.py:_build_user_submitted_prompt` instead of sharing the ~9,500-line inbox-scanning prompt behind 14 scattered `user_submitted` exemptions. The shared prompt's job is deciding what to SKIP, which is backwards for content a parent deliberately sent; that fight is what made a camp newsletter return 2 of 4 dated items three separate times. Proven before flipping: `/admin/sms/extraction-bench?key=...&user=EMAIL` runs all four frozen founder screenshots through the REAL model and reports missing dates per case (add `&prompt=dedicated` / `&prompt=shared` to force either path for an A/B read, `&case=NAME` for one). All four PASS as of the flip. **Re-run the bench before changing this prompt** — every offline SMS test injects the parsed result, so the bench is the only thing that can catch under-extraction. Default in code is OFF, so this stays a one-flip rollback.
 - `JUDGE_VERDICT_CACHE_ENABLED` (optional, off by default) — judge cost lever 1 of 2 (2026-07-30; July: caller `judgment_layer` = 28,474 calls / 199M input tokens, ~two-thirds of the AI bill). When set to `1/true/yes/on`, the judgment layer's single model-call point (`judgment_layer._judge_model_text`) reuses the stored RAW response for an exact-input repeat (same item resurfacing in tomorrow's digest / the sweep re-walking rows) instead of calling the API. Key = sha256(schema | model | prompt-version | full user message); the prompt-version salt is a hash of `JUDGE_SYSTEM_PROMPT`, so any prompt edit self-invalidates the whole cache. Hits re-run `parse_judge_response`, so safety-net improvements still apply to cached verdicts. Table `judge_verdict_cache`; fail-open to the real call; read at call time. OFF = byte-identical. See `tests/test_judge_verdict_cache.py`.
 - `JUDGE_HAIKU_SHADOW_ENABLED` (optional, off by default) — judge cost lever 2 of 2, MEASUREMENT ONLY. When set to `1/true/yes/on`, after a real Sonnet judge call a sampled row (every Nth, `JUDGE_SHADOW_SAMPLE_RATE` default 10; capped per run by `JUDGE_SHADOW_MAX_PER_RUN` default 20) is ALSO sent to `JUDGE_SHADOW_MODEL` (default `claude-haiku-4-5-20251001`) with the identical prompt; both verdicts land in `judge_shadow_results`. Customer-visible behavior uses ONLY the Sonnet verdict — the shadow can never alter output (pinned in `tests/test_judge_haiku_shadow.py`). Go/no-go read: `/admin/judge-shadow/report?key=...` (agreement overall, by verdict type, and on the keep-vs-hide line). Shadow spend is sliced separately as caller `judgment_layer.shadow`.
-- `STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID` — Stripe price ID for the household tier billed annually ($300/yr). Set 2026-05-24.
-- `STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID` — Stripe price ID for the household tier billed monthly ($28/mo). Set 2026-05-24.
+- `STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID` / `STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID` — **DEAD as of 2026-07-29** when the household tier was retired. Still read by `billing.py` (`_resolve_household_price_id`, now only reachable from the retired upgrade path), so leave them set rather than deleting them, but no new checkout resolves to these prices. Existing subscriptions created against them are the open promo-coupon issue noted under "Household model".
 - `REFERRAL_FLOW_ENABLED` (optional, off by default) — kill switch for the `/r/<code>` referral flow (September campaign, see `docs/september/CAMPAIGN_PACK_2026-09.md`). When unset/false: the `/r/<code>` route redirects home without dropping the `dn_ref` cookie, `auth.py` never reads that cookie for attribution, and `billing.py` never grants the reward coupon. The older session-based `?ref=` mechanism (Mother's Day referral email, count-only) is unaffected either way. Read at call time via `referral_codes.referral_flow_enabled()`, same idiom as `MEMBERSHIP_ORG_FILTER_ENABLED`. Do not flip to `1` until the campaign pack's quality gate is green and Alix says go.
 - `STRIPE_REFERRAL_COUPON_ID` (required for the reward to actually grant, even with the flow enabled) — Stripe coupon ID for a one-month, 100%-off, `duration=once` coupon. Applied to both the referrer's and the referred user's subscription via `stripe.Subscription.modify(sub_id, coupon=...)` when a pending referral converts. If unset, `billing.py` logs and skips the reward (referral stays `pending`, so it grants cleanly once this is set). Not yet created in Stripe as of this writing.
 
@@ -191,7 +217,9 @@ Cron services (each is a separate service in Render and gets its own env-var sco
 - `dailynest-regression-checks`: `REGRESSION_CHECKS_TRIGGER_URL` (set to `https://dailynest.io/admin/regression-checks/run-and-alert`), `ADMIN_KEY`, `PYTHON_VERSION`.
 - `dailynest-sender-bindings`: `SENDER_BINDINGS_TRIGGER_URL` (set to `https://dailynest.io/admin/sender-bindings/aggregate`), `ADMIN_KEY`, `PYTHON_VERSION`.
 
-If the admin key is rotated, update it in **all seven** services (web + 6 crons).
+If the admin key is rotated, update it in **every** service (the web service plus all nine crons).
+Count the cron services in `render.yaml` at the time you rotate rather than trusting a number
+written here — the count has grown three times without this line being updated.
 
 ## Key URLs
 
@@ -211,7 +239,23 @@ If the admin key is rotated, update it in **all seven** services (web + 6 crons)
 
 ## How deploys work
 
-`git push` to `main` → Render auto-deploys the web service (and re-runs the build for the cron service on its next scheduled run). There is no staging environment. Test locally first.
+**DEPLOYS ARE MANUAL (founder call 2026-07-29). Pushing to `main` ships nothing.**
+`render.yaml` sets `autoDeploy: false` on the web service. Changes accumulate on `main` and are
+released in one deliberate overnight deploy, so live ad traffic never meets a mid-day restart and
+several concurrent sessions pushing does not mean several restarts. Release via the Render
+dashboard, Manual Deploy.
+
+**THIS MEANS: a merged fix is NOT live until someone deploys it.** Never call something "live"
+because it was pushed. `curl https://dailynest.io/health` returns the deployed commit SHA — check
+it against `git rev-parse origin/main` before reporting anything as shipped to customers. It is
+routine for prod to run hours behind `main`; that is the policy working, not a fault.
+
+One thing not yet established: whether saving an env var in the Render dashboard (which restarts
+the service) redeploys the running commit or picks up the branch tip. If you flip a flag, re-check
+`/health` afterward rather than assuming.
+
+Cron services re-run their build on the next scheduled run. There is no staging environment. Test
+locally first.
 
 ## Notion logging protocol — after every meaningful change
 
@@ -303,6 +347,20 @@ Still parked (NOT retired) — the gate function returns `True` for all users bu
 If you actually want to retire one, delete both the constant and the gate function in the same change. Don't half-retire.
 
 ## Recent work
+
+> **This section stops at May 29, 2026 and is NOT maintained.** Two months of work sit below its
+> newest entry: the convergence plan, the judgment layer, the SMS/texting channel, entity
+> resolution, the Postgres migration, the card-free trial, the conversion and onboarding rebuild.
+> Do not read it as a picture of the current system; read it as archaeology on the parts it covers.
+>
+> **For what actually happened recently, in this order:**
+> 1. `docs/handoffs/` — the newest `SESSION_HANDOFF_*.md` is the real end-of-session record.
+> 2. The **Production Log** Notion DB (data source `1d889967-162c-40b5-9aec-e5140265dda3`) — one
+>    row per shipped change, and the only complete record.
+> 3. The **🗺️ Roadmap** Notion DB — what is intended and what is finished.
+> 4. `git log --since="2 weeks ago"`.
+>
+> `docs/CONVERGENCE_PLAN.md` still governs priorities and its rule moratorium is still in force.
 
 **May 29, 2026 — Digest-quality session (B-1 through B-23, ~25 commits).** Multi-hour push triggered by Alix's 2026-05-28 digest punch list + Neha Ruch's 11:1 Bodie:Lyla attribution audit.
 
