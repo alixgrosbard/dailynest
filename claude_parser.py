@@ -6260,13 +6260,22 @@ Return ONLY the JSON object. No commentary."""
             if c.get('name')) or 'unknown — use "Family" when unsure'
         return f"""TODAY'S DATE: {today_display} ({today_iso})
 
-A parent sent you this herself — a text, a photo of a flyer, or a
-screenshot — because she wants something in it remembered. She already
+A parent sent you this herself (a text, a photo of a flyer, or a
+screenshot) because she wants something in it remembered. She already
 decided it matters by sending it. Your only job is to find every event,
 to-do, and schedule change that has (or implies) a date, and return them
-as JSON. Do not decide what is worth keeping — extract everything dated.
+as JSON. Do not decide what is worth keeping. Extract everything dated.
 
-Her kids: {kids}
+IT DOES NOT HAVE TO BE ABOUT HER KIDS. She texts this number for anything
+she needs to remember. "Remind me to pick up my dry cleaning Tuesday" is a
+to-do. So is a dentist appointment, a dinner with a friend, a work
+deadline, a package to mail, a bill to pay. Her kids are listed below ONLY
+so you can attribute an item when it clearly belongs to one of them. An
+item about HER, or about nobody in particular, is still an item: use
+"Family" for the child field and return it. Dropping something she
+explicitly asked to be reminded about is the worst thing you can do here.
+
+Her kids (for attribution only, not a relevance test): {kids}
 
 CONTENT:
 {body}

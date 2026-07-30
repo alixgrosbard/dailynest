@@ -156,6 +156,18 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
             user_id, limit=limit, marker_col='judge_reviewed_at')
         rows = ([('event', r) for r in (batch.get('events') or [])]
                 + [('action', r) for r in (batch.get('actions') or [])])
+        # USER-SUBMITTED CONTENT IS NEVER RELEVANCE-JUDGED — same exemption
+        # as judge_consumer (founder 2026-07-30: the judge hid a camp date
+        # she had photographed and texted in, so it never reached her
+        # digest). The sweep runs the SAME judge over STORED rows, so
+        # fixing only the consumer would leave this path able to hide her
+        # own submissions hours later.
+        _skipped_us = len(rows)
+        rows = [(k, r) for k, r in rows if not jc._is_user_submitted(r)]
+        _skipped_us -= len(rows)
+        if _skipped_us:
+            summary['skipped_user_submitted'] = _skipped_us
+            print(f"[judge-sweep] skipped {_skipped_us} user-submitted row(s)")
         if not rows:
             print(f"[judge-sweep] user={user_email or user_id} nothing to review")
             return summary

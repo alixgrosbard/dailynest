@@ -73,6 +73,32 @@ CASES = [
         'expect_min_items': 2,
     },
     {
+        'name': 'typed_personal_errand',
+        'note': ("Founder 2026-07-30: 'On Tuesday, remind me to pick up my "
+                 "dry cleaning.' returned NOTHING. The guards passed a "
+                 "canned item through fine, so the MODEL dropped it — the "
+                 "prompt listed her kids without saying non-kid errands "
+                 "count. She texts this number for anything she needs to "
+                 "remember, not just school."),
+        'text': 'On Tuesday, remind me to pick up my dry cleaning.',
+        'expect_dates': [],
+        'expect_min_items': 1,
+    },
+    {
+        'name': 'typed_kid_reminder',
+        'note': 'The plainest possible typed note with a weekday.',
+        'text': "Remind me to return Jack's library books Friday",
+        'expect_dates': [],
+        'expect_min_items': 1,
+    },
+    {
+        'name': 'typed_appointment',
+        'note': 'A personal appointment, no kid involved.',
+        'text': 'Dentist Thursday at 2pm',
+        'expect_dates': [],
+        'expect_min_items': 1,
+    },
+    {
         'name': 'carpool_thread_time_change',
         'note': 'Conversation screenshot. Must not be skipped as chatter.',
         'text': ("Soccer Carpool (4)\n\n"

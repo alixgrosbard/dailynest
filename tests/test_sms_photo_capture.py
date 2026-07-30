@@ -1076,3 +1076,68 @@ def test_banned_phrase_cannot_be_emitted_even_on_pathological_payloads():
     assert 'plus' not in out.lower()
     assert '12 things' in out
     assert not hasattr(sms_inbound, 'REPLY_ADDED_PLUS')
+
+
+# ===========================================================================
+# THE WORST BUG OF THE SESSION (founder 2026-07-30): "the last day of camp
+# didn't make it into my digest. That is the worse possible mistake
+# DailyNest can make - missing a date."
+#
+# It WAS extracted and WAS stored. An AI relevance judge then hid it with
+# reason 'judge_relevance' -- a date she had personally photographed and
+# texted in. The user_submitted exemption existed at the parser layer
+# (camp narrowing, grade guards) and the render layer (LUP), but the judge
+# was never given it.
+#
+# Worse, dedup then matched every re-send against that hidden row, so the
+# item could never come back no matter how many times she sent it.
+# ===========================================================================
+
+def test_judge_never_relevance_drops_user_submitted_content():
+    import judge_consumer as jc
+    assert jc._is_user_submitted({'source_email_id': 'sms-MM123'}) is True
+    assert jc._is_user_submitted({'gmail_id': 'fwd-abc'}) is True
+    # A normal scanned email is still judged -- the exemption is scoped.
+    assert jc._is_user_submitted({'source_email_id': '19fafa4a86744bab'}) \
+        is False
+    assert jc._is_user_submitted({}) is False
+    assert jc._is_user_submitted(None) is False
+
+
+def test_the_exact_hidden_row_would_now_be_exempt():
+    """The real row from her account: 'Last Day of Camp - Riverside Day
+    Camp', Aug 14, source sms-MM5a8956598c940b5b15569503, hidden
+    judge_relevance."""
+    import judge_consumer as jc
+    row = {'event_id': 'e1',
+           'title': 'Last Day of Camp - Riverside Day Camp',
+           'start_time': '2026-08-14',
+           'source_email_id': 'sms-MM5a8956598c940b5b15569503'}
+    assert jc._is_user_submitted(row) is True
+
+
+def test_judge_sweep_skips_user_submitted_rows(monkeypatch):
+    """The sweep runs the SAME judge over STORED rows hours later, so
+    exempting only the consumer would leave this path able to hide her own
+    submissions after the fact."""
+    import judge_sweep
+
+    class _DB:
+        def get_renderable_items_for_critic_sweep(self, uid, limit=None,
+                                                  marker_col=None):
+            return {'events': [{'event_id': 'e1', 'title': 'Last Day of Camp',
+                                'start_time': '2026-08-14',
+                                'source_email_id': 'sms-MM5a89'}],
+                    'actions': []}
+
+    called = {'judged': False}
+
+    def _never(*a, **k):
+        called['judged'] = True
+        return {'relevance': 'drop'}
+
+    summary = judge_sweep.sweep_user(
+        _DB(), 'u1', user_email='p@example.com', judge_fn=_never,
+        dry_run=True)
+    assert called['judged'] is False, 'the judge must never see her own text'
+    assert summary.get('skipped_user_submitted') == 1

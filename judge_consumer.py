@@ -304,6 +304,20 @@ def _fulfill_context(t, sender, kid_names) -> bool:
         or _sender_school_camp(sender)
 
 
+def _is_user_submitted(item) -> bool:
+    """True when this row came from something the parent sent us herself —
+    a text/photo to the SMS number ('sms-' prefix) or a forward to save@
+    ('fwd-'). Same prefix test digest_sender._is_user_submitted uses for
+    the LUP exemption; kept local so judge_consumer imports nothing new."""
+    if not isinstance(item, dict):
+        return False
+    for k in ('source_email_id', 'gmail_id'):
+        v = str(item.get(k) or '')
+        if v.startswith('sms-') or v.startswith('fwd-'):
+            return True
+    return False
+
+
 def _has_fulfill_signal(title, description="", sender="", kid_names=None) -> bool:
     """True iff the item carries an UNAMBIGUOUS fulfill signal the judge prompt
     classifies as SHOW, AND it survives the context requirement + negative
@@ -645,6 +659,22 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
         kept = []
         for item in lst:
             if not isinstance(item, dict):
+                kept.append(item)
+                continue
+            # USER-SUBMITTED CONTENT IS NEVER RELEVANCE-JUDGED.
+            # She photographed a camp newsletter and texted it in; the act of
+            # sending IS the relevance signal. The judge hid "Last Day of
+            # Camp - Riverside Day Camp" (Aug 14) with reason
+            # judge_relevance, so a date she had personally handed us never
+            # reached her digest — the worst mistake this product can make
+            # (founder, 2026-07-30). This is the same exemption already
+            # applied at the parser layer (camp narrowing, grade guards) and
+            # the render layer (LUP); the judge was the one relevance filter
+            # still missing it. CORRECTNESS checks are untouched — only this
+            # is-it-worth-showing verdict is skipped.
+            if _is_user_submitted(item):
+                summary["skipped_user_submitted"] = summary.get(
+                    "skipped_user_submitted", 0) + 1
                 kept.append(item)
                 continue
             # SCOPE: only judge the render-priority head of each list; the rest
