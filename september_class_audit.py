@@ -57,7 +57,55 @@ CLASS_VERDICTS = (
     'NO_DEMANDS',        # tagged, but the demand pass found nothing concrete
                          # (tagger false positive or purely narrative mail)
     'DEMAND_FAILED',     # demand AI batch failed — unmeasured, NOT a zero
+    'DROPPED_NO_DEMANDS',# dropped by the scanner, AND the full-body demand
+                         # pass found nothing concrete — a tagger false
+                         # positive on a correctly-dropped email, not a
+                         # capture failure. Only emitted when the caller ran
+                         # the demand pass on dropped mail
+                         # (CLASS_AUDIT_EXONERATE_DROPPED).
 )
+
+
+def _exonerate_dropped_enabled():
+    """Default-OFF flag (CLASS_AUDIT_EXONERATE_DROPPED) for running the
+    full-body DEMAND pass on tagged-but-DROPPED emails, so the audit can tell
+    a real capture failure from a tagger false positive.
+
+    WHY (traced 2026-07-30, not assumed). The 2026-07-29 + 07-30 class-audit
+    runs both recorded programs@tennisinnovators.com "You're all set" as
+    activity_signup FAILED_CAPTURE — including AFTER the youth-sport
+    classifier fix was live, which is what triggered this trace. Fetching the
+    actual email body (admin/email-body, gmail id 19983543c7c012ed) showed it
+    is a Klaviyo marketing blast for the provider's ADULT drop-in program
+    ("COMMITTED TO YOUR FLEXIBILITY. Book your spot up to 5 minutes before
+    class", Calendly links, unsubscribe footer) — no kid, no registration
+    fact, no date, nothing any class demands. The household has no tennis
+    enrollment registered anywhere (children.activities / kid_profiles
+    current_activities checked). The AI classifier REJECTED it correctly,
+    twice.
+
+    The measurement bug: pass 1 tags from a 300-char snippet and its own
+    prompt says "When unsure from the snippet alone, INCLUDE the tag (a later
+    full-body pass verifies)" — but the verifying demand pass only ever ran
+    on CAPTURED emails, so score_email_class condemns every tagged-but-
+    dropped email as FAILED_CAPTURE with detail {} and no ground-truth check.
+    A correctly-dropped marketing blast is a permanent, unfixable
+    FAILED_CAPTURE on the scorecard, and any "fix" that cleared it would have
+    to capture marketing.
+
+    When ON: dropped-but-tagged emails get their bodies fetched (read-only,
+    same Gmail seam) and go through the same demand pass; an email whose body
+    demands NOTHING for the tagged class scores DROPPED_NO_DEMANDS (excluded
+    from the measurable denominator, receipts kept); an email whose body DOES
+    demand facts stays FAILED_CAPTURE, now with the lost facts in its detail.
+    Fail-conservative: if the body fetch or demand batch fails, the email
+    stays FAILED_CAPTURE exactly as today.
+
+    Measurement-instrument change only — no scanner tier, no filter, nothing
+    customer-facing (moratorium-clean). Read at call time; OFF = the caller
+    passes demands=None for dropped mail and behavior is unchanged."""
+    from user_config import env_flag
+    return env_flag('CLASS_AUDIT_EXONERATE_DROPPED', default_on=False)
 
 # Mirror of the kid_profile_signals persist gate in main.py (:4009 / :4598)
 # and claude_parser.parse_emails' merge: signals with these child values are
@@ -67,6 +115,17 @@ CLASS_VERDICTS = (
 # ENABLED). The welcome_back scorer distinguishes "teacher extracted and would
 # write" from "teacher extracted but the write gate drops it".
 _PROFILE_WRITE_SKIP = frozenset({'family', 'unknown', 'both', ''})
+
+
+def _flag_state(module_name, func_name):
+    """Call-time state of a flag gate in another module, or None when the
+    state is UNKNOWN (import/call failure) — never a fake False."""
+    try:
+        import importlib
+        mod = importlib.import_module(module_name)
+        return bool(getattr(mod, func_name)())
+    except Exception:
+        return None
 
 
 def _profile_resolution_flag_state():
@@ -344,11 +403,43 @@ def _all_text(extracted):
     return ' '.join(parts).lower()
 
 
+def _class_demanded(cls, demands):
+    """(has_demands, detail) for one class from a demand-pass dict — the SAME
+    thresholds the captured-path branches below apply before scoring (a
+    phase_in needs >= 2 dates, etc.). Used only to judge tagged-but-dropped
+    emails; keep it in lockstep with the branch it mirrors."""
+    if cls == 'welcome_back':
+        teachers = [t for t in (demands.get('teacher_names') or []) if t]
+        return bool(teachers), {'teachers_demanded': teachers}
+    if cls == 'phase_in':
+        dates = sorted({_norm_date(d) for d in
+                        (demands.get('phase_in_dates') or []) if d})
+        return len(dates) >= 2, {'dates_demanded': dates}
+    if cls == 'closure':
+        dates = sorted({_norm_date(d) for d in
+                        (demands.get('closure_dates') or []) if d})
+        return bool(dates), {'dates_demanded': dates}
+    if cls == 'activity_signup':
+        demanded = {
+            'deadline': bool(_norm_date(demands.get('signup_deadline'))),
+            'start': bool(_norm_date(demands.get('season_start_date'))),
+            'slot': bool((demands.get('recurring_slot') or '').strip()),
+        }
+        return any(demanded.values()), {'demanded': demanded}
+    if cls == 'first_session':
+        fs_date = _norm_date(demands.get('first_session_date')) or None
+        return bool(fs_date), {'first_session_date': fs_date}
+    raise ValueError(f'unknown class {cls!r}')
+
+
 def score_email_class(cls, demands, extracted, captured, resolve_kid=None):
     """Score ONE email against ONE tagged class. Pure function.
 
     demands: the demand-pass dict for this email (may be None if the demand
-             batch failed).
+             batch failed). For a NON-captured email the caller passes None
+             unless the exonerate-dropped mode ran the demand pass on its
+             fetched body (CLASS_AUDIT_EXONERATE_DROPPED) — the scorer itself
+             reads no flags.
     extracted: {'events': [...], 'action_items': [...],
                 'schedule_changes': [...], 'items_to_bring': [...],
                 'kid_profile_signals': [...]} — parser output for THIS email.
@@ -361,7 +452,19 @@ def score_email_class(cls, demands, extracted, captured, resolve_kid=None):
     Returns {'verdict': <CLASS_VERDICTS>, 'detail': {...}}.
     """
     if not captured:
-        return {'verdict': 'FAILED_CAPTURE', 'detail': {}}
+        if demands is None:
+            # No body-level ground truth available: conservative, a dropped
+            # tagged email counts as a capture failure (historical behavior).
+            return {'verdict': 'FAILED_CAPTURE', 'detail': {}}
+        has_demands, demand_detail = _class_demanded(cls, demands)
+        if not has_demands:
+            # The full body demands nothing for this class — the snippet-only
+            # tagger over-tagged a correctly-dropped email. Exonerated.
+            return {'verdict': 'DROPPED_NO_DEMANDS', 'detail': demand_detail}
+        # The drop lost real demanded facts — a TRUE capture failure, now
+        # with receipts saying exactly what was lost.
+        demand_detail['dropped_with_demands'] = True
+        return {'verdict': 'FAILED_CAPTURE', 'detail': demand_detail}
     if demands is None:
         return {'verdict': 'DEMAND_FAILED', 'detail': {}}
 
@@ -495,8 +598,10 @@ def build_scorecard(email_rows):
     card = {}
     for cls in SEPTEMBER_CLASSES:
         counts = {v: 0 for v in CLASS_VERDICTS}
+        # DROPPED_NO_DEMANDS keeps receipts too: an exoneration must stay
+        # eyeball-checkable (was that really marketing?), not silent.
         examples = {'FAILED_CAPTURE': [], 'EXTRACTED_PARTIAL': [],
-                    'EXTRACTED_NONE': []}
+                    'EXTRACTED_NONE': [], 'DROPPED_NO_DEMANDS': []}
         tagged = 0
         for row in email_rows:
             res = (row.get('results') or {}).get(cls)
@@ -512,7 +617,8 @@ def build_scorecard(email_rows):
                     'sender': row.get('sender'),
                     'detail': res.get('detail'),
                 })
-        measurable = tagged - counts['NO_DEMANDS'] - counts['DEMAND_FAILED']
+        measurable = (tagged - counts['NO_DEMANDS'] - counts['DEMAND_FAILED']
+                      - counts['DROPPED_NO_DEMANDS'])
         full = counts['EXTRACTED_FULL']
         card[cls] = {
             'tagged': tagged,
@@ -779,13 +885,31 @@ def run_class_audit(user_id, start_date, end_date,
     parsed = parser.run_post_extraction_pipeline(parsed, kid_emails)
 
     # --- AI pass 2: demands for tagged + captured emails ------------------
+    # Exonerate-dropped mode (CLASS_AUDIT_EXONERATE_DROPPED, default OFF):
+    # also fetch bodies for tagged-but-DROPPED emails and run the same demand
+    # pass on them, so a snippet-tagged marketing blast the scanner correctly
+    # rejected scores DROPPED_NO_DEMANDS instead of a permanent
+    # FAILED_CAPTURE. Fail-conservative: any fetch failure leaves demands
+    # None and the email counts FAILED_CAPTURE exactly as before.
+    exonerate_dropped = _exonerate_dropped_enabled()
     if demand_batch is None:
         def demand_batch(entries, mdl):
             return _default_demand_batch(entries, mdl,
                                          temperature=audit_temperature_sent)
     full_by_id = {em.get('id'): em for em in kid_emails}
+    if exonerate_dropped:
+        dropped_tagged_ids = sorted(
+            m.get('id') for m in tagged_meta
+            if m.get('id') and m.get('id') not in captured_set)
+        if dropped_tagged_ids:
+            try:
+                for em in (fetch_full(scanner, dropped_tagged_ids) or []):
+                    full_by_id.setdefault(em.get('id'), em)
+            except Exception as e:
+                print(f'[class-audit] dropped-body fetch failed '
+                      f'(emails stay FAILED_CAPTURE): {e}')
     demand_targets = [m for m in tagged_meta
-                      if m.get('id') in captured_set
+                      if (m.get('id') in captured_set or exonerate_dropped)
                       and m.get('id') in full_by_id]
     demands_by_id = {}
     demand_failures = 0
@@ -838,7 +962,8 @@ def run_class_audit(user_id, start_date, end_date,
         gid = m.get('id')
         captured = gid in captured_set
         extracted = _extracted_for_email(parsed, gid) if captured else {}
-        demands = demands_by_id.get(gid) if captured else None
+        demands = (demands_by_id.get(gid)
+                   if (captured or exonerate_dropped) else None)
         results = {}
         for cls in tags_by_id.get(gid) or []:
             results[cls] = score_email_class(cls, demands, extracted,
@@ -886,7 +1011,10 @@ def run_class_audit(user_id, start_date, end_date,
         # A failed tag/demand batch means UNMEASURED emails, never zeros.
         'audit_status': ('degraded' if (tag_failures or demand_failures)
                          else 'ok'),
-        # Which write gate this run measured (GAP 1a fix is flag-gated).
+        # Which gates this run measured. Every flag that changes what an
+        # audit number MEANS gets echoed here, so a scorecard is never read
+        # against the wrong prompt/gate (the 2026-07-30 post-fix run had to
+        # be attributed from /admin/flags by hand — never again).
         'flags': {
             'profile_signal_kid_resolution': _profile_resolution_flag_state(),
             # Where the scorer's resolver read its binding stores. 'real_db'
@@ -895,6 +1023,11 @@ def run_class_audit(user_id, start_date, end_date,
             # the shadow DB, which never holds those tables — their
             # welcome_back rows under-report and are not comparable.
             'profile_resolver_reads': 'real_db',
+            'youth_sport_classifier_fix': _flag_state(
+                'smart_scanner', '_youth_sport_classifier_fix_enabled'),
+            'season_start_extraction': _flag_state(
+                'claude_parser', '_season_start_extraction_enabled'),
+            'class_audit_exonerate_dropped': exonerate_dropped,
         },
         # Instrument provenance (2026-07-30): this run scored the SHARED
         # production post-extraction pipeline, not raw _parse_batch output.

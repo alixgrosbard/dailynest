@@ -31191,6 +31191,13 @@ _KNOWN_FLAGS = (
     ('FIRST_SESSION_MARKING', 'bool', None),
     ('SEASON_START_EXTRACTION', 'bool', None),
     ('YOUTH_SPORT_CLASSIFIER_FIX', 'bool', None),
+    # Measurement instrument, not pipeline: the September class audit runs
+    # its full-body demand pass on tagged-but-DROPPED emails too, so a
+    # snippet-tagged marketing blast the scanner correctly rejected scores
+    # DROPPED_NO_DEMANDS instead of a permanent FAILED_CAPTURE
+    # (september_class_audit._exonerate_dropped_enabled, 2026-07-30 Tennis
+    # Innovators trace).
+    ('CLASS_AUDIT_EXONERATE_DROPPED', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     ('HERO_LABEL_CUT_ELLIPSIS', 'bool', None),

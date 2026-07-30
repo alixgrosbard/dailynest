@@ -25,8 +25,14 @@ def _extracted(**kw):
 
 
 def test_any_class_dropped_email_is_failed_capture():
+    # The caller contract: without the exonerate-dropped mode
+    # (CLASS_AUDIT_EXONERATE_DROPPED), run_class_audit passes demands=None
+    # for every non-captured email, and the scorer's verdict is the
+    # historical FAILED_CAPTURE. A demands DICT on a dropped email now
+    # triggers the body-level exoneration check instead — that path is
+    # covered in tests/test_class_audit_exonerate_dropped.py.
     for cls in sca.SEPTEMBER_CLASSES:
-        r = sca.score_email_class(cls, {'anything': 1}, {}, captured=False)
+        r = sca.score_email_class(cls, None, {}, captured=False)
         assert r['verdict'] == 'FAILED_CAPTURE'
 
 

@@ -151,3 +151,44 @@ Unset (or set to `0`) `SEASON_START_EXTRACTION` and `YOUTH_SPORT_CLASSIFIER_FIX`
 in the Render web-service env. Both are read at call time, so the next parse /
 next scan reverts with no redeploy. Flags are independent; either can be pulled
 alone.
+
+---
+
+## RESOLVED 2026-07-30 — question 2's answer: the audit was wrong, not the capture
+
+The 2026-07-30 post-fix corpus run (YOUTH_SPORT_CLASSIFIER_FIX live, verified
+in /admin/flags) STILL recorded the Tennis Innovators email as FAILED_CAPTURE.
+Fetching the actual email (admin/email-body, gmail id `19983543c7c012ed`)
+closed the case:
+
+- The body is a **Klaviyo marketing blast for the provider's ADULT drop-in
+  program** ("Tennis Innovators HITT — COMMITTED TO YOUR FLEXIBILITY. Book
+  your spot up to 5 minutes before class", Calendly booking links, unsubscribe
+  footer). No kid, no registration fact, no date, no season. The other
+  September tennisinnovators.com email is the same shape.
+- The household has **no tennis enrollment registered anywhere**
+  (`children.activities` and `kid_profiles.current_activities` both checked
+  in prod — chess/baseball/basketball/gymnastics/dance, no tennis).
+- So the AI classifier rejected it **correctly**, in both flag states. The
+  symmetric prompt could not and should not flip it.
+
+The failing layer was the AUDIT: pass 1 tags from a 300-char snippet ("You're
+all set" + a tennis sender reads like a signup confirmation), its own prompt
+promises "a later full-body pass verifies", but the demand pass never ran on
+dropped emails — `score_email_class` condemned every tagged-but-dropped email
+as FAILED_CAPTURE with detail `{}`. A correctly-dropped marketing blast was a
+permanent, unfixable capture failure on the scorecard.
+
+Fix: `CLASS_AUDIT_EXONERATE_DROPPED` (default OFF, september_class_audit.py).
+When on, tagged-but-dropped emails get the same full-body demand pass; a body
+that demands nothing for the tagged class scores `DROPPED_NO_DEMANDS`
+(excluded from measurable, receipts kept); a body with real demands stays
+FAILED_CAPTURE and the detail now names the lost facts. Fail-conservative on
+any fetch/demand failure. The audit result's `flags` block now also echoes
+`youth_sport_classifier_fix` / `season_start_extraction` /
+`class_audit_exonerate_dropped` so a scorecard is never attributed to a flag
+state by hand again. Tests: `tests/test_class_audit_exonerate_dropped.py`.
+
+The youth-sport prompt change itself remains live and unrefuted — this corpus
+simply never contained a real dropped youth-tennis confirmation to prove it
+on. Watch for one; do not count the HITT blasts against it.
