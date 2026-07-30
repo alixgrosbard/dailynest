@@ -324,7 +324,9 @@ class TestSecurityTrustBlock:
     Google/TAC logos are used. The one-line footer credential is shared with
     the old page (true regardless of layout), so it's allowed either way."""
 
-    HEADING = "You're letting DailyNest into your family's inbox."
+    # Reworded 2026-07-30: the old heading read too close to Ollie AI's
+    # security copy (founder catch). The new one states the read-only scope.
+    HEADING = "Your inbox stays yours."
     CLAIMS = [
         'Your data is never shared or sold. Ever.',
         'Your email is never used to train AI models.',
