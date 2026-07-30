@@ -324,9 +324,9 @@ class TestSecurityTrustBlock:
     Google/TAC logos are used. The one-line footer credential is shared with
     the old page (true regardless of layout), so it's allowed either way."""
 
-    # Reworded 2026-07-30: the old heading read too close to Ollie AI's
-    # security copy (founder catch). The new one states the read-only scope.
-    HEADING = "Your inbox stays yours."
+    # Reworded 2026-07-30: the original heading read too close to Ollie AI's
+    # security copy. The founder wanted it simpler than my first replacement.
+    HEADING = "Security to protect your inbox."
     CLAIMS = [
         'Your data is never shared or sold. Ever.',
         'Your email is never used to train AI models.',
