@@ -34,10 +34,19 @@ class TestFlagDefaultsOff:
         assert billing.card_free_trial_enabled() is False
 
 
+# Anchor on the ROUTE's branch, not the first textual mention. The flag is now
+# also read by the _inject_card_free context processor (which sits earlier in
+# the file and drives the customer-facing copy), so `.index('card_free_trial_
+# enabled()')` silently slid onto that instead and these tests started asserting
+# about the wrong function. `if card_free_trial_enabled():` is unique to the
+# onboarding route.
+_ROUTE_ANCHOR = 'if card_free_trial_enabled():'
+
+
 class TestOnboardingBranch:
     def test_no_card_branch_exists_and_skips_stripe(self):
         src = _read('web_server.py')
-        i = src.index('card_free_trial_enabled()')
+        i = src.index(_ROUTE_ANCHOR)
         window = src[i:i + 1800]
         assert '_fire_first_digest_async' in window, \
             'the no-card path must still fire the first digest'
@@ -51,7 +60,7 @@ class TestOnboardingBranch:
         signup receives digests forever, free. The route must at least warn
         loudly per signup rather than leak silently."""
         src = _read('web_server.py')
-        i = src.index('card_free_trial_enabled()')
+        i = src.index(_ROUTE_ANCHOR)
         window = src[i:i + 1800]
         assert 'enforcement_enabled()' in window
         assert 'WARNING' in window

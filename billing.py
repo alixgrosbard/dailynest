@@ -217,14 +217,70 @@ def _resolve_price_id(plan: str = None, cadence: str = None) -> str:
     return STRIPE_PRICE_ID
 
 
+# Stripe rejects a trial_end less than 48 hours out.
+_STRIPE_MIN_TRIAL_SECONDS = 48 * 3600
+
+
+def _trial_end_timestamp(existing_trial_ends_at):
+    """Translate a stored users.trial_ends_at into what Stripe should be told.
+
+    Returns:
+      None -> no existing trial clock; caller grants the normal cohort trial.
+      0    -> a clock exists but has lapsed (or is inside Stripe's 48h floor);
+              caller grants NO trial, i.e. bills now. Not the same as None:
+              "her trial is over" must never be re-read as "give her a new one."
+      int  -> unix timestamp to pin Stripe's trial_end to.
+
+    Accepts a datetime or an ISO string, because trial_ends_at is read back
+    from SQLite as text in some paths and as a datetime in others. Anything
+    unparseable returns None so a bad value degrades to today's behavior
+    rather than silently billing someone mid-trial.
+    """
+    if not existing_trial_ends_at:
+        return None
+    dt = existing_trial_ends_at
+    if isinstance(dt, str):
+        s = dt.strip().replace('Z', '+00:00')
+        try:
+            dt = datetime.fromisoformat(s)
+        except Exception:
+            return None
+    if not isinstance(dt, datetime):
+        return None
+    # trial_ends_at is stored naive local (same clock datetime.now() writes).
+    try:
+        if dt.tzinfo is not None:
+            remaining = (dt - datetime.now(dt.tzinfo)).total_seconds()
+        else:
+            remaining = (dt - datetime.now()).total_seconds()
+    except Exception:
+        return None
+    if remaining < _STRIPE_MIN_TRIAL_SECONDS:
+        return 0
+    return int(dt.timestamp())
+
+
 def create_checkout_session(user_id: str, user_email: str, base_url: str,
-                            plan: str = None, cadence: str = None, cohort: str = None) -> str:
+                            plan: str = None, cadence: str = None, cohort: str = None,
+                            existing_trial_ends_at=None) -> str:
     """
     Create a Stripe Checkout session for the DailyNest subscription.
     `plan` accepts 'annual' (default), 'monthly' (legacy individual), or 'household'.
     `cadence` accepts 'annual' (default) or 'monthly' — only meaningful when plan='household'.
     `cohort` is the marketing cohort flag (e.g. 'mothersday_2026'); if set
     to a recognized value, the trial period is extended.
+
+    `existing_trial_ends_at` is the CARD-FREE TRIAL fix. Under
+    CARD_FREE_TRIAL_ENABLED a customer signs up with no card and her trial
+    clock starts at signup on users.trial_ends_at. When she later adds a card
+    from the dashboard, this same function runs — and with an unconditional
+    trial_period_days Stripe grants a FRESH full trial on top of the one she
+    has already been using. Adding a card on day 20 bought 50 free days, and
+    the more engaged the customer, the more revenue we lost. Passing her
+    stored trial_ends_at pins Stripe's trial to the clock she is actually on.
+    Already-expired trials fall through to no trial (billed now), which is the
+    correct outcome for someone adding a card after we stopped her digests.
+
     Returns the checkout URL to redirect the user to.
     """
     price_id = _resolve_price_id(plan, cadence)
@@ -232,16 +288,25 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     # and the onboarding screen copy via trial_days_for_cohort() so the
     # number can never drift between the grant, the column, and the copy.
     trial_days = trial_days_for_cohort(cohort)
+
+    # Pin to the existing clock when there is one, else grant the cohort trial.
+    _sub_data = {'metadata': {'signup_cohort': cohort or ''}}
+    _pinned = _trial_end_timestamp(existing_trial_ends_at)
+    if _pinned is not None:
+        # Stripe requires trial_end at least 48h out; below that, and for an
+        # already-lapsed trial, we simply bill now rather than inventing time.
+        if _pinned > 0:
+            _sub_data['trial_end'] = _pinned
+    else:
+        _sub_data['trial_period_days'] = trial_days
+
     session = stripe.checkout.Session.create(
         mode='subscription',
         line_items=[{
             'price': price_id,
             'quantity': 1,
         }],
-        subscription_data={
-            'trial_period_days': trial_days,
-            'metadata': {'signup_cohort': cohort or ''},
-        },
+        subscription_data=_sub_data,
         allow_promotion_codes=True,
         # Card required up front. Stripe still honors the trial period
         # set above, so users aren't charged until the trial ends, but the card has

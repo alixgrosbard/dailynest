@@ -1855,6 +1855,24 @@ def _inject_home_v4():
     return {'home_v4_on': _home_v4_enabled() or forced}
 
 
+@app.context_processor
+def _inject_card_free():
+    """Expose card_free_on to every template so no customer-facing surface can
+    claim we require a credit card while CARD_FREE_TRIAL_ENABLED is on.
+
+    Deliberately a flag read rather than a hardcoded rewrite: the copy has to
+    stay honest in BOTH directions, because this flag is a revenue mechanic
+    the founder can flip back. Hardcoding "no card needed" would just move the
+    lie rather than remove it. Read at call time, so a Render flip changes the
+    copy on the next request with no redeploy. Fail-open to the card-required
+    wording, which is the pre-existing behavior."""
+    try:
+        from billing import card_free_trial_enabled
+        return {'card_free_on': card_free_trial_enabled()}
+    except Exception:
+        return {'card_free_on': False}
+
+
 def _in_summer_months(now=None) -> bool:
     """True May–Aug (months 5–8) — when the camp-onboarding nudge is relevant."""
     now = now or datetime.now()
@@ -6221,10 +6239,14 @@ def billing_checkout():
     plan_choice = (request.form.get('plan') or session.get('signup_plan') or '').strip().lower()
     cadence_choice = (request.form.get('cadence') or session.get('signup_cadence') or '').strip().lower()
     try:
+        # CARD-FREE TRIAL: this route is the "add a card" path, so the user may
+        # already be mid-trial on users.trial_ends_at. Pass that clock through
+        # so Stripe pins to it instead of granting a second full trial on top.
         url = create_checkout_session(user_id, user.get('email', ''), request.host_url,
                                       plan=plan_choice or None,
                                       cadence=cadence_choice or None,
-                                      cohort=user.get('signup_cohort') or session.get('signup_cohort'))
+                                      cohort=user.get('signup_cohort') or session.get('signup_cohort'),
+                                      existing_trial_ends_at=user.get('trial_ends_at'))
         return redirect(url)
     except Exception as e:
         # Log full Stripe error to server logs (visible in Render dashboard)

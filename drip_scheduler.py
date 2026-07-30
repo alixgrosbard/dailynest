@@ -223,6 +223,32 @@ def process_abandoned_billing_emails(db: Database = None):
     grandfathered, and never finished Stripe Checkout (no stripe_customer_id).
     Called periodically by the scheduler alongside drip processing.
     """
+    # NOTE: this processor is deliberately exempt from the global CRM pause —
+    # it counts as an onboarding / service notice rather than lifecycle
+    # marketing, and tests/test_crm_email_pause.py pins that exemption by
+    # scanning this function's source. The guard below answers a different
+    # question: not "should lifecycle mail be flowing" but "is this specific
+    # email still TRUE".
+    #
+    # CARD-FREE TRIAL — the eligibility query is "onboarding complete, 24h old,
+    # no stripe_customer_id", which under CARD_FREE_TRIAL_ENABLED describes
+    # EVERY new signup rather than someone who bailed at the card. Sending it
+    # would tell a customer who is already receiving digests that she is "a
+    # card-entry away" from her first one, and demand the card we just told her
+    # she did not need. The trial-ending nudge is a different email on a
+    # different trigger (trial_ends_at), not this one.
+    try:
+        from billing import card_free_trial_enabled
+        if card_free_trial_enabled():
+            print("[AbandonedBilling] CARD_FREE_TRIAL_ENABLED — no-op "
+                  "(no-card signups are not abandoned checkouts)")
+            return
+    except Exception as e:
+        # Fail CLOSED here, unlike most flag reads: if we cannot tell whether
+        # card-free is on, the safe move is to not send a card-demanding email.
+        print(f"[AbandonedBilling] card-free check failed, skipping run: {e}")
+        return
+
     db = db or Database()
 
     try:

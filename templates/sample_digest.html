@@ -334,7 +334,7 @@
 <!-- CTA -->
 <section class="sd-cta">
     <h2>Get your own <em>daily digest.</em></h2>
-    <p>Start your 30-day free trial. Credit card required to start trial. Cancel anytime.</p>
+    <p>Start your 30-day free trial. {% if card_free_on %}No credit card required.{% else %}Credit card required to start trial.{% endif %} Cancel anytime.</p>
     <a href="{{ url_for('auth_login') }}" class="cta-btn">Get started</a>
 </section>
 
