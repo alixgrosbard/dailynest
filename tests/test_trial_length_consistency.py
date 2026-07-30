@@ -29,12 +29,20 @@ SURFACES = [
 
 # Phrases that would state a trial length. Deliberately narrow: "the past 14
 # days", "14-day cooldown" and similar are unrelated and must not trip this.
+# Founder 2026-07-30: "You have to look for '2 weeks' in addition to '14 days'."
+# A trial length can be stated in weeks as easily as days, and the first sweep
+# only looked for days. Nothing was found stating the trial in weeks, but the
+# pattern belongs in the guard so it cannot be introduced later.
 STALE = re.compile(
     r'\b14[- ]day (?:free )?trial'
     r'|free (?:for )?14 days'
     r'|14 days free'
     r'|charge until day 14'
-    r"|charged until (?:your )?14",
+    r"|charged until (?:your )?14"
+    r'|(?:two|2)[- ]weeks? (?:free )?trial'
+    r'|(?:free )?trial (?:is |lasts )?(?:two|2) weeks'
+    r'|free for (?:two|2) weeks'
+    r'|(?:two|2) weeks free',
     re.I)
 
 
@@ -108,3 +116,22 @@ class TestZeroDollarEmphasis:
         zero = src.index('You pay $0 for the next month')
         first_option = src.index('name="billing_cadence"')
         assert zero < first_option
+
+
+def test_the_guard_would_catch_a_weeks_phrasing():
+    """Meta-test. The 2026-07-30 gap was that the sweep looked only for days,
+    so a page could have said "two weeks free trial" and passed. Prove the
+    pattern now catches it, rather than trusting that it does."""
+    for phrasing in ('2-week trial', 'two week free trial', 'free for two weeks',
+                     '14-day free trial', '14 days free'):
+        assert STALE.search(phrasing), 'guard misses %r' % phrasing
+
+
+def test_the_guard_does_not_trip_on_unrelated_two_week_copy():
+    """"Pause for 2 weeks" (vacation pause) and "an early dismissal mentioned
+    in a thread from two weeks ago" (the about page story) are not trial
+    claims. A guard that flags them gets switched off."""
+    for benign in ('Pause for 2 weeks', 'a thread from two weeks ago',
+                   'the past 14 days', '14-day cooldown',
+                   "You've been on DailyNest for two weeks"):
+        assert not STALE.search(benign), 'guard false-positives on %r' % benign
