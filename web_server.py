@@ -13094,6 +13094,350 @@ def admin_attribution_retro_sweep():
     return jsonify(resp), 200
 
 
+# Runaway guard for the stored-wrong-date repair below. A candidate set larger
+# than this is not a repair, it's a migration — it means the detector is firing
+# on a class nobody reviewed, so the tool refuses to write and reports the count
+# instead. 120 is the handoff's number (the measured class was ~19 rows).
+_TITLE_DATE_CORRECT_MAX_ROWS = 120
+
+
+def _title_date_shift_stored(stored, new_date_iso):
+    """Replace the DATE part of a stored date/datetime string, keeping whatever
+    time-of-day (or trailing text) the column already carried. Returns None when
+    the value has no leading ISO date to replace. Pure; never raises."""
+    try:
+        s = (stored or '').strip()
+        if len(s) < 10:
+            return None
+        from datetime import date as _d
+        _d.fromisoformat(s[:10])          # raises unless it's a real ISO date
+        return new_date_iso + s[10:]
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
+def _title_date_shift_end(end_stored, old_date_iso, new_date_iso):
+    """Shift an event's end_time by the SAME number of days the start moved, so
+    a multi-hour or multi-day event keeps its duration. Returns None when there
+    is nothing to shift. Pure; never raises."""
+    try:
+        s = (end_stored or '').strip()
+        if len(s) < 10:
+            return None
+        from datetime import date as _d, timedelta as _td
+        delta = _d.fromisoformat(new_date_iso) - _d.fromisoformat(old_date_iso)
+        shifted = _d.fromisoformat(s[:10]) + _td(days=delta.days)
+        return shifted.isoformat() + s[10:]
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
+@app.route('/admin/title-date-correct')
+def admin_title_date_correct():
+    """REPAIR TOOL: correct a STORED date that contradicts an explicit calendar
+    date in the row's OWN title.
+
+    Anchor (founder spot-check, 2026-07-28, allisonrothbart): an action item
+    stored with deadline 2026-08-13 whose task text reads "Plan and pack pajamas
+    for camper for Friday July 10th". Its source was a "Special Events Calendar"
+    email listing many dates and the item was wired to the wrong one. The title
+    is verbatim from the sender; our date is an inference over a multi-date
+    email, so the title wins.
+
+    The parse-time rule for this (claude_parser, gated TEXT_DATE_AUTHORITY)
+    only ever sees NEW mail. Rows stored before it landed stay wrong and are
+    what customers are reading in UPCOMING digests. This walks stored rows and
+    applies the SAME detector -- claude_parser._title_date_contradiction, no
+    second implementation -- so the two can never disagree. That detector
+    ABSTAINS on month-name ranges ("July 6-10") and on bare hyphenated number
+    pairs ("Ages 6-13", "Grades 4-6"), which is what stops it fabricating a date
+    out of a child's age.
+
+    Not a scanner rule: no tier, no filter, no guard, nothing runs in the
+    pipeline. One admin-triggered UPDATE of one date column per row.
+
+    Scope, and what it refuses to touch:
+      * dismissed rows -- never (the user already cleared them).
+      * hidden rows -- never (counted separately, reported, not corrected).
+      * a title date EARLIER than the row's own created_at -- never. That is the
+        different, unverifiable class in the evening handoff (§6): the title is
+        naming something already past when we stored the row, so a "correction"
+        would be a guess. Reported as its own bucket so it can be sized.
+      * rows whose STORED date is already in the past -- skipped by default
+        (they cannot appear in an upcoming digest). &include_past=1 widens.
+      * rows with no parseable stored date ('TBD', NULL) -- nothing to contradict.
+
+    Runaway guard: more than 120 correctable rows and it refuses to write
+    anything, returning the count (a class that big has not been reviewed).
+
+    Usage:
+      /admin/title-date-correct?key=...&user=<email>            -> dry run
+      /admin/title-date-correct?key=...&user=all                -> dry run, fleet
+      /admin/title-date-correct?key=...&user=<email>&execute=1  -> apply + log
+      /admin/title-date-correct?key=...&user=all&include_past=1 -> widen scope
+
+    Every applied correction writes an editor_actions row with action=
+    'title_date_correct' and from_value = the EXACT previous column value, which
+    is the undo. The execute response carries the ready-to-paste undo SQL.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email> (or &user=all)'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    from claude_parser import _title_date_contradiction
+    import sqlite3 as _sq
+    from datetime import date as _date, timedelta as _timedelta
+
+    db = Database()
+    # UTC 'today' minus a day, so a user whose local date is still yesterday
+    # never has a genuinely-upcoming row scoped out.
+    today_floor = (_date.today() - _timedelta(days=1)).isoformat()
+
+    if email == 'all':
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                c = conn.cursor()
+                c.execute("SELECT id, email FROM users WHERE email IS NOT NULL")
+                target_users = [dict(r) for r in c.fetchall()]
+        except Exception as e:                          # noqa: BLE001
+            return {'error': f'user list failed: {e}'}, 500
+    else:
+        user = db.get_user_by_email(email)
+        if not user:
+            return {'error': f'no user for {email}'}, 404
+        target_users = [{'id': user.get('id') or user.get('user_id'),
+                         'email': email}]
+
+    def _scan_user(user_row):
+        """Bucket every contradicting row for ONE account. Read-only."""
+        uid = user_row.get('id')
+        uemail = user_row.get('email')
+        buckets = {'skipped_dismissed': 0, 'skipped_hidden': 0,
+                   'skipped_title_date_before_creation': 0,
+                   'skipped_stored_date_past': 0}
+        cands = []
+        rows = []
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT event_id AS sid, title AS text, start_time AS dt,
+                              end_time, source_email_id, created_at,
+                              hidden_at, dismissed_at
+                         FROM pending_events
+                        WHERE user_id = ? AND start_time LIKE '____-__-__%'""",
+                    (uid,))
+                rows += [('event', dict(r)) for r in cur.fetchall()]
+                cur.execute(
+                    """SELECT item_id AS sid, task AS text, deadline AS dt,
+                              NULL AS end_time, source_email_id, created_at,
+                              hidden_at, dismissed_at
+                         FROM action_items
+                        WHERE user_id = ? AND deadline LIKE '____-__-__%'""",
+                    (uid,))
+                rows += [('action', dict(r)) for r in cur.fetchall()]
+        except Exception as e:                          # noqa: BLE001
+            return {'user': uemail, 'error': f'query failed: {e}',
+                    'correctable': 0, 'candidates': [], 'skipped': buckets}
+
+        for kind, r in rows:
+            stored = (r.get('dt') or '')
+            stored_date = stored[:10]
+            text = r.get('text') or ''
+            try:
+                fixed, cue = _title_date_contradiction(text, stored_date)
+            except Exception:                           # noqa: BLE001 fail-open
+                fixed, cue = (None, '')
+            if not fixed:
+                continue
+            # Bucket order matters: the unverifiable class is sized before the
+            # future/past scoping so its count is the same either way.
+            if r.get('dismissed_at'):
+                buckets['skipped_dismissed'] += 1
+                continue
+            if r.get('hidden_at'):
+                buckets['skipped_hidden'] += 1
+                continue
+            created = (r.get('created_at') or '')[:10]
+            if created and fixed < created:
+                buckets['skipped_title_date_before_creation'] += 1
+                continue
+            past = stored_date < today_floor
+            if past and not include_past:
+                buckets['skipped_stored_date_past'] += 1
+                continue
+            cands.append({
+                'stored_date_in_past': past,
+                'user': uemail,
+                'user_id': uid,
+                'kind': kind,
+                'row_id': r.get('sid'),
+                'stored_date': stored_date,
+                'title_date': fixed,
+                'cue': cue,
+                'title': text,
+                'source_email_id': r.get('source_email_id'),
+                'created_at': r.get('created_at'),
+                'stored_raw': stored,
+                'end_raw': r.get('end_time'),
+            })
+        return {'user': uemail, 'correctable': len(cands),
+                'candidates': cands, 'skipped': buckets}
+
+    per_user = []
+    all_cands = []
+    agg_skipped = {'skipped_dismissed': 0, 'skipped_hidden': 0,
+                   'skipped_title_date_before_creation': 0,
+                   'skipped_stored_date_past': 0}
+    for ur in target_users:
+        try:
+            r = _scan_user(ur)
+        except Exception as e:                          # noqa: BLE001 fail-open
+            r = {'user': ur.get('email'), 'error': str(e),
+                 'correctable': 0, 'candidates': [], 'skipped': {}}
+        for kk, vv in (r.get('skipped') or {}).items():
+            agg_skipped[kk] = agg_skipped.get(kk, 0) + vv
+        all_cands += r.get('candidates') or []
+        if email != 'all' or r.get('correctable') or r.get('error'):
+            per_user.append({'user': r.get('user'),
+                             'correctable': r.get('correctable', 0),
+                             'skipped': r.get('skipped') or {},
+                             **({'error': r['error']} if r.get('error') else {})})
+
+    def _public(c):
+        return {k: v for k, v in c.items()
+                if k not in ('stored_raw', 'end_raw', 'user_id')}
+
+    resp = {
+        'scope': email,
+        'execute': execute,
+        'dry_run': not execute,
+        'include_past': include_past,
+        'detector': 'claude_parser._title_date_contradiction',
+        'abstains_on': ['month-name ranges ("July 6-10")',
+                        'bare hyphenated number pairs ("Ages 6-13")',
+                        'weekdays and relative phrases'],
+        'users_scanned': len(target_users),
+        'correctable': len(all_cands),
+        'skipped': agg_skipped,
+        'skipped_note': ('skipped_title_date_before_creation is the separate '
+                         'unverifiable class (evening handoff §6) and is NEVER '
+                         'corrected here; it is reported so it can be sized'),
+        'max_rows': _TITLE_DATE_CORRECT_MAX_ROWS,
+        'per_user': per_user,
+    }
+
+    # Runaway guard. Refuse to write, and refuse to hand back a full list that
+    # nobody could eyeball; report the count plus a bounded preview.
+    if len(all_cands) > _TITLE_DATE_CORRECT_MAX_ROWS:
+        resp['refused'] = True
+        resp['reason'] = (f'{len(all_cands)} correctable rows exceeds the '
+                          f'{_TITLE_DATE_CORRECT_MAX_ROWS}-row guard; nothing '
+                          f'was written. Narrow with &user=<email> or review '
+                          f'the detector before re-running.')
+        resp['applied'] = 0
+        resp['preview'] = [_public(c) for c in all_cands[:20]]
+        return jsonify(resp), 400
+
+    resp['candidates'] = [_public(c) for c in all_cands]
+
+    if not execute:
+        resp['applied'] = 0
+        return jsonify(resp), 200
+
+    from datetime import datetime as _dt, timezone as _tzone
+    run_started = _dt.now(_tzone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    applied = 0
+    for c in all_cands:
+        new_dt = _title_date_shift_stored(c['stored_raw'], c['title_date'])
+        if not new_dt:
+            c['applied'] = False
+            c['error'] = 'stored value has no ISO date to replace'
+            continue
+        new_end = _title_date_shift_end(
+            c.get('end_raw'), c['stored_date'], c['title_date'])
+        try:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                if c['kind'] == 'event':
+                    if new_end:
+                        cur.execute(
+                            "UPDATE pending_events SET start_time = ?, "
+                            "end_time = ? WHERE user_id = ? AND event_id = ?",
+                            (new_dt, new_end, c['user_id'], c['row_id']))
+                    else:
+                        cur.execute(
+                            "UPDATE pending_events SET start_time = ? "
+                            "WHERE user_id = ? AND event_id = ?",
+                            (new_dt, c['user_id'], c['row_id']))
+                else:
+                    cur.execute(
+                        "UPDATE action_items SET deadline = ? "
+                        "WHERE user_id = ? AND item_id = ?",
+                        (new_dt, c['user_id'], c['row_id']))
+                ok = cur.rowcount > 0
+                conn.commit()
+            c['applied'] = bool(ok)
+            if ok:
+                applied += 1
+                # from_value is the EXACT previous column value: this row IS
+                # the undo. Logged per mutation, append-only, audit only.
+                db.log_editor_action(
+                    user_id=c['user_id'], user_email=c['user'],
+                    item_kind=c['kind'], item_id=str(c['row_id']),
+                    action='title_date_correct',
+                    from_value=c['stored_raw'], to_value=new_dt,
+                    reason_class=f"title_{c['cue']}")
+                db.log_quality_event(
+                    user_id=c['user_id'], user_email=c['user'],
+                    kind='auto_fixed', detail='title_date_correct')
+                print(f"[title-date-correct] {c['user']} {c['kind']}="
+                      f"{c['row_id']} {c['stored_date']} -> {c['title_date']} "
+                      f"({c['cue']}) {(c['title'] or '')[:60]!r}")
+        except Exception as e:                          # noqa: BLE001 fail-open
+            c['applied'] = False
+            c['error'] = str(e)[:200]
+
+    resp['candidates'] = [_public(c) for c in all_cands]
+    resp['applied'] = applied
+    resp['run_started_utc'] = run_started
+    resp['undo'] = {
+        'audit_table': "editor_actions WHERE action = 'title_date_correct'",
+        'events': (
+            "UPDATE pending_events SET start_time = ("
+            "SELECT from_value FROM editor_actions e WHERE "
+            "e.action='title_date_correct' AND e.item_kind='event' AND "
+            "e.item_id = pending_events.event_id ORDER BY e.id DESC LIMIT 1) "
+            "WHERE event_id IN (SELECT item_id FROM editor_actions WHERE "
+            f"action='title_date_correct' AND item_kind='event' AND "
+            f"created_at >= '{run_started}');"),
+        'actions': (
+            "UPDATE action_items SET deadline = ("
+            "SELECT from_value FROM editor_actions e WHERE "
+            "e.action='title_date_correct' AND e.item_kind='action' AND "
+            "e.item_id = action_items.item_id ORDER BY e.id DESC LIMIT 1) "
+            "WHERE item_id IN (SELECT item_id FROM editor_actions WHERE "
+            f"action='title_date_correct' AND item_kind='action' AND "
+            f"created_at >= '{run_started}');"),
+        'note': ('end_time is NOT restored by the events statement above; it '
+                 'was shifted by the same day-delta, so re-shift it back by '
+                 'that delta if a corrected event had an end_time.'),
+    }
+    return jsonify(resp), 200
+
+
 _JUDGE_DRYRUN_JOBS = {}
 
 
