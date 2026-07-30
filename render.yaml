@@ -2,6 +2,13 @@ services:
   - type: web
     name: dailynest
     runtime: python
+    # Founder call 2026-07-29: deploys are MANUAL. Pushing to main no longer
+    # ships anything. Changes accumulate on main and get released in one
+    # deliberate overnight deploy, so live ad traffic never meets a restart
+    # mid-day and several concurrent sessions pushing does not mean several
+    # restarts. Release via Render dashboard -> Manual Deploy.
+    # THIS ALSO MEANS: a merged fix is NOT live until someone deploys it.
+    autoDeploy: false
     # Capture the last 25 commits at build time so /admin/audit-evidence
     # can show real deploy history even though Render's runtime strips
     # the .git directory. Render clones shallow by default, so we
@@ -23,6 +30,15 @@ services:
     # mid-day deploys orphan billing_success / scheduled digest jobs
     # (Heather Carraway hit this 2026-05-06).
     startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600 --graceful-timeout 600
+    # Without this, Render starts routing traffic the moment the process
+    # exists, before gunicorn can actually serve, which is why every deploy
+    # threw 502s at live ad traffic. /health returns 200 only after the app
+    # is importable and the DB answers, so Render now waits for readiness.
+    # NOTE: this service has a persistent disk, and a disk can only mount to
+    # one instance at a time, so Render must stop the old instance before
+    # starting the new one. That means this shortens the bad window, it does
+    # not eliminate it. True zero-downtime would require moving off the disk.
+    healthCheckPath: /health
     disk:
       name: dailynest-data
       mountPath: /var/data
