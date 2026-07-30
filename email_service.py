@@ -525,7 +525,7 @@ def _build_rescue_v2_html(
         </div>
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          14 days free. $20/month after. Cancel anytime.
+          30 days free. $20/month after. Cancel anytime.
         </p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
@@ -558,7 +558,7 @@ def _build_rescue_v2_text(
         f"{intro_line}\n\n"
         f"{body_paragraph}\n\n"
         f"Finish setup: {finish_url}\n\n"
-        "14 days free. $20/month after. Cancel anytime.\n\n"
+        "30 days free. $20/month after. Cancel anytime.\n\n"
         "If you decided DailyNest isn't for you, no need to do anything. "
         "We won't email you about this again.\n\n"
         "Alix\n\n"

@@ -2,7 +2,7 @@
 
 {% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}Never miss another school deadline. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
-{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 14-day trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
+{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 30-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 30-day trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 30-day free trial.{% endif %}{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
@@ -154,6 +154,13 @@
         .lp-cta-pair { flex-direction: row; align-items: center; }
         .lp-cta-pair .lp-cta-btn { flex: 0 0 auto; }
     }
+
+    .lp-zero-banner { background: var(--blue-soft, #DCE7FB); border-radius: 12px;
+                      padding: 14px 16px; margin: 0 0 16px; text-align: center; }
+    .lp-zero-head { font-family: Nunito, sans-serif; font-size: 17px; font-weight: 800;
+                    color: var(--blue-deep, #3565C7); }
+    .lp-zero-sub { font-family: Nunito, sans-serif; font-size: 13.5px; line-height: 1.5;
+                   color: var(--text-dim, #4A4A52); margin-top: 3px; }
 
     .lp-plan-name { font-family: 'Fraunces', Georgia, serif; font-size: 20px;
                     font-weight: 600; color: var(--ink); margin: 4px 0 4px; }
@@ -712,7 +719,7 @@
             from the footer, ten screens down. Pattern borrowed from
             /mothers-day, which forks demo-first then "or" to the real trial. #}
         <div class="lp-cta-pair">
-            <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 14-day trial{% else %}Start your 14-day free trial{% endif %}</a>
+            <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 30-day trial{% else %}Start your 30-day free trial{% endif %}</a>
             {%- if preview_r2 %}
             <a href="{{ url_for('sample_digest') }}" class="lp-cta-secondary">See a real DailyNest briefing</a>
             {%- endif %}
@@ -722,7 +729,7 @@
                 <path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#8a8a94" stroke-width="1.4" fill="none"/>
                 <path d="M7 10l2 2 4-4" stroke="#8a8a94" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <span>{% if hero_variant == 'back-to-school' %}Read-only Gmail access. 14-day free trial. Set up in five minutes.{% elif preview_r2 %}No new app. Read-only Gmail access.{% else %}Read-only Gmail access. Emails are processed, not stored.{% endif %}</span>
+            <span>{% if hero_variant == 'back-to-school' %}Read-only Gmail access. 30-day free trial. Set up in five minutes.{% elif preview_r2 %}No new app. Read-only Gmail access.{% else %}Read-only Gmail access. Emails are processed, not stored.{% endif %}</span>
         </div>
     </div>
 
@@ -1302,6 +1309,14 @@
             <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
         </div>
         {% endif %}
+        {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
+            month", at the top of anywhere we list pricing. Sits above the
+            price, because the price is otherwise the first number a visitor
+            sees and the whole card reads as a bill. -#}
+        <div class="lp-zero-banner">
+            <div class="lp-zero-head">You pay $0 for the next month.</div>
+            <div class="lp-zero-sub">Free for 30 days. Cancel any time before then and you pay nothing.</div>
+        </div>
         <div class="lp-price-row">
             <span class="lp-price" id="lp-price-amount">$20</span>
             <span class="lp-per" id="lp-price-per">/month</span>
@@ -1356,7 +1371,7 @@
             {% endif %}
         </ul>
         {%- endif %}
-        <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 14-day free trial{% endif %}</a>
+        <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
     </div>
 </section>
@@ -1387,8 +1402,8 @@
     <a href="{{ url_for('auth_login') }}?cohort=mothersday" class="cta">Get 30 days free</a>
     <div class="note">Card on file. $0 charged until June 9. Cancel anytime from settings.</div>
     {% else %}
-    <h2>Try it free for 14 days. <em>Cancel in two clicks.</em></h2>
-    <a href="{{ url_for('auth_login') }}" class="cta">Start your 14-day free trial</a>
+    <h2>Try it free for 30 days. <em>Cancel in two clicks.</em></h2>
+    <a href="{{ url_for('auth_login') }}" class="cta">Start your 30-day free trial</a>
     <div class="note">Read-only Gmail access. Cancel anytime from settings.</div>
     {% endif %}
 </div>

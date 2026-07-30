@@ -4,7 +4,7 @@ DailyNest Billing Module (Stripe Integration)
 Handles checkout sessions, subscription management, trial tracking,
 and webhook processing for the DailyNest subscription.
 
-Plan: $240/year with 14-day free trial.
+Plan: $240/year with a 30-day free trial (was 14 until 2026-07-30).
 """
 
 import os
@@ -36,13 +36,18 @@ RETENTION_COUPON_ID = 'dailynest-retention-free-year'
 RETENTION_COUPON_MONTHLY_ID = 'dailynest-retention-free-year-monthly'
 
 # Cohorts that get an extended 30-day free trial. Everyone else gets 14.
-# The demo_funnel emails and the Mother's Day landing both promise 30 days,
-# so those cohorts must be granted 30 everywhere the number appears.
+# TRIAL LENGTH IS NOW 30 DAYS FOR EVERYONE (founder, 2026-07-30). The cohort
+# list is kept because the two campaigns below still name themselves in their
+# own copy and analytics, but it no longer changes the number: they promised 30
+# and everyone now gets 30.
 EXTENDED_TRIAL_COHORTS = ('mothersday_2026', 'demo_funnel')
+
+# One constant so the number appears exactly once in the codebase.
+TRIAL_DAYS = 30
 
 
 def trial_days_for_cohort(cohort) -> int:
-    """Single source of truth for trial length.
+    """Single source of truth for trial length. 30 days for everyone.
 
     Every place that states or grants a trial length must call this so the
     number can never drift between the Stripe grant (billing), the
@@ -50,8 +55,12 @@ def trial_days_for_cohort(cohort) -> int:
     screen). Until 2026-07-16 the demo_funnel cohort was granted 14 days
     against a promised 30 because the conditional was copied by hand and one
     copy fell behind; this helper exists so that class of bug cannot recur.
+
+    Static marketing pages cannot call a Python function, so they carry the
+    literal. tests/test_trial_length_consistency.py asserts none of them says
+    14 while this returns 30, which is the same drift guard by another means.
     """
-    return 30 if cohort in EXTENDED_TRIAL_COHORTS else 14
+    return TRIAL_DAYS
 
 
 def ensure_retention_coupon(cadence: str = 'annual') -> str:
@@ -214,8 +223,8 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
             'metadata': {'signup_cohort': cohort or ''},
         },
         allow_promotion_codes=True,
-        # Card required up front. Stripe still honors the 14-day trial period
-        # set above, so users aren't charged until day 14, but the card has
+        # Card required up front. Stripe still honors the trial period
+        # set above, so users aren't charged until the trial ends, but the card has
         # to be on file before the trial starts.
         payment_method_collection='always',
         client_reference_id=str(user_id),

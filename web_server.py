@@ -2073,7 +2073,7 @@ def auth_login():
     route, OR when the dn_authed cookie is present (set on every
     successful auth callback with a 1-year max-age), render the
     streamlined "Welcome back" copy instead of the full first-time-user
-    pitch about Gmail access and the 14-day trial.
+    pitch about Gmail access and the 30-day trial.
 
     Why: Safari ITP can evict the Flask session cookie after ~7 days,
     silently logging the user out. When that happens mid-flow (e.g. a
@@ -14721,7 +14721,7 @@ def _build_waitlist_launch_preview(first_name: str):
     """
     promo_code = 'DNFRIEND'
     subject = f"{first_name}, DailyNest is live, here's a month on me."
-    preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
+    preheader = f"Use {promo_code} for an extra month free, on top of the 30-day trial."
     finish_url = 'https://dailynest.io/login'
     html_body = f"""<!doctype html>
 <html lang="en"><head>
@@ -14744,12 +14744,12 @@ def _build_waitlist_launch_preview(first_name: str):
         </h1>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">Hi {first_name},</p>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">You signed up early, thank you. DailyNest is officially open today. Connect your Gmail, add your kids, and your first daily briefing lands within minutes.</p>
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;">Because you stuck around, I'm adding an extra month free on top of the standard 14-day trial.</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;">Because you stuck around, I'm adding an extra month free on top of the standard 30-day trial.</p>
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 32px 0;">
           <tr><td style="background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;border-radius:14px;padding:24px;text-align:center;">
             <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">Friend code &middot; one month free</div>
             <div style="font-family:'Fraunces',Georgia,serif;font-weight:500;font-size:34px;letter-spacing:6px;color:#4A7AE5;margin:0 0 8px 0;">{promo_code}</div>
-            <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;">Stacks with your 14-day trial. Apply at checkout.</div>
+            <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;">Stacks with your 30-day trial. Apply at checkout.</div>
           </td></tr>
         </table>
         <div style="margin:8px 0 28px 0;">
@@ -15567,7 +15567,7 @@ def _esc_html(s: str) -> str:
 def admin_send_waitlist_launch():
     """One-time launch announcement to the 4 pre-launch waitlist signups,
     including the DNFRIEND friend code (one extra month free, stacks with
-    the 14-day trial; coupon promo_1TSSioKHUpzKtnRHUU4G2ZYj must already
+    the 30-day trial; coupon promo_1TSSioKHUpzKtnRHUU4G2ZYj must already
     exist in Stripe).
 
     Idempotent: each recipient is sent at most once. State is persisted
@@ -15615,7 +15615,7 @@ def admin_send_waitlist_launch():
 
     def _build_email(first_name: str):
         subject = f"{first_name}, DailyNest is live — here's a month on me."
-        preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
+        preheader = f"Use {promo_code} for an extra month free, on top of the 30-day trial."
         finish_url = 'https://dailynest.io/login'
         html = f"""<!doctype html>
 <html lang=\"en\"><head>
@@ -15662,7 +15662,7 @@ def admin_send_waitlist_launch():
           You signed up early — thank you. DailyNest is officially open today. Connect your Gmail, add your kids, and your first daily briefing lands within minutes. School emails, sports sign-ups, birthday invites, permission slips — all sorted into one calm note each morning.
         </p>
         <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;\">
-          Because you stuck around, I'm adding an extra month free on top of the standard 14-day trial. Use the code below at checkout.
+          Because you stuck around, I'm adding an extra month free on top of the standard 30-day trial. Use the code below at checkout.
         </p>
 
         <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 32px 0;\">
@@ -15674,7 +15674,7 @@ def admin_send_waitlist_launch():
               {promo_code}
             </div>
             <div style=\"font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;line-height:1.5;\">
-              Stacks with your 14-day trial. Apply at checkout.
+              Stacks with your 30-day trial. Apply at checkout.
             </div>
           </td></tr>
         </table>
@@ -15715,7 +15715,7 @@ def admin_send_waitlist_launch():
             "emails, sports sign-ups, birthday invites, permission slips, all "
             "sorted into one calm note each morning.\n\n"
             "Because you stuck around, I'm adding an extra month free on top "
-            f"of the standard 14-day trial. Use code {promo_code} at checkout.\n\n"
+            f"of the standard 30-day trial. Use code {promo_code} at checkout.\n\n"
             f"Start your trial: {finish_url}\n\n"
             "Reply if anything's off — I read every note.\n"
             "— Alix\n\n"
@@ -15828,7 +15828,7 @@ def admin_send_waitlist_postlaunch():
 
     def _build_email():
         subject = "DailyNest is live — here's a month on me."
-        preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
+        preheader = f"Use {promo_code} for an extra month free, on top of the 30-day trial."
         html = f"""<!doctype html>
 <html lang=\"en\"><head>
 <meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
@@ -15874,7 +15874,7 @@ def admin_send_waitlist_postlaunch():
           You signed up early — thank you. DailyNest is officially open. Connect your Gmail, add your kids, and your first daily briefing lands within minutes. School emails, sports sign-ups, birthday invites, permission slips — all sorted into one calm note each morning.
         </p>
         <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;\">
-          As a thank-you for joining the waitlist, I'm adding an extra month free on top of the standard 14-day trial. Use the code below at checkout.
+          As a thank-you for joining the waitlist, I'm adding an extra month free on top of the standard 30-day trial. Use the code below at checkout.
         </p>
 
         <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 32px 0;\">
@@ -15886,7 +15886,7 @@ def admin_send_waitlist_postlaunch():
               {promo_code}
             </div>
             <div style=\"font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;line-height:1.5;\">
-              Stacks with your 14-day trial. Apply at checkout.
+              Stacks with your 30-day trial. Apply at checkout.
             </div>
           </td></tr>
         </table>
@@ -15927,7 +15927,7 @@ def admin_send_waitlist_postlaunch():
             "emails, sports sign-ups, birthday invites, permission slips, all "
             "sorted into one calm note each morning.\n\n"
             "As a thank-you for joining the waitlist, I'm adding an extra "
-            f"month free on top of the standard 14-day trial. Use code {promo_code} at checkout.\n\n"
+            f"month free on top of the standard 30-day trial. Use code {promo_code} at checkout.\n\n"
             f"Start your trial: {finish_url}\n\n"
             "Reply if anything's off — I read every note.\n"
             "— Alix\n\n"

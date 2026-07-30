@@ -211,11 +211,13 @@ class TestTrialDaysForCohort:
     column (auth), and the onboarding screen copy. All three must agree, so
     all three call this."""
 
-    def test_default_cohort_is_14(self):
+    def test_default_cohort_is_30(self):
+        """14 -> 30 for everyone, 2026-07-30 (founder). The dedicated drift
+        guard lives in tests/test_trial_length_consistency.py."""
         from billing import trial_days_for_cohort
-        assert trial_days_for_cohort(None) == 14
-        assert trial_days_for_cohort('') == 14
-        assert trial_days_for_cohort('organic') == 14
+        assert trial_days_for_cohort(None) == 30
+        assert trial_days_for_cohort('') == 30
+        assert trial_days_for_cohort('organic') == 30
 
     def test_extended_cohorts_are_30(self):
         from billing import trial_days_for_cohort
@@ -239,12 +241,15 @@ class TestOnboardingTrialCopy:
                 trial_days=td, charge_day=td + 1,
             )
 
-    def test_default_cohort_renders_14_and_day_15(self, app):
+    def test_default_cohort_renders_30_and_day_31(self, app):
+        """Trial went 14 -> 30 days for everyone on 2026-07-30 (founder), so
+        the default cohort now renders the same numbers the extended cohorts
+        always did. The point of the test is unchanged: the screen's numbers
+        come from trial_days_for_cohort and must match the Stripe grant."""
         html = self._render(app, None)
-        assert '14-day free trial' in html
-        assert 'until day 15' in html
-        assert '$0 until day 15' in html
-        assert '30-day' not in html
+        assert '30-day free trial' in html
+        assert 'until day 31' in html
+        assert '14-day' not in html
 
     def test_demo_funnel_renders_30_and_day_31(self, app):
         html = self._render(app, 'demo_funnel')

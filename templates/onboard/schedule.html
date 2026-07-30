@@ -114,9 +114,19 @@
         {% endif %}
 
         <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px; margin-top: 20px;">
-            <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Your plan</div>
+            <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 10px;">Your plan</div>
+            {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
+                month" and put it at the TOP of anywhere we list pricing. It
+                leads the card because the prices below are the first numbers
+                she sees, and without this the card reads as a bill. trial_days
+                comes from billing.trial_days_for_cohort, so the number here
+                can never drift from the Stripe grant. -#}
+            <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px;">
+                <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">You pay $0 for the next month.</div>
+                <div style="font-size: 13px; color: #4A5568; line-height: 1.5; margin-top: 3px;">Your card isn't charged until day {{ trial_days }}. Cancel any time before then and you pay nothing.</div>
+            </div>
             <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 14px;">
-                Either way your trial is free and you can switch later from Settings.
+                Pick what happens after that. You can switch later from Settings.
             </p>
 
             <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer;">

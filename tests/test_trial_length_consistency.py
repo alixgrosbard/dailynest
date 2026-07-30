@@ -1,0 +1,110 @@
+"""The trial length must say the same thing everywhere.
+
+Changed 14 -> 30 days on 2026-07-30 (founder). Python code calls
+billing.trial_days_for_cohort, so it cannot drift. Static marketing and legal
+pages carry the literal, and those are what actually went stale last time:
+until 2026-07-16 the demo_funnel cohort was GRANTED 14 days against a promised
+30 because a hand-copied conditional fell behind. This file is the same drift
+guard by another means.
+"""
+import os
+import re
+
+import pytest
+
+ROOT = os.path.join(os.path.dirname(__file__), '..')
+
+# Every surface a customer or a court reads.
+SURFACES = [
+    'templates/landing.html',
+    'templates/faq.html',
+    'templates/for_parents.html',
+    'templates/login.html',
+    'templates/sample_digest.html',
+    'templates/terms.html',
+    'templates/blog_post.html',
+    'templates/billing/setup_required.html',
+    'templates/onboard/schedule.html',
+]
+
+# Phrases that would state a trial length. Deliberately narrow: "the past 14
+# days", "14-day cooldown" and similar are unrelated and must not trip this.
+STALE = re.compile(
+    r'\b14[- ]day (?:free )?trial'
+    r'|free (?:for )?14 days'
+    r'|14 days free'
+    r'|charge until day 14'
+    r"|charged until (?:your )?14",
+    re.I)
+
+
+def _read(rel):
+    with open(os.path.join(ROOT, rel), encoding='utf-8') as fh:
+        return fh.read()
+
+
+def _trial_days():
+    import billing
+    return billing.trial_days_for_cohort(None)
+
+
+def test_the_source_of_truth_is_thirty():
+    assert _trial_days() == 30
+
+
+def test_every_cohort_gets_the_same_length():
+    """The cohort list survives for analytics, but it must no longer change the
+    number: both campaigns promised 30 and everyone now gets 30."""
+    import billing
+    for cohort in (None, '', 'mothersday_2026', 'demo_funnel', 'unknown_cohort'):
+        assert billing.trial_days_for_cohort(cohort) == 30, cohort
+
+
+@pytest.mark.parametrize('rel', SURFACES)
+def test_no_surface_still_says_fourteen(rel):
+    hit = STALE.search(_read(rel))
+    assert hit is None, (
+        '%s still states a 14-day trial (%r) while trial_days_for_cohort '
+        'returns %d' % (rel, hit.group(0) if hit else '', _trial_days()))
+
+
+@pytest.mark.parametrize('rel', SURFACES)
+def test_any_stated_number_matches_the_source(rel):
+    """Catches the inverse drift too: if the trial ever changes again, a page
+    left saying 30 fails here rather than quietly lying."""
+    days = _trial_days()
+    src = _read(rel)
+    for m in re.finditer(r'(\d+)[- ]day (?:free )?trial', src, re.I):
+        assert int(m.group(1)) == days, (
+            '%s says a %s-day trial but the source of truth is %d'
+            % (rel, m.group(1), days))
+
+
+class TestZeroDollarEmphasis:
+    """Founder 2026-07-30: "emphasize pay $0 for the next month" and put it at
+    the top of anywhere we list pricing."""
+
+    PRICING_SURFACES = [
+        'templates/landing.html',
+        'templates/onboard/schedule.html',
+        'templates/billing/setup_required.html',
+    ]
+
+    @pytest.mark.parametrize('rel', PRICING_SURFACES)
+    def test_the_zero_line_is_present(self, rel):
+        assert 'You pay $0 for the next month' in _read(rel), \
+            '%s lists pricing without the $0 line' % rel
+
+    def test_on_the_homepage_it_sits_above_the_price(self):
+        src = _read('templates/landing.html')
+        zero = src.index('You pay $0 for the next month')
+        price = src.index('id="lp-price-amount"')
+        assert zero < price, (
+            'the $0 line renders below the price; it is meant to be the first '
+            'number a visitor sees')
+
+    def test_on_onboarding_it_sits_above_the_cadence_choice(self):
+        src = _read('templates/onboard/schedule.html')
+        zero = src.index('You pay $0 for the next month')
+        first_option = src.index('name="billing_cadence"')
+        assert zero < first_option
