@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+
+{#  Kids screen, redesigned 2026-07-31. Rendered ONLY when
+    ONBOARD_REQUIRED_FIELDS is on; onboard/children.html is the untouched
+    flag-off screen and the rollback target.
+
+    What changed and why:
+      - Four fields, one form, one primary button. The old screen rendered
+        ~20 tap targets for 4 required answers. The biggest widget on it
+        ("Camps & programs": label, explainer, input, five radio pills, add
+        button) was OPTIONAL and always visible, while a <details> hid the
+        three SMALLEST optional fields. Teacher / activities / allergies /
+        keywords moved out entirely; they already have a complete per-child
+        edit form at settings_children.html.
+      - The commit model is now coherent. One form, one action. "That's
+        everyone" is the affirmation itself, so the disabled-until-checked
+        Continue button, the coral roster box and the coral blocker hint are
+        all gone. Nothing on this screen is error-colored at a parent who has
+        made no mistake.
+      - Camps collapse to one optional line, summer only, posted as
+        program_name_0 + a hidden program_type_0=day_camp so
+        database._derive_camp_from_programs still populates children.camp and
+        camp attribution keeps working unchanged.
+
+    Both buttons submit THIS form (name="action"), so a parent who fills the
+    fields and reaches straight for the primary button does not lose the kid
+    she just typed. The route stamps roster_confirmed_at on action=done; the
+    skip link is a plain GET that stamps nothing, so
+    roster_confirmed_at IS NULL still cleanly means "skipped or unfinished".
+#}
+
+{% block title %}Tell us about your kids - DailyNest{% endblock %}
+
+{% block content %}
+<div class="page-header" style="padding-top: 20px;">
+    {% with step = 1 %}{% include 'onboard/_progress.html' %}{% endwith %}
+    <h1>Tell us about <em>your kids.</em></h1>
+</div>
+
+{% if children %}
+<div class="kid-chips">
+    {% for child in children %}
+    <div class="kid-chip">
+        <span class="kid-chip-text">
+            <strong>{{ child.name }}</strong>{% if child.grade is not none and child.grade in grade_label_by_int %}<span class="kid-chip-sep">&middot;</span>{{ grade_label_by_int[child.grade] }}{% endif %}{% if child.school %}<span class="kid-chip-sep">&middot;</span>{{ child.school }}{% endif %}
+        </span>
+        <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST">
+            <button type="submit" class="kid-chip-remove">Remove</button>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+    {#- Framing line, the founder's own words nearly verbatim. This form is
+        the biggest ask in the flow (name, school and grade are REQUIRED, by
+        her call: "We tried guessing before on names when we didn't require
+        anything and it was a disaster"). The line's job is to make the size
+        of the ask make sense: it is the whole ask, once. -#}
+    <p class="kid-framing">
+        This is all the setup we ever need from you. After this, you never
+        type an event, a deadline, or a permission slip again.
+    </p>
+
+    <form action="{{ url_for('onboard_children') }}" method="POST">
+        <div class="form-group">
+            <label for="name">First name</label>
+            <input type="text" id="name" name="name" required placeholder="e.g., Emma"
+                   value="{{ form_values.name or '' }}" autofocus>
+        </div>
+
+        <div class="form-group">
+            <label for="nicknames">Also goes by</label>
+            <input type="text" id="nicknames" name="nicknames"
+                   value="{{ form_values.nicknames or '' }}">
+            <small class="text-muted">Nicknames that show up in emails. Skip if there aren't any.</small>
+        </div>
+
+        <div class="form-group">
+            <label for="school">School</label>
+            <input type="text" id="school" name="school" placeholder="e.g., PS 234" required
+                   value="{{ form_values.school or prefill_school or '' }}">
+            {% if prefill_school and prefill_school_from and not form_values.school %}
+            <small class="text-muted">Same school as {{ prefill_school_from }}. Change it if it's different.</small>
+            {% else %}
+            <small class="text-muted">Tells us which senders matter.</small>
+            {% endif %}
+        </div>
+
+        <div class="form-group">
+            <label for="grade">Grade</label>
+            <select id="grade" name="grade" required>
+                <option value="">Select a grade…</option>
+                {% for value, label in grade_labels %}
+                <option value="{{ value }}"{% if form_values.grade == value|string %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <small class="text-muted">Lets us drop other grades' noise.</small>
+        </div>
+
+        {% if summer_camp_nudge %}
+        <div class="form-group">
+            <label for="program_name_0">Camp or program this summer <span class="opt-chip">optional</span></label>
+            <input type="text" id="program_name_0" name="program_name_0" placeholder="e.g., Camp Vega"
+                   value="{{ form_values.program_name_0 or '' }}">
+            {# Typed as a camp so _derive_camp_from_programs keeps children.camp
+               populated and camp->kid attribution is unchanged. #}
+            <input type="hidden" name="program_type_0" value="day_camp">
+        </div>
+        {% endif %}
+
+        <div class="kid-actions">
+            <button type="submit" name="action" value="add" class="btn btn-secondary">+ Add another kid</button>
+            <button type="submit" name="action" value="done" class="btn btn-primary">That's everyone &rarr;</button>
+        </div>
+    </form>
+</div>
+
+<div class="skip-link-row">
+    <a href="{{ url_for('onboard_schedule') }}" class="skip-link">I'll add my kids later</a>
+</div>
+
+<style>
+.kid-framing {
+    font-size: 13.5px;
+    color: var(--text-dim, #4A4A52);
+    line-height: 1.55;
+    margin: 0 0 18px;
+}
+
+/* Saved kids collapse to one line each, so three kids read as three lines
+   and one form rather than three repeated blocks. */
+.kid-chips {
+    margin: 0 0 14px;
+}
+.kid-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--paper, #FFFFFF);
+    border: 1px solid var(--line, #E4DCD0);
+    border-radius: 12px;
+    padding: 10px 14px;
+    margin-bottom: 8px;
+}
+.kid-chip-text {
+    font-family: Nunito, sans-serif;
+    font-size: 14px;
+    color: var(--text, #3A3A44);
+    line-height: 1.4;
+}
+.kid-chip-text strong { color: var(--ink, #1A1A1F); font-weight: 800; }
+.kid-chip-sep { color: var(--text-mute, #8A8A94); margin: 0 6px; }
+.kid-chip form { display: inline; margin: 0; }
+.kid-chip-remove {
+    background: none;
+    border: none;
+    padding: 2px 0;
+    font-family: Nunito, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-mute, #8A8A94);
+    cursor: pointer;
+}
+.kid-chip-remove:hover { color: var(--coral-deep, #C25750); }
+
+.opt-chip {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-mute, #8A8A94);
+    margin-left: 6px;
+}
+
+.kid-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+}
+
+/* Skip link, deliberately de-emphasized. No native browser dialog on the
+   way out: a "dailynest.io says" modal on a phone reads as a browser
+   error, not as our product. */
+.skip-link-row {
+    margin-top: 14px;
+    text-align: right;
+}
+.skip-link {
+    font-family: Nunito, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-mute, #8A8A94);
+    text-decoration: none;
+    border-bottom: 1px dotted var(--text-mute, #8A8A94);
+    padding-bottom: 1px;
+}
+.skip-link:hover {
+    color: var(--coral-deep, #C25750);
+    border-bottom-color: var(--coral-deep, #C25750);
+    border-bottom-style: solid;
+}
+</style>
+{% endblock %}

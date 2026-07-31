@@ -1,0 +1,37 @@
+{#
+  Two-segment onboarding progress bar.
+
+  Params (pass via {% with %}):
+    - step : 1-based position in the chain (1 = kids, 2 = schedule)
+
+  The chain is TWO screens (see tests/test_onboard_step_indicators.py).
+  Filled segments use var(--blue), empty ones var(--line).
+
+  Currently used by onboard/children.html only. onboard/schedule.html still
+  carries the text "Step 2 of 2" indicator; wiring this partial into that
+  screen is a separate change.
+#}
+{% set _total = 2 %}
+<div class="onboard-progress" role="progressbar"
+     aria-valuenow="{{ step }}" aria-valuemin="1" aria-valuemax="{{ _total }}"
+     aria-label="Step {{ step }} of {{ _total }}">
+    {% for i in range(1, _total + 1) %}
+    <span class="onboard-progress-seg{% if i <= step %} is-filled{% endif %}"></span>
+    {% endfor %}
+</div>
+<style>
+.onboard-progress {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 14px;
+}
+.onboard-progress-seg {
+    flex: 1;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line, #E4DCD0);
+}
+.onboard-progress-seg.is-filled {
+    background: var(--blue, #4A7AE5);
+}
+</style>
