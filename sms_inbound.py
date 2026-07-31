@@ -873,6 +873,24 @@ def _is_undo(text: str) -> bool:
                    'cancel that', 'remove them', 'remove it', 'delete them')
 
 
+# Answers to "Which kid?" that mean "not a kid / leave it as is". Founder
+# 2026-07-30 tested exactly this ("I was seeing what would happen if I
+# didn't want it to be for a specific kid") and got the couldn't-find-
+# anything reply. The item was already committed, so the only thing broken
+# was our failure to understand a perfectly reasonable answer.
+_NOT_A_KID_ANSWERS = frozenset({
+    'neither', 'none', 'no one', 'noone', 'nobody', 'not a kid', 'na',
+    'n/a', 'me', 'mine', "it's me", 'its me', 'for me', 'myself',
+    'just me', 'us', 'family', 'no kid', 'not for a kid', 'both of us',
+})
+
+
+def _is_not_a_kid_answer(text: str) -> bool:
+    raw = (text or '').strip().lower().strip('.!,?')
+    raw = re.sub(r"^(it'?s|its|for|that'?s|thats)\s+", '', raw).strip()
+    return raw in _NOT_A_KID_ANSWERS
+
+
 def _match_kid_reply(text: str, kids: list):
     """Is this whole message just one of her kids' first names? Tolerates
     "Jack", "jack.", "it's Jack", "for Jack"."""
@@ -954,6 +972,26 @@ def _autofill_single_kid(db, owner_uid, parsed: dict) -> int:
     return len(missing)
 
 
+_FIRST_PERSON_RE = re.compile(r'\b(my|mine|myself)\b', re.I)
+
+
+def _all_items_first_person(parsed: dict) -> bool:
+    """True when EVERY extracted item is framed as the parent's own ("my
+    dry cleaning", "my dentist"). Deliberately requires ALL of them, so a
+    mixed note still gets the question."""
+    texts = []
+    for key, fields in (('events', ('title',)),
+                        ('schedule_changes', ('change',)),
+                        ('action_items', ('task',)),
+                        ('items_to_bring', ('item',))):
+        for it in (parsed.get(key) or []):
+            if isinstance(it, dict):
+                t = next((it.get(f) for f in fields if it.get(f)), '')
+                if t:
+                    texts.append(t)
+    return bool(texts) and all(_FIRST_PERSON_RE.search(t) for t in texts)
+
+
 def _kid_question(db, owner_uid, parsed: dict) -> str:
     """Optional tag-on asking which kid an item belongs to.
 
@@ -965,6 +1003,13 @@ def _kid_question(db, owner_uid, parsed: dict) -> str:
     kids and something actually lacks one."""
     kids = _kid_names(db, owner_uid)
     if len(kids) < 2 or not _items_missing_kid(parsed):
+        return ''
+    # Don't ask whose kid the parent's OWN errand is. "remind me to pick up
+    # my dry cleaning" is hers, and asking "Which kid?" about it reads as
+    # if we weren't listening (founder 2026-07-30). First-person framing on
+    # every item is a narrow, deterministic signal — no guessing about
+    # topic, just who she said it was for.
+    if _all_items_first_person(parsed):
         return ''
     if len(kids) == 2:
         choices = f"{kids[0]} or {kids[1]}"
@@ -1457,6 +1502,19 @@ def _process_inbound_sms(params: dict, db, *,
             and not (params.get('NumMedia') or '0').strip('0 ')):
         _mark_processed(db, owner_uid, sms_id, 'Closer', user.get('phone'))
         result['status'] = 'closer_acknowledged'
+        return result
+
+    # ---- "Neither" / "it's for me" answers the kid question ------------------
+    # The item is ALREADY committed (the question is appended after the
+    # commit, never blocking), so this only confirms we're leaving it
+    # unattributed. Requires something recent to be about, so the word
+    # can't hijack an unrelated message.
+    if (_is_not_a_kid_answer(body_text)
+            and not (params.get('NumMedia') or '0').strip('0 ')
+            and _latest_sms_source(db, owner_uid)):
+        _reply(send_sms, user, "Got it, no kid on that one.", log, result)
+        _mark_processed(db, owner_uid, sms_id, 'Kid reply', user.get('phone'))
+        result['status'] = 'kid_declined'
         return result
 
     # ---- A BARE KID NAME answers "Which kid?" --------------------------------

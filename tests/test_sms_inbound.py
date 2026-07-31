@@ -896,3 +896,82 @@ def test_a_genuinely_new_item_still_says_added(temp_db):
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'added'
     assert 'Added' in sink.bodies[0]
+
+
+# ---- "Which kid?" is optional and answerable (founder 2026-07-30) ---------
+
+def test_ignoring_the_kid_question_still_keeps_the_item(temp_db):
+    """THE FOUNDER'S REQUIREMENT: 'If user doesn't reply to the question
+    asking which kid, please make sure the item is still added.' The
+    question is appended AFTER the commit, so silence costs nothing."""
+    uid = _opted_in_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3)
+    temp_db.add_child(uid, 'Lucie', grade=1)
+    parser = _FakeParser({
+        'events': [], 'schedule_changes': [], 'items_to_bring': [],
+        'action_items': [{'task': 'Pick up dry cleaning',
+                          'deadline': '2026-08-04'}]})
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='On Tuesday, remind me to pick up the dry cleaning',
+                message_sid='SM-kidq'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert 'Which kid?' in sink.bodies[0]        # asked
+    with temp_db._connection() as c:
+        n = c.execute("SELECT COUNT(*) FROM action_items WHERE user_id = ? "
+                      "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                      (uid,)).fetchone()[0]
+    assert n == 1, 'the item must survive an unanswered question'
+
+
+def test_neither_is_understood_as_an_answer(temp_db):
+    """'Neither' got the couldn't-find-anything reply. The item was
+    already saved; we just failed to understand a reasonable answer."""
+    uid = _opted_in_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3)
+    temp_db.add_child(uid, 'Lucie', grade=1)
+    parser = _FakeParser({
+        'events': [], 'schedule_changes': [], 'items_to_bring': [],
+        'action_items': [{'task': 'Pick up dry cleaning',
+                          'deadline': '2026-08-04'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='remind me to pick up the dry cleaning Tuesday',
+                message_sid='SM-a'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Neither', message_sid='SM-b'), temp_db, send_sms=sink)
+    assert result['status'] == 'kid_declined'
+    assert sink.bodies[0] == 'Got it, no kid on that one.'
+    assert "couldn't find" not in sink.bodies[0]
+    # And the item is STILL there.
+    with temp_db._connection() as c:
+        assert c.execute("SELECT COUNT(*) FROM action_items "
+                         "WHERE user_id = ?", (uid,)).fetchone()[0] == 1
+
+
+def test_her_own_errand_is_not_asked_about(temp_db):
+    """'pick up MY dry cleaning' is hers; asking 'Which kid?' reads as if
+    we weren't listening."""
+    uid = _opted_in_user(temp_db)
+    temp_db.add_child(uid, 'Jack', grade=3)
+    temp_db.add_child(uid, 'Lucie', grade=1)
+    parser = _FakeParser({
+        'events': [], 'schedule_changes': [], 'items_to_bring': [],
+        'action_items': [{'task': 'Pick up my dry cleaning',
+                          'deadline': '2026-08-04'}]})
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='On Tuesday, remind me to pick up my dry cleaning',
+                message_sid='SM-mine'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=sink)
+    assert 'Which kid?' not in sink.bodies[0]
+    assert 'Added' in sink.bodies[0]
+
+
+def test_a_mixed_note_still_asks(temp_db):
+    """Only skip when EVERY item is first-person."""
+    assert sms_inbound._all_items_first_person(
+        {'action_items': [{'task': 'Pick up my dry cleaning'},
+                          {'task': "Sign Jack's slip"}],
+         'events': [], 'schedule_changes': [], 'items_to_bring': []}) is False
