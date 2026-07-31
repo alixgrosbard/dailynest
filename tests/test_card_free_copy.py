@@ -1,14 +1,33 @@
-"""CARD_FREE_TRIAL_ENABLED must move the CUSTOMER-FACING copy, not just the flow.
+"""CARD_FREE_TRIAL_ENABLED copy history, and where this suite landed by end of day.
 
-The flag was shipped 2026-07-30 changing only the mechanics: onboarding stopped
-redirecting to Stripe. Every sentence on the site still said a credit card was
-required, so the moment the founder flipped it in Render the product contradicted
-itself on the homepage, the sign-in page, the FAQ, the terms, and, worst, on the
-onboarding screen that had just become the LAST step ("Next: payment setup").
+2026-07-30, three decisions in one day:
+  1. Morning: card-free trial shipped. Every marketing surface still said a card
+     was required, so flipping the flag contradicted the product everywhere,
+     worst on the onboarding screen that had just become the LAST step.
+  2. Afternoon: founder reversed the decision — 30-day trial stays, a card is
+     required again. That copy is flag-gated, so the reversal should have been
+     free; it wasn't (see below).
+  3. Evening: founder went further — marketing copy should never assert card
+     status at ALL, on or off. Just "30 days free." This is a genuinely
+     different rule from (1)/(2): it's not "say the right thing for each flag
+     state," it's "don't make this claim on these surfaces, full stop."
 
-These tests bind the copy to the flag in BOTH directions. Card-free off must keep
-the card-required wording, because the flag is a revenue mechanic that can be
-flipped back and hardcoding "no card needed" would only move the lie.
+FLAG_AGNOSTIC_SURFACES (landing, login, for_parents, sample_digest, switch_maple)
+implement rule 3: no card_free_on conditional, no card-status claim in either
+direction, period. FLAG_GATED_SURFACES (faq, terms) keep the flag-gated design
+from rule 1/2 on purpose — an FAQ that literally asks "do I need a credit card"
+and a Terms of Service page describing real billing mechanics both need an
+accurate answer, which "just say 30 days free" is not. That split is a judgment
+call, not an oversight; don't collapse it back to one list.
+
+THE BUG WORTH REMEMBERING: after the founder flipped CARD_FREE_TRIAL_ENABLED
+off in Render, the live site kept rendering the card-free copy unchanged, even
+across a redeploy. /admin/flags doesn't track this variable, so it couldn't be
+confirmed from outside whether Render's toggle had actually taken effect. Root
+cause was never confirmed in this session. Rule 3 was adopted partly BECAUSE of
+this: making the marketing copy flag-independent makes the propagation question
+moot for wording, though the FUNCTIONAL question (does onboarding still skip
+Stripe?) still depends on the flag actually being off and remains unverified.
 
 Every assertion strips Jinja/HTML comments first. Three separate guard tests in
 the 2026-07-30 session initially passed by matching the comment that explained
@@ -22,14 +41,20 @@ from datetime import datetime, timedelta
 
 TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'templates')
 
-# Surfaces a prospect or a brand-new customer actually reads before/while paying.
-CUSTOMER_SURFACES = [
+# Rule 3 surfaces (2026-07-30 evening): never assert card status, either way.
+# No card_free_on conditional should exist on these at all.
+FLAG_AGNOSTIC_SURFACES = [
     'landing.html',
     'login.html',
-    'faq.html',
-    'terms.html',
     'for_parents.html',
     'sample_digest.html',
+    'switch_maple.html',
+]
+
+# Rule 1/2 surfaces: keep the flag-gated design, both branches must stay accurate.
+FLAG_GATED_SURFACES = [
+    'faq.html',
+    'terms.html',
     os.path.join('onboard', 'schedule.html'),
     # Added after the founder found this page live saying "Add a card to start
     # your free 30-day trial" while her trial was already running. It was missed
@@ -37,6 +62,9 @@ CUSTOMER_SURFACES = [
     # which is why the claim list below is about MEANING, not one phrase.
     os.path.join('billing', 'setup_required.html'),
 ]
+
+# Kept for the two tests still iterating flag-gated surfaces below.
+CUSTOMER_SURFACES = FLAG_GATED_SURFACES
 
 # Claims that are FALSE while the card-free trial is on. Two families:
 # (1) "you must give us a card to begin", and (2) "your trial starts now / runs
@@ -179,10 +207,66 @@ class TestCardFreeCopy(unittest.TestCase):
 
     def test_the_gate_is_a_flag_read_not_a_hardcode(self):
         """If someone later "simplifies" this by deleting the conditionals, the
-        copy stops tracking the flag and this suite goes quiet. Pin the mechanism."""
-        for name in ('login.html', 'faq.html', 'terms.html'):
+        copy stops tracking the flag and this suite goes quiet. Pin the mechanism.
+
+        login.html dropped out of this check 2026-07-30 evening when it moved to
+        FLAG_AGNOSTIC_SURFACES (rule 3) — it no longer branches on the flag at
+        all, on purpose. faq.html and terms.html keep the flag-gated design
+        because they answer a direct question / describe real billing terms."""
+        for name in ('faq.html', 'terms.html'):
             self.assertIn('card_free_on', _read(name),
                           f'{name} no longer reads the flag')
+
+
+# Claims that assert card status in EITHER direction. Rule 3 surfaces may make
+# neither claim, so this list is the union of the "required" and "not required"
+# families rather than just one side.
+_CARD_STATUS_CLAIMS = CARD_REQUIRED_CLAIMS + [
+    r'no credit card required',
+    r'no credit card is required',
+    r'no card required',
+    r'no card needed',
+    r'no credit card needed',
+]
+
+
+class TestFlagAgnosticSurfacesNeverMentionCardStatus(unittest.TestCase):
+    """2026-07-30 evening rule: these surfaces say '30 days free' and stop.
+
+    Not 'the right claim for each flag state' — no claim, in either direction,
+    regardless of state. That's why this test does NOT branch on card_free_on
+    like the flag-gated tests above; it scans the raw, unconditional text,
+    because these files should not contain that conditional at all.
+    """
+
+    def test_no_card_status_claim_of_either_kind(self):
+        offenders = []
+        for name in FLAG_AGNOSTIC_SURFACES:
+            hay = _read(name).lower()
+            for claim in _CARD_STATUS_CLAIMS:
+                if re.search(claim, hay):
+                    offenders.append(f'{name}: {claim}')
+        self.assertEqual(
+            [], offenders,
+            'These surfaces must say "30 days free" and never assert card '
+            'status either way:\n  ' + '\n  '.join(offenders))
+
+    def test_no_card_free_on_conditional_remains(self):
+        """If card_free_on reappears here, someone re-introduced the branch
+        rule 3 deliberately removed. These files should not read the flag."""
+        offenders = [name for name in FLAG_AGNOSTIC_SURFACES
+                     if 'card_free_on' in _read(name)]
+        self.assertEqual(
+            [], offenders,
+            'These surfaces should not branch on card_free_on at all: ' + str(offenders))
+
+    def test_each_surface_still_states_the_trial_length(self):
+        """Not just 'no card talk' — the actual claim ('30 days free' or
+        equivalent) must still be there, so this rule doesn't silently regress
+        into no trial-length messaging at all."""
+        missing = [name for name in FLAG_AGNOSTIC_SURFACES
+                   if not re.search(r'30 days? free|30-day free trial', _read(name).lower())]
+        self.assertEqual([], missing, 'Missing a 30-day-free statement: ' + str(missing))
 
 
 class TestTrialEndPinning(unittest.TestCase):

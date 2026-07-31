@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+
+{% block title %}Maple Shut Down. Here's Where Your Family Goes Next. | DailyNest{% endblock %}
+
+{% block meta_description %}Maple shut down July 29 with no replacement named. DailyNest reads your school, camp, and activity emails automatically and sends one daily briefing. No forwarding required. 30 days free.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/switch/maple{% endblock %}
+
+{% block og_title %}Maple shut down. Your kid's schedule didn't. | DailyNest{% endblock %}
+{% block og_description %}DailyNest reads your school, camp, and activity emails automatically, no forwarding required. 30 days free.{% endblock %}
+{% block og_url %}https://dailynest.io/switch/maple{% endblock %}
+
+{% block twitter_title %}Maple shut down. Your kid's schedule didn't. | DailyNest{% endblock %}
+{% block twitter_description %}DailyNest reads your school, camp, and activity emails automatically, no forwarding required. 30 days free.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Switching from Maple to DailyNest",
+    "url": "https://dailynest.io/switch/maple",
+    "description": "A migration guide for Maple users after Maple's July 2026 shutdown.",
+    "isPartOf": {
+        "@type": "WebSite",
+        "name": "DailyNest",
+        "url": "https://dailynest.io"
+    }
+}
+</script>
+{% endblock %}
+
+{% block container_class %}sm-container{% endblock %}
+
+{% block full_width %}
+<style>
+    body { background: var(--cream); }
+    .sm-container { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+
+    .sm-hero {
+        padding: 80px 48px 48px;
+        text-align: center;
+        background: var(--cream);
+    }
+    .sm-eyebrow {
+        font-size: 12px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 2.4px;
+        color: var(--coral);
+        margin-bottom: 16px;
+    }
+    .sm-hero h1 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 46px;
+        font-weight: 400;
+        line-height: 1.08;
+        color: var(--coral);
+        max-width: 640px;
+        margin: 0 auto 22px;
+        letter-spacing: -1.2px;
+    }
+    .sm-hero h1 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .sm-hero .subhead {
+        font-size: 17px;
+        line-height: 1.65;
+        color: var(--text-mute);
+        max-width: 560px;
+        margin: 0 auto;
+    }
+
+    .sm-section { padding: 48px; }
+    .sm-section.white-bg { background: #fff; }
+    .sm-section h2 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 28px;
+        font-weight: 400;
+        color: var(--ink);
+        margin-bottom: 20px;
+        letter-spacing: -0.5px;
+    }
+    .sm-section h2 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .sm-section p {
+        font-size: 15px;
+        line-height: 1.7;
+        color: var(--text);
+        margin-bottom: 16px;
+    }
+
+    .sm-facts {
+        background: var(--cream-deep);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 24px 28px;
+        margin: 24px 0;
+    }
+    .sm-facts p { margin-bottom: 10px; font-size: 14.5px; }
+    .sm-facts p:last-child { margin-bottom: 0; }
+    .sm-facts b { color: var(--ink); }
+
+    .sm-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+        margin-top: 20px;
+    }
+    .sm-card {
+        padding: 24px;
+        border-radius: 14px;
+        border: 1px solid var(--line);
+        background: #fff;
+    }
+    .sm-card h3 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 18px;
+        font-weight: 600;
+        color: var(--ink);
+        margin: 0 0 8px;
+    }
+    .sm-card p { font-size: 14px; color: var(--text-mute); margin: 0; }
+
+    .sm-cta {
+        text-align: center;
+        padding: 64px 48px;
+        background: var(--cream-deep);
+    }
+    .sm-cta h2 {
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 30px;
+        font-weight: 400;
+        color: var(--ink);
+        margin-bottom: 14px;
+    }
+    .sm-cta h2 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .sm-cta p { font-size: 15px; color: var(--text-mute); margin-bottom: 28px; }
+    .sm-cta a.cta-btn {
+        display: inline-block;
+        background: var(--blue);
+        color: #fff;
+        font-weight: 700;
+        font-size: 16px;
+        padding: 16px 40px;
+        border-radius: 999px;
+        text-decoration: none;
+    }
+    .sm-cta a.cta-btn:hover { opacity: 0.9; }
+    .sm-cta .cta-sub { font-size: 13px; color: var(--text-mute); margin-top: 14px; }
+
+    @media (max-width: 640px) {
+        .sm-hero { padding: 56px 20px 36px; }
+        .sm-hero h1 { font-size: 32px; }
+        .sm-section { padding: 36px 20px; }
+        .sm-grid { grid-template-columns: 1fr; }
+        .sm-cta { padding: 48px 20px; }
+    }
+</style>
+
+<section class="sm-hero">
+    <div class="sm-eyebrow">If you were on Maple</div>
+    <h1>Maple shut down. <em>Your kid's schedule didn't.</em></h1>
+    <p class="subhead">Maple was acquired and is sunsetting, with no replacement named for the families who used it. If school, camp, and activity emails were piling up before, they still are. Here's what to do next.</p>
+</section>
+
+<section class="sm-section white-bg">
+    <h2>What actually happened</h2>
+    <div class="sm-facts">
+        <p><b>Maple shut down July 29, 2026.</b> The company was acquired by Wander, a vacation rental company, and is sunsetting the product by December 31.</p>
+        <p>Calendar connections are being severed, annual subscriptions stop renewing, and stored data is being deleted.</p>
+        <p>Maple's own shutdown page does not name a replacement app.</p>
+    </div>
+    <p>If you're reading this because you searched for what to do next, that's the honest answer: there isn't an official one. This page is what we'd want if it were our family.</p>
+</section>
+
+<section class="sm-section">
+    <h2>What <em>DailyNest</em> does instead</h2>
+    <p>DailyNest reads your Gmail automatically and sends one short briefing every morning: what's due, what's coming up, what needs a form signed or a box checked. You never forward anything.</p>
+    <div class="sm-grid">
+        <div class="sm-card">
+            <h3>No forwarding</h3>
+            <p>Connect your Gmail once. DailyNest scans it directly, read-only, and finds the school, camp, and activity emails on its own.</p>
+        </div>
+        <div class="sm-card">
+            <h3>Two parents, one briefing</h3>
+            <p>Add a co-parent, nanny, or grandparent to receive the same digest. No second account, no second login.</p>
+        </div>
+        <div class="sm-card">
+            <h3>30 days free</h3>
+            <p>Try it for a full month. If it's not for you, cancel anytime and you're never charged.</p>
+        </div>
+        <div class="sm-card">
+            <h3>Set up in about 5 minutes</h3>
+            <p>Connect Gmail, tell us about your kids, pick a time. Your first briefing is on its way the same day.</p>
+        </div>
+    </div>
+</section>
+
+<section class="sm-cta">
+    <h2>Switch in <em>5 minutes.</em></h2>
+    <p>30 days free. Cancel any time, nothing to lose by trying.</p>
+    <a href="{{ url_for('auth_login') }}" class="cta-btn">Get started free</a>
+    <div class="cta-sub">Works with Gmail and Google Workspace.</div>
+</section>
+{% endblock %}

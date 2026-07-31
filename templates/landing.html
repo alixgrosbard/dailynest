@@ -1375,7 +1375,7 @@
         </ul>
         {%- endif %}
         <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
-        <div class="micro">{% if card_free_on %}No credit card required. Cancel anytime.{% elif hero_variant == 'mothers-day' %}Credit card required. $0 charged until June 9. Cancel anytime.{% else %}Credit card required. Cancel anytime.{% endif %}</div>
+        <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged until June 9. Cancel anytime.{% else %}30 days free. Cancel anytime.{% endif %}</div>
     </div>
 </section>
 {%- if preview_r2 %}

@@ -31978,6 +31978,18 @@ def for_busy_parents():
     return render_template('for_parents.html')
 
 
+@app.route('/switch/maple')
+def switch_maple():
+    """Conquesting landing page for Maple's July 29, 2026 shutdown.
+
+    Maple was acquired by Wander and is sunsetting with no replacement named,
+    so its churned users are an active, time-limited acquisition opportunity
+    (founder directive 2026-07-30). Static page, no ad-specific personalization
+    beyond the ad copy itself pointing here.
+    """
+    return render_template('switch_maple.html')
+
+
 @app.route('/v2')
 def v2_preview():
     """Design mockup for feedback — not a working page. Admin-gated (fail-closed)."""
