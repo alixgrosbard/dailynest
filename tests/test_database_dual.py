@@ -4990,6 +4990,140 @@ def test_delete_user_no_current_household_id_still_cleans_up_owned_household(db)
     assert db.fetch_household(original_household_id) is None
 
 
+def test_delete_user_cancels_own_open_household_invite(db):
+    """2026-07-31 fix: an invite this user sent (as inviter) that's still
+    open — nobody accepted or cancelled it yet — must not survive as a
+    dangling, still-clickable pointer into a household whose inviter just
+    disappeared. delete_user cancels it."""
+    inviter_id = _make_user(db)
+    household_id = db.get_user(inviter_id)['household_id']
+    invite = db.create_household_invite(household_id, inviter_id,
+                                        'partner@example.com', 'Partner')
+
+    deleted = db.delete_user(inviter_id)
+    assert deleted is True
+
+    after = db.fetch_household_invite_by_token(invite['token'])
+    assert after is not None            # row itself survives (audit trail)
+    assert after['cancelled_at'] is not None
+    assert after['accepted_at'] is None
+
+
+def test_delete_user_leaves_accepted_household_invite_untouched(db):
+    """An ALREADY-ACCEPTED invite is resolved historical audit trail, not a
+    dangling live pointer — delete_user must not touch it even when the
+    original inviter is later deleted."""
+    inviter_id = _make_user(db)
+    household_id = db.get_user(inviter_id)['household_id']
+    partner_id = _make_user(db)
+    invite = db.create_household_invite(household_id, inviter_id,
+                                        'partner@example.com', 'Partner')
+    db.mark_household_invite_accepted(invite['id'], partner_id)
+
+    db.delete_user(inviter_id)
+
+    after = db.fetch_household_invite_by_token(invite['token'])
+    assert after is not None
+    assert after['accepted_at'] is not None
+    assert after['cancelled_at'] is None    # untouched
+
+
+def _make_orphaned_household(db_, with_other_member=False):
+    """Build a household whose primary_user_id no longer resolves to a
+    users row — the exact class this repair tool targets. Deletes the
+    primary_user_id row directly (bypassing delete_user's own cleanup) so
+    the household is left genuinely orphaned, mirroring how the OLD, unfixed
+    admin_delete_user actually produced these in production."""
+    primary_id = _make_user(db_)
+    household_id = db_.get_user(primary_id)['household_id']
+    other_id = None
+    if with_other_member:
+        other_id = _make_user(db_)
+        db_.update_user(other_id, household_id=household_id, role='partner')
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"DELETE FROM users WHERE id = {placeholder}", (primary_id,))
+    return household_id, primary_id, other_id
+
+
+def test_find_orphaned_households_no_other_member_plans_deactivate(db):
+    household_id, primary_id, _ = _make_orphaned_household(db)
+    _make_user(db)   # a normal, healthy household — must not appear in the scan
+
+    found = db.find_orphaned_households()
+    ids = {f['household_id']: f for f in found}
+    assert household_id in ids
+    rec = ids[household_id]
+    assert rec['primary_user_id'] == primary_id
+    assert rec['other_members'] == []
+    assert rec['planned_action'] == 'deactivate'
+
+
+def test_find_orphaned_households_with_other_member_plans_promote(db):
+    household_id, primary_id, other_id = _make_orphaned_household(db, with_other_member=True)
+
+    found = db.find_orphaned_households()
+    ids = {f['household_id']: f for f in found}
+    rec = ids[household_id]
+    assert [m['id'] for m in rec['other_members']] == [other_id]
+    assert rec['planned_action'] == 'promote_member'
+
+
+def test_find_orphaned_households_is_read_only(db):
+    """Dry-run scan performs zero writes — the household row is untouched."""
+    household_id, _, _ = _make_orphaned_household(db)
+    before = db.fetch_household(household_id)
+
+    db.find_orphaned_households()
+
+    after = db.fetch_household(household_id)
+    assert after == before
+
+
+def test_repair_orphaned_household_deactivates_solo(db):
+    household_id, primary_id, _ = _make_orphaned_household(db)
+
+    result = db.repair_orphaned_household(household_id)
+    assert result == {'household_id': household_id, 'action': 'deactivate'}
+
+    hh = db.fetch_household(household_id)
+    assert hh is not None, "must NEVER hard-delete — repair must stay reversible"
+    assert hh['is_active'] == 0
+    assert hh['primary_user_id'] == primary_id   # left as historical fact, not rewritten
+
+
+def test_repair_orphaned_household_promotes_remaining_member(db):
+    household_id, primary_id, other_id = _make_orphaned_household(db, with_other_member=True)
+    db.add_child(other_id, name="Jack")
+
+    result = db.repair_orphaned_household(household_id)
+    assert result == {'household_id': household_id, 'action': 'promote_member',
+                      'new_primary_user_id': other_id}
+
+    hh = db.fetch_household(household_id)
+    assert hh is not None
+    assert hh['primary_user_id'] == other_id
+    assert (hh['is_active'] is None) or (hh['is_active'] == 1)
+    other_row = db.get_user(other_id)
+    assert other_row['role'] == 'primary'
+    assert len(db.get_user_children(other_id)) == 1
+
+
+def test_repair_orphaned_household_noop_when_not_actually_orphaned(db):
+    user_id = _make_user(db)
+    household_id = db.get_user(user_id)['household_id']
+
+    result = db.repair_orphaned_household(household_id)
+    assert result is None
+    hh = db.fetch_household(household_id)
+    assert hh['primary_user_id'] == user_id   # untouched
+
+
+def test_repair_orphaned_household_noop_when_missing(db):
+    assert db.repair_orphaned_household('does-not-exist') is None
+
+
 def test_get_users_due_for_digest(db):
     user_id = _make_user(db)
     db.update_user(user_id, onboarding_complete=1, digest_time="07:00")

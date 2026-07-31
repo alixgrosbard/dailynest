@@ -15974,6 +15974,70 @@ def admin_household_merge():
     }, 200
 
 
+@app.route('/admin/repair-orphaned-households')
+def admin_repair_orphaned_households():
+    """ONE-TIME REPAIR TOOL (2026-07-31): households.primary_user_id rows
+    left pointing at a deleted user by the OLD /admin/delete-user, before it
+    was fixed to call database.py:delete_user (which now cleans up
+    households itself — see that method and admin_delete_user above). This
+    endpoint cleans up the ones that already exist from before that fix. It
+    is a manual repair tool, not a recurring job.
+
+    Same dry-run-first house pattern as /admin/title-date-correct: default
+    is a read-only scan, zero writes. Pass &execute=1 to actually apply.
+
+    Per household: if another active member is still pointing household_id
+    at it (a live paired household missing only its primary row), promote
+    them to primary (reusing the exact same helper delete_user uses — one
+    code path for "a household's primary changes hands"). If there's no
+    other member, DEACTIVATE it (is_active=0) — this NEVER hard-deletes;
+    a historical repair over rows nobody has reviewed yet must stay
+    reversible.
+
+    Usage:
+      /admin/repair-orphaned-households?key=...                -> dry run, cap 50
+      /admin/repair-orphaned-households?key=...&all=1           -> dry run, no cap
+      /admin/repair-orphaned-households?key=...&execute=1       -> apply, cap 50
+      /admin/repair-orphaned-households?key=...&execute=1&all=1 -> apply, no cap
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    all_flag = (request.args.get('all') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    cap = None if all_flag else 50
+
+    db = Database()
+    candidates = db.find_orphaned_households(cap=cap)
+
+    if not execute:
+        return {
+            'ok': True,
+            'execute': False,
+            'orphaned_household_count': len(candidates),
+            'households': candidates,
+        }
+
+    results = []
+    for c in candidates:
+        outcome = db.repair_orphaned_household(c['household_id'])
+        results.append(outcome or {
+            'household_id': c['household_id'],
+            'action': 'skipped_no_longer_orphaned',
+        })
+
+    return {
+        'ok': True,
+        'execute': True,
+        'repaired_count': len(results),
+        'results': results,
+    }
+
+
 @app.route('/admin/lup/send-heads-up')
 def admin_lup_send_heads_up():
     """One-off branded send for the LUP feature heads-up announcement.
@@ -24464,23 +24528,19 @@ def admin_delete_user(email):
     if hasattr(app, '_scheduler') and app._scheduler:
         app._scheduler.remove_user_schedule(user_id)
 
-    # Delete all user data
-    import sqlite3
-    with db._connection() as conn:
-        cursor = conn.cursor()
-        for table in [
-            'digest_recipients', 'watched_senders', 'children',
-            'processed_emails', 'pending_events', 'action_items', 'digest_history',
-            'scan_jobs', 'digest_jobs', 'oauth_tokens', 'drip_log',
-        ]:
-            try:
-                cursor.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-            except sqlite3.OperationalError:
-                pass  # Table may not exist
-        cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
-        conn.commit()
+    # Delete all user data. Was a separate, hand-rolled inline deletion
+    # block with its own independently-stale table list (still said
+    # oauth_tokens/drip_log, renamed to user_tokens/user_drips long ago —
+    # each silently no-op'd) and NO household cleanup, which left
+    # households.primary_user_id pointing at a deleted user forever (6 such
+    # rows found live 2026-07-31, see /admin/repair-orphaned-households).
+    # database.py:delete_user is the one already-correct, already-tested
+    # implementation (solo household deleted, paired household's primary
+    # promoted, household_invites cancelled) — reuse it instead of
+    # reimplementing a second copy of the same logic.
+    deleted = db.delete_user(user_id)
 
-    return {'status': 'deleted', 'email': email, 'user_id': user_id}
+    return {'status': 'deleted' if deleted else 'not_found', 'email': email, 'user_id': user_id}
 
 
 @app.route('/admin/dismiss-discovered/<email>')
