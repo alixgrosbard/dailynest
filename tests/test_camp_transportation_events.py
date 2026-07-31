@@ -80,12 +80,18 @@ def test_build_anchor_keyed_by_domain():
 def test_build_anchor_takes_earliest_opener_per_domain():
     # Non-known domain so we test the opener-parse logic itself (known camps are
     # overridden by the verified map — tested separately).
+    # Dates are DYNAMIC: _build_camp_anchors floors openers at now-31d, so a
+    # hardcoded date rots at midnight (this exact test broke 2026-07-31 when
+    # 2026-06-29 aged out of the floor while the suite was mid-flight).
+    from datetime import datetime, timedelta
+    d_early = (datetime.now() + timedelta(days=10)).strftime('%Y-%m-%d')
+    d_late = (datetime.now() + timedelta(days=17)).strftime('%Y-%m-%d')
     evs = [
-        {'title': 'Week 1 Start', 'start_time': '2026-06-29', 'source_sender': 'office@vega.com'},
-        {'title': 'Camp Season Opens', 'start_time': '2026-07-06', 'source_sender': 'office@vega.com'},
+        {'title': 'Week 1 Start', 'start_time': d_early, 'source_sender': 'office@vega.com'},
+        {'title': 'Camp Season Opens', 'start_time': d_late, 'source_sender': 'office@vega.com'},
     ]
     a = _build_camp_anchors(KIDS, evs)
-    assert a['vega.com']['date'] == '2026-06-29'  # earliest wins
+    assert a['vega.com']['date'] == d_early  # earliest wins
 
 
 def test_anchor_ignores_non_opener_titles():
