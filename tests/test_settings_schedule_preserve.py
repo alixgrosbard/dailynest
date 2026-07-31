@@ -164,6 +164,22 @@ def test_empty_digest_time_is_treated_as_absent(app, temp_db):
     assert temp_db.get_user(uid)['digest_time'] == '08:00'
 
 
+def test_an_absent_field_does_not_snap_an_off_grid_time(app, temp_db):
+    """Absent must mean untouched, which means NOT rounded either. Routing an
+    absent field through the snapping path would move a 07:12 customer to 07:00
+    on a save she never made -- the same silent reschedule, one layer down."""
+    uid = _seed(temp_db, 'absent-offgrid@example.com', digest_time='07:12')
+    _post(app, uid, {'saturday_recap_enabled': '1'})
+    assert temp_db.get_user(uid)['digest_time'] == '07:12'
+
+
+def test_junk_does_not_snap_an_off_grid_time_either(app, temp_db):
+    uid = _seed(temp_db, 'junk-offgrid@example.com', digest_time='07:12')
+    _post(app, uid, {'digest_time': 'lunchtime',
+                     'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '07:12'
+
+
 def test_a_real_change_still_saves(app, temp_db):
     """The guard must not make the page read-only."""
     uid = _seed(temp_db, 'change@example.com', digest_time='07:00')
@@ -193,29 +209,29 @@ def test_round_trip_of_a_twice_daily_pair_preserves_both_sends(app, temp_db):
 # ---------------- any time, not one of nine ----------------
 
 def test_she_can_save_a_time_that_was_never_on_the_list(app, temp_db):
-    uid = _seed(temp_db, 'six-fifteen@example.com', digest_time='07:00')
-    _post(app, uid, {'digest_time': '06:15', 'timezone': 'America/New_York'})
-    assert temp_db.get_user(uid)['digest_time'] == '06:15'
+    uid = _seed(temp_db, 'six-thirty@example.com', digest_time='07:00')
+    _post(app, uid, {'digest_time': '06:30', 'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '06:30'
 
 
-def test_onboarding_accepts_an_arbitrary_time(app, temp_db):
+def test_onboarding_accepts_a_time_that_was_never_on_the_list(app, temp_db):
     from flask import session
     uid = temp_db.create_user('onb@example.com', 'g-onb', 'P')
     with app.test_request_context('/onboard/schedule', method='POST', data={
-            'digest_frequency': 'daily', 'digest_time': '08:20',
+            'digest_frequency': 'daily', 'digest_time': '08:30',
             'timezone': 'America/Denver'}):
         session['user_id'] = uid
         ws.onboard_schedule()
-    assert temp_db.get_user(uid)['digest_time'] == '08:20'
+    assert temp_db.get_user(uid)['digest_time'] == '08:30'
 
 
 def test_junk_posted_to_settings_does_not_move_her(app, temp_db):
     """An <input> can't enforce a format the way a <select> did, so the server
     has to. Junk keeps her CURRENT time, it does not reset her to 07:00."""
-    uid = _seed(temp_db, 'junk@example.com', digest_time='06:15')
+    uid = _seed(temp_db, 'junk@example.com', digest_time='06:30')
     _post(app, uid, {'digest_time': 'lunchtime',
                      'timezone': 'America/New_York'})
-    assert temp_db.get_user(uid)['digest_time'] == '06:15'
+    assert temp_db.get_user(uid)['digest_time'] == '06:30'
 
 
 def test_out_of_range_posted_to_settings_does_not_move_her(app, temp_db):
@@ -240,7 +256,7 @@ def test_a_stored_time_survives_the_scheduler_parse(app, temp_db):
     """Whatever settings stores, scheduler.py must be able to build a cron
     from it -- that parse raises on anything but HH:MM."""
     uid = _seed(temp_db, 'parse@example.com', digest_time='07:00')
-    for posted in ('06:15', '23:59', '00:00', 'junk', '7:00 PM', '  08:05 '):
+    for posted in ('06:30', '23:59', '00:00', 'junk', '7:00 PM', '  08:05 '):
         _post(app, uid, {'digest_time': posted,
                          'timezone': 'America/New_York'})
         stored = temp_db.get_user(uid)['digest_time']
@@ -264,10 +280,10 @@ def test_switching_off_twice_daily_does_not_leave_half_a_pair(app, temp_db):
 def test_a_twice_daily_customer_can_move_both_of_her_times(app, temp_db):
     uid = _seed(temp_db, 'movepair@example.com', digest_time='07:00,19:00',
                 digest_frequency='twice_daily')
-    _post(app, uid, {'digest_time': '06:45', 'digest_time_evening': '20:15',
+    _post(app, uid, {'digest_time': '06:30', 'digest_time_evening': '20:00',
                      'digest_frequency': 'twice_daily',
                      'timezone': 'America/New_York'})
-    assert temp_db.get_user(uid)['digest_time'] == '06:45,20:15'
+    assert temp_db.get_user(uid)['digest_time'] == '06:30,20:00'
 
 
 # ---------------- the input can always hold what we stored ----------------
@@ -289,3 +305,128 @@ def test_a_well_formed_time_is_shown_unchanged(app):
     for stored in ('06:15', '07:00', '23:59'):
         html = _render(app, _user(digest_time=stored))
         assert _field(html, 'digest_time') == stored
+
+
+# =====================================================================
+# THE COUPLING TEST
+# =====================================================================
+#
+# Fix 1 (the settings page can't rewrite an unrepresentable value) and Fix 3
+# (pick your own time) MUST ship together, and this is the test that says so.
+#
+# Prod today has zero exposed rows -- 54 active users, every stored time one of
+# the nine preset options -- but that is only because the <select> made any
+# other value impossible. The picker is what creates the exposure. Ship the
+# picker without Fix 1 and the FIRST customer to choose an off-preset time
+# becomes the first victim, silently moved to 06:00 the next time she opens
+# settings and flips a checkbox.
+#
+# These render the real page and post back exactly what the browser would send
+# on a save where she never touched the time field. If either half is reverted,
+# they fail.
+
+def _save_without_touching_the_time(app, temp_db, uid, extra=None):
+    """Render settings, then submit the form as the browser would when she
+    changed something else. The time field is still posted -- that is the whole
+    mechanism -- so this is the honest simulation, not a shortcut."""
+    html = _render(app, temp_db.get_user(uid))
+    data = {
+        'digest_time': _field(html, 'digest_time'),
+        'timezone': _selected_zone(html),
+        'digest_frequency': 'daily',
+        'saturday_recap_enabled': '1',
+    }
+    data.update(extra or {})
+    _post(app, uid, data)
+    return temp_db.get_user(uid)['digest_time']
+
+
+def test_an_off_preset_time_survives_a_save_she_didnt_make(app, temp_db):
+    """06:45 is reachable the moment the picker ships. Open settings, toggle
+    the Saturday recap, save. Her digest time must not move."""
+    uid = _seed(temp_db, 'coupling@example.com', digest_time='06:45')
+    assert _save_without_touching_the_time(app, temp_db, uid) == '06:45'
+
+
+def test_an_off_grid_time_survives_a_save_she_didnt_make(app, temp_db):
+    """07:12 predates the half-hour rule. Opening the page is not consent to
+    be rounded -- only a deliberate edit may move her."""
+    uid = _seed(temp_db, 'offgrid@example.com', digest_time='07:12')
+    assert _save_without_touching_the_time(app, temp_db, uid) == '07:12'
+
+
+def test_off_grid_survives_repeated_saves(app, temp_db):
+    """A drift that takes two saves to appear is still a drift."""
+    uid = _seed(temp_db, 'offgrid2@example.com', digest_time='07:12')
+    for _ in range(3):
+        assert _save_without_touching_the_time(app, temp_db, uid) == '07:12'
+
+
+def test_every_preset_survives_a_save_she_didnt_make(app, temp_db):
+    uid = _seed(temp_db, 'presets@example.com', digest_time='07:00')
+    for stored in ('06:00', '07:00', '08:00', '12:00', '17:00', '18:00',
+                   '19:00', '20:00', '21:00', '06:30', '20:30'):
+        temp_db.update_user(uid, digest_time=stored)
+        assert _save_without_touching_the_time(app, temp_db, uid) == stored
+
+
+def test_a_twice_daily_pair_survives_a_save_she_didnt_make(app, temp_db):
+    uid = _seed(temp_db, 'pairsave@example.com', digest_time='07:00,19:00',
+                digest_frequency='twice_daily')
+    html = _render(app, temp_db.get_user(uid))
+    _post(app, uid, {
+        'digest_time': _field(html, 'digest_time'),
+        'digest_time_evening': _field(html, 'digest_time_evening'),
+        'timezone': _selected_zone(html),
+        'digest_frequency': 'twice_daily',
+        'saturday_recap_enabled': '1',
+    })
+    assert temp_db.get_user(uid)['digest_time'] == '07:00,19:00'
+
+
+# ---------------- half hours only, at the route ----------------
+
+def test_a_deliberate_edit_snaps_to_the_half_hour(app, temp_db):
+    """The client step= is a hint. A crafted POST has to be snapped here."""
+    uid = _seed(temp_db, 'snap@example.com', digest_time='07:00')
+    _post(app, uid, {'digest_time': '06:12', 'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '06:00'
+
+
+def test_a_deliberate_edit_off_an_off_grid_value_also_snaps(app, temp_db):
+    """Once she touches it, she's choosing under the new rule."""
+    uid = _seed(temp_db, 'snap2@example.com', digest_time='07:12')
+    _post(app, uid, {'digest_time': '08:20', 'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '08:30'
+
+
+def test_onboarding_snaps_every_choice(app, temp_db):
+    from flask import session
+    for posted, expected in (('07:12', '07:00'), ('07:20', '07:30'),
+                             ('07:15', '07:00'), ('23:50', '23:30')):
+        uid = temp_db.create_user(f'snap-{posted}@example.com',
+                                  f'g-snap-{posted}', 'P')
+        with app.test_request_context('/onboard/schedule', method='POST',
+                                      data={'digest_frequency': 'daily',
+                                            'digest_time': posted,
+                                            'timezone': 'America/New_York'}):
+            session['user_id'] = uid
+            ws.onboard_schedule()
+        assert temp_db.get_user(uid)['digest_time'] == expected
+
+
+def test_the_picker_is_constrained_to_half_hours(app):
+    """step=1800 is what limits the iOS wheel to :00 and :30."""
+    html = _render(app, _user(digest_time='07:00'))
+    m = re.search(r'<input[^>]*name="digest_time"[^>]*>', html)
+    assert 'step="1800"' in m.group(0)
+
+
+def test_an_off_grid_value_gets_no_step_so_she_can_still_save(app):
+    """A value violating step fails HTML constraint validation and blocks the
+    WHOLE form -- a 07:12 customer would find she can't save anything at all
+    until she changed her time. That is the same trap as the bug above."""
+    html = _render(app, _user(digest_time='07:12'))
+    m = re.search(r'<input[^>]*name="digest_time"[^>]*>', html)
+    assert 'step=' not in m.group(0)
+    assert 'value="07:12"' in m.group(0)

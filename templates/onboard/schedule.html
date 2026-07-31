@@ -47,10 +47,16 @@
             </select>
         </div>
 
-        {#- Founder 2026-07-31: pick any time, not one of nine. The two chips
-            keep the one-tap path (they just write into the field below), and
-            anyone who wants 6:15 edits it. A native time input opens the iOS
-            wheel and always posts HH:MM in 24-hour form. -#}
+        {#- Founder 2026-07-31: pick any time, not one of nine, but on the hour
+            or half hour. The two chips keep the one-tap path (they just write
+            into the field below), and anyone who wants 6:30 edits it. A native
+            time input opens the iOS wheel and always posts HH:MM in 24-hour
+            form; step="1800" is what constrains that wheel to :00 and :30.
+
+            We don't deliver minute precision -- the cron fires, then we scan
+            the inbox and run the model, so the email lands several minutes
+            later. Offering 7:03 would claim an accuracy we don't have. The
+            server enforces the same rule, since step is only a client hint. -#}
         <div id="single-time" class="form-group">
             <label for="digest_time">Time</label>
             <div class="time-chips" style="display: flex; gap: 8px; margin-bottom: 10px;">
@@ -59,9 +65,9 @@
                 <button type="button" class="time-chip" data-time="19:00"
                         style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Evening</button>
             </div>
-            <input type="time" id="digest_time" name="digest_time" value="07:00" required
+            <input type="time" id="digest_time" name="digest_time" value="07:00" required step="1800"
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
-            <p style="font-size: 13px; color: var(--text-mute, #8A8A94); margin: 8px 0 0;">Morning is 7:00 AM, evening is 7:00 PM. Change it to any time you like.</p>
+            <p style="font-size: 13px; color: var(--text-mute, #8A8A94); margin: 8px 0 0;">Morning is 7:00 AM, evening is 7:00 PM. Change it to any hour or half hour.</p>
         </div>
 
         <div class="form-group">

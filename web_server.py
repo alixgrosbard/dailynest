@@ -16,7 +16,8 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
 
 from database import Database
-from digest_schedule import normalize_digest_time, normalize_timezone
+from digest_schedule import (
+    normalize_digest_time, normalize_timezone, is_same_time)
 import referral_codes
 import inapp_browser
 from auth import (
@@ -3291,7 +3292,10 @@ def onboard_schedule():
 
         # The form is now a free <input type="time">, so the nine-option select
         # is no longer what keeps junk out of the cron. See digest_schedule.
-        digest_time = normalize_digest_time(request.form.get('digest_time'))
+        # A new signup has no prior time to preserve, so every value here is a
+        # deliberate choice and always snaps to the half hour.
+        digest_time = normalize_digest_time(request.form.get('digest_time'),
+                                            half_hour=True)
 
         # Map the form value to digest_frequency + digest_days (same logic as settings_digest)
         if digest_frequency == 'weekdays':
@@ -4930,10 +4934,21 @@ def settings_digest():
     if posted_time and posted_evening and staying_twice_daily:
         posted_time = f'{posted_time},{posted_evening}'
 
+    # Two cases, and telling them apart is the whole point. The browser posts
+    # the time field on every save, including the ones where she only flipped a
+    # checkbox. If the posted time IS her stored time, she didn't touch it: keep
+    # her bytes exactly, no snapping, so a legacy off-grid 07:12 survives the
+    # page being opened. If it differs, it's a deliberate edit, so snap the new
+    # choice to the hour or half hour.
+    #
     # Junk falls back to her CURRENT time, not to 07:00: rewriting her because
     # a form posted garbage is itself the silent reschedule we're fixing.
-    digest_time = normalize_digest_time(posted_time or existing_time,
-                                        fallback=existing_time)
+    if not posted_time or is_same_time(posted_time, existing_time):
+        digest_time = existing_time
+    else:
+        digest_time = normalize_digest_time(posted_time,
+                                            fallback=existing_time,
+                                            half_hour=True)
 
     # Map the single form value to the two underlying DB fields.
     if freq_value == 'weekdays':
