@@ -90,12 +90,42 @@ def test_flag_on_form_renders_with_its_copy(client, monkeypatch):
     body = client.get('/auth/login',
                       headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
     assert FORM_MARKUP in body
-    assert "Or we&#39;ll text you the link" in body
+    assert 'Text me the sign-in link' in body
     assert 'placeholder="Your phone number"' in body
     assert 'Text it to me' in body
     # It has to be obvious this leaves the device, unlike the other two.
     assert "We&#39;ll send one text with your sign-in link." in body
     assert "won&#39;t save your number" in body
+
+
+def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
+    """Founder, verbatim, 2026-07-31: "We should have visible these
+    options: Open in external browser / Continue with Google / Text me
+    Sign up Link."
+
+    Asserting presence alone would pass on the four-option version this
+    replaced, so this asserts ORDER and asserts the absence of the fourth.
+    Reading down the screen: why she's stuck, the browser button, the
+    phone form, then the Google button (which lives in login.html, below
+    this partial, deliberately de-emphasised).
+    """
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    body = client.get('/auth/login',
+                      headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
+
+    reason = 'can&#39;t see your saved Google password'
+    button = '>Open in external browser</a>'
+    form = 'Text me the sign-in link'
+    google = 'Continue with Google'
+    for marker in (reason, button, form, google):
+        assert marker in body, marker
+    assert (body.index(reason) < body.index(button) < body.index(form)
+            < body.index(google))
+
+    # The fourth option, the client-side compose sheet, is gone.
+    assert 'sms:' not in body
+    assert 'Text myself the link instead' not in body
 
 
 def test_flag_registered_so_admin_flags_can_report_it(client, monkeypatch):
@@ -621,13 +651,16 @@ def test_missing_client_ip_fails_closed(monkeypatch):
     assert inapp_browser.reserve_sms_send(None, '2015559999') == (False, 'ip')
 
 
-def test_rate_limit_message_points_at_the_other_escapes(client, monkeypatch, sends):
+def test_rate_limit_message_points_at_the_other_escape(client, monkeypatch, sends):
+    """It names the outcome, not an affordance. On an unrecognised platform
+    there is no button above this form at all, only instructions."""
     import inapp_browser
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
     for i in range(inapp_browser.SMS_SENDS_PER_PHONE_PER_HOUR):
         _post(client, '2053907434', ip=f'198.51.100.{i}')
     msg = _post(client, '2053907434', ip='198.51.100.99').get_json()['message']
-    assert msg == 'Too many tries. Wait a bit, or use one of the options above.'
+    assert msg == ('Too many tries. Wait a bit, or open this page in your '
+                   'browser instead.')
 
 
 # -------------------------------------------------------- the opt-out

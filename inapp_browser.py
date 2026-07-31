@@ -35,9 +35,12 @@ each mechanism:
   unknown  None. Instructions only. Never render a button we can't
            make do something.
 
-`sms_compose_url()` is the second, independent escape, added after the
-founder found the first one does nothing for anyone who doesn't use
-Safari. See the block comment above it.
+`sms_compose_url()` built a client-side `sms:` compose sheet for her to
+text HERSELF the link. NOTHING RENDERS IT as of 2026-07-31 — the founder
+cut the screen to three options and this was the fourth. It is kept,
+unrendered and still unit-tested, because the server-sent text below is
+the strictly better version of the same idea and this is the fallback if
+that one ever has to come down. See the block comment above it.
 
 DETECTION SCOPE (deliberately conservative)
 -------------------------------------------
@@ -167,21 +170,31 @@ def escape_url(target_url, platform):
 
 
 def escape_label(platform) -> str:
-    """Button text. Android users don't all use Safari-shaped mental
-    models, and naming a browser they don't have is worse than generic."""
-    return 'Open in Safari' if platform == 'ios' else 'Open in your browser'
+    """Button text, founder's own words 2026-07-31: "Open in external
+    browser".
+
+    Deliberately names no browser on either platform. On Android the
+    intent opens whatever her default is, so "Safari" would be a lie; on
+    iOS the x-safari- scheme silently does nothing when Safari is not her
+    default, so naming Safari there is a promise the button can't keep.
+    The platform-specific escape_instructions() below still name the app
+    she should look for, which is the place that naming helps.
+    """
+    return 'Open in external browser'
 
 
 def escape_reason(app_name) -> str:
-    """One line, and it has to say WHY. 'Open in Safari' with no reason
-    reads as a broken site."""
+    """One line, and it has to say WHY. A bare 'Open in external browser'
+    with no reason reads as a broken site."""
     who = f"{app_name}'s browser" if app_name else 'This browser'
     return f"{who} can't see your saved Google password."
 
 
 def escape_promise(platform) -> str:
-    where = 'Safari' if platform == 'ios' else 'your browser'
-    return f"Open this in {where} and signing in is usually one tap."
+    """Same reasoning as escape_label: no browser is named, because on
+    neither platform can we promise which one opens."""
+    return ("Open this in your regular browser and signing in is usually "
+            "one tap.")
 
 
 def escape_instructions(platform, app_name='') -> str:
@@ -199,6 +212,17 @@ def escape_instructions(platform, app_name='') -> str:
 
 
 # ------------------------------------------------- text-myself escape
+# NOT RENDERED ANYWHERE. Founder, 2026-07-31, after seeing four things on
+# one screen: the sign-in screen shows exactly three, and this is not one
+# of them. The server-sent text further down does the same job without
+# asking her to compose and send a message to herself, so this lost. Kept
+# unrendered rather than deleted because it is the only escape with no
+# backend and no cost, which is what we would want back if the Twilio one
+# ever has to be switched off. To restore: pass sms_url/sms_label/
+# sms_help back into the template context in
+# web_server._inapp_login_treatment and re-add the block to
+# templates/_inapp_escape.html.
+#
 # Founder, on her own iPhone, 2026-07-31: "a lot of people dont have
 # safari (like me), so the button does nothing." That is not a bug in
 # escape_url. `x-safari-` is Safari-specific by construction, and if
@@ -311,7 +335,7 @@ def sms_handoff_body(target_url) -> str:
 
 
 def sms_handoff_label() -> str:
-    return "Or we'll text you the link"
+    return 'Text me the sign-in link'
 
 
 def sms_handoff_note() -> str:
@@ -331,10 +355,16 @@ def sms_handoff_button() -> str:
 
 SMS_HANDOFF_SENT = 'Sent. Check your texts.'
 SMS_HANDOFF_BAD_NUMBER = "That doesn't look like a US number. Try again?"
-SMS_HANDOFF_RATE_LIMITED = ("Too many tries. Wait a bit, or use one of the "
-                            "options above.")
-SMS_HANDOFF_FAILED = ("We couldn't text that number. Use one of the options "
-                      "above instead.")
+# Both of these used to say "one of the options above", which stopped
+# being true when the screen went to three options: above the form there
+# is now one button, and on an unrecognised platform there isn't even
+# that (escape_url returns None and we render instructions only). So they
+# point at the OUTCOME she wants instead of at an affordance that may not
+# be on her screen.
+SMS_HANDOFF_RATE_LIMITED = ("Too many tries. Wait a bit, or open this page in "
+                            "your browser instead.")
+SMS_HANDOFF_FAILED = ("We couldn't text that number. Open this page in your "
+                      "browser instead.")
 
 
 # ------------------------------------------------ handoff rate limiting

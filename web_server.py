@@ -2425,13 +2425,16 @@ def _inapp_login_treatment(is_returning):
         'promise': inapp_browser.escape_promise(result.platform),
         'instructions': inapp_browser.escape_instructions(
             result.platform, result.app_name),
-        'sms_url': inapp_browser.sms_compose_url(target, result.platform),
-        'sms_label': inapp_browser.sms_label(),
-        'sms_help': inapp_browser.sms_help(),
-        # Third escape, independently flagged. Unlike the two above it,
-        # this one has a backend that sends a real text on request, so
+        # Second escape, independently flagged. Unlike the button above
+        # it, this one has a backend that sends a real text on request, so
         # with INAPP_SMS_HANDOFF_ENABLED off the form does not render at
         # all and the POST route 404s.
+        #
+        # sms_url/sms_label/sms_help USED TO BE HERE: a client-side `sms:`
+        # compose sheet she'd send to herself. Cut 2026-07-31 so the screen
+        # is three options, not four. inapp_browser.sms_compose_url still
+        # exists and is still tested; adding those three keys back is the
+        # whole restore.
         'send_link': inapp_browser.sms_handoff_enabled(),
         'send_link_label': inapp_browser.sms_handoff_label(),
         'send_link_note': inapp_browser.sms_handoff_note(),
@@ -2442,12 +2445,11 @@ def _inapp_login_treatment(is_returning):
 
 @app.route('/auth/inapp-event', methods=['POST'])
 def inapp_event():
-    """navigator.sendBeacon target for the escape tap and the sms tap.
+    """navigator.sendBeacon target for the escape tap.
 
-    Two events share this endpoint because they answer the same question
-    from opposite sides: `escape_tap` minus handoff_arrival is the
-    x-safari- failure rate, and `sms_tap` is how many people the Safari
-    button was never going to work for in the first place.
+    `escape_tap` minus handoff_arrival is the x-safari- failure rate.
+    (A second event, `sms_tap`, was retired 2026-07-31 with the
+    client-side compose-sheet escape that emitted it.)
 
     The escape link has to be a plain href (an interstitial redirect to a
     custom scheme is far less reliable than a direct tap), so the tap
@@ -2458,7 +2460,7 @@ def inapp_event():
     the x-safari- scheme, which is the number we most want.
     """
     ev = (request.form.get('e') or request.args.get('e') or '').strip()
-    if ev not in ('escape_tap', 'sms_tap'):
+    if ev != 'escape_tap':
         return ('', 204)
     app_name = (request.form.get('app') or '')[:24]
     platform = (request.form.get('platform') or '')[:16]
