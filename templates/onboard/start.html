@@ -7,15 +7,17 @@
     <img src="/static/logo.svg" alt="DailyNest" style="height: 44px; margin-bottom: 20px;">
     <div class="step-indicator">Getting started</div>
     <h1>Welcome to DailyNest</h1>
-    <p class="text-muted mb-20">One quick form to pick when your digest sends. The rest is optional.</p>
+    {#- 2026-07-30 (founder): the two subheads here were deleted, not reworded.
+        Both promised a shorter setup than the next screen delivers -- kids,
+        school and grade are required fields on the children step (see
+        tests/test_onboard_required_fields.py) -- and they said so at the
+        moment a visitor is deciding whether to keep going.
+        Guarded by tests/test_cancel_copy_points_at_dashboard.py. -#}
 </div>
 
 <div class="card" style="text-align: center;">
     <p style="color: var(--text); font-size: 15px; margin-bottom: 8px; line-height: 1.6;">
         Your Gmail is connected. Our AI will automatically find school emails, activity updates, and everything kid-related.
-    </p>
-    <p style="color: #7C7C8A; font-size: 14px; margin-bottom: 24px; line-height: 1.6;">
-        We only need to know when to send your digest. You can add your kids and preferences later.
     </p>
     <a href="{{ url_for('onboard_children') }}" class="btn btn-primary">Let's go</a>
 </div>

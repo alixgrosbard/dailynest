@@ -126,7 +126,12 @@
                 <div style="font-size: 13px; color: #4A5568; line-height: 1.5; margin-top: 3px;">{% if card_free_on %}No credit card needed to start. Nothing to cancel if you decide it isn't for you.{% else %}Your card isn't charged until day {{ trial_days }}. Cancel any time before then and you pay nothing.{% endif %}</div>
             </div>
             <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 14px;">
-                {% if card_free_on %}Pick what you'd want after the free month. Nothing is charged now and you can switch later from Settings.{% else %}Pick what happens after that. You can switch later from Settings.{% endif %}
+                {#- "Dashboard", not "Settings" (founder 2026-07-30: "It's all in
+                    Dashboard"). Billing is a row on the dashboard itself, which
+                    POSTs straight to the Stripe portal; there is no settings
+                    page to send her to. Both branches, so the wording is right
+                    whichever way CARD_FREE_TRIAL_ENABLED is set. -#}
+                {% if card_free_on %}Pick what you'd want after the free month. Nothing is charged now and you can switch later from your dashboard.{% else %}Pick what happens after that. You can switch later from your dashboard.{% endif %}
             </p>
 
             <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer;">
@@ -159,7 +164,7 @@
             <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">This is the last step. No card, no payment screen. After saving we read your inbox and your first briefing is on its way, free for <strong>{{ trial_days }} days</strong>.</p>
             {% else %}
             <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: payment setup</div>
-            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>{{ trial_days }}-day free trial</strong>. You won't be charged until day {{ charge_day }}, and you can cancel anytime from Settings.</p>
+            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>{{ trial_days }}-day free trial</strong>. You won't be charged until day {{ charge_day }}, and you can cancel anytime from your dashboard.</p>
             {% endif %}
         </div>
 

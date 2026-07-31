@@ -24,7 +24,11 @@
         <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">
             {% if trial_view.days_left == 0 %}Your free trial ends today.{% elif trial_view.days_left == 1 %}You have 1 day left, free.{% else %}You have {{ trial_view.days_left }} days left, free.{% endif %}
         </div>
-        <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Adding a card now changes nothing until {{ trial_view.ends }}. Cancel anytime from Settings.</div>
+        {#- "Adding a card now changes nothing until <date>" deleted 2026-07-30
+            (founder). It is the wrong promise on a screen whose whole job is
+            to get a card on file, and it is not quite true either: adding a
+            card pins the Stripe trial to the clock she is already on. -#}
+        <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Cancel anytime from your dashboard.</div>
     </div>
     <p class="text-muted mb-20">Add a card to keep your briefings after {{ trial_view.ends }}.</p>
 
@@ -35,7 +39,7 @@
         <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Your free month ended on {{ trial_view.ends }}.</div>
         <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Your briefings are paused, not deleted. Adding a card starts them again tomorrow morning.</div>
     </div>
-    <p class="text-muted mb-20">$20/month, billed yearly. Cancel anytime from Settings.</p>
+    <p class="text-muted mb-20">$20/month, billed yearly. Cancel anytime from your dashboard.</p>
 
     {% elif card_free_on %}
     {#- Card-free on but no trial stamp (older account, odd state). Say the least
@@ -50,7 +54,7 @@
     {#- $0 first 2026-07-30 (founder), same rule as the other pricing surfaces. -#}
     <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;">
         <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">You pay $0 for the next month.</div>
-        <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">We don't charge until day 30, and you can cancel anytime from Settings.</div>
+        <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">We don't charge until day 30, and you can cancel anytime from your dashboard.</div>
     </div>
     <p class="text-muted mb-20">Add a card to start your free 30-day trial.</p>
     {% endif %}
@@ -71,11 +75,11 @@
     </form>
     <p style="color: #AEAEB2; font-size: 12px; margin-top: 16px;">
         {% if card_free_on and trial_view and trial_view.state == 'active' %}
-        Nothing is charged until {{ trial_view.ends }}. $20/month after. Cancel anytime in Settings.
+        Nothing is charged until {{ trial_view.ends }}. $20/month after. Cancel anytime from your dashboard.
         {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
-        $20/month, billed yearly. Cancel anytime in Settings.
+        $20/month, billed yearly. Cancel anytime from your dashboard.
         {% else %}
-        30 days free. $20/month after. Cancel anytime in Settings.
+        30 days free. $20/month after. Cancel anytime from your dashboard.
         {% endif %}
     </p>
 </div>
