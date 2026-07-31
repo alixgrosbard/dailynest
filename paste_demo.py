@@ -28,6 +28,7 @@ caller shows the floor message instead of a near-empty digest.
 """
 
 import os
+import secrets
 import threading
 import time
 from collections import deque
@@ -55,8 +56,32 @@ MAX_ROWS = 8
 FLOOR_MESSAGE = ("There's nothing dated in this one. Try a different email "
                  "- one with a date, a deadline, or a sign-up in it.")
 
+# Said when the model ran out of room, NOT when it found nothing. A packed
+# newsletter is the best thing she could have pasted; telling her it was
+# empty is the one lie this page cannot afford.
+OVERFLOW_MESSAGE = ("That one's dense - there's more in it than we can lay "
+                    "out here. It's exactly the kind of email DailyNest is "
+                    "for.")
+
+# Private marker parse_pasted_text uses to tell run_demo WHY a parse came
+# back with nothing. Never rendered, never returned to the browser.
+ERROR_KEY = '_paste_demo_error'
+
 # Caller tag for claude_usage, so demo spend slices apart from real parses.
 USAGE_CALLER = 'paste_demo'
+
+# How long a finished result waits to be collected, and how many jobs may
+# exist at once. Both bound memory; nothing here survives a restart, which
+# is correct — a demo result is not data we keep.
+JOB_TTL_SECONDS = 300
+MAX_JOBS = 200
+# Concurrent model calls. This is NOT the semaphore the review rejected:
+# that one would have sat in the request path, where the single sync worker
+# already serializes and a wait is a site-wide stall. This bounds how many
+# BACKGROUND threads exist, so 200 parses an hour can't become 200 live
+# sockets. Requests never wait on it — over the limit is an immediate,
+# friendly refusal.
+MAX_INFLIGHT = 4
 
 
 def paste_demo_enabled() -> bool:
@@ -88,6 +113,8 @@ def demo_available(args) -> bool:
 _LOCK = threading.Lock()
 _IP_HITS = {}          # ip -> deque[timestamp]
 _GLOBAL_HITS = deque()  # timestamps
+# Above this many buckets, sweep the expired ones on the next grant.
+_IP_MAP_SOFT_MAX = 5000
 
 
 def _prune(dq, cutoff):
@@ -116,11 +143,26 @@ def reserve_parse(ip, now=None):
             return False, 'ip'
         hits.append(now)
         _GLOBAL_HITS.append(now)
-        # Keep the map from growing without bound across a long uptime.
-        if len(_IP_HITS) > 5000:
-            for k in [k for k, v in _IP_HITS.items() if not v]:
-                _IP_HITS.pop(k, None)
+        _evict_expired(cutoff)
         return True, ''
+
+
+def _evict_expired(cutoff):
+    """Drop buckets whose newest hit has aged out of the window.
+
+    Caller holds _LOCK. The first version of this only popped keys whose
+    deque was already empty — but a deque is pruned only when its OWN key
+    is touched, so a bucket nobody revisits never empties and was never
+    evicted. It claimed a bound it did not deliver (review, 2026-07-31:
+    12,000 entries retained, zero evicted). Checking the newest timestamp
+    is O(1) per bucket and needs no pruning pass.
+
+    Only runs past the watermark, so the common case stays a length check.
+    """
+    if len(_IP_HITS) <= _IP_MAP_SOFT_MAX:
+        return
+    for k in [k for k, dq in _IP_HITS.items() if not dq or dq[-1] < cutoff]:
+        _IP_HITS.pop(k, None)
 
 
 def reset_rate_limits():
@@ -131,13 +173,20 @@ def reset_rate_limits():
 
 
 def client_ip(request) -> str:
-    """First hop of X-Forwarded-For (Render sits behind a proxy, so
-    remote_addr is the proxy for every visitor), falling back to
-    remote_addr."""
+    """The client address the rate limiter counts against.
+
+    request.remote_addr, and ONLY that. web_server.py:58 installs
+    ProxyFix(x_for=1), which replaces remote_addr with the last hop of
+    X-Forwarded-For — the entry Render's own proxy appended, which is the
+    one value in that header a caller cannot forge.
+
+    This used to read the FIRST hop of the raw header instead. Render
+    APPENDS, so the first hop is whatever the caller sent, and the cap
+    was decorative: review rotated the header and got 60 parses from one
+    client. Never reach for the raw header here again; every value in it
+    except the proxy's own is attacker-controlled.
+    """
     try:
-        fwd = (request.headers.get('X-Forwarded-For') or '').strip()
-        if fwd:
-            return fwd.split(',')[0].strip()
         return (request.remote_addr or '').strip()
     except Exception:
         return ''
@@ -210,6 +259,13 @@ def parse_pasted_text(text, parser_factory=None):
     call failed — the caller treats {} as the quality floor, so an
     Anthropic outage shows "try a different email" rather than a stack
     trace.
+
+    OVERFLOW IS NOT EMPTY. _parse_user_submitted_batch raises
+    _BatchOverflow when the model hit max_tokens, i.e. it found so much
+    that the JSON was cut off. Blanket-catching that returned {}, so the
+    single RICHEST paste — a packed newsletter, our best-case demo input
+    — was told "there's nothing dated in this one" (review, 2026-07-31).
+    It comes back tagged so run_demo can say something true instead.
     """
     email = {
         'id': 'paste-demo',
@@ -220,8 +276,15 @@ def parse_pasted_text(text, parser_factory=None):
         'source_sender': 'paste-demo',
     }
     try:
+        from claude_parser import _BatchOverflow
+    except Exception:                                        # noqa: BLE001
+        _BatchOverflow = ()
+    try:
         parser = (parser_factory or _build_parser)()
         return parser._parse_user_submitted_batch([email]) or {}
+    except _BatchOverflow:
+        print("[paste-demo] parse overflowed max_tokens (dense input)")
+        return {ERROR_KEY: 'overflow'}
     except Exception as e:                                   # noqa: BLE001
         print(f"[paste-demo] parse failed: {type(e).__name__}: {e}")
         return {}
@@ -279,8 +342,15 @@ def build_rows(parsed, today_iso=None):
     """Normalize the parser's four lists into digest rows.
 
     Drops anything undated or already past — those are exactly the thin
-    rows the quality floor exists to prevent. Sorted by date, capped at
-    MAX_ROWS.
+    rows the quality floor exists to prevent. Sorted by date.
+
+    Returns EVERY qualifying row. The MAX_ROWS display cap belongs to
+    run_demo, which reports the true total alongside it: this function
+    used to return the truncated list, so twelve dated items in came back
+    as eight with `count: 8` and nothing said the other four existed. On
+    a demo whose whole argument is that we don't miss things, a mom who
+    counts her own newsletter and finds four gone concludes the opposite
+    (review, 2026-07-31).
     """
     if today_iso is None:
         from time_utils import today_iso as _today
@@ -312,7 +382,7 @@ def build_rows(parsed, today_iso=None):
                 'colors': _pill_colors(kid, order),
             })
     rows.sort(key=lambda r: (r['date_iso'], r['kind']))
-    return rows[:MAX_ROWS]
+    return rows
 
 
 def run_demo(text, parser_factory=None, today_iso=None):
@@ -327,8 +397,112 @@ def run_demo(text, parser_factory=None, today_iso=None):
     parsed = parse_pasted_text(cleaned, parser_factory=parser_factory)
     rows = build_rows(parsed, today_iso=today_iso)
     if not rows:
+        overflowed = (parsed or {}).get(ERROR_KEY) == 'overflow'
         return {'ok': True, 'floor': True, 'rows': [],
-                'message': FLOOR_MESSAGE}
-    return {'ok': True, 'floor': False, 'rows': rows,
+                'reason': 'overflow' if overflowed else 'nothing_dated',
+                'message': OVERFLOW_MESSAGE if overflowed else FLOOR_MESSAGE}
+    # Render a readable number of rows, but never quietly. `count` is the
+    # TRUE total and `more` is what we didn't draw, so the page can say so.
+    shown = rows[:MAX_ROWS]
+    return {'ok': True, 'floor': False, 'rows': shown,
             'source_label': source_label(cleaned),
-            'count': len(rows)}
+            'count': len(rows), 'shown': len(shown),
+            'more': len(rows) - len(shown)}
+
+
+# ------------------------------------------------------------ off-thread
+
+# THE WEDGE. The model call cannot happen in the request thread. render.yaml
+# runs ONE gunicorn sync worker with no threads, so an in-request Anthropic
+# call (120s client timeout) holds the WHOLE SITE for its duration — every
+# dashboard, every OAuth callback, behind a stranger's paste. This is the
+# class a principal gate caught on the Twilio handler on 2026-07-19
+# (web_server.py:7210), except this one is publicly triggerable.
+#
+# The work runs on a daemon thread and the answer lands here, keyed by a
+# random token the page polls for. Ephemeral by design: TTL-bounded,
+# count-bounded, deleted the moment it is read, and gone on restart. A demo
+# result is not something we keep.
+
+_JOBS = {}
+_JOBS_LOCK = threading.Lock()
+_INFLIGHT = 0
+
+
+def _sweep_jobs(now):
+    """Caller holds _JOBS_LOCK."""
+    for k in [k for k, j in _JOBS.items()
+              if now - j['created'] > JOB_TTL_SECONDS]:
+        _JOBS.pop(k, None)
+
+
+def start_job(text, runner=None):
+    """Kick the parse onto a background thread. Returns (token, error).
+
+    error is 'busy' when too many parses are already in flight — an
+    immediate refusal, never a wait, because waiting in the request thread
+    is the exact thing this function exists to avoid.
+    """
+    global _INFLIGHT
+    now = time.time()
+    with _JOBS_LOCK:
+        _sweep_jobs(now)
+        if _INFLIGHT >= MAX_INFLIGHT or len(_JOBS) >= MAX_JOBS:
+            return '', 'busy'
+        token = secrets.token_urlsafe(16)
+        _JOBS[token] = {'created': now, 'result': None}
+        _INFLIGHT += 1
+
+    def _work():
+        global _INFLIGHT
+        # Pre-seeded so the finally below always has something to hand
+        # back. A job that never stores a result would poll forever.
+        result = {'ok': True, 'floor': True, 'rows': [],
+                  'reason': 'error', 'message': FLOOR_MESSAGE}
+        try:
+            result = (runner or run_demo)(text)
+        except Exception as e:                               # noqa: BLE001
+            # run_demo is written not to raise; this is the last backstop,
+            # and it still has to produce something she can read.
+            print(f"[paste-demo] job failed: {type(e).__name__}: {e}")
+        finally:
+            with _JOBS_LOCK:
+                _INFLIGHT -= 1
+                job = _JOBS.get(token)
+                if job is not None:
+                    job['result'] = result
+
+    threading.Thread(target=_work, daemon=True,
+                     name='paste-demo').start()
+    return token, ''
+
+
+def take_result(token):
+    """Poll a job. None = unknown or expired token.
+
+    A finished result is handed over exactly ONCE and dropped, so the
+    parsed content of her email stops existing the moment she has seen it.
+    """
+    now = time.time()
+    with _JOBS_LOCK:
+        _sweep_jobs(now)
+        job = _JOBS.get((token or '').strip())
+        if job is None:
+            return None
+        if job['result'] is None:
+            return {'status': 'pending'}
+        _JOBS.pop(token, None)
+        return {'status': 'done', 'result': job['result']}
+
+
+def reset_jobs():
+    """TEST SEAM. Production never calls this."""
+    global _INFLIGHT
+    with _JOBS_LOCK:
+        _JOBS.clear()
+        _INFLIGHT = 0
+
+
+def inflight_count():
+    with _JOBS_LOCK:
+        return _INFLIGHT

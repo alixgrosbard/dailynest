@@ -83,6 +83,10 @@
       font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 700;
       color: var(--text-mute); letter-spacing: 0.3px;
   }
+  .try-more {
+      font-family: 'Nunito', sans-serif; font-size: 14px; font-weight: 700;
+      color: var(--text-dim); padding: 16px 0; text-align: center;
+  }
   .try-ask { margin-top: 26px; text-align: center; }
   .try-ask p {
       font-family: 'Nunito', sans-serif; font-size: 15px; line-height: 1.55;
@@ -178,11 +182,50 @@
             +   '<span class="try-kind">' + esc(r.kind_label) + '</span>'
             + '</div>';
     }
+    // We render a readable number of rows, but we say out loud when we
+    // found more. Silently showing 8 of 12 on a page whose whole argument
+    // is "we don't miss things" argues the opposite.
+    if (data.more > 0) {
+      html += '<div class="try-more">plus ' + esc(data.more)
+            + (data.more === 1 ? ' more dated item' : ' more dated items')
+            + ' we found in this one</div>';
+    }
     rowsEl.innerHTML = html;
     eyebrow.textContent = data.source_label
       ? ('From ' + data.source_label) : "Here's your briefing";
     result.style.display = 'block';
     result.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+
+  function done(msgIfNoRows, data) {
+    submit.disabled = false;
+    submit.textContent = 'Show me my digest row';
+    if (data && data.rows && data.rows.length) {
+      renderRows(data);
+      return;
+    }
+    showNote((data && data.message) || msgIfNoRows);
+  }
+
+  var GENERIC = 'Something went wrong on our side. Try again in a minute.';
+
+  // The parse runs off the request thread (one gunicorn worker; an
+  // in-request model call would stall the whole site), so the POST hands
+  // back a token and we poll for the answer.
+  function poll(url, deadline) {
+    if (Date.now() > deadline) {
+      done('That took longer than it should have. Try it again.', null);
+      return;
+    }
+    fetch(url).then(function(res) {
+      return res.json().catch(function() { return {}; });
+    }).then(function(data) {
+      if (data && data.status === 'pending') {
+        setTimeout(function() { poll(url, deadline); }, 900);
+        return;
+      }
+      done(GENERIC, data);
+    }).catch(function() { done(GENERIC, null); });
   }
 
   form.addEventListener('submit', function(e) {
@@ -198,19 +241,12 @@
     }).then(function(res) {
       return res.json().catch(function() { return {}; });
     }).then(function(data) {
-      submit.disabled = false;
-      submit.textContent = 'Show me my digest row';
-      if (!data || !data.rows || !data.rows.length) {
-        showNote((data && data.message) ||
-          'Something went wrong on our side. Try again in a minute.');
+      if (data && data.poll_url) {
+        poll(data.poll_url, Date.now() + 150000);
         return;
       }
-      renderRows(data);
-    }).catch(function() {
-      submit.disabled = false;
-      submit.textContent = 'Show me my digest row';
-      showNote('Something went wrong on our side. Try again in a minute.');
-    });
+      done(GENERIC, data);
+    }).catch(function() { done(GENERIC, null); });
   });
 
   again.addEventListener('click', function() {

@@ -1472,23 +1472,38 @@ def paste_demo():
     import paste_demo as _pd
     if not _pd.demo_available(request.args):
         abort(404)
-    # The preview param has to ride through to the POST endpoint, or the
+    # The preview param has to ride through to the JSON endpoints, or the
     # founder's own parse would 404 while the page renders fine.
-    parse_url = url_for('paste_demo_parse')
-    if _pd.preview_requested(request.args) and not _pd.paste_demo_enabled():
-        parse_url += '?preview=1'
-    return render_template('try.html', parse_url=parse_url,
+    suffix = _paste_demo_query_suffix()
+    return render_template('try.html',
+                           parse_url=url_for('paste_demo_parse') + suffix,
                            max_chars=_pd.MAX_INPUT_CHARS)
+
+
+def _paste_demo_query_suffix():
+    """'?preview=1' when this request is only allowed BY the preview param,
+    '' when the fleet flag is on. Keeps the founder's preview session
+    working across the POST + poll hop."""
+    import paste_demo as _pd
+    if _pd.preview_requested(request.args) and not _pd.paste_demo_enabled():
+        return '?preview=1'
+    return ''
 
 
 @app.route('/try/parse', methods=['POST'])
 def paste_demo_parse():
-    """Parse pasted text and return digest rows as JSON.
+    """Accept pasted text and hand back a polling token. 202, not the answer.
 
-    UNAUTHENTICATED AND IT SPENDS TOKENS, so every refusal below is a cost
-    control, not a nicety: length cap, per-IP hourly cap, and a global
-    per-process hourly backstop. Nothing is persisted — the pasted text
-    lives for this request only.
+    UNAUTHENTICATED AND IT SPENDS TOKENS, so every refusal here is a cost
+    control, not a nicety: length cap, per-IP hourly cap, global hourly
+    backstop, and a concurrency cap on in-flight parses.
+
+    IT DOES NOT CALL THE MODEL. This service runs ONE gunicorn sync worker
+    (render.yaml), so a 120s in-request Anthropic call would hold the whole
+    site — a stranger's paste stalling a customer's dashboard or an OAuth
+    callback. Same class as the Twilio wedge fixed at web_server.py:7210,
+    except publicly triggerable. The parse runs on a background thread and
+    the page polls /try/result/<token>.
     """
     import paste_demo as _pd
     if not _pd.demo_available(request.args):
@@ -1509,7 +1524,33 @@ def paste_demo_parse():
                "minutes.")
         return {'ok': False, 'reason': f'rate_limit_{why}',
                 'message': msg}, 429
-    return _pd.run_demo(cleaned)
+    token, job_err = _pd.start_job(cleaned)
+    if job_err:
+        return {'ok': False, 'reason': 'busy',
+                'message': ("Lots of people are trying this right now. "
+                            "Give it a few minutes.")}, 429
+    return {'ok': True, 'status': 'pending', 'job': token,
+            'poll_url': url_for('paste_demo_result', token=token)
+                        + _paste_demo_query_suffix()}, 202
+
+
+@app.route('/try/result/<token>')
+def paste_demo_result(token):
+    """Poll one parse. Cheap: a dict lookup, no model call, no DB.
+
+    The result is handed over exactly once and dropped, so nothing about
+    her email outlives the moment she sees it.
+    """
+    import paste_demo as _pd
+    if not _pd.demo_available(request.args):
+        abort(404)
+    out = _pd.take_result(token)
+    if out is None:
+        return {'ok': False, 'reason': 'expired',
+                'message': "That one timed out. Paste it again."}, 404
+    if out['status'] == 'pending':
+        return {'ok': True, 'status': 'pending'}, 200
+    return out['result']
 
 
 @app.route('/r/<code>')
@@ -2628,7 +2669,7 @@ def onboard_children_continue():
     design." Better than NULL meaning "we don't know."
 
     The skip path ("I'll add my kids later") is a plain GET <a> to
-    onboard_recipients and never hits this route. So any request
+    onboard_schedule and never hits this route. So any request
     here implies the parent clicked Continue intentionally. If the
     checkbox somehow arrives unchecked (rollback, curl), we still
     redirect forward but DON'T stamp the timestamp — preserving the
