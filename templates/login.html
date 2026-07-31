@@ -152,14 +152,22 @@
             <span style="margin: 0 6px; color: var(--border);">|</span>
             <a href="{{ url_for('about') }}">About</a>
         </div>
-        {# 2026-07-31: cut "Your 30-day free trial starts after connecting."
-           Connecting Gmail starts no billing trial. The Stripe trial that
-           decides when she is charged is created two screens later, at
-           checkout, and onboard/schedule.html already says so accurately
-           off billing.TRIAL_DAYS. This line was a second, hardcoded copy of
-           the number, which is how it sat here reading "14" after the trial
-           went to 30. No replacement claim belongs on this screen: the
-           screen that asks for the card is the one that should carry it. #}
+        {# 2026-07-31: this read "Your 30-day free trial starts after
+           connecting." The "starts after connecting" half was false:
+           connecting Gmail starts no billing trial. The Stripe trial that
+           decides when she is charged is created two screens later at
+           checkout, which is where onboard/schedule.html states it off
+           billing.TRIAL_DAYS.
+
+           The length half stays, and is not optional: login.html is in
+           test_card_free_copy.FLAG_AGNOSTIC_SURFACES, whose rule (set
+           2026-07-30) is that these screens say "30 days free" and make no
+           card-status claim in either direction. So this is corrected, not
+           cut. The literal 30 is what that test greps for; if TRIAL_DAYS
+           moves again, this line and that test move together. #}
+        <div style="font-size: 13px; color: var(--text-secondary); margin-top: 20px; line-height: 1.5;">
+            30 days free.
+        </div>
         {% endif %}
     </div>
 </div>
