@@ -656,6 +656,306 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
 
 
 # ===========================================================================
+# TRIAL-ENDING NOTICE (2026-07-31)
+#
+# Founder: "let the user get 30 days (so the mailbox gets better) then send an
+# email leading up to the 30 days, saying the free trial is about to end."
+# This is the email that arrives BEFORE the entitlement gate stops the digest,
+# so the first thing a customer notices is not the product going quiet.
+#
+# THREE PIECES OF COPY, TWO AUDIENCES. Getting this wrong is the whole risk:
+#   'no_card'       — 4 days out, no card on file. The ask.
+#   'no_card_final' — 1 day out, still no card. Shorter, same ask.
+#   'card_on_file'  — 4 days out, card already on file. She WILL be charged
+#                     automatically, so "enter a credit card to continue"
+#                     would be false and would read as a scam or a billing
+#                     error. This variant is a courtesy notice instead: the
+#                     date, the amount, and how to cancel. There is no
+#                     second reminder for this case; one notice is enough
+#                     and a second would nag about something already handled.
+# ===========================================================================
+
+# Where each variant's CTA points. The no-card CTA is the same page the
+# dashboard's trial banner links to (login_required, re-opens Checkout, and
+# bounces anyone who already has a customer id). The card-on-file CTA points
+# at the settings page that hosts the Manage-subscription form, because
+# /billing/portal is POST-only and can't be linked from an email.
+TRIAL_ENDING_ADD_CARD_URL = 'https://dailynest.io/billing/setup-required'
+TRIAL_ENDING_MANAGE_URL = 'https://dailynest.io/settings/account'
+
+# Stated only in the no-card variant, where the customer hasn't picked a
+# cadence yet. The card-on-file variant never uses this: it states the real
+# amount read off her actual Stripe subscription, or it doesn't send.
+TRIAL_ENDING_PRICE_FINEPRINT = (
+    "$240 a year, which works out to $20 a month. Or $24 a month if you'd "
+    "rather pay monthly. Cancel anytime."
+)
+
+
+def trial_ending_email_enabled() -> bool:
+    """TRIAL_ENDING_EMAIL_ENABLED — default OFF, read at call time so a Render
+    env flip takes effect on the next hourly pass with no redeploy. Ships dark
+    so the founder can preview both variants before either goes near a
+    customer. Rollback = unset the env var."""
+    return (os.environ.get('TRIAL_ENDING_EMAIL_ENABLED') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def trial_end_label(trial_end_dt, timezone_str: str = None) -> str:
+    """Format a trial end for customer-facing copy: 'Friday, August 8'.
+
+    trial_ends_at is stored naive (auth.py writes datetime.now().isoformat()
+    on a UTC server), so it's rendered in the CUSTOMER'S timezone the same way
+    billing.get_subscription_status does. Otherwise a late-night Pacific signup
+    reads a date one day later than the day her digests actually stop. Falls
+    back to the raw naive date if the timezone is missing or unusable."""
+    def _fmt(d):
+        # No %-d: not portable. Build the day number by hand.
+        return f"{d.strftime('%A, %B')} {d.day}"
+    if trial_end_dt is None:
+        return ''
+    tz_name = (timezone_str or '').strip()
+    if tz_name:
+        try:
+            import pytz
+            aware = (pytz.utc.localize(trial_end_dt)
+                     if trial_end_dt.tzinfo is None else trial_end_dt)
+            return _fmt(aware.astimezone(pytz.timezone(tz_name)))
+        except Exception:
+            pass
+    return _fmt(trial_end_dt)
+
+
+def _build_trial_ending_html(first_name: str, eyebrow: str, headline_lead: str,
+                             headline_em: str, paragraphs, cta_label: str,
+                             cta_url: str, fine_print: str) -> str:
+    """Brand-v2 shell for the trial-ending notices. Same chrome as the rescue
+    template (cream page, horizontal logo, coral eyebrow, Fraunces headline
+    with the coral-upright + blue-italic pattern, blue pill CTA, muted
+    footer); no synthetic preview card, because by day 26 she has seen the
+    real thing about two dozen times."""
+    base_url = 'https://dailynest.io'
+    safe_first = first_name or 'there'
+    body_html = ''.join(
+        f"""
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 20px 0;font-weight:400;">
+          {p}
+        </p>""" for p in paragraphs)
+
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          {eyebrow}
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          {headline_lead} <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{headline_em}</em>
+        </h1>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
+          Hi {safe_first},
+        </p>
+{body_html}
+
+        <div style="margin:8px 0 26px 0;">
+          <a href="{cta_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
+            {cta_label} &rarr;
+          </a>
+        </div>
+
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
+          {fine_print}
+        </p>
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+
+def _build_trial_ending_text(first_name: str, paragraphs, cta_label: str,
+                             cta_url: str, fine_print: str) -> str:
+    """Plain-text mirror of the HTML copy."""
+    safe_first = first_name or 'there'
+    body = '\n\n'.join(paragraphs)
+    return (
+        f"Hi {safe_first},\n\n"
+        f"{body}\n\n"
+        f"{cta_label}: {cta_url}\n\n"
+        f"{fine_print}\n\n"
+        "Alix\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io  ·  Unsubscribe: https://dailynest.io/unsubscribe"
+    )
+
+
+def build_trial_ending_email(variant: str, first_name: str,
+                             trial_end_label_str: str,
+                             charge_label: str = None) -> dict:
+    """Return {'subject', 'html_body', 'text_body'} for one trial-ending
+    variant. Pure — no DB, no network — so the copy is testable and the admin
+    preview renders exactly what a customer would receive.
+
+    variant: 'no_card' | 'no_card_final' | 'card_on_file'
+    charge_label: REQUIRED for 'card_on_file', e.g. '$240 for the year'. It is
+    read off the customer's real Stripe subscription by the caller; this
+    function refuses to invent one, because a wrong amount in a
+    you-will-be-charged email is worse than no email.
+    """
+    ends = trial_end_label_str
+
+    if variant == 'card_on_file':
+        if not charge_label:
+            raise ValueError(
+                "card_on_file variant requires a charge_label read from the "
+                "customer's real subscription")
+        return {
+            'subject': f"Your DailyNest trial ends {ends}",
+            'html_body': _build_trial_ending_html(
+                first_name,
+                eyebrow='Heads up',
+                headline_lead=f"Your free month ends {ends}.",
+                headline_em="Here's what happens next.",
+                paragraphs=[
+                    f"There's nothing for you to do. On {ends} the card you "
+                    f"already have on file gets charged {charge_label}, and "
+                    "your digest keeps arriving exactly as it has been.",
+                    f"If you'd rather not continue, cancel before {ends} and "
+                    "you won't be charged. It takes two clicks.",
+                ],
+                cta_label='Manage your subscription',
+                cta_url=TRIAL_ENDING_MANAGE_URL,
+                fine_print='Questions about any of this? Just reply to this email.',
+            ),
+            'text_body': _build_trial_ending_text(
+                first_name,
+                paragraphs=[
+                    f"There's nothing for you to do. On {ends} the card you "
+                    f"already have on file gets charged {charge_label}, and "
+                    "your digest keeps arriving exactly as it has been.",
+                    f"If you'd rather not continue, cancel before {ends} and "
+                    "you won't be charged. It takes two clicks.",
+                ],
+                cta_label='Manage your subscription',
+                cta_url=TRIAL_ENDING_MANAGE_URL,
+                fine_print='Questions about any of this? Just reply to this email.',
+            ),
+        }
+
+    if variant == 'no_card_final':
+        paragraphs = [
+            f"Quick note. Your free 30 days end on {ends}. After that the "
+            "digests stop unless there's a card on file.",
+            "If you'd rather stop here, you don't have to do anything. They "
+            "end on their own and you're never charged.",
+        ]
+        return {
+            'subject': "Your DailyNest trial ends tomorrow",
+            'html_body': _build_trial_ending_html(
+                first_name,
+                eyebrow='Your free month',
+                headline_lead="Your free month ends tomorrow.",
+                headline_em="Add a card to keep your mornings.",
+                paragraphs=paragraphs,
+                cta_label='Add a card',
+                cta_url=TRIAL_ENDING_ADD_CARD_URL,
+                fine_print=TRIAL_ENDING_PRICE_FINEPRINT,
+            ),
+            'text_body': _build_trial_ending_text(
+                first_name, paragraphs, 'Add a card',
+                TRIAL_ENDING_ADD_CARD_URL, TRIAL_ENDING_PRICE_FINEPRINT),
+        }
+
+    if variant == 'no_card':
+        paragraphs = [
+            f"Your free 30 days end on {ends}. Add a card before then and "
+            "nothing changes. Your digest keeps landing at the time you "
+            "picked, with the same school emails, the same practice updates, "
+            "the same permission slips you'd otherwise be digging for.",
+            f"If you don't add one, the digests stop on {ends}. You won't be "
+            "charged, nothing you've saved goes away, and you can pick it "
+            "back up whenever you want.",
+        ]
+        return {
+            'subject': f"Your free month ends {ends}",
+            'html_body': _build_trial_ending_html(
+                first_name,
+                eyebrow='Your free month',
+                headline_lead="Your free month is nearly up.",
+                headline_em="Add a card to keep your mornings.",
+                paragraphs=paragraphs,
+                cta_label='Add a card',
+                cta_url=TRIAL_ENDING_ADD_CARD_URL,
+                fine_print=TRIAL_ENDING_PRICE_FINEPRINT,
+            ),
+            'text_body': _build_trial_ending_text(
+                first_name, paragraphs, 'Add a card',
+                TRIAL_ENDING_ADD_CARD_URL, TRIAL_ENDING_PRICE_FINEPRINT),
+        }
+
+    raise ValueError(f"unknown trial-ending variant {variant!r}")
+
+
+def send_trial_ending_email(to_email: str, user_name: str, variant: str,
+                            trial_end_label_str: str,
+                            charge_label: str = None):
+    """Send one trial-ending notice. Caller owns variant selection and the
+    once-ever stamp (see drip_scheduler.process_trial_ending_emails)."""
+    first_name = (user_name or '').split()[0] if user_name else ''
+    email = build_trial_ending_email(
+        variant, first_name, trial_end_label_str, charge_label=charge_label)
+    send_email(
+        to=to_email,
+        subject=email['subject'],
+        html_body=email['html_body'],
+        text_body=email['text_body'],
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[TrialEnding] {variant} notice sent to {to_email}")
+
+
+# ===========================================================================
 # RE-AUTH RESCUE reconnect email (2026-07-06, jsedlis revoked-token incident)
 # ===========================================================================
 

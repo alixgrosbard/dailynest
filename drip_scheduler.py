@@ -459,6 +459,221 @@ def process_incomplete_onboarding_emails(db: Database = None):
             print(f"[IncompleteOnboarding] Founder alert failed for {user['email']}: {e}")
 
 
+# ---------------------------------------------------------------------------
+# TRIAL-ENDING NOTICE (2026-07-31)
+#
+# Founder: "let the user get 30 days (so the mailbox gets better) then send an
+# email leading up to the 30 days, saying the free trial is about to end."
+#
+# This is the email that lands BEFORE the entitlement gate
+# (ENTITLEMENT_ENFORCEMENT_ENABLED) stops the digest, so a customer's first
+# signal is a heads-up rather than the product going quiet.
+#
+# Timing is driven off users.trial_ends_at, never signup + 30, because trial
+# length is a cohort question (billing.trial_days_for_cohort) and a deletion
+# hold can push a trial out by a year (deletion_flow). The stored clock is the
+# only thing that knows when her digests actually stop.
+#
+# VARIANT SELECTION IS THE WHOLE RISK. A customer with a card on file will be
+# charged automatically; telling her to "enter a credit card to continue"
+# would be false and would read as a scam or a billing error. She gets a
+# courtesy notice with the real date and the real amount instead. Card state
+# is re-read at SEND time, not at queue time, so a card added between the
+# 4-day notice and the 1-day nudge cancels the nudge.
+#
+# Gated on TRIAL_ENDING_EMAIL_ENABLED (default OFF) and, like every other
+# lifecycle email, on the global CRM pause.
+# ---------------------------------------------------------------------------
+
+def _trial_ending_charge_label(subscription_id: str):
+    """The real amount a card-on-file customer is about to be charged, e.g.
+    '$240 for the year'. Returns None when we should NOT send her the
+    courtesy notice at all.
+
+    Read off her actual Stripe subscription rather than a constant, because a
+    wrong number in a you-will-be-charged email is worse than no email. Every
+    uncertain case returns None (= skip, retry next pass) rather than a guess:
+
+      - subscription not in a state that will produce a charge (cancelled,
+        unpaid, already set to cancel at period end)
+      - a discount is attached (several paired customers sit on a free promo
+        coupon; the invoice will not be the list price)
+      - a non-USD currency, an unreadable price, or any Stripe error
+    """
+    if not subscription_id:
+        return None
+    try:
+        import stripe
+        sub = stripe.Subscription.retrieve(subscription_id)
+    except Exception as e:
+        print(f"[TrialEnding] Stripe read failed for {subscription_id}: {e}")
+        return None
+    try:
+        status = getattr(sub, 'status', None) or sub.get('status')
+        if status not in ('trialing', 'active'):
+            print(f"[TrialEnding] subscription {subscription_id} status="
+                  f"{status}, no charge notice")
+            return None
+        if sub.get('cancel_at_period_end'):
+            print(f"[TrialEnding] subscription {subscription_id} already set "
+                  f"to cancel, no charge notice")
+            return None
+        if sub.get('discount') or sub.get('discounts'):
+            print(f"[TrialEnding] subscription {subscription_id} carries a "
+                  f"discount, cannot state an amount")
+            return None
+        item = (sub.get('items') or {}).get('data') or []
+        price = item[0].get('price') if item else None
+        if not price:
+            return None
+        amount = price.get('unit_amount')
+        currency = (price.get('currency') or '').lower()
+        interval = ((price.get('recurring') or {}).get('interval') or '').lower()
+        if amount is None or currency != 'usd' or interval not in ('year', 'month'):
+            print(f"[TrialEnding] unusable price on {subscription_id} "
+                  f"(amount={amount} currency={currency} interval={interval})")
+            return None
+        dollars = amount / 100
+        money = f"${int(dollars)}" if dollars == int(dollars) else f"${dollars:.2f}"
+        return f"{money} for the {interval}"
+    except Exception as e:
+        print(f"[TrialEnding] could not read price for {subscription_id}: {e}")
+        return None
+
+
+def _trial_ending_variant(user: dict, final: bool):
+    """Pick the variant for this user AS OF NOW, or None to skip.
+
+    'no_card'  — no Stripe subscription. She bailed at (or never saw) the card
+                 screen and is the case the founder asked for.
+    'card_on_file' — has a subscription, so Stripe will charge her when the
+                 trial converts. Courtesy notice, never the card ask.
+    None       — skip. Covers three cases, all deliberate:
+                 * final nudge + card on file: she took the action between the
+                   two sends, so the nudge would nag about something handled.
+                 * a stripe_customer_id with no subscription: genuinely
+                   ambiguous (a card may exist with nothing to charge). Neither
+                   variant is provably true, so we say nothing.
+                 * she asked us to stop her digests: no sales ask. A card-on-
+                   file customer still gets the billing notice, because she is
+                   about to be charged and silence there is worse.
+    """
+    sub_id = (user.get('stripe_subscription_id') or '').strip()
+    cust_id = (user.get('stripe_customer_id') or '').strip()
+
+    if sub_id:
+        if final:
+            return None
+        return 'card_on_file'
+    if cust_id:
+        return None
+    if user.get('digests_stopped_at'):
+        return None
+    return 'no_card_final' if final else 'no_card'
+
+
+def _send_one_trial_ending(user_row: dict, db: Database, final: bool,
+                           now: datetime = None, sender=None) -> str:
+    """Send (or deliberately skip) one trial-ending notice. Returns a short
+    outcome string for the run summary. Never raises."""
+    from email_service import send_trial_ending_email, trial_end_label
+
+    now = now or datetime.now()
+    sender = sender or send_trial_ending_email
+
+    # Re-read the row so every decision below reflects the customer's state
+    # NOW, not when the batch was queried.
+    user = db.get_user(user_row['id']) or user_row
+
+    if not user.get('is_active'):
+        return 'skip_inactive'
+    if user.get('grandfathered'):
+        # Belt and braces: the query already excludes them. Grandfathered
+        # accounts are free forever and must never be told a trial is ending.
+        return 'skip_grandfathered'
+
+    ends = db._parse_naive_dt(user.get('trial_ends_at'))
+    if ends is None or ends <= now:
+        return 'skip_trial_over'
+
+    variant = _trial_ending_variant(user, final)
+    if variant is None:
+        return 'skip_variant_none'
+
+    charge_label = None
+    if variant == 'card_on_file':
+        charge_label = _trial_ending_charge_label(
+            user.get('stripe_subscription_id'))
+        if not charge_label:
+            # We could not state the amount truthfully. Do not stamp: the next
+            # pass retries, and if it never resolves she simply gets no email.
+            return 'skip_no_charge_label'
+
+    try:
+        sender(
+            to_email=user['email'],
+            user_name=user.get('display_name', ''),
+            variant=variant,
+            trial_end_label_str=trial_end_label(ends, user.get('timezone')),
+            charge_label=charge_label,
+        )
+    except Exception as e:
+        print(f"[TrialEnding] send failed for {user.get('email')}: {e}")
+        return 'send_failed'
+
+    try:
+        db.mark_trial_ending_email_sent(user['id'], final=final)
+    except Exception as e:
+        print(f"[TrialEnding] mark failed for {user.get('email')}: {e}")
+    return f'sent_{variant}'
+
+
+def process_trial_ending_emails(db: Database = None, now: datetime = None,
+                                sender=None) -> dict:
+    """Hourly sweep: the 4-days-out notice, then the 1-day-out nudge.
+
+    Returns a counter dict of outcomes (also useful in tests). Fully no-ops
+    when the CRM pause is on or TRIAL_ENDING_EMAIL_ENABLED is unset.
+    """
+    from email_service import trial_ending_email_enabled
+
+    # CRM PAUSE — no exemption. A trial-ending email is lifecycle mail, and
+    # while the whole sequence is paused this one stays paused with it.
+    if crm_emails_paused():
+        return {'skipped_crm_paused': True}
+    if not trial_ending_email_enabled():
+        return {'skipped_disabled': True}
+
+    db = db or Database()
+    now = now or datetime.now()
+    counts = {}
+
+    def _tally(outcome):
+        counts[outcome] = counts.get(outcome, 0) + 1
+
+    try:
+        first_batch = db.get_trial_ending_eligible_users(now=now)
+    except Exception as e:
+        print(f"[TrialEnding] 4-day query failed: {e}")
+        first_batch = []
+    for user in first_batch:
+        _tally(_send_one_trial_ending(user, db, final=False, now=now,
+                                      sender=sender))
+
+    try:
+        final_batch = db.get_trial_ending_final_eligible_users(now=now)
+    except Exception as e:
+        print(f"[TrialEnding] 1-day query failed: {e}")
+        final_batch = []
+    for user in final_batch:
+        _tally(_send_one_trial_ending(user, db, final=True, now=now,
+                                      sender=sender))
+
+    if counts:
+        print(f"[TrialEnding] {counts}")
+    return counts
+
+
 def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
     """Send a one-time admin alert when a customer's signup has stalled.
 

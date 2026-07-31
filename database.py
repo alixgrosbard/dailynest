@@ -1021,6 +1021,21 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # TRIAL-ENDING NOTICE (2026-07-31). Two separate one-shot trackers
+            # for the pre-cutoff emails, same idiom as the two columns above:
+            #   trial_ending_email_sent_at       — the 4-days-out notice
+            #                                      (both card / no-card variants)
+            #   trial_ending_final_email_sent_at — the 1-day-out final nudge
+            #                                      (no-card variant only)
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_final_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # RE-AUTH RESCUE (2026-07-06, jsedlis revoked-token incident). When
             # a user's Google tokens are revoked/expired, the digest pipeline
             # PAUSES that user (stamps reauth_required_at) instead of failing +
@@ -12671,6 +12686,142 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE users SET abandoned_billing_email_sent_at = ? WHERE id = ?",
+                (datetime.now().isoformat(), user_id)
+            )
+
+    # ================= TRIAL-ENDING NOTICE (2026-07-31) =================
+    #
+    # Two sends, driven off users.trial_ends_at (NOT signup + 30) so a cohort
+    # with a different trial length can never be told the wrong date:
+    #   4 days out — everyone still on trial. Two variants downstream (add a
+    #                card vs. a courtesy "you'll be charged" heads-up).
+    #   1 day out  — the no-card case only. Enforced downstream, at send time,
+    #                because a card added between the two sends must cancel it.
+    #
+    # WHY THE EXACT WINDOW IS APPLIED IN PYTHON, NOT SQL: trial_ends_at is
+    # written as `.isoformat()` (auth.py, deletion_flow.py) = 'YYYY-MM-DDTHH:..'
+    # while SQLite's own CURRENT_TIMESTAMP / datetime('now') render
+    # 'YYYY-MM-DD HH:..'. 'T' sorts ABOVE ' ', so a lexical TEXT comparison
+    # between the two forms silently misjudges same-day rows — the documented
+    # bug already sitting in get_abandoned_billing_eligible_users and
+    # get_pending_drips. SQL here only narrows on the DATE PREFIX (stable in
+    # both formats, deliberately inclusive of one extra day at each edge) and
+    # Python does the real datetime comparison. An unparseable trial_ends_at
+    # drops the user from the batch rather than guessing a date at her.
+
+    # Days before trial end that each notice goes out.
+    TRIAL_ENDING_LEAD_DAYS = 4
+    TRIAL_ENDING_FINAL_LEAD_DAYS = 1
+    # Minimum gap between the 4-day notice and the 1-day nudge. Stops a user
+    # who first became eligible late (flag flipped on with 1 day left) from
+    # getting both emails in the same processor pass.
+    TRIAL_ENDING_MIN_GAP_HOURS = 24
+
+    @staticmethod
+    def _parse_naive_dt(value):
+        """ISO string (or datetime) -> naive datetime, or None if unusable.
+        Used both for users.trial_ends_at and for the sent-at stamps below.
+
+        trial_ends_at comes back as an ISO string on every current write path,
+        but accepts a datetime too (update_user_billing does not coerce). Anything with a
+        timezone is flattened to naive so it compares against datetime.now(),
+        the same clock auth.py used to write it."""
+        if not value:
+            return None
+        dt = value
+        if isinstance(dt, str):
+            try:
+                dt = datetime.fromisoformat(dt.strip().replace('Z', '+00:00'))
+            except Exception:
+                return None
+        if not isinstance(dt, datetime):
+            return None
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        return dt
+
+    def _trial_ending_candidates(self, sent_column: str, lead_days: int,
+                                 now: datetime = None) -> List[Dict]:
+        """Shared body for the two notices. Returns active, onboarded,
+        non-grandfathered users whose trial ends inside (now, now+lead_days]
+        and who have not had `sent_column` stamped.
+
+        Deliberately does NOT decide which VARIANT to send or whether a card
+        is on file — that is re-read at send time so it reflects the customer's
+        state now, not when she was queued."""
+        if sent_column not in ('trial_ending_email_sent_at',
+                               'trial_ending_final_email_sent_at'):
+            raise ValueError(f"unexpected column {sent_column!r}")
+        now = now or datetime.now()
+        horizon = now + timedelta(days=lead_days)
+        # Date-prefix band, widened a day on each side; Python tightens it.
+        lo = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+        hi = (horizon + timedelta(days=1)).strftime('%Y-%m-%d')
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(f"""
+                SELECT id, email, display_name, timezone, trial_ends_at,
+                       stripe_customer_id, stripe_subscription_id,
+                       digests_stopped_at, grandfathered,
+                       trial_ending_email_sent_at,
+                       trial_ending_final_email_sent_at
+                FROM users
+                WHERE is_active = 1
+                  AND onboarding_complete = 1
+                  AND (grandfathered IS NULL OR grandfathered = 0)
+                  AND trial_ends_at IS NOT NULL
+                  AND {sent_column} IS NULL
+                  AND substr(trial_ends_at, 1, 10) >= ?
+                  AND substr(trial_ends_at, 1, 10) <= ?
+            """, (lo, hi))
+            rows = [dict(r) for r in cursor.fetchall()]
+        out = []
+        for row in rows:
+            ends = self._parse_naive_dt(row.get('trial_ends_at'))
+            if ends is None:
+                print(f"[TrialEnding] unparseable trial_ends_at for "
+                      f"{row.get('email')}, skipping")
+                continue
+            if not (now < ends <= horizon):
+                continue
+            row['trial_end_dt'] = ends
+            out.append(row)
+        return out
+
+    def get_trial_ending_eligible_users(self, lead_days: int = None,
+                                        now: datetime = None) -> List[Dict]:
+        """The 4-days-out notice. One per user, ever."""
+        lead = self.TRIAL_ENDING_LEAD_DAYS if lead_days is None else lead_days
+        return self._trial_ending_candidates(
+            'trial_ending_email_sent_at', lead, now=now)
+
+    def get_trial_ending_final_eligible_users(self, lead_days: int = None,
+                                              now: datetime = None) -> List[Dict]:
+        """The 1-day-out final nudge. Additionally requires that the 4-day
+        notice already went out at least TRIAL_ENDING_MIN_GAP_HOURS ago, so
+        the two can never land together."""
+        lead = (self.TRIAL_ENDING_FINAL_LEAD_DAYS if lead_days is None
+                else lead_days)
+        now = now or datetime.now()
+        cutoff = now - timedelta(hours=self.TRIAL_ENDING_MIN_GAP_HOURS)
+        out = []
+        for row in self._trial_ending_candidates(
+                'trial_ending_final_email_sent_at', lead, now=now):
+            first = self._parse_naive_dt(row.get('trial_ending_email_sent_at'))
+            if first is None or first > cutoff:
+                continue
+            out.append(row)
+        return out
+
+    def mark_trial_ending_email_sent(self, user_id: str, final: bool = False):
+        """Stamp the one-shot tracker for whichever notice just went out."""
+        col = ('trial_ending_final_email_sent_at' if final
+               else 'trial_ending_email_sent_at')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE users SET {col} = ? WHERE id = ?",
                 (datetime.now().isoformat(), user_id)
             )
 

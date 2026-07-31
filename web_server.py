@@ -677,6 +677,7 @@ def _start_scheduler():
             process_incomplete_onboarding_emails,
             process_summer_camp_blast,
             process_reauth_rescue,
+            process_trial_ending_emails,
         )
         from apscheduler.triggers.interval import IntervalTrigger
 
@@ -739,6 +740,19 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Re-auth rescue processor started (every 1 hour)")
+
+        # Trial-ending notice: hourly check, one 4-days-out send per user plus
+        # a 1-day-out nudge for the no-card case. Deploys DARK — no-ops until
+        # TRIAL_ENDING_EMAIL_ENABLED is set, and stays a no-op while the global
+        # CRM pause is on.
+        scheduler.scheduler.add_job(
+            func=_threaded(process_trial_ending_emails, 'trial_ending'),
+            trigger=IntervalTrigger(hours=1),
+            id='trial_ending_processor',
+            name='Trial-ending notice processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Trial-ending notice processor started (every 1 hour; dark until enabled)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -15036,6 +15050,65 @@ def admin_preview_drips():
             results.append({'drip': drip_number, 'status': f'error: {e}'})
 
     return {'target': email_target, 'results': results}
+
+
+@app.route('/admin/preview-trial-ending')
+def admin_preview_trial_ending():
+    """Send all three trial-ending variants to one address for review.
+
+    Usage: /admin/preview-trial-ending?key=...&email=you@example.com
+           optional: &ends=2026-08-08  (the date the copy should name)
+                     &charge=$240 for the year  (card-on-file amount)
+
+    Deliberately bypasses everything the real processor honors: the CRM pause,
+    TRIAL_ENDING_EMAIL_ENABLED, eligibility, the once-ever stamps, and Stripe.
+    It renders copy, nothing else, so the founder can read both variants
+    before either goes near a customer. Subjects are prefixed [PREVIEW].
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    from email_service import build_trial_ending_email, trial_end_label, send_email
+
+    ends_raw = (request.args.get('ends') or '').strip()
+    if ends_raw:
+        try:
+            ends_label = trial_end_label(datetime.fromisoformat(ends_raw))
+        except Exception:
+            return {'error': f"could not parse ends={ends_raw!r}"}, 400
+    else:
+        ends_label = trial_end_label(datetime.now() + timedelta(days=4))
+    charge_label = (request.args.get('charge') or '').strip() or '$240 for the year'
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    first_name = ((user or {}).get('display_name') or '').split()[0] if user else ''
+
+    results = []
+    for variant in ('no_card', 'no_card_final', 'card_on_file'):
+        try:
+            email = build_trial_ending_email(
+                variant, first_name, ends_label,
+                charge_label=(charge_label if variant == 'card_on_file' else None))
+            send_email(
+                to=email_target,
+                subject=f"[PREVIEW {variant}] {email['subject']}",
+                html_body=email['html_body'],
+                text_body=email['text_body'],
+            )
+            results.append({'variant': variant, 'subject': email['subject'],
+                            'status': 'sent'})
+        except Exception as e:
+            results.append({'variant': variant, 'status': f'error: {e}'})
+
+    return {'target': email_target, 'trial_end_label': ends_label,
+            'charge_label': charge_label, 'results': results}
 
 
 @app.route('/admin/set-child-camp', methods=['GET', 'POST'])
