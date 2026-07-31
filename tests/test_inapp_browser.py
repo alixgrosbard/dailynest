@@ -1,0 +1,298 @@
+"""inapp_browser — user-agent classification + the escape mechanisms.
+
+The negative cases matter more than the positive ones here. A false
+positive shows a woman in real Safari a banner telling her to open the
+page in Safari, which reads as a broken site on the last screen before
+she hands over her inbox.
+"""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import inapp_browser as ib
+
+
+class _Args(dict):
+    """request.args stand-in for the rehydrate tests."""
+    def get(self, k, default=None):
+        return dict.get(self, k, default)
+
+
+# Real UA strings, captured shapes (version numbers vary, the tokens don't).
+IN_APP_UAS = [
+    # (ua, expected platform, expected app)
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5_1; "
+     "en_US; en-US; scale=3.00; 1170x2532; 601435378)",
+     'ios', 'Instagram'),
+    ("Mozilla/5.0 (Linux; Android 13; SM-S918B Build/TP1A.220624.014; wv) "
+     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/119.0.6045.163 "
+     "Mobile Safari/537.36 Instagram 309.1.0.41.113 Android "
+     "(33/13; 480dpi; 1080x2176; samsung; SM-S918B; dm3q; qcom; en_US; 536367623)",
+     'android', 'Instagram'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/435.0.0.30.109;FBBV/...;"
+     "FBDV/iPhone13,2;FBMD/iPhone;FBSN/iOS;FBSV/16.6;FBSS/3;FBID/phone;FBLC/en_US]",
+     'ios', 'Facebook'),
+    ("Mozilla/5.0 (Linux; Android 12; Pixel 6 Build/SQ3A.220705.003.A1; wv) "
+     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/104.0.5112.97 "
+     "Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/380.0.0.29.111;]",
+     'android', 'Facebook'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 [FBAN/MessengerForiOS;FBAV/430.0.0.24.109;]",
+     'ios', 'Facebook'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 musical_ly_31.5.0 JsSdk/2.0 "
+     "NetType/WIFI Channel/App Store ByteLocale/en Region/US",
+     'ios', 'TikTok'),
+    ("Mozilla/5.0 (Linux; Android 11; SM-A125F Build/RP1A.200720.012; wv) "
+     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/107.0.5304.105 "
+     "Mobile Safari/537.36 BytedanceWebview/d8a21c6",
+     'android', 'TikTok'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_1 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 Snapchat/12.20.0.20 (like Safari/604.1)",
+     'ios', 'Snapchat'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 [LinkedInApp]/9.28.1234",
+     'ios', 'LinkedIn'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 Pinterest for iOS/11.32",
+     'ios', 'Pinterest'),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 "
+     "(KHTML, like Gecko) Mobile/15E148 Twitter for iPhone/10.10",
+     'ios', 'X'),
+    ("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
+     "Chrome/117.0.0.0 Mobile Safari/537.36 TwitterAndroid",
+     'android', 'X'),
+]
+
+
+NORMAL_UAS = [
+    # real mobile Safari
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+    # real iPad Safari
+    "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+    # Chrome on iOS
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1",
+    # Chrome on Android
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/119.0.0.0 Mobile Safari/537.36",
+    # desktop Chrome on macOS
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    # desktop Safari
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+    # desktop Firefox on Windows
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:126.0) Gecko/20100101 Firefox/126.0",
+    # Edge
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36 Edg/124.0.2478.51",
+    # Firefox on Android
+    "Mozilla/5.0 (Android 13; Mobile; rv:126.0) Gecko/126.0 Firefox/126.0",
+    # Samsung Internet
+    "Mozilla/5.0 (Linux; Android 13; SAMSUNG SM-S918B) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) SamsungBrowser/23.0 Chrome/115.0.0.0 Mobile Safari/537.36",
+]
+
+
+@pytest.mark.parametrize('ua,platform,app', IN_APP_UAS)
+def test_in_app_uas_detected(ua, platform, app):
+    r = ib.detect(ua)
+    assert r.is_inapp is True
+    assert r.platform == platform
+    assert r.app_name == app
+
+
+@pytest.mark.parametrize('ua', NORMAL_UAS)
+def test_real_browsers_never_flagged(ua):
+    r = ib.detect(ua)
+    assert r.is_inapp is False, ua
+    assert r == ib.NOT_IN_APP
+
+
+@pytest.mark.parametrize('bad', ['', None, '   ', 123, [], {'a': 1}])
+def test_garbage_fails_open_to_not_in_app(bad):
+    assert ib.detect(bad) == ib.NOT_IN_APP
+
+
+def test_unknown_platform_still_detected_as_inapp():
+    # An Instagram webview on something that is neither iOS nor Android.
+    r = ib.detect("Mozilla/5.0 (Unknown) Instagram 300.0.0.0")
+    assert r.is_inapp is True
+    assert r.platform == ''
+    assert r.app_name == 'Instagram'
+
+
+# ------------------------------------------------------------- flag
+
+def test_flag_defaults_off(monkeypatch):
+    monkeypatch.delenv('INAPP_BROWSER_HANDOFF', raising=False)
+    assert ib.handoff_enabled() is False
+
+
+@pytest.mark.parametrize('v', ['1', 'true', 'YES', 'On', ' 1 '])
+def test_flag_truthy_values(monkeypatch, v):
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', v)
+    assert ib.handoff_enabled() is True
+
+
+@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off', '', 'maybe'])
+def test_flag_falsy_values(monkeypatch, v):
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', v)
+    assert ib.handoff_enabled() is False
+
+
+# ------------------------------------------------------------ escape
+
+def test_ios_escape_is_x_safari_prefix():
+    u = ib.escape_url('https://dailynest.io/auth/login?dnh=1', 'ios')
+    assert u == 'x-safari-https://dailynest.io/auth/login?dnh=1'
+
+
+def test_android_escape_is_browsable_intent_with_fallback():
+    u = ib.escape_url('https://dailynest.io/auth/login?dnh=1&us=meta', 'android')
+    assert u.startswith('intent://dailynest.io/auth/login?dnh=1&us=meta#Intent')
+    assert ';scheme=https;' in u
+    assert 'category=android.intent.category.BROWSABLE' in u
+    assert u.endswith(';end')
+    # No package pin: pinning com.android.chrome dead-ends anyone whose
+    # default browser is Samsung Internet or Firefox.
+    assert 'package=' not in u
+    # Fallback keeps a failed intent on a real page.
+    assert 'S.browser_fallback_url=https%3A%2F%2Fdailynest.io' in u
+
+
+def test_unknown_platform_gets_no_button():
+    assert ib.escape_url('https://dailynest.io/auth/login', '') is None
+    assert ib.escape_url('https://dailynest.io/auth/login', 'windows') is None
+
+
+@pytest.mark.parametrize('bad', [
+    '', None, 'http://dailynest.io/auth/login', '/auth/login',
+    'javascript:alert(1)', 'x-safari-https://evil.example',
+])
+def test_non_https_targets_get_no_button(bad):
+    assert ib.escape_url(bad, 'ios') is None
+    assert ib.escape_url(bad, 'android') is None
+
+
+def test_instructions_always_available_for_every_platform():
+    for p in ('ios', 'android', '', 'weird'):
+        txt = ib.escape_instructions(p, 'Instagram')
+        assert txt and len(txt) > 20
+
+
+def test_copy_has_no_em_dashes_and_names_the_app():
+    strings = [
+        ib.escape_label('ios'), ib.escape_label('android'),
+        ib.escape_reason('Instagram'), ib.escape_reason(''),
+        ib.escape_promise('ios'), ib.escape_promise('android'),
+        ib.escape_instructions('ios'), ib.escape_instructions('android'),
+        ib.escape_instructions(''),
+    ]
+    for s in strings:
+        assert '—' not in s, f"em dash in customer copy: {s}"
+        assert '&mdash;' not in s
+    assert "Instagram's browser" in ib.escape_reason('Instagram')
+    assert ib.escape_reason('') .startswith('This browser')
+
+
+# ------------------------------------------- session carry / rehydrate
+
+def test_carry_params_only_includes_what_is_set():
+    p = ib.carry_params({'signup_cohort': 'demo_funnel'}, app_name='Instagram')
+    assert p[ib.MARKER] == '1'
+    assert p[ib.APP_PARAM] == 'Instagram'
+    assert p['hc'] == 'demo_funnel'
+    assert 'us' not in p and 'hp' not in p
+
+
+def test_carry_params_round_trips_every_carried_key():
+    sess = {
+        'signup_cohort': 'demo_funnel',
+        'signup_plan': 'monthly',
+        'signup_cadence': 'monthly',
+        'utm_source': 'meta',
+        'utm_medium': 'cpc',
+        'utm_campaign': 'sept-mom-01',
+        'utm_content': 'v3',
+        'landing_path': '/back-to-school',
+        'referer_url': 'https://l.instagram.com/',
+        'referrer_id': 'user-abc',
+        'demo_funnel_conversion_briefing': 2,
+        # not carried:
+        'fb_events': ['Lead'],
+        'next': 'https://dailynest.io/settings',
+        'oauth_login_hint': 'mom@example.com',
+    }
+    params = ib.carry_params(sess, app_name='Instagram', is_returning=True)
+    landed = {}
+    restored = ib.rehydrate(params, landed)
+    for key, _param, _cap in ib.CARRY_KEYS:
+        assert key in landed, key
+        assert key in restored
+    assert landed['demo_funnel_conversion_briefing'] == 2
+    assert landed['utm_campaign'] == 'sept-mom-01'
+    assert params[ib.RETURNING_PARAM] == '1'
+
+
+def test_pii_and_double_fire_keys_are_never_carried():
+    sess = {
+        'fb_events': ['Lead', 'CompleteRegistration'],
+        'next': 'https://dailynest.io/settings',
+        'oauth_login_hint': 'mom@example.com',
+        'demo_funnel_email': 'mom@example.com',
+        'demo_funnel_lead_id': 'lead-1',
+        'email': 'mom@example.com',
+    }
+    params = ib.carry_params(sess, app_name='Instagram')
+    blob = '&'.join(f'{k}={v}' for k, v in params.items())
+    assert 'mom@example.com' not in blob
+    assert 'fb_events' not in blob and 'Lead' not in blob
+    assert '/settings' not in blob
+
+
+def test_referral_carried_as_signed_code_not_raw_user_id():
+    p = ib.carry_params({}, referral_code='SIGNEDCODE')
+    assert p['hk'] == 'SIGNEDCODE'
+    # the raw dn_ref user_id must never appear as a carry key
+    assert all(param != 'hk' for _k, param, _c in ib.CARRY_KEYS)
+
+
+def test_rehydrate_rejects_garbage_plan_and_cadence():
+    landed = {}
+    ib.rehydrate(_Args({'hp': 'enterprise', 'hd': 'weekly'}), landed)
+    assert 'signup_plan' not in landed
+    assert 'signup_cadence' not in landed
+    landed = {}
+    ib.rehydrate(_Args({'hp': 'monthly', 'hd': 'monthly'}), landed)
+    assert landed['signup_plan'] == 'monthly'
+    assert landed['signup_cadence'] == 'monthly'
+
+
+def test_rehydrate_rejects_bad_briefing_number():
+    landed = {}
+    ib.rehydrate(_Args({'hb': '9'}), landed)
+    assert 'demo_funnel_conversion_briefing' not in landed
+    landed = {}
+    ib.rehydrate(_Args({'hb': '3'}), landed)
+    assert landed['demo_funnel_conversion_briefing'] == 3
+
+
+def test_rehydrate_caps_lengths():
+    landed = {}
+    ib.rehydrate(_Args({'ug': 'x' * 500}), landed)
+    assert len(landed['utm_campaign']) == 120
+
+
+def test_rehydrate_of_empty_args_is_a_noop():
+    landed = {}
+    assert ib.rehydrate(_Args({}), landed) == []
+    assert landed == {}
