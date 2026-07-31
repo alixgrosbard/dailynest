@@ -31674,6 +31674,10 @@ _KNOWN_FLAGS = (
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     ('DATE_PROVENANCE_ENABLED', 'bool', None),
+    # Availability/opening dates are window STARTS, never deadlines (PUSD
+    # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
+    # deterministic post-extraction backstop ride this one flag.
+    ('AVAILABILITY_DATE_SEMANTICS', 'bool', None),
     ('CONTENT_QUALITY_FIXES', 'bool', None),
     ('SC_MARKETING_HIDE', 'bool', None),
     # attribution

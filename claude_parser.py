@@ -489,6 +489,228 @@ def _explicit_name_attribution_enabled() -> bool:
     return env_flag('EXPLICIT_NAME_ATTRIBUTION', default_on=False)
 
 
+def _availability_date_semantics_enabled() -> bool:
+    """Default-OFF flag (AVAILABILITY_DATE_SEMANTICS). One switch, two layers:
+
+      (1) PROMPT rule 2n: only populate `deadline` when the source states an
+          OBLIGATION by that date; opening/availability language ("available
+          starting July 31") is a window START — emit the action WITHOUT a
+          deadline and put the date in the description as information.
+      (2) POST-EXTRACTION backstop (apply_availability_deadline_guard):
+          deterministically nulls a stored deadline whose date appears in
+          the source ONLY inside availability frames, with no obligation
+          language near any occurrence.
+
+    THE CLASS (highest severity — false obligation asserted to a paying
+    customer, 2026-07-30, docs/handoffs/AVAILABILITY_DATE_AS_DEADLINE_
+    2026-07-30.md): PUSD's "Annual Update available in your Infinite Campus
+    Parent Portal starting July 31st at 9:00 AM" (no deadline stated
+    anywhere) stored deadline=2026-07-31 and the customer was texted "Due
+    tomorrow". Unfixable downstream: the word "starting" never reaches the
+    stored row. Sized in prod: 28 open action items across 13 users match
+    the availability-language shape with a deadline set.
+
+    Read at call time. OFF = byte-identical prompt and byte-identical
+    extraction."""
+    from user_config import env_flag
+    return env_flag('AVAILABILITY_DATE_SEMANTICS', default_on=False)
+
+
+# Rule 2n text as a constant so the gating test can assert exact presence/
+# absence; "\n\n"-prefixed, no trailing newline, so '' leaves the prompt
+# byte-identical (same pattern as _CAMP_MILESTONE_RULE_2K).
+_AVAILABILITY_DATE_RULE_2N = (
+    "\n\n2n. DEADLINE MEANS OBLIGATION — never an availability/opening date.\n"
+    "   Populate `deadline` ONLY when the source states an OBLIGATION by that\n"
+    "   date: \"due\", \"due by\", \"must be submitted by\", \"deadline\",\n"
+    "   \"return by\", \"submit by\", \"no later than\", \"registration\n"
+    "   closes/ends <date>\", \"last day to register/sign up\".\n"
+    "   OPENING/AVAILABILITY language is a WINDOW START, NOT a deadline:\n"
+    "   \"opens\", \"available starting\", \"begins\", \"goes live\",\n"
+    "   \"registration opens\", \"sign-ups open\". For these, emit the action\n"
+    "   with deadline=null and put the date in the description as\n"
+    "   information (e.g. \"Available starting July 31\"). NEVER convert an\n"
+    "   opening date into a deadline.\n"
+    "   Example: \"The Annual Update is available in your Parent Portal\n"
+    "   starting July 31st at 9:00 AM\" (no due date stated) -> task\n"
+    "   \"Complete the Annual Update in the Parent Portal\", deadline=null,\n"
+    "   description \"Available starting July 31 at 9:00 AM\". NOT\n"
+    "   deadline=07-31.\n"
+    "   BOTH stated (\"registration opens July 31, forms due August 15\") ->\n"
+    "   deadline=the DUE date (08-15); the opening date may go in the\n"
+    "   description.\n"
+    "   A price/fee-increase date (\"price goes up after Aug 1\") is a real\n"
+    "   save-money-by date: it MAY be the deadline when no other due date is\n"
+    "   stated, and the task should say why (\"...before the Aug 1 price\n"
+    "   increase\")."
+)
+
+
+# ---------------------------------------------------------------------------
+# AVAILABILITY-DATE backstop (layer 2 of AVAILABILITY_DATE_SEMANTICS).
+# Deterministic, reuses _date_render_patterns/_norm_guide_text (the camp-guide
+# date-corroboration machinery) so date-spotting has one implementation.
+# ---------------------------------------------------------------------------
+
+_AVAIL_FRAME_WINDOW = 80
+
+_AVAILABILITY_FRAME_RE = re.compile(
+    r'\b(?:opens?|opening|available|begins?|beginning|goes\s+live|go\s+live|'
+    r'start(?:s|ing)?|sign[\s\-]?ups?\s+open|registration\s+opens?|'
+    r'window\s+opens?|access(?:ible)?\s+(?:on|starting|from))\b',
+    re.IGNORECASE)
+
+_OBLIGATION_FRAME_RE = re.compile(
+    r'\b(?:due|deadline|must\s+be\s+(?:submitted|returned|completed|received)|'
+    r'submit(?:ted)?\s+by|return(?:ed)?\s+by|complete(?:d)?\s+by|'
+    r'turn(?:ed)?\s+in\s+by|no\s+later\s+than|closes?|closing|ends?|'
+    r'last\s+day\s+to|final\s+day|expires?|by\s+the\s+end\s+of'
+    # Soft-obligation forms (principal review 2026-07-30): real deadlines
+    # are often stated without "by" — "expected back July 31", "we will
+    # need these returned July 31", "bring back", "hand in". Matching them
+    # here only ever KEEPS a deadline, the safe direction.
+    r'|expected\s+back|returned|return\s+(?:it|them|this|these|the|your|all)'
+    r'|need(?:ed)?\s+(?:these|this|them|it)\s+(?:returned|back)'
+    r'|bring\s+back|hand(?:ed)?\s+in)\b',
+    re.IGNORECASE)
+
+# Any human date rendering — the second-date bleed signature (see below).
+_ANY_DATE_RE = re.compile(
+    r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|'
+    r'dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b'
+    r'|(?<!\d)\d{1,2}/\d{1,2}(?:/\d{2,4})?(?!\d)'
+    r'|\b\d{4}-\d{2}-\d{2}\b',
+    re.IGNORECASE)
+
+
+def _avail_norm(text):
+    """Normalization that PRESERVES clause boundaries as newlines (unlike
+    _norm_guide_text, which strips periods and would glue clauses together).
+    Month-abbreviation and a.m./p.m. periods are folded first so 'Jul. 31'
+    still matches the date patterns; every remaining . ; ! ? or newline
+    becomes a clause boundary."""
+    t = (text or '').lower()
+    t = re.sub(r'[​‌]', '', t)
+    t = re.sub(r'\b(jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.',
+               r'\1', t)
+    t = re.sub(r'\b([ap])\.m\.?', r'\1m', t)
+    t = re.sub(r'[.;!?\n]+', '\n', t)
+    return re.sub(r'[ \t]+', ' ', t)
+
+
+def _clause_window(t, s, e):
+    """The ±_AVAIL_FRAME_WINDOW window around [s:e), CLIPPED to the date's
+    own clause — frame words from a neighboring clause never bleed in."""
+    lo = t.rfind('\n', 0, s) + 1
+    hi = t.find('\n', e)
+    if hi == -1:
+        hi = len(t)
+    return max(lo, s - _AVAIL_FRAME_WINDOW), min(hi, e + _AVAIL_FRAME_WINDOW)
+
+
+def _deadline_is_availability_only(deadline_iso, source_text):
+    """(True, note) when EVERY rendering of the deadline date in the source
+    sits inside an availability frame and NO occurrence has obligation
+    language nearby — the only shape the backstop acts on. Anything else
+    (date not visible, any obligation-framed occurrence, any occurrence with
+    neither frame) returns (False, '') and the deadline is left alone.
+
+    CROSS-DATE PROXIMITY BLEED guards (principal review 2026-07-30 —
+    reproduced nulls of real deadlines like "Forms open July 1 and are
+    expected back July 31"):
+      (a) frame windows are CLIPPED to the date's own clause
+          (_clause_window over _avail_norm boundaries), so "open" in
+          "Sign-ups open now; we will need these returned July 31" cannot
+          vouch for July 31 across the semicolon;
+      (b) a DIFFERENT date rendering inside the window is the bleed
+          signature — the frame words may belong to that date's clause —
+          so the guard ABSTAINS (keeps the deadline).
+
+    Fee-increase dates carry neither frame word, so they are never nulled
+    here (documented judgment call: a price step-up is real money stakes).
+    Pure + deterministic."""
+    try:
+        d = datetime.strptime((deadline_iso or '')[:10], '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return (False, '')
+    t = _avail_norm(source_text)
+    if not t:
+        return (False, '')
+    dspans = []
+    for p in _date_render_patterns(d):
+        for m in re.finditer(p, t):
+            dspans.append((m.start(), m.end()))
+    if not dspans:
+        # The model resolved a relative phrase ("by Friday") — the frames
+        # around a literal date don't exist, so we cannot judge. Leave it.
+        return (False, '')
+    for s, e in dspans:
+        lo, hi = _clause_window(t, s, e)
+        w = t[lo:hi]
+        if _OBLIGATION_FRAME_RE.search(w):
+            return (False, '')
+        if not _AVAILABILITY_FRAME_RE.search(w):
+            return (False, '')
+        # (b) second-date signature: any date in-window that is NOT a
+        # rendering of the deadline date itself -> abstain.
+        for m in _ANY_DATE_RE.finditer(t, lo, hi):
+            if not any(m.start() < de and ds < m.end() for ds, de in dspans):
+                return (False, '')
+    return (True, f'Available starting {d.strftime("%B")} {d.day}')
+
+
+def apply_availability_deadline_guard(all_results, emails):
+    """Layer-2 backstop: null an action item's deadline when its date is an
+    availability/window-open date, never an obligation (see
+    _deadline_is_availability_only for the exact evidence bar). The
+    availability phrasing is appended to the item's description AND, because
+    action_items has no persisted description column, as a parenthetical on
+    the task text — that is the only way "available starting July 31"
+    reaches the stored row every downstream surface reads. The original
+    deadline is kept on the transient _availability_demoted_from for
+    logging/audit. items_to_bring is out of scope on purpose (date_needed
+    means "needed ON", a different semantic). Applies to user_submitted
+    parses too — the SMS surface is where the class was caught. Fail-open;
+    returns count changed."""
+    try:
+        by_gid = {e.get('id'): e for e in (emails or [])
+                  if isinstance(e, dict) and e.get('id')}
+        changed = 0
+        for it in (all_results.get('action_items') or []):
+            if not isinstance(it, dict):
+                continue
+            dl = str(it.get('deadline') or '').strip()
+            if not dl:
+                continue
+            src = by_gid.get(it.get('gmail_id') or '')
+            if not src:
+                continue
+            text = ((src.get('subject') or '') + '\n'
+                    + (src.get('body') or src.get('snippet') or ''))
+            only_avail, note = _deadline_is_availability_only(dl, text)
+            if not only_avail:
+                continue
+            it['_availability_demoted_from'] = dl
+            it['deadline'] = None
+            have = (str(it.get('task') or '') + ' '
+                    + str(it.get('description') or '')).lower()
+            if note.lower() not in have:
+                desc = str(it.get('description') or '').strip()
+                it['description'] = ((desc.rstrip('.') + '. ') if desc
+                                     else '') + note
+                task = str(it.get('task') or '').rstrip()
+                if task and 'available' not in task.lower():
+                    it['task'] = f'{task} ({note[0].lower()}{note[1:]})'
+            changed += 1
+            print(f"[availability-guard] deadline {dl} is a window-open "
+                  f"date, nulled: {str(it.get('task') or '')[:70]!r}")
+        return changed
+    except Exception as _e:
+        print(f"[availability-guard] skipped (non-fatal): {_e}")
+        return 0
+
+
 def _title_kid_override_enabled() -> bool:
     """Default-OFF flag (TITLE_KID_OVERRIDE_ENABLED). On = the title-explicit
     kid consistency pass (attribution_rules.apply_title_kid_override): an
@@ -5007,6 +5229,22 @@ class ClaudeParser:
             except Exception as e:
                 print(f"[parser] child-name normalization failed for {k}: {e}")
 
+        # 4z. AVAILABILITY-DATE backstop (AVAILABILITY_DATE_SEMANTICS,
+        #     default OFF — layer 2, see _availability_date_semantics_enabled
+        #     for the PUSD "Due tomorrow" anchor). Runs BEFORE the past-
+        #     deadline filter and the urgency recompute so a nulled window-
+        #     open date never drives urgency and a nulled item flows through
+        #     as an undated action. Deliberately APPLIES to user_submitted
+        #     parses too — SMS is where the class was caught. Fail-open.
+        try:
+            if _availability_date_semantics_enabled():
+                _av = apply_availability_deadline_guard(all_results, emails)
+                if _av:
+                    print(f"[parser] availability guard nulled {_av} "
+                          f"window-open deadline(s)")
+        except Exception as _av_e:
+            print(f"[parser] availability guard skipped (non-fatal): {_av_e}")
+
         # 5. Filter past deadlines/dates (today and future only).
         #    V11: "today" in the PARENT's tz, not the server's UTC day.
         #    B-32: keep in-progress multi-day ranges (end_date still future).
@@ -6532,6 +6770,16 @@ Return ONLY this JSON shape, no other text:
         # it sits after 2k/2l. Flag OFF = byte-identical prompt.
         if _multi_date_list_extraction_enabled():
             camp_milestone_block = camp_milestone_block + _MULTI_DATE_LIST_RULE_2M
+
+        # Rule 2n (DEADLINE MEANS OBLIGATION — availability dates are window
+        # starts, never deadlines). Rides AVAILABILITY_DATE_SEMANTICS together
+        # with the deterministic backstop (apply_availability_deadline_guard).
+        # Appended so it sits after 2k/2l/2m. Flag OFF = byte-identical prompt.
+        # This is the MAIN inbox prompt only — the dedicated user-submitted
+        # prompt is untouched (its bench-gated change rule applies); the
+        # backstop covers user_submitted parses either way.
+        if _availability_date_semantics_enabled():
+            camp_milestone_block = camp_milestone_block + _AVAILABILITY_DATE_RULE_2N
 
         # Rule 7c (NO-SCHOOL DAYS -> schedule_changes) + the matching repair of
         # rule 7's own worked example. Both ride CLOSURE_SCHEDULE_CHANGE_ROUTING;
