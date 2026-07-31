@@ -213,6 +213,20 @@ class MultiUserScheduler:
                 continue
 
             try:
+                # ORPHANED-HOUSEHOLD GUARD (2026-07-31, belt-and-suspenders):
+                # a household whose primary_user_id no longer resolves to a
+                # real user should be impossible after the admin_delete_user
+                # / delete_user household-cleanup fix (database.py) plus the
+                # one-time /admin/repair-orphaned-households sweep, but if a
+                # future edge case ever produces one again, skip it here
+                # SILENTLY — no dispatched thread, no digest_jobs row, no
+                # retry, no admin alert. Without this, an orphaned household
+                # can never succeed (the user it would run for is gone), so
+                # every 30-minute reload would dispatch another doomed
+                # catch-up thread that fails deep inside run_digest_for_user
+                # and fires _send_admin_alert (main.py) — exactly the alert
+                # storm that surfaced this bug (20+ identical "Digest failed"
+                # emails for one deleted user over 2 hours before this fix).
                 primary = self.db.get_user(primary_uid)
                 if not primary:
                     continue
@@ -537,6 +551,19 @@ class MultiUserScheduler:
             primary_uid = household.get('primary_user_id')
             if not primary_uid:
                 print(f"[Scheduler] Household {household_id} has no primary, skipping")
+                return
+
+            # ORPHANED-HOUSEHOLD GUARD (2026-07-31, mirrors the same guard in
+            # _catch_up_missed_household_digests): primary_uid is SET but no
+            # longer resolves to a real users row. Without this, the daily
+            # scheduled callback sails past into get_subscription_status /
+            # create_digest_job / run_digest_for_household, which can only
+            # ever fail deep inside run_digest_for_user and fire a spurious
+            # admin alert. Skip silently — no job row, no alert — same as
+            # the catch-up path.
+            if not self.db.get_user(primary_uid):
+                print(f"[Scheduler] Household {household_id}: primary "
+                      f"{primary_uid} no longer exists, skipping")
                 return
 
             # Explicit cancellations always skip the digest. Trial-expired

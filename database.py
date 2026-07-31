@@ -3904,6 +3904,23 @@ class Database:
             )
             return cursor.rowcount > 0
 
+    def _promote_household_member(self, cursor, household_id: str,
+                                   new_primary_user_id: str):
+        """Repoint households.primary_user_id + flip role after the incumbent
+        primary leaves a paired household (via delete_user) or is found
+        missing entirely (via repair_orphaned_household). One code path for
+        "a household's primary changes hands" so delete_user and the
+        orphan-repair tool can't drift — see CLAUDE.md's household model and
+        docs/handoffs/POSTGRES_MIGRATION_PLAN.md's MUST-FIX-BEFORE-CUTOVER
+        household writeup for the product decision behind this shape.
+        """
+        cursor.execute(
+            "UPDATE households SET primary_user_id = ? WHERE id = ?",
+            (new_primary_user_id, household_id))
+        cursor.execute(
+            "UPDATE users SET role = 'primary' WHERE id = ?",
+            (new_primary_user_id,))
+
     def delete_user(self, user_id: str) -> bool:
         """Delete a user and all associated data across every table, in a single transaction.
 
@@ -3938,6 +3955,13 @@ class Database:
         the founder to review the tier by hand when a paired household
         loses a member; auto-reverting billing_tier here would race ahead
         of that manual review.
+
+        Also cancels any still-open household_invites this user sent as
+        inviter (2026-07-31 — see admin_delete_user / repair_orphaned_household
+        for the sibling fix to the SAME class: this route WAS already the
+        canonical delete path via /account/delete, but /admin/delete-user
+        had its own separate, hand-rolled deletion block that never called
+        this method at all — the actual production gap this closes).
         """
         # Tables with a user_id column — deleted by user_id.
         # IMPORTANT: keep this list complete to avoid orphan rows after
@@ -3977,15 +4001,27 @@ class Database:
                     (household_id, user_id))
                 other_member = cursor.fetchone()
                 if other_member:
-                    cursor.execute(
-                        "UPDATE households SET primary_user_id = ? WHERE id = ?",
-                        (other_member[0], household_id))
-                    cursor.execute(
-                        "UPDATE users SET role = 'primary' WHERE id = ?",
-                        (other_member[0],))
+                    self._promote_household_member(cursor, household_id, other_member[0])
                 else:
                     cursor.execute(
                         "DELETE FROM households WHERE id = ?", (household_id,))
+
+            # household_invites this user sent as inviter and that are still
+            # OPEN (not yet accepted, not yet cancelled) would otherwise be a
+            # live, clickable link into a household context that just lost
+            # its inviter. Cancel them (2026-07-31 fix — see admin_delete_user
+            # / repair_orphaned_household). Invites this user ACCEPTED
+            # (accepted_user_id = user_id) are left alone: they're resolved
+            # historical audit trail, same as how household merge marks the
+            # loser household is_active=0 instead of deleting it — there is
+            # no live pointer left dangling by an already-accepted invite.
+            cursor.execute(
+                """UPDATE household_invites
+                      SET cancelled_at = CURRENT_TIMESTAMP
+                    WHERE inviter_user_id = ?
+                      AND accepted_at IS NULL
+                      AND cancelled_at IS NULL""",
+                (user_id,))
 
             # Check which of the expected tables actually exist
             cursor.execute(
@@ -4035,6 +4071,102 @@ class Database:
                  WHERE (is_active IS NULL OR is_active = 1)
             """).fetchall()
         return [dict(r) for r in rows]
+
+    def find_orphaned_households(self, cap: int = None) -> List[Dict]:
+        """READ-ONLY scan (2026-07-31 repair tool): active households whose
+        primary_user_id no longer resolves to a row in users. This is the
+        class of row admin_delete_user used to leave behind before it was
+        fixed to call delete_user() (which now cleans up households itself
+        — see that method's docstring); this scan finds any that already
+        exist from before the fix.
+
+        Zero writes. Returns a list of dicts, one per orphaned household:
+            {household_id, primary_user_id, other_members: [{id, email}, ...],
+             planned_action: 'promote_member' | 'deactivate'}
+        other_members lists any OTHER active user still pointing
+        household_id at this household (a live paired household missing
+        only its primary row). planned_action mirrors exactly what
+        repair_orphaned_household would do, so a dry run can be trusted at
+        face value.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            query = """
+                SELECT id, primary_user_id
+                  FROM households
+                 WHERE (is_active IS NULL OR is_active = 1)
+                   AND primary_user_id NOT IN (SELECT id FROM users)
+                 ORDER BY id
+            """
+            if cap:
+                rows = cursor.execute(query + " LIMIT ?", (int(cap),)).fetchall()
+            else:
+                rows = cursor.execute(query).fetchall()
+
+            out = []
+            for row in rows:
+                hh_id = row['id']
+                members = cursor.execute(
+                    "SELECT id, email FROM users WHERE household_id = ? "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (hh_id,)).fetchall()
+                other_members = [{'id': m['id'], 'email': m['email']} for m in members]
+                out.append({
+                    'household_id': hh_id,
+                    'primary_user_id': row['primary_user_id'],
+                    'other_members': other_members,
+                    'planned_action': 'promote_member' if other_members else 'deactivate',
+                })
+        return out
+
+    def repair_orphaned_household(self, household_id: str) -> Optional[Dict]:
+        """Apply find_orphaned_households()'s plan for ONE household:
+        promote a remaining active member to primary (reusing the same
+        _promote_household_member helper delete_user uses — one code path
+        for "a household's primary changes hands"), or deactivate
+        (is_active=0) if there's no other member.
+
+        NEVER hard-deletes. This is a one-time repair over rows that
+        predate the delete_user household-cleanup fix, and it must stay
+        reversible — flip is_active back to 1 by hand if a deactivation
+        ever turns out to be wrong.
+
+        Defensive no-op (returns None) if the household isn't actually
+        orphaned by the time this runs — already repaired by an earlier
+        call, or the primary_user_id row turned out to exist after all —
+        so a caller can safely re-run execute against a stale dry-run read.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            hh = cursor.execute(
+                "SELECT id, primary_user_id, is_active FROM households WHERE id = ?",
+                (household_id,)).fetchone()
+            if not hh:
+                return None
+            if hh['is_active'] is not None and not hh['is_active']:
+                return None  # already inactive — nothing to repair
+
+            primary_row = cursor.execute(
+                "SELECT 1 FROM users WHERE id = ?", (hh['primary_user_id'],)
+            ).fetchone()
+            if primary_row:
+                return None  # not orphaned after all
+
+            other = cursor.execute(
+                "SELECT id FROM users WHERE household_id = ? AND id != ? "
+                "AND (is_active IS NULL OR is_active = 1)",
+                (household_id, hh['primary_user_id'])).fetchone()
+            if other:
+                self._promote_household_member(cursor, household_id, other['id'])
+                return {'household_id': household_id, 'action': 'promote_member',
+                        'new_primary_user_id': other['id']}
+            else:
+                cursor.execute(
+                    "UPDATE households SET is_active = 0 WHERE id = ?",
+                    (household_id,))
+                return {'household_id': household_id, 'action': 'deactivate'}
 
     # ============ SURVEY (school weekly recap cadence) ============
 
