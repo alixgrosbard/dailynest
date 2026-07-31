@@ -2312,7 +2312,7 @@ def _inapp_arrival(resp_cookies):
     return app_name
 
 
-def _inapp_handoff_url(app_name, is_returning):
+def _inapp_handoff_url(app_name, is_returning, sms_safe=False):
     """The URL every escape points at: /auth/login in her real browser,
     carrying the pre-auth session as query params. Returns None if it
     can't be built.
@@ -2323,6 +2323,10 @@ def _inapp_handoff_url(app_name, is_returning):
 
     Shared by the banner and by /auth/inapp-send-link so the texted link
     and the tapped button can't drift apart and lose her attribution.
+
+    `sms_safe=True` narrows what rides along, because the SMS variant is
+    read as prose on a lock screen while the button variant is never read
+    at all. See inapp_browser.SMS_EXCLUDED_CARRY_KEYS.
     """
     ref_code = None
     try:
@@ -2334,7 +2338,7 @@ def _inapp_handoff_url(app_name, is_returning):
 
     params = inapp_browser.carry_params(
         session, app_name=app_name, is_returning=is_returning,
-        referral_code=ref_code,
+        referral_code=ref_code, sms_safe=sms_safe,
     )
     try:
         return url_for('auth_login', _external=True, _scheme='https',
@@ -2434,9 +2438,9 @@ def inapp_send_link():
       flag        INAPP_SMS_HANDOFF_ENABLED off -> 404. Its own switch,
                   separate from the banner's, because the banner's other
                   two escapes cannot text anyone.
-      number      normalize_us_phone or nothing. No free-text passthrough
-                  to Twilio.
-      per-phone   3/hour, INDEPENDENT of IP. The attack per-IP limiting
+      number      normalize_us_phone AND a +1 requirement on top of it.
+                  No free-text passthrough to Twilio.
+      per-phone   1/hour, INDEPENDENT of IP. The attack per-IP limiting
                   does nothing about is many addresses pointed at one
                   victim's handset.
       per-IP      5/hour, independent of destination.
@@ -2465,6 +2469,17 @@ def inapp_send_link():
     payload = request.get_json(silent=True) or {}
     raw = payload.get('phone') or request.form.get('phone') or ''
     phone = sms_service.normalize_us_phone(raw)
+    # normalize_us_phone PRESERVES an explicit non-US country code that
+    # parses as E.164 (sms_service.py:101) — other callers want that
+    # latitude, this one must not have it. Review drove +44, +86, +63,
+    # +881 and +263 numbers straight through to Twilio. International
+    # premium ranges are the classic SMS-pumping target and our toll-free
+    # number has no business dialling them, so the narrowing lives here
+    # rather than in the shared helper.
+    if phone and not (phone.startswith('+1') and len(phone) == 12):
+        print(f"[inapp] send_link ip={(request.remote_addr or '').strip() or 'unknown'} "
+              f"result=non_us_rejected")
+        phone = ''
     ip = (request.remote_addr or '').strip()
     if not phone:
         # ProxyFix(x_for=1) at the top of this file makes remote_addr the
@@ -2487,7 +2502,9 @@ def inapp_send_link():
         request.cookies.get('dn_authed') == '1'
         or bool(_verify_remember_token(request.cookies.get(REMEMBER_COOKIE_NAME)))
     )
-    target = _inapp_handoff_url(result.app_name, is_returning)
+    # sms_safe: this URL is visible prose on a lock screen, not a button
+    # label. Narrower than the one the Safari button gets.
+    target = _inapp_handoff_url(result.app_name, is_returning, sms_safe=True)
     if not target:
         print(f"[inapp] send_link ip={ip or 'unknown'} phone=...{last4} "
               f"result=no_target")
