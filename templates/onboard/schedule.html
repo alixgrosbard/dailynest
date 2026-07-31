@@ -4,7 +4,7 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Last step &middot; 3 of 3</div>
+    <div class="step-indicator">Last step &middot; 2 of 2</div>
     <h1>When should we send your digest?</h1>
     <p>Pick a time and we'll have it waiting in your inbox. This is the only step we actually need.</p>
 </div>
@@ -164,7 +164,11 @@
         </div>
 
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px;">
-            <a href="{{ url_for('onboard_recipients') }}" class="btn btn-secondary">Back</a>
+            {# Back goes to the kids screen, the step that actually precedes
+               this one now. It pointed at onboard_recipients until
+               2026-07-30, which dropped the parent onto the off-chain
+               co-parent screen. #}
+            <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
             <button type="submit" class="btn btn-primary">Start my free trial →</button>
         </div>
         <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">{% if card_free_on %}No credit card required.{% else %}$0 until day {{ charge_day }}, cancel anytime.{% endif %}</p>

@@ -4,7 +4,11 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Optional &middot; 2 of 3</div>
+    {# No position number: this screen is still reachable by deep link
+       (settings_priorities "Skip for now", the post-payment co-parent card)
+       but it is NOT part of the kids -> schedule chain any more, so claiming
+       "2 of 3" would contradict the two chain screens. #}
+    <div class="step-indicator">Optional</div>
     <h1>Who else should be in the loop?</h1>
     <p>Add a co-parent, nanny, or grandparent and they'll get the same digest you do. No account needed. Or skip this and add later from Settings.</p>
 </div>
