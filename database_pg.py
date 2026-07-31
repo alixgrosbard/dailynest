@@ -297,6 +297,19 @@ class PostgresDatabase:
             )
             return cursor.rowcount > 0
 
+    def _promote_household_member(self, cursor, household_id: str,
+                                   new_primary_user_id: str):
+        """Mirrors database.py's _promote_household_member exactly (%s
+        placeholders instead of ?). One code path for "a household's
+        primary changes hands," shared by delete_user and
+        repair_orphaned_household."""
+        cursor.execute(
+            "UPDATE households SET primary_user_id = %s WHERE id = %s",
+            (new_primary_user_id, household_id))
+        cursor.execute(
+            "UPDATE users SET role = 'primary' WHERE id = %s",
+            (new_primary_user_id,))
+
     def delete_user(self, user_id: str) -> bool:
         """Delete a user and all associated data across every table, in a
         single transaction. §2.11-adjacent: SQLite's sqlite_master table
@@ -353,15 +366,21 @@ class PostgresDatabase:
                     (household_id, user_id))
                 other_member = cursor.fetchone()
                 if other_member:
-                    cursor.execute(
-                        "UPDATE households SET primary_user_id = %s WHERE id = %s",
-                        (other_member[0], household_id))
-                    cursor.execute(
-                        "UPDATE users SET role = 'primary' WHERE id = %s",
-                        (other_member[0],))
+                    self._promote_household_member(cursor, household_id, other_member[0])
                 else:
                     cursor.execute(
                         "DELETE FROM households WHERE id = %s", (household_id,))
+
+            # Mirrors database.py: cancel any still-open household_invites
+            # this user sent as inviter (2026-07-31 fix). Accepted invites
+            # are left alone — resolved historical audit trail.
+            cursor.execute(
+                """UPDATE household_invites
+                      SET cancelled_at = CURRENT_TIMESTAMP
+                    WHERE inviter_user_id = %s
+                      AND accepted_at IS NULL
+                      AND cancelled_at IS NULL""",
+                (user_id,))
 
             cursor.execute(
                 "SELECT table_name FROM information_schema.tables "
@@ -402,6 +421,77 @@ class PostgresDatabase:
                  WHERE (is_active IS NULL OR is_active = 1)
             """)
             return [dict(row) for row in cursor.fetchall()]
+
+    def find_orphaned_households(self, cap: int = None) -> List[Dict]:
+        """Mirrors database.py's find_orphaned_households exactly (%s
+        placeholders instead of ?, and Postgres enforces this FK for real so
+        this scan should always come back empty here — kept for parity and
+        so the repair tool works identically against either backend)."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            query = """
+                SELECT id, primary_user_id
+                  FROM households
+                 WHERE (is_active IS NULL OR is_active = 1)
+                   AND primary_user_id NOT IN (SELECT id FROM users)
+                 ORDER BY id
+            """
+            if cap:
+                cursor.execute(query + " LIMIT %s", (int(cap),))
+            else:
+                cursor.execute(query)
+            rows = cursor.fetchall()
+
+            out = []
+            for row in rows:
+                hh_id = row['id']
+                cursor.execute(
+                    "SELECT id, email FROM users WHERE household_id = %s "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (hh_id,))
+                members = cursor.fetchall()
+                other_members = [{'id': m['id'], 'email': m['email']} for m in members]
+                out.append({
+                    'household_id': hh_id,
+                    'primary_user_id': row['primary_user_id'],
+                    'other_members': other_members,
+                    'planned_action': 'promote_member' if other_members else 'deactivate',
+                })
+        return out
+
+    def repair_orphaned_household(self, household_id: str) -> Optional[Dict]:
+        """Mirrors database.py's repair_orphaned_household exactly (%s
+        placeholders instead of ?). Never hard-deletes."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, primary_user_id, is_active FROM households WHERE id = %s",
+                (household_id,))
+            hh = cursor.fetchone()
+            if not hh:
+                return None
+            if hh['is_active'] is not None and not hh['is_active']:
+                return None
+
+            cursor.execute(
+                "SELECT 1 FROM users WHERE id = %s", (hh['primary_user_id'],))
+            if cursor.fetchone():
+                return None
+
+            cursor.execute(
+                "SELECT id FROM users WHERE household_id = %s AND id != %s "
+                "AND (is_active IS NULL OR is_active = 1)",
+                (household_id, hh['primary_user_id']))
+            other = cursor.fetchone()
+            if other:
+                self._promote_household_member(cursor, household_id, other['id'])
+                return {'household_id': household_id, 'action': 'promote_member',
+                        'new_primary_user_id': other['id']}
+            else:
+                cursor.execute(
+                    "UPDATE households SET is_active = 0 WHERE id = %s",
+                    (household_id,))
+                return {'household_id': household_id, 'action': 'deactivate'}
 
     # ============ HOUSEHOLDS ============
 
