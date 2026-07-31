@@ -39,7 +39,7 @@
         <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Your free month ended on {{ trial_view.ends }}.</div>
         <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Your briefings are paused, not deleted. Adding a card starts them again tomorrow morning.</div>
     </div>
-    <p class="text-muted mb-20">$20/month, billed yearly. Cancel anytime from your dashboard.</p>
+    <p class="text-muted mb-20">$20/month, billed annually. Cancel anytime from your dashboard.</p>
 
     {% elif card_free_on %}
     {#- Card-free on but no trial stamp (older account, odd state). Say the least
@@ -85,13 +85,17 @@
     <form action="{{ url_for('billing_checkout') }}" method="POST">
         <button type="submit" class="btn btn-primary">{% if card_free_on %}Add card{% else %}Add card and keep my briefings{% endif %}</button>
     </form>
+    {#- PRICING FRAME (founder rule 2026-07-31): the monthly figure never
+        appears bare, because monthly-only is $24 and "$20/month" on its own
+        is a number she cannot actually get. The annual total is not stated
+        anywhere on this page: nothing is being charged yet. -#}
     <p style="color: #AEAEB2; font-size: 12px; margin-top: 16px;">
         {% if card_free_on and trial_view and trial_view.state == 'active' %}
-        Nothing is charged until {{ trial_view.ends }}. $20/month after. Cancel anytime from your dashboard.
+        Nothing is charged until {{ trial_view.ends }}. $20/month, billed annually, after that. Cancel anytime from your dashboard.
         {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
-        $20/month, billed yearly. Cancel anytime from your dashboard.
+        $20/month, billed annually. Cancel anytime from your dashboard.
         {% else %}
-        $0 today. $20/month after your free trial. Cancel anytime from your dashboard.
+        $0 today. $20/month, billed annually, after your free trial. Cancel anytime from your dashboard.
         {% endif %}
     </p>
 </div>

@@ -290,7 +290,7 @@ BRIEFING_CONTENT = {
             },
         ],
         'closer_narrative': "Last one. We hope you've enjoyed the view from the other side. Three days from now, this could be your real inbox. Sorted, scannable, signed off before your second cup.",
-        'cta_lead': "Connect your Gmail and the next briefing is your real one. Free for 30 days, from $20 a month. Cancel anytime.",
+        'cta_lead': "Connect your Gmail and the next briefing is your real one. Free for 30 days, then $20 a month, billed annually. Cancel anytime.",
         'cta_label': 'Start my 30-day free trial',
         'cta_fineprint': 'Free for 30 days. No charge until your trial ends. Cancel in two clicks.',
     },

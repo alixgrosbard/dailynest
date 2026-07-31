@@ -487,8 +487,17 @@ def process_incomplete_onboarding_emails(db: Database = None):
 
 def _trial_ending_charge_label(subscription_id: str):
     """The real amount a card-on-file customer is about to be charged, e.g.
-    '$240 for the year'. Returns None when we should NOT send her the
-    courtesy notice at all.
+    '$20 a month, billed annually as one payment of $240'. Returns None when we
+    should NOT send her the courtesy notice at all.
+
+    PRICING FRAME (founder rule 2026-07-31): everywhere else on the product the
+    annual total does not appear at all, because '$240' reads as expensive to a
+    parent deciding in thirty seconds. This is the one exception, and it is not
+    a loophole: this email tells her what is about to hit her statement, and a
+    notice about a real charge that hides the real number is the kind of small
+    dishonesty that produces card disputes. So both are stated, monthly first.
+    The monthly figure is DERIVED from the amount Stripe reports, never
+    hardcoded, so a customer on a different price is framed against her own.
 
     Read off her actual Stripe subscription rather than a constant, because a
     wrong number in a you-will-be-charged email is worse than no email. Every
@@ -533,9 +542,19 @@ def _trial_ending_charge_label(subscription_id: str):
             print(f"[TrialEnding] unusable price on {subscription_id} "
                   f"(amount={amount} currency={currency} interval={interval})")
             return None
+
+        def _money(d):
+            return f"${int(d)}" if d == int(d) else f"${d:.2f}"
+
         dollars = amount / 100
-        money = f"${int(dollars)}" if dollars == int(dollars) else f"${dollars:.2f}"
-        return f"{money} for the {interval}"
+        money = _money(dollars)
+        if interval == 'year':
+            # Lead with the monthly frame, then name the payment that actually
+            # lands. Rounded to cents; the exact total sits right beside it, so
+            # nothing here can mislead about what gets charged.
+            return (f"{_money(round(dollars / 12, 2))} a month, billed "
+                    f"annually as one payment of {money}")
+        return f"{money} for the month"
     except Exception as e:
         print(f"[TrialEnding] could not read price for {subscription_id}: {e}")
         return None

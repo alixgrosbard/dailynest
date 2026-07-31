@@ -525,7 +525,7 @@ def _build_rescue_v2_html(
         </div>
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          30 days free. $20/month after. Cancel anytime.
+          30 days free. Then $20/month, billed annually. Cancel anytime.
         </p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
@@ -558,7 +558,7 @@ def _build_rescue_v2_text(
         f"{intro_line}\n\n"
         f"{body_paragraph}\n\n"
         f"Finish setup: {finish_url}\n\n"
-        "30 days free. $20/month after. Cancel anytime.\n\n"
+        "30 days free. Then $20/month, billed annually. Cancel anytime.\n\n"
         "If you decided DailyNest isn't for you, no need to do anything. "
         "We won't email you about this again.\n\n"
         "Alix\n\n"
@@ -686,9 +686,13 @@ TRIAL_ENDING_MANAGE_URL = 'https://dailynest.io/settings/account'
 # Stated only in the no-card variant, where the customer hasn't picked a
 # cadence yet. The card-on-file variant never uses this: it states the real
 # amount read off her actual Stripe subscription, or it doesn't send.
+#
+# Monthly frame, no annual total (founder rule 2026-07-31). Nothing is being
+# charged to this reader, so there is no charge to name honestly; the only
+# thing "$240" does here is make the same price read as expensive.
 TRIAL_ENDING_PRICE_FINEPRINT = (
-    "$240 a year, which works out to $20 a month. Or $24 a month if you'd "
-    "rather pay monthly. Cancel anytime."
+    "$20 a month, billed annually. Or $24 a month if you'd rather pay "
+    "monthly. Cancel anytime."
 )
 
 
@@ -835,10 +839,12 @@ def build_trial_ending_email(variant: str, first_name: str,
     preview renders exactly what a customer would receive.
 
     variant: 'no_card' | 'no_card_final' | 'card_on_file'
-    charge_label: REQUIRED for 'card_on_file', e.g. '$240 for the year'. It is
-    read off the customer's real Stripe subscription by the caller; this
-    function refuses to invent one, because a wrong amount in a
-    you-will-be-charged email is worse than no email.
+    charge_label: REQUIRED for 'card_on_file', e.g. '$20 a month, billed
+    annually as one payment of $240'. It is read off the customer's real Stripe
+    subscription by the caller; this function refuses to invent one, because a
+    wrong amount in a you-will-be-charged email is worse than no email. This is
+    the ONE surface where the annual total is allowed to appear, because it is
+    the number about to hit her statement.
     """
     ends = trial_end_label_str
 

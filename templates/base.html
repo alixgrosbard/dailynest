@@ -78,6 +78,11 @@
     <!-- End Meta Pixel Code -->
 
     <!-- Structured Data -->
+    {#- PRICING FRAME (founder rule 2026-07-31): the offer price is the MONTHLY
+        figure, never the annual total, because this is what Google can surface
+        in a rich result. It read "20.75" until this sweep, which is a twelfth
+        of $249, an annual price we have not charged in a long time. No
+        customer has ever paid $20.75 for anything. -#}
     {% block structured_data %}
     <script type="application/ld+json">
     {
@@ -90,7 +95,7 @@
         "operatingSystem": "Web",
         "offers": {
             "@type": "Offer",
-            "price": "20.75",
+            "price": "20.00",
             "priceCurrency": "USD"
         }
     }

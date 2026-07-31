@@ -82,23 +82,23 @@ def test_card_on_file_user_gets_the_courtesy_notice_not_the_card_ask(
     """She will be charged automatically. Asking her for a card would be a
     false statement about her own account."""
     monkeypatch.setattr(drip_scheduler, '_trial_ending_charge_label',
-                        lambda sub_id: '$240 for the year')
+                        lambda sub_id: '$20 a month, billed annually as one payment of $240')
     make_user(temp_db, days_to_trial_end=3.5,
               subscription='sub_live', customer='cus_live')
     rec = Recorder()
     run(temp_db, rec)
     assert rec.variants == ['card_on_file']
-    assert rec.calls[0]['charge_label'] == '$240 for the year'
+    assert rec.calls[0]['charge_label'] == '$20 a month, billed annually as one payment of $240'
 
 
 def test_card_on_file_copy_never_asks_for_a_card(temp_db):
     email = build_trial_ending_email('card_on_file', 'Sarah', 'Friday, August 8',
-                                     charge_label='$240 for the year')
+                                     charge_label='$20 a month, billed annually as one payment of $240')
     blob = (email['subject'] + email['html_body'] + email['text_body']).lower()
     for forbidden in ('add a card', 'enter a credit card', 'add a payment method'):
         assert forbidden not in blob, f"card-on-file copy says {forbidden!r}"
     assert 'already have on file' in blob
-    assert '$240 for the year' in blob
+    assert '$20 a month, billed annually as one payment of $240' in blob
 
 
 def test_no_card_copy_never_claims_a_charge_is_coming(temp_db):
@@ -323,8 +323,14 @@ def _price(amount=24000, interval='year', currency='usd'):
 
 
 def test_charge_label_reads_the_real_subscription(monkeypatch):
+    """Monthly frame first, real total named (founder pricing rule
+    2026-07-31). Both halves are load-bearing: the frame because $240 as an
+    opening number reads as expensive, the total because this is a notice
+    about a charge that is actually going to land. See
+    tests/test_pricing_monthly_frame.py."""
     _stub_stripe(monkeypatch, {'status': 'trialing', **_price()})
-    assert drip_scheduler._trial_ending_charge_label('sub_1') == '$240 for the year'
+    assert drip_scheduler._trial_ending_charge_label('sub_1') == (
+        '$20 a month, billed annually as one payment of $240')
 
     _stub_stripe(monkeypatch, {'status': 'trialing',
                                **_price(amount=2400, interval='month')})
@@ -366,7 +372,7 @@ def test_card_on_file_send_is_skipped_when_the_amount_is_unknowable(
 def test_copy_has_no_em_dashes_and_no_emoji(variant):
     email = build_trial_ending_email(
         variant, 'Sarah', 'Friday, August 8',
-        charge_label='$240 for the year' if variant == 'card_on_file' else None)
+        charge_label='$20 a month, billed annually as one payment of $240' if variant == 'card_on_file' else None)
     for part in (email['subject'], email['html_body'], email['text_body']):
         assert '—' not in part
         assert '&mdash;' not in part
@@ -377,15 +383,19 @@ def test_copy_has_no_em_dashes_and_no_emoji(variant):
 def test_copy_names_the_real_end_date(variant):
     email = build_trial_ending_email(
         variant, 'Sarah', 'Friday, August 8',
-        charge_label='$240 for the year' if variant == 'card_on_file' else None)
+        charge_label='$20 a month, billed annually as one payment of $240' if variant == 'card_on_file' else None)
     assert 'Friday, August 8' in email['html_body']
     assert 'Friday, August 8' in email['text_body']
 
 
 def test_no_card_copy_states_the_price():
+    """Both cadences, monthly frame, no annual total. She has no card, so no
+    charge is coming and there is no real number to be honest about; "$240"
+    here would only make the same price read as expensive."""
     email = build_trial_ending_email('no_card', 'Sarah', 'Friday, August 8')
-    assert '$240 a year' in email['html_body']
+    assert '$20 a month, billed annually' in email['html_body']
     assert '$24 a month' in email['html_body']
+    assert '240' not in email['html_body']
 
 
 def test_trial_end_label_renders_in_the_customers_timezone():
@@ -408,6 +418,6 @@ def test_cta_urls_point_at_real_routes():
     ask = build_trial_ending_email('no_card', 'Sarah', 'Friday, August 8')
     assert TRIAL_ENDING_ADD_CARD_URL in ask['html_body']
     notice = build_trial_ending_email('card_on_file', 'Sarah', 'Friday, August 8',
-                                      charge_label='$240 for the year')
+                                      charge_label='$20 a month, billed annually as one payment of $240')
     assert TRIAL_ENDING_MANAGE_URL in notice['html_body']
     assert TRIAL_ENDING_ADD_CARD_URL not in notice['html_body']

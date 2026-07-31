@@ -15071,7 +15071,8 @@ def admin_preview_trial_ending():
 
     Usage: /admin/preview-trial-ending?key=...&email=you@example.com
            optional: &ends=2026-08-08  (the date the copy should name)
-                     &charge=$240 for the year  (card-on-file amount)
+                     &charge=$20 a month, billed annually as one payment of
+                             $240   (card-on-file amount)
 
     Deliberately bypasses everything the real processor honors: the CRM pause,
     TRIAL_ENDING_EMAIL_ENABLED, eligibility, the once-ever stamps, and Stripe.
@@ -15097,7 +15098,8 @@ def admin_preview_trial_ending():
             return {'error': f"could not parse ends={ends_raw!r}"}, 400
     else:
         ends_label = trial_end_label(datetime.now() + timedelta(days=4))
-    charge_label = (request.args.get('charge') or '').strip() or '$240 for the year'
+    charge_label = ((request.args.get('charge') or '').strip()
+                    or '$20 a month, billed annually as one payment of $240')
 
     db = Database()
     user = db.get_user_by_email(email_target)
