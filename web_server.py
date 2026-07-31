@@ -3029,15 +3029,16 @@ def onboard_schedule():
 
     if request.method == 'POST':
         timezone = request.form.get('timezone', 'America/New_York')
+        # Twice-daily retired for new signups 2026-07-31 (founder). The option
+        # is gone from the form, and this allowlist means a hand-crafted POST
+        # can't put a brand-new account into a state we no longer sell.
+        # Existing twice-daily customers are unaffected -- they never come
+        # through onboarding again.
         digest_frequency = request.form.get('digest_frequency', 'daily')
+        if digest_frequency not in ('daily', 'weekdays', 'weekly'):
+            digest_frequency = 'daily'
 
-        # Handle time fields based on frequency
-        if digest_frequency == 'twice_daily':
-            morning = request.form.get('digest_time_morning', '07:00')
-            evening = request.form.get('digest_time_evening', '19:00')
-            digest_time = f"{morning},{evening}"
-        else:
-            digest_time = request.form.get('digest_time', '07:00')
+        digest_time = request.form.get('digest_time', '07:00')
 
         # Map the form value to digest_frequency + digest_days (same logic as settings_digest)
         if digest_frequency == 'weekdays':
@@ -4667,7 +4668,14 @@ def settings_digest():
     # Map the single form value to the two underlying DB fields.
     if freq_value == 'weekdays':
         digest_frequency, digest_days = 'daily', 'weekdays'
-    elif freq_value == 'twice_daily':
+    elif freq_value == 'twice_daily' and existing.get('digest_frequency') == 'twice_daily':
+        # Twice-daily is retired, but a customer who ALREADY has it keeps it.
+        # Deliberately not `elif freq_value == 'twice_daily'`: the settings form
+        # only renders that option for someone already on it, so this branch is
+        # "she saved the page without changing her schedule", not a way back on.
+        # Dropping the branch outright would have coerced her to plain daily on
+        # her next save of anything -- the exact silent reschedule this session
+        # is here to stop.
         digest_frequency, digest_days = 'twice_daily', 'everyday'
     elif freq_value == 'weekly':
         # Save the user's chosen day (mon/tue/.../sun); scheduler reads digest_days

@@ -21,10 +21,15 @@
     <form action="{{ url_for('onboard_schedule') }}" method="POST">
         <div class="form-group">
             <label for="digest_frequency">Frequency</label>
+            {#- "Twice daily" retired for new signups 2026-07-31 (founder). The
+                option, its morning/evening pair of selects, and the POST branch
+                that built the "07:00,19:00" comma value are all gone. Existing
+                twice-daily customers are untouched on purpose: scheduler.py
+                still honors the pair, and settings still shows it to whoever
+                already has it. -#}
             <select id="digest_frequency" name="digest_frequency" onchange="toggleTimeFields()">
                 <option value="daily" selected>Daily (recommended)</option>
                 <option value="weekdays">Weekdays only (Mon–Fri)</option>
-                <option value="twice_daily">Twice daily</option>
                 <option value="weekly">Weekly summary</option>
             </select>
         </div>
@@ -55,28 +60,6 @@
                 <option value="20:00">8:00 PM</option>
                 <option value="21:00">9:00 PM</option>
             </select>
-        </div>
-
-        <div id="twice-time" style="display: none;">
-            <div class="form-group">
-                <label for="digest_time_morning">Morning digest</label>
-                <select id="digest_time_morning" name="digest_time_morning">
-                    <option value="06:00">6:00 AM</option>
-                    <option value="07:00" selected>7:00 AM</option>
-                    <option value="08:00">8:00 AM</option>
-                    <option value="09:00">9:00 AM</option>
-                </select>
-            </div>
-            <div class="form-group">
-                <label for="digest_time_evening">Evening digest</label>
-                <select id="digest_time_evening" name="digest_time_evening">
-                    <option value="17:00">5:00 PM</option>
-                    <option value="18:00">6:00 PM</option>
-                    <option value="19:00" selected>7:00 PM</option>
-                    <option value="20:00">8:00 PM</option>
-                    <option value="21:00">9:00 PM</option>
-                </select>
-            </div>
         </div>
 
         <div class="form-group">
@@ -204,8 +187,6 @@ document.addEventListener('change', function(e) {
 
 function toggleTimeFields() {
     var freq = document.getElementById('digest_frequency').value;
-    document.getElementById('single-time').style.display = (freq === 'daily' || freq === 'weekdays' || freq === 'weekly') ? '' : 'none';
-    document.getElementById('twice-time').style.display = freq === 'twice_daily' ? '' : 'none';
     document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
 }
 

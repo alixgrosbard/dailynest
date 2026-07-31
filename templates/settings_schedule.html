@@ -69,12 +69,28 @@
 
         <div class="form-group">
             <label for="digest_frequency">Frequency</label>
+            {#- "Twice daily" is retired: new signups are no longer offered it
+                (onboard/schedule.html). Anyone ALREADY on it keeps it, and keeps
+                seeing it here, because a control that can't represent her
+                setting is how Fix 1's bug happened -- it would show her "Daily"
+                and move her off twice-daily the next time she saved anything.
+                Moving off it stays available and stays her decision; there is
+                just no way back on. -#}
             <select id="digest_frequency" name="digest_frequency" onchange="toggleWeeklyDay()">
                 <option value="daily" {% if current_freq == 'daily' %}selected{% endif %}>Daily (every day)</option>
                 <option value="weekdays" {% if current_freq == 'weekdays' %}selected{% endif %}>Weekdays only (Mon-Fri)</option>
-                <option value="twice_daily" {% if current_freq == 'twice_daily' %}selected{% endif %}>Twice daily</option>
+                {% if current_freq == 'twice_daily' %}
+                <option value="twice_daily" selected>Twice daily (morning and evening)</option>
+                {% endif %}
                 <option value="weekly" {% if current_freq == 'weekly' %}selected{% endif %}>Weekly summary</option>
             </select>
+            {% if current_freq == 'twice_daily' %}
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5; margin: 8px 0 0;">
+                You're on twice daily, at {{ _cur_time|format_time }}. You can switch to a single
+                daily digest any time. We're not offering twice daily to new accounts, so switching
+                away is a one-way door.
+            </p>
+            {% endif %}
         </div>
 
         {# Default to 'sun' for legacy weekly users whose digest_days is 'everyday' #}
