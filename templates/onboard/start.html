@@ -1,12 +1,19 @@
 {% extends "base.html" %}
 
-{% block title %}Welcome to DailyNest{% endblock %}
+{% block title %}Pick up where you left off - DailyNest{% endblock %}
 
 {% block content %}
+{#- 2026-07-31: this screen is NOT the first thing a new signup sees. New
+    users go straight to /onboard/children; the only way here is index()
+    routing a RETURNING, incomplete user to /onboard (web_server ~:1279). It
+    was greeting that returning parent as brand new, and the old subhead led
+    with the machine ("...will automatically find school emails"), the only
+    such line in the funnel and the wrong register for this audience. It is a
+    resume screen now. -#}
 <div style="padding: 40px 0; text-align: center;">
     <img src="/static/logo.svg" alt="DailyNest" style="height: 44px; margin-bottom: 20px;">
     <div class="step-indicator">Getting started</div>
-    <h1>Welcome to DailyNest</h1>
+    <h1>Pick up <em>where you left off.</em></h1>
     {#- 2026-07-30 (founder): the two subheads here were deleted, not reworded.
         Both promised a shorter setup than the next screen delivers -- kids,
         school and grade are required fields on the children step (see
@@ -17,7 +24,7 @@
 
 <div class="card" style="text-align: center;">
     <p style="color: var(--text); font-size: 15px; margin-bottom: 8px; line-height: 1.6;">
-        Your Gmail is connected. Our AI will automatically find school emails, activity updates, and everything kid-related.
+        Your Gmail is connected. Two quick questions and your first briefing is on its way.
     </p>
     <a href="{{ url_for('onboard_children') }}" class="btn btn-primary">Let's go</a>
 </div>
