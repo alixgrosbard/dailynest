@@ -112,7 +112,14 @@ class TestSchedulePageOffersTheChoice(unittest.TestCase):
     def test_prices_are_rendered_not_hardcoded(self):
         self.assertIn('{{ price_annual_monthly }}', self.html)
         self.assertIn('{{ price_monthly }}', self.html)
-        self.assertIn('{{ price_annual_total }}', self.html)
+
+    def test_annual_total_is_not_shown_at_checkout(self):
+        # Founder rule 2026-07-31: lead with the monthly figure, never
+        # headline the annual total. This is the last screen before Stripe,
+        # so it's the highest-stakes place for that rule to hold.
+        self.assertNotIn('{{ price_annual_total }}', self.html)
+        self.assertNotIn('$240', self.html)
+        self.assertNotIn('$300', self.html)
 
     def test_no_emdashes(self):
         self.assertNotIn('—', self.html)

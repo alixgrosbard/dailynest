@@ -3479,7 +3479,6 @@ def onboard_schedule():
         is_household_plan=_is_household,
         price_monthly=('$28' if _is_household else '$24'),
         price_annual_monthly=('$25' if _is_household else '$20'),
-        price_annual_total=('$300' if _is_household else '$240'),
     )
 
 
