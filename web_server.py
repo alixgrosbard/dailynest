@@ -2286,18 +2286,35 @@ def _inapp_arrival(resp_cookies):
     handoff without its attribution. With the flag off nobody generates
     these URLs, and a hand-crafted one only mislabels its own visitor.
 
-    Returns the app she escaped from, or ''.
+    TWO SHAPES OF ARRIVAL. The button spells the attribution out in the
+    query string; an SMS arrival carries only `ht=<token>` and the real
+    params are fetched from the server-side stash. When a token is
+    present it is the ONLY source — the rest of the query string is
+    ignored, so `?ht=<valid>&hl=…` can't smuggle anything alongside it.
+    A token that has expired or never existed yields no attribution at
+    all, which is the correct failure: it costs an ad click its credit
+    and nothing else.
+
+    Returns the effective params mapping, which the caller reads for the
+    returning-user hint (it isn't in request.args on an SMS arrival).
     """
-    app_name = (request.args.get(inapp_browser.APP_PARAM) or '')[:24]
+    args = request.args
+    token = (request.args.get(inapp_browser.SMS_TOKEN_PARAM) or '').strip()
+    if token:
+        stashed = inapp_browser.resolve_sms_token(token)
+        args = stashed if stashed is not None else {}
+        print(f"[inapp] sms_token_arrival resolved={stashed is not None}")
+
+    app_name = (args.get(inapp_browser.APP_PARAM) or '')[:24]
     restored = []
     try:
         if 'user_id' not in session:
             # Same guard as _capture_attribution: never overwrite an
             # existing user's original attribution.
-            restored = inapp_browser.rehydrate(request.args, session)
+            restored = inapp_browser.rehydrate(args, session)
         # Referral credit rides as the signed /r/<code> form, so we
         # re-derive the user_id here instead of trusting a raw id in a URL.
-        code = (request.args.get('hk') or '').strip()
+        code = (args.get('hk') or '').strip()
         if code and referral_codes.referral_flow_enabled():
             ref_id = referral_codes.user_id_for_referral_code(code)
             if ref_id:
@@ -2309,25 +2326,11 @@ def _inapp_arrival(resp_cookies):
         print(f"[inapp] arrival rehydrate failed (non-fatal): {e}")
     print(f"[inapp] handoff_arrival app={app_name or 'unknown'} "
           f"carried={','.join(restored) if restored else 'none'}")
-    return app_name
+    return args
 
 
-def _inapp_handoff_url(app_name, is_returning, sms_safe=False):
-    """The URL every escape points at: /auth/login in her real browser,
-    carrying the pre-auth session as query params. Returns None if it
-    can't be built.
-
-    NOT a credential. It bypasses nothing — she still does Google OAuth
-    on arrival. That is what makes it safe to hand to the SMS path, where
-    the link leaves our control entirely.
-
-    Shared by the banner and by /auth/inapp-send-link so the texted link
-    and the tapped button can't drift apart and lose her attribution.
-
-    `sms_safe=True` narrows what rides along, because the SMS variant is
-    read as prose on a lock screen while the button variant is never read
-    at all. See inapp_browser.SMS_EXCLUDED_CARRY_KEYS.
-    """
+def _inapp_carry_params(app_name, is_returning):
+    """The pre-auth session, flattened into handoff query params."""
     ref_code = None
     try:
         raw_ref = request.cookies.get('dn_ref')
@@ -2335,16 +2338,53 @@ def _inapp_handoff_url(app_name, is_returning, sms_safe=False):
             ref_code = referral_codes.referral_code_for(raw_ref)
     except Exception:
         ref_code = None
-
-    params = inapp_browser.carry_params(
+    return inapp_browser.carry_params(
         session, app_name=app_name, is_returning=is_returning,
-        referral_code=ref_code, sms_safe=sms_safe,
-    )
+        referral_code=ref_code)
+
+
+def _inapp_handoff_url(app_name, is_returning):
+    """The URL the BUTTON points at: /auth/login in her real browser,
+    carrying the pre-auth session as query params. Returns None if it
+    can't be built.
+
+    NOT a credential. It bypasses nothing — she still does Google OAuth
+    on arrival.
+
+    The SMS path does NOT use this. It carries an opaque token instead,
+    because this URL's query string is chosen by the sender and the SMS
+    variant is read as prose by the recipient. See _inapp_sms_url.
+    """
+    try:
+        return url_for('auth_login', _external=True, _scheme='https',
+                       **_inapp_carry_params(app_name, is_returning))
+    except Exception as e:
+        print(f"[inapp] handoff url build failed (non-fatal): {e}")
+        return None
+
+
+def _inapp_sms_url(app_name, is_returning):
+    """The URL we TEXT. `?dnh=1&ht=<token>` and nothing else.
+
+    The attribution is stashed server-side under the token rather than
+    spelled out in the link, because every value in the button's query
+    string is chosen by whoever is at the keyboard and this link is read
+    by somebody else. A full round of sanitizing those values was not
+    enough (inapp_browser's SMS HANDOFF TOKEN block has the two failures).
+
+    Falls back to a bare `?dnh=1` if the token map is full: an
+    unattributed handoff still signs her in, which is the job.
+    """
+    token = inapp_browser.mint_sms_token(
+        _inapp_carry_params(app_name, is_returning))
+    params = {inapp_browser.MARKER: '1'}
+    if token:
+        params[inapp_browser.SMS_TOKEN_PARAM] = token
     try:
         return url_for('auth_login', _external=True, _scheme='https',
                        **params)
     except Exception as e:
-        print(f"[inapp] handoff url build failed (non-fatal): {e}")
+        print(f"[inapp] sms handoff url build failed (non-fatal): {e}")
         return None
 
 
@@ -2449,6 +2489,9 @@ def inapp_send_link():
                   receives this, and we don't tell the requester that's
                   why, because confirming a number's opt-out state to
                   whoever typed it is a leak.
+      body        the link carries an opaque token and no attribution, so
+                  nothing the sender chose is rendered into a message
+                  delivered to someone else. See _inapp_sms_url.
 
     NOTHING IS PERSISTED. No user row, no phone column, no drip list. She
     has no account and has consented to exactly one message. send_sms's
@@ -2502,9 +2545,11 @@ def inapp_send_link():
         request.cookies.get('dn_authed') == '1'
         or bool(_verify_remember_token(request.cookies.get(REMEMBER_COOKIE_NAME)))
     )
-    # sms_safe: this URL is visible prose on a lock screen, not a button
-    # label. Narrower than the one the Safari button gets.
-    target = _inapp_handoff_url(result.app_name, is_returning, sms_safe=True)
+    # Minted only now, AFTER reserve_sms_send granted above. Minting
+    # before the cap check would rebuild the allocate-on-refusal leak
+    # that reserve_sms_send had to be rewritten to remove, in a second
+    # map.
+    target = _inapp_sms_url(result.app_name, is_returning)
     if not target:
         print(f"[inapp] send_link ip={ip or 'unknown'} phone=...{last4} "
               f"result=no_target")
@@ -2602,8 +2647,9 @@ def auth_login():
     # branch below, because the carried "she's a returning user" hint is
     # the only thing that survives the cookie-jar change.
     _inapp_cookies = []
+    _inapp_args = request.args
     if (request.args.get(inapp_browser.MARKER) or '') == '1':
-        _inapp_arrival(_inapp_cookies)
+        _inapp_args = _inapp_arrival(_inapp_cookies)
 
     # Safari ITP silent-recovery (May 2026): if the user has a valid
     # remember cookie OR the dn_authed marker, attempt prompt=none
@@ -2624,8 +2670,10 @@ def auth_login():
         # Carried across the handoff: dn_authed and the remember cookie
         # live in the webview's cookie jar, so without this a six-month
         # customer who escapes to Safari gets the first-time
-        # "Connect your Gmail to get started" pitch.
-        or (request.args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
+        # "Connect your Gmail to get started" pitch. Read off the
+        # arrival's effective params, not request.args — on an SMS
+        # arrival the hint is in the token stash, not the URL.
+        or (_inapp_args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
     )
     inapp = _inapp_login_treatment(is_returning)
     if inapp is None and not _inapp_cookies:

@@ -36,8 +36,10 @@ def inapp_browser_failed_message():
 def _clean_limits():
     import inapp_browser
     inapp_browser.reset_sms_rate_limits()
+    inapp_browser.reset_sms_tokens()
     yield
     inapp_browser.reset_sms_rate_limits()
+    inapp_browser.reset_sms_tokens()
 
 
 @pytest.fixture
@@ -190,8 +192,8 @@ def test_body_carries_the_real_handoff_url(client, monkeypatch, sends):
     body = sends[-1]['body']
     assert 'https://localhost/auth/login?' in body
     assert 'dnh=1' in body          # the arrival marker that rehydrates
-    assert 'hg=Instagram' in body   # which app she escaped from
-    assert body.startswith('DailyNest sign-in link.')
+    assert '&ht=' in body           # the opaque id the attribution hides behind
+    assert body.startswith('DailyNest: tap this to finish signing in')
     assert 'Reply STOP to opt out.' in body
 
 
@@ -208,29 +210,15 @@ def test_send_is_forced_past_quiet_hours_and_gets_a_db(client, monkeypatch, send
     assert sends[-1]['timeout'] <= 10
 
 
-def test_carried_session_survives_into_the_text(app, monkeypatch, sends):
-    """The texted link has to be the SAME url the Safari button points at,
-    attribution included, or the second door costs her the credit."""
-    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    from flask import session
-    from web_server import inapp_send_link
-    with app.test_request_context(
-            '/auth/inapp-send-link', method='POST',
-            json={'phone': '2053907434'},
-            headers={'User-Agent': INSTAGRAM_IOS}):
-        session['signup_cohort'] = 'demo_funnel'
-        session['utm_source'] = 'meta'
-        session['utm_campaign'] = 'sept-mom-01'
-        inapp_send_link()
-    body = sends[-1]['body']
-    assert 'hc=demo_funnel' in body
-    assert 'us=meta' in body
-    assert 'ug=sept-mom-01' in body
+# The attribution round trip now lives in
+# test_attribution_survives_the_round_trip below: it is no longer visible
+# in the body, so asserting on the body would test the wrong surface.
 
 
 # ------------------------------------------- the SMS body is read prose
 
 PHISH = 'YOUR ACCOUNT IS LOCKED: CALL 855-555-0142 NOW TO VERIFY'
+PHISH_PATH = '/YOUR-ACCOUNT-IS-LOCKED-CALL-855-555-0142-NOW-TO-VERIFY'
 
 
 def _send_with_session(app, seed, phone='2053907434'):
@@ -246,114 +234,256 @@ def _send_with_session(app, seed, phone='2053907434'):
         inapp_send_link()
 
 
-def test_the_referer_never_rides_into_the_text(app, monkeypatch, sends):
-    """referer_url is the raw HTTP Referer header, 300 characters of
-    anything the sender chooses, and it buys nothing in a text message.
-    Review produced a fake bank-fraud warning in a body sent from our own
-    verified number this way."""
+def _texted_url(sends):
+    return sends[-1]['body'].split('Reply STOP to opt out. ')[1]
+
+
+def test_the_texted_link_carries_nothing_but_a_token(app, monkeypatch, sends):
+    """The whole answer. Not a narrowed param set, not a sanitized one:
+    the query string is `dnh=1&ht=<token>` and there is nowhere for a
+    sender-chosen value to appear in a message sent to someone else."""
+    import inapp_browser
+    from urllib.parse import urlsplit, parse_qs
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    _send_with_session(app, {'referer_url': PHISH})
+    _send_with_session(app, {
+        'referer_url': PHISH,
+        'utm_campaign': 'Chase-Bank-Security',
+        'landing_path': PHISH_PATH,
+        'utm_source': 'meta',
+    })
+    q = parse_qs(urlsplit(_texted_url(sends)).query)
+    assert sorted(q) == ['dnh', inapp_browser.SMS_TOKEN_PARAM]
     body = sends[-1]['body']
-    assert 'hr=' not in body
+    for trace in ('LOCKED', '855', 'Chase', 'meta', 'hr=', 'ug=', 'hl='):
+        assert trace not in body, trace
+
+
+def test_the_reviewers_attack_end_to_end(client, monkeypatch, sends):
+    """ROUND 2's PROOF, verbatim, over real HTTP with no session poking.
+
+    The attacker primes their OWN session with one GET (rehydrate() writes
+    landing_path straight from the query string, and _inapp_arrival reaches
+    it on any dnh=1 request with no flag required), then POSTs a stranger's
+    number. This used to text that string to the stranger.
+    """
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    r = client.get('/auth/login?dnh=1&hl=' + PHISH_PATH,
+                   headers={'User-Agent': INSTAGRAM_IOS})
+    assert r.status_code == 200
+    assert _post(client, '2053907434').status_code == 200
+    body = sends[-1]['body']
+    assert PHISH_PATH not in body
     assert 'LOCKED' not in body
     assert '855' not in body
+    assert 'VERIFY' not in body
 
 
-def test_the_safari_button_still_carries_the_referer(app, monkeypatch):
-    """The narrowing is SMS-only. Nobody reads the button's href as prose,
-    and dropping attribution from it would be a real cost for no gain."""
+@pytest.mark.parametrize('key,param', [
+    ('referer_url', 'hr'), ('utm_campaign', 'ug'), ('utm_content', 'ut'),
+    ('utm_source', 'us'), ('utm_medium', 'um'), ('landing_path', 'hl'),
+    ('signup_cohort', 'hc'), ('referrer_id', 'hi'),
+])
+def test_no_carried_key_can_reach_the_body_by_any_route(
+        client, monkeypatch, sends, key, param):
+    """The round-2 lesson generalized. It was never about landing_path:
+    EVERY carried key is writable from the query string through
+    rehydrate(), so each one is driven through the real GET-then-POST and
+    asserted absent. A new entry in CARRY_KEYS should be added here."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    client.get(f'/auth/login?dnh=1&{param}=ZZmarkerZZ',
+               headers={'User-Agent': INSTAGRAM_IOS})
+    assert _post(client, '2053907434').status_code == 200
+    assert 'ZZmarkerZZ' not in sends[-1]['body']
+    assert f'{param}=' not in sends[-1]['body']
+
+
+def test_the_safari_button_still_carries_everything(app, monkeypatch):
+    """The token treatment is SMS-only. Nobody reads the button's href as
+    prose, and stripping its attribution would be a real cost for nothing."""
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     from flask import session
     from web_server import auth_login
     with app.test_request_context('/auth/login',
                                   headers={'User-Agent': INSTAGRAM_IOS}):
         session['referer_url'] = 'https://school.example.org/newsletter'
+        session['utm_campaign'] = 'sept-mom-01'
         rv = auth_login()
         body = rv if isinstance(rv, str) else rv.get_data(as_text=True)
     assert 'hr=' in body
+    assert 'ug=sept-mom-01' in body
 
 
-def _texted_url(sends):
-    return sends[-1]['body'].split('Reply STOP to opt out. ')[1]
-
-
-def test_free_text_attribution_is_reduced_to_a_safe_charset(app, monkeypatch, sends):
-    """utm_* comes from the sender's own ad click. Colons, spaces and
-    punctuation are what let a query string read as a sentence."""
+def test_attribution_survives_the_round_trip(client, monkeypatch, sends):
+    """The token has to actually WORK, or this trades a phishing hole for
+    a broken funnel. Prime a session, send, then follow the texted link
+    and check the attribution landed."""
+    from urllib.parse import urlsplit
+    from flask import session
+    from web_server import auth_login
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    _send_with_session(app, {
-        'utm_campaign': PHISH,
-        'utm_content': 'CALL: 855 555 0142',
-        'utm_source': 'meta',
+    _send_with_session(client.application, {
+        'signup_cohort': 'demo_funnel', 'utm_source': 'meta',
+        'utm_campaign': 'sept-mom-01', 'landing_path': '/back-to-school',
     })
-    url = _texted_url(sends)
-    query = url.split('?', 1)[1]
-    for bad in (':', ' ', '%20', '%3A', '%3a', '.', '!'):
-        assert bad not in query, (bad, query)
-    # Legitimate attribution is untouched by the charset.
-    assert 'us=meta' in query
+    landing = '/auth/login?' + urlsplit(_texted_url(sends)).query
+    with client.application.test_request_context(
+            landing, headers={'User-Agent': REAL_SAFARI}):
+        auth_login()
+        s = dict(session)
+    assert s['signup_cohort'] == 'demo_funnel'
+    assert s['utm_source'] == 'meta'
+    assert s['utm_campaign'] == 'sept-mom-01'
+    assert s['landing_path'] == '/back-to-school'
+    assert s['inapp_handoff'] == 'Instagram'
 
 
-def test_the_charset_kills_a_typeable_domain(app, monkeypatch, sends):
-    """Caught by this test on the first cut, which allowed '.' and '/':
-    it produced `us=https//evil.example.com` inside a body we would have
-    sent from our verified number. A domain someone can type reads worse
-    in a text than the prose the charset was added to stop."""
+def test_the_returning_user_hint_survives_the_token(client, monkeypatch, sends):
+    """hz isn't in the URL any more, so the copy branch has to read it off
+    the stash. Without this a six-month customer gets the first-time pitch."""
+    from urllib.parse import urlsplit
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    client.set_cookie('dn_authed', '1', domain='localhost')
+    assert _post(client, '2053907434').status_code == 200
+    landing = '/auth/login?' + urlsplit(_texted_url(sends)).query
+    client.delete_cookie('dn_authed', domain='localhost')
+    body = client.get(landing + '&show_login=1',
+                      headers={'User-Agent': REAL_SAFARI}).get_data(as_text=True)
+    assert 'Welcome back' in body
+    assert 'Connect your Gmail to get started' not in body
+
+
+def test_a_token_is_readable_more_than_once(app, monkeypatch, sends):
+    """NOT single-use on purpose. iMessage and some carriers fetch the URL
+    to build a link preview; a one-shot token would be burned by that
+    preview and her real tap would arrive with no attribution."""
+    import inapp_browser
+    from urllib.parse import urlsplit, parse_qs
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {'utm_source': 'meta'})
+    token = parse_qs(urlsplit(_texted_url(sends)).query)[
+        inapp_browser.SMS_TOKEN_PARAM][0]
+    for _ in range(3):
+        assert inapp_browser.resolve_sms_token(token)['us'] == 'meta'
+
+
+def test_an_expired_token_costs_attribution_and_nothing_else(app, monkeypatch):
+    """Fail open. A miss means an unattributed signup, never an error."""
+    import inapp_browser
+    from flask import session
+    from web_server import auth_login
+    token = inapp_browser.mint_sms_token({'us': 'meta'}, now=1000.0)
+    assert inapp_browser.resolve_sms_token(token, now=1000.0) == {'us': 'meta'}
+    stale = 1000.0 + inapp_browser.SMS_TOKEN_TTL_SECONDS + 1
+    assert inapp_browser.resolve_sms_token(token, now=stale) is None
+    with app.test_request_context(
+            f'/auth/login?dnh=1&ht={token}&show_login=1',
+            headers={'User-Agent': REAL_SAFARI}):
+        inapp_browser.reset_sms_tokens()
+        rv = auth_login()
+        s = dict(session)
+    assert (rv if isinstance(rv, str) else rv.get_data(as_text=True))
+    assert 'utm_source' not in s
+
+
+def test_a_guessed_token_grants_nothing(app):
+    import inapp_browser
+    assert inapp_browser.resolve_sms_token('not-a-real-token') is None
+    assert inapp_browser.resolve_sms_token('') is None
+    assert inapp_browser.resolve_sms_token(None) is None
+    assert inapp_browser.resolve_sms_token('x' * 5000) is None
+
+
+def test_a_token_cannot_be_smuggled_alongside_query_params(app, monkeypatch, sends):
+    """When a token resolves it is the ONLY source of attribution, so
+    `?ht=<valid>&hl=<hostile>` can't ride in beside it."""
+    import inapp_browser
+    from urllib.parse import urlsplit, parse_qs
+    from flask import session
+    from web_server import auth_login
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {'utm_source': 'meta'})
+    token = parse_qs(urlsplit(_texted_url(sends)).query)[
+        inapp_browser.SMS_TOKEN_PARAM][0]
+    with app.test_request_context(
+            f'/auth/login?dnh=1&ht={token}&hl={PHISH_PATH}&ug=evil'
+            '&show_login=1', headers={'User-Agent': REAL_SAFARI}):
+        auth_login()
+        s = dict(session)
+    assert s['utm_source'] == 'meta'
+    assert s.get('landing_path') != PHISH_PATH
+    assert 'landing_path' not in s
+    assert s.get('utm_campaign') != 'evil'
+
+
+def test_the_token_map_is_bounded_and_only_grows_on_a_grant(client, monkeypatch, sends):
+    """Same shape of risk as the refusal leak, so it gets the same kind of
+    test rather than an assumption. Tokens are minted only AFTER
+    reserve_sms_send grants, so the map is bounded by the global send cap."""
     import inapp_browser
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    _send_with_session(app, {'utm_source': 'https://evil.example.com'})
-    assert 'evil.example.com' not in _texted_url(sends)
-    assert inapp_browser._sms_safe('https://evil.example.com') == 'httpsevilexamplecom'
-    assert inapp_browser._sms_safe(PHISH) == 'YOURACCOUNTISLOCKEDCALL855-555-0142NOWTOVERIFY'
+    granted = 0
+    for i in range(500):
+        r = _post(client, '20155501%02d' % (i % 100), ip='198.18.0.%d' % (i % 250))
+        granted += 1 if r.status_code == 200 else 0
+    assert granted == inapp_browser.SMS_SENDS_GLOBAL_PER_HOUR
+    assert inapp_browser.sms_token_count() == granted
+    assert inapp_browser.sms_token_count() <= inapp_browser.SMS_TOKEN_MAX
 
 
-def test_the_one_real_path_value_keeps_its_slash(app, monkeypatch, sends):
-    """landing_path is a path and has a single writer that takes a
-    hardcoded literal, so mangling it would cost real attribution to
-    defend against an input that can't be attacked."""
+def test_a_full_token_map_still_sends_just_without_attribution(app, monkeypatch, sends):
+    """Fail open at the ceiling too: the point of the text is signing in,
+    and attribution is the cheaper thing to lose."""
+    import inapp_browser
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    _send_with_session(app, {'landing_path': '/back-to-school'})
+    for i in range(inapp_browser.SMS_TOKEN_MAX):
+        inapp_browser.mint_sms_token({'us': 'filler%d' % i})
+    assert inapp_browser.mint_sms_token({'us': 'meta'}) == ''
+    _send_with_session(app, {'utm_source': 'meta'})
     url = _texted_url(sends)
-    assert ('hl=%2Fback-to-school' in url or 'hl=/back-to-school' in url)
+    assert url.endswith('/auth/login?dnh=1')
+    assert 'meta' not in sends[-1]['body']
 
 
-def test_the_link_still_points_at_us_no_matter_what_is_primed(app, monkeypatch, sends):
-    """The part that was never in doubt, pinned anyway: host and path come
-    from url_for, so no primed session can redirect the recipient."""
+def test_the_link_points_at_us_no_matter_what_is_primed(app, monkeypatch, sends):
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
     _send_with_session(app, {
         'utm_source': 'https://evil.example.com',
-        'utm_campaign': '@evil.example.com',
         'referer_url': 'https://evil.example.com/login',
     })
     url = _texted_url(sends)
-    assert url.startswith('https://localhost/auth/login?')
+    assert url.startswith('https://localhost/auth/login?dnh=1&ht=')
     assert 'evil.example.com' not in url
 
 
-def test_sanitizing_is_mitigation_not_elimination(app, monkeypatch, sends):
-    """HONEST PIN, so nobody reads the fix as bigger than it is. A
-    hyphenated phrase passes the charset unchanged. Eliminating this means
-    carrying an opaque handoff id instead of the params; flagged to the
-    architect, not built here. If that ever ships, DELETE this test."""
+def test_the_body_fits_in_one_sms_segment(app, monkeypatch, sends):
+    """The side benefit of carrying nothing: no query soup, so a normal
+    send is one segment (160 GSM-7 chars) instead of two, and no ad
+    campaign name can silently push it to three.
+
+    MEASURED AGAINST THE PRODUCTION HOST, not the test server. Under
+    SERVER_NAME='localhost' the URL is 8 chars shorter, which is exactly
+    enough to hide the real 164 this copy started at.
+    """
+    import inapp_browser
+    from urllib.parse import urlsplit, parse_qs
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    _send_with_session(app, {'utm_campaign': 'Chase-Bank-Security'})
-    assert 'Chase-Bank-Security' in sends[-1]['body']
-
-
-def test_landing_path_is_not_attacker_controlled_in_the_first_place(app):
-    """Review's example included hl=/URGENT-ACTION-REQUIRED. Worth pinning
-    that session['landing_path'] has exactly one writer and it takes a
-    hardcoded literal from the route, never request input — so that half
-    of the example is not reachable through a real request. Sanitized
-    anyway; this test is here so the claim doesn't rot."""
-    import re
-    src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), 'web_server.py')).read()
-    writers = re.findall(r"session\['landing_path'\]\s*=\s*(.+)", src)
-    assert writers == ['landing_path[:200]']
-    for call in re.findall(r'_capture_attribution\(landing_path=(.+?)\)', src):
-        assert call.startswith("'"), call
+    _send_with_session(app, {
+        'utm_campaign': 'a-very-long-back-to-school-campaign-name-2026',
+        'referer_url': 'https://some.school.example.org/very/long/path',
+        'utm_content': 'variant-b-headline-test-cell-four',
+    })
+    token = parse_qs(urlsplit(_texted_url(sends)).query)[
+        inapp_browser.SMS_TOKEN_PARAM][0]
+    real = inapp_browser.sms_handoff_body(
+        f'https://dailynest.io/auth/login?dnh=1&ht={token}')
+    assert len(real) <= 160, len(real)
+    # Constant length: the token is fixed-width and nothing else varies,
+    # so no primed session can move the segment count.
+    _send_with_session(app, {}, phone='2125550143')
+    token2 = parse_qs(urlsplit(_texted_url(sends)).query)[
+        inapp_browser.SMS_TOKEN_PARAM][0]
+    assert len(token2) == len(token)
+    assert len(sends[-1]['body']) == len(sends[-2]['body'])
 
 
 # ---------------------------------------------------------- rate limits
