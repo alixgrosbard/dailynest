@@ -46,7 +46,7 @@
                         style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Evening</button>
             </div>
             {% endif %}
-            <input type="time" id="digest_time" name="digest_time" value="{{ _cur_time }}" required
+            <input type="time" id="digest_time" name="digest_time" value="{{ _cur_time|clock_value }}" required
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
             {% if current_freq != 'twice_daily' %}
             <p class="text-muted" style="font-size: 13px; margin: 8px 0 0;">Any time you like. Morning is 7:00 AM, evening is 7:00 PM.</p>
@@ -58,7 +58,7 @@
            too, so switching away can't leave half a pair behind. #}
         <div id="evening-time" class="form-group" style="display: {% if current_freq == 'twice_daily' %}{% else %}none{% endif %};">
             <label for="digest_time_evening">Evening digest</label>
-            <input type="time" id="digest_time_evening" name="digest_time_evening" value="{{ _cur_evening }}"
+            <input type="time" id="digest_time_evening" name="digest_time_evening" value="{{ _cur_evening|clock_value }}"
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
         </div>
 

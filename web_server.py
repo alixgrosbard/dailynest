@@ -1154,6 +1154,19 @@ def format_time_filter(value):
     return ', '.join(formatted)
 
 
+@app.template_filter('clock_value')
+def clock_value_filter(value):
+    """A single 'HH:MM' safe to put in an <input type="time"> value.
+
+    A time input silently shows EMPTY for anything it can't parse, and the
+    field is `required`, so a malformed stored value would render as a blank
+    box that blocks her save on a page she only opened to flip a checkbox.
+    Same normalizer the write paths use, so what she is shown and what we
+    would store can't disagree.
+    """
+    return normalize_digest_time(value).split(',')[0]
+
+
 @app.template_filter('format_timezone')
 def format_timezone_filter(value):
     """Convert 'America/New_York' to 'Eastern Time'."""

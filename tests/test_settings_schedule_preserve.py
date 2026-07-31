@@ -268,3 +268,24 @@ def test_a_twice_daily_customer_can_move_both_of_her_times(app, temp_db):
                      'digest_frequency': 'twice_daily',
                      'timezone': 'America/New_York'})
     assert temp_db.get_user(uid)['digest_time'] == '06:45,20:15'
+
+
+# ---------------- the input can always hold what we stored ----------------
+
+def test_a_malformed_stored_time_still_renders_a_usable_field(app):
+    """An <input type="time"> shows EMPTY for anything it can't parse, and the
+    field is required -- so a bad stored value would render a blank box that
+    blocks a save she only came here to make."""
+    for stored in ('7:0', 'garbage', '25:00', '', '07:00:00'):
+        html = _render(app, _user(digest_time=stored))
+        value = _field(html, 'digest_time')
+        hour, minute = map(int, value.split(':'))
+        assert 0 <= hour <= 23 and 0 <= minute <= 59
+        assert len(value) == 5
+
+
+def test_a_well_formed_time_is_shown_unchanged(app):
+    """The safety net must not quietly restyle a value that was already fine."""
+    for stored in ('06:15', '07:00', '23:59'):
+        html = _render(app, _user(digest_time=stored))
+        assert _field(html, 'digest_time') == stored
