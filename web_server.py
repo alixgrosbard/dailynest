@@ -2312,6 +2312,38 @@ def _inapp_arrival(resp_cookies):
     return app_name
 
 
+def _inapp_handoff_url(app_name, is_returning):
+    """The URL every escape points at: /auth/login in her real browser,
+    carrying the pre-auth session as query params. Returns None if it
+    can't be built.
+
+    NOT a credential. It bypasses nothing — she still does Google OAuth
+    on arrival. That is what makes it safe to hand to the SMS path, where
+    the link leaves our control entirely.
+
+    Shared by the banner and by /auth/inapp-send-link so the texted link
+    and the tapped button can't drift apart and lose her attribution.
+    """
+    ref_code = None
+    try:
+        raw_ref = request.cookies.get('dn_ref')
+        if raw_ref and referral_codes.referral_flow_enabled():
+            ref_code = referral_codes.referral_code_for(raw_ref)
+    except Exception:
+        ref_code = None
+
+    params = inapp_browser.carry_params(
+        session, app_name=app_name, is_returning=is_returning,
+        referral_code=ref_code,
+    )
+    try:
+        return url_for('auth_login', _external=True, _scheme='https',
+                       **params)
+    except Exception as e:
+        print(f"[inapp] handoff url build failed (non-fatal): {e}")
+        return None
+
+
 def _inapp_login_treatment(is_returning):
     """Build the escape-hatch context for the sign-in screen, or None.
 
@@ -2334,23 +2366,8 @@ def _inapp_login_treatment(is_returning):
     # The referral cookie is httponly and scoped to .dailynest.io, so
     # Safari cannot see it. Convert the id back to its signed code for
     # the trip; only a valid code grants credit on the other side.
-    ref_code = None
-    try:
-        raw_ref = request.cookies.get('dn_ref')
-        if raw_ref and referral_codes.referral_flow_enabled():
-            ref_code = referral_codes.referral_code_for(raw_ref)
-    except Exception:
-        ref_code = None
-
-    params = inapp_browser.carry_params(
-        session, app_name=result.app_name, is_returning=is_returning,
-        referral_code=ref_code,
-    )
-    try:
-        target = url_for('auth_login', _external=True, _scheme='https',
-                         **params)
-    except Exception as e:
-        print(f"[inapp] handoff url build failed (non-fatal): {e}")
+    target = _inapp_handoff_url(result.app_name, is_returning)
+    if target is None:
         return None
 
     print(f"[inapp] arrival app={result.app_name} platform="
@@ -2367,6 +2384,15 @@ def _inapp_login_treatment(is_returning):
         'sms_url': inapp_browser.sms_compose_url(target, result.platform),
         'sms_label': inapp_browser.sms_label(),
         'sms_help': inapp_browser.sms_help(),
+        # Third escape, independently flagged. Unlike the two above it,
+        # this one has a backend that sends a real text on request, so
+        # with INAPP_SMS_HANDOFF_ENABLED off the form does not render at
+        # all and the POST route 404s.
+        'send_link': inapp_browser.sms_handoff_enabled(),
+        'send_link_label': inapp_browser.sms_handoff_label(),
+        'send_link_note': inapp_browser.sms_handoff_note(),
+        'send_link_placeholder': inapp_browser.sms_handoff_placeholder(),
+        'send_link_button': inapp_browser.sms_handoff_button(),
     }
 
 
@@ -2395,6 +2421,95 @@ def inapp_event():
     print(f"[inapp] {ev} app={app_name or 'unknown'} "
           f"platform={platform or 'unknown'}")
     return ('', 204)
+
+
+@app.route('/auth/inapp-send-link', methods=['POST'])
+def inapp_send_link():
+    """She typed her number on the escape banner; text her the handoff link.
+
+    UNAUTHENTICATED AND IT SPENDS MONEY at a stranger's request, on a
+    number a stranger typed. That is the whole design constraint, so every
+    refusal below is a control rather than a nicety:
+
+      flag        INAPP_SMS_HANDOFF_ENABLED off -> 404. Its own switch,
+                  separate from the banner's, because the banner's other
+                  two escapes cannot text anyone.
+      number      normalize_us_phone or nothing. No free-text passthrough
+                  to Twilio.
+      per-phone   3/hour, INDEPENDENT of IP. The attack per-IP limiting
+                  does nothing about is many addresses pointed at one
+                  victim's handset.
+      per-IP      5/hour, independent of destination.
+      global      30/hour for this process, the backstop for both.
+      opt-out     send_sms's own guard. Someone who texted us STOP never
+                  receives this, and we don't tell the requester that's
+                  why, because confirming a number's opt-out state to
+                  whoever typed it is a leak.
+
+    NOTHING IS PERSISTED. No user row, no phone column, no drip list. She
+    has no account and has consented to exactly one message. send_sms's
+    own sms_log write (last 4 digits, 40-char preview) is the entire
+    record and is enough to see abuse.
+
+    The Twilio call runs in the request thread with a SHORT timeout. One
+    gunicorn sync worker means every second here is a second the site is
+    down for everyone; 8s bounds the worst case at ~4 minutes an hour even
+    if every permitted send times out. An honest inline "sent" or "we
+    couldn't" is worth that, and it is not the 120s class that forced the
+    paste demo off-thread.
+    """
+    if not inapp_browser.sms_handoff_enabled():
+        abort(404)
+    import sms_service
+
+    payload = request.get_json(silent=True) or {}
+    raw = payload.get('phone') or request.form.get('phone') or ''
+    phone = sms_service.normalize_us_phone(raw)
+    ip = (request.remote_addr or '').strip()
+    if not phone:
+        # ProxyFix(x_for=1) at the top of this file makes remote_addr the
+        # last X-Forwarded-For hop, the one entry a caller cannot forge.
+        # Never reach for the raw header here (paste_demo.client_ip).
+        print(f"[inapp] send_link ip={ip or 'unknown'} result=bad_number")
+        return {'ok': False, 'reason': 'bad_number',
+                'message': inapp_browser.SMS_HANDOFF_BAD_NUMBER}, 400
+
+    last4 = sms_service._phone_last4(phone)
+    ok, why = inapp_browser.reserve_sms_send(ip, phone)
+    if not ok:
+        print(f"[inapp] send_link ip={ip or 'unknown'} phone=...{last4} "
+              f"result=rate_limited:{why}")
+        return {'ok': False, 'reason': f'rate_limit_{why}',
+                'message': inapp_browser.SMS_HANDOFF_RATE_LIMITED}, 429
+
+    result = inapp_browser.detect(request.headers.get('User-Agent'))
+    is_returning = (
+        request.cookies.get('dn_authed') == '1'
+        or bool(_verify_remember_token(request.cookies.get(REMEMBER_COOKIE_NAME)))
+    )
+    target = _inapp_handoff_url(result.app_name, is_returning)
+    if not target:
+        print(f"[inapp] send_link ip={ip or 'unknown'} phone=...{last4} "
+              f"result=no_target")
+        return {'ok': False, 'reason': 'failed',
+                'message': inapp_browser.SMS_HANDOFF_FAILED}, 503
+
+    # force=True bypasses quiet hours ONLY. This is a navigational message
+    # she is actively waiting on at 10pm, not a marketing send.
+    sent = sms_service.send_sms(
+        to=phone, body=inapp_browser.sms_handoff_body(target),
+        db=Database(), force=True, timeout=8)
+    if sent.get('sent'):
+        print(f"[inapp] send_link ip={ip or 'unknown'} phone=...{last4} "
+              f"result=sent")
+        return {'ok': True, 'message': inapp_browser.SMS_HANDOFF_SENT}, 200
+    # Every skip reason collapses to one message on purpose: 'opted_out'
+    # would otherwise tell whoever typed the number whether its owner had
+    # texted us STOP.
+    print(f"[inapp] send_link ip={ip or 'unknown'} phone=...{last4} "
+          f"result=not_sent:{sent.get('skipped', 'unknown')}")
+    return {'ok': False, 'reason': 'failed',
+            'message': inapp_browser.SMS_HANDOFF_FAILED}, 502
 
 
 @app.route('/auth/ua-check')
@@ -32644,6 +32759,13 @@ _KNOWN_FLAGS = (
     # the treatment for a founder preview on a desktop browser, so 'off'
     # here does NOT mean she can't see it.
     ('INAPP_BROWSER_HANDOFF', 'bool', None),
+    # The one escape with a backend: she types a number, we text her the
+    # handoff link from our Twilio number. Default OFF, and NOT chained to
+    # INAPP_BROWSER_HANDOFF — /auth/inapp-send-link gates on this flag
+    # alone, so chaining would report 'effective: false' for a route that
+    # still sends. This is the only route that can text a stranger's phone;
+    # its readout has to be literal.
+    ('INAPP_SMS_HANDOFF_ENABLED', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('SMS_INBOUND_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
