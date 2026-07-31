@@ -103,11 +103,16 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
     options: Open in external browser / Continue with Google / Text me
     Sign up Link."
 
-    Asserting presence alone would pass on the four-option version this
-    replaced, so this asserts ORDER and asserts the absence of the fourth.
-    Reading down the screen: why she's stuck, the browser button, the
-    phone form, then the Google button (which lives in login.html, below
-    this partial, deliberately de-emphasised).
+    ORDER FLIPPED LATER THE SAME DAY. The texted link is the only escape
+    that reliably works (a link tapped in Messages opens her real default
+    browser; x-safari- no-ops when Safari isn't it), so the form is now
+    FIRST and the browser button follows as the fallback. This test asserted
+    the old order and had to be rewritten, which is the point of asserting
+    order rather than presence: presence passed on both.
+
+    Reading down the screen: why she's stuck, the phone form, "or open it
+    here yourself" plus the browser button, then the Google button (which
+    lives in login.html, below this partial, deliberately de-emphasised).
     """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
@@ -115,17 +120,34 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
                       headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
 
     reason = 'can&#39;t see your saved Google password'
-    button = '>Open in external browser</a>'
     form = 'Text me the sign-in link'
+    or_line = 'Or open it here yourself.'
+    button = '>Open in external browser</a>'
     google = 'Continue with Google'
-    for marker in (reason, button, form, google):
+    for marker in (reason, form, or_line, button, google):
         assert marker in body, marker
-    assert (body.index(reason) < body.index(button) < body.index(form)
-            < body.index(google))
+    assert (body.index(reason) < body.index(form) < body.index(or_line)
+            < body.index(button) < body.index(google))
 
     # The fourth option, the client-side compose sheet, is gone.
     assert 'sms:' not in body
     assert 'Text myself the link instead' not in body
+
+
+def test_with_the_form_up_the_form_is_the_hero_and_the_button_is_not(
+        client, monkeypatch):
+    """Emphasis, not just order. The phone form's send button keeps the
+    filled-blue primary treatment; the browser link drops to the outline
+    `is-secondary` variant."""
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    body = client.get('/auth/login',
+                      headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
+    assert 'class="inapp-escape-btn is-secondary"' in body
+    assert 'class="inapp-escape-btn"' not in body
+    # The promise line points at the text, because the text is the path.
+    assert "We&#39;ll text you a link" in body
+    assert 'Open this in your regular browser' not in body
 
 
 def test_flag_registered_so_admin_flags_can_report_it(client, monkeypatch):

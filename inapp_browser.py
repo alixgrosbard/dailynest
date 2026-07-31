@@ -190,9 +190,26 @@ def escape_reason(app_name) -> str:
     return f"{who} can't see your saved Google password."
 
 
-def escape_promise(platform) -> str:
-    """Same reasoning as escape_label: no browser is named, because on
-    neither platform can we promise which one opens."""
+def escape_promise(can_text=False) -> str:
+    """The line under the reason, and it points at whichever escape is the
+    hero of the screen right now.
+
+    TOOK `platform` UNTIL 2026-07-31 AND IGNORED IT. The argument was dead
+    (no browser can be named on either platform, same reasoning as
+    escape_label), and the thing this line actually has to track is not the
+    OS, it's which affordance renders first. So the parameter was replaced
+    rather than deleted: `can_text` is True exactly when the phone form is
+    on the screen (INAPP_SMS_HANDOFF_ENABLED).
+
+    Why the split matters: the texted link is the RELIABLE escape, because
+    a link tapped in Messages opens whatever her default browser is. The
+    x-safari- button silently no-ops when Safari isn't her default, which
+    is the founder's own phone. When the form is up we point at it; when
+    it's down, pointing at it would be pointing at nothing.
+    """
+    if can_text:
+        return ("We'll text you a link, and finishing takes one tap in "
+                "your normal browser.")
     return ("Open this in your regular browser and signing in is usually "
             "one tap.")
 

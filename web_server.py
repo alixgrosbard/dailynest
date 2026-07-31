@@ -2416,13 +2416,16 @@ def _inapp_login_treatment(is_returning):
 
     print(f"[inapp] arrival app={result.app_name} platform="
           f"{result.platform or 'unknown'} preview={'1' if preview else '0'}")
+    # Which escape is the hero decides the promise line AND the button
+    # styling in the template, so it is resolved once here.
+    can_text = inapp_browser.sms_handoff_enabled()
     return {
         'app_name': result.app_name,
         'platform': result.platform,
         'escape_url': inapp_browser.escape_url(target, result.platform),
         'label': inapp_browser.escape_label(result.platform),
         'reason': inapp_browser.escape_reason(result.app_name),
-        'promise': inapp_browser.escape_promise(result.platform),
+        'promise': inapp_browser.escape_promise(can_text),
         'instructions': inapp_browser.escape_instructions(
             result.platform, result.app_name),
         # Second escape, independently flagged. Unlike the button above
@@ -2435,7 +2438,7 @@ def _inapp_login_treatment(is_returning):
         # is three options, not four. inapp_browser.sms_compose_url still
         # exists and is still tested; adding those three keys back is the
         # whole restore.
-        'send_link': inapp_browser.sms_handoff_enabled(),
+        'send_link': can_text,
         'send_link_label': inapp_browser.sms_handoff_label(),
         'send_link_note': inapp_browser.sms_handoff_note(),
         'send_link_placeholder': inapp_browser.sms_handoff_placeholder(),
