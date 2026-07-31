@@ -97,9 +97,48 @@ def test_both_dates_keeps_the_due_date():
             f'All forms are due {DUE_TXT}.')
     # The due date sits near "due" -> obligation -> never nulled.
     assert _deadline_is_availability_only(DUE_ISO, text) == (False, '')
-    # And even the OPEN date abstains here: "due" is within its window, so
-    # any obligation-framed occurrence keeps the model's call (conservative).
+    # The OPEN date in its OWN sentence is purely availability-framed: if
+    # the model mis-stored IT as the deadline, nulling is correct (clause
+    # scoping made this judgment precise — pre-fix this abstained only
+    # because "due" bled across the sentence boundary).
+    ok, note = _deadline_is_availability_only(AVAIL_ISO, text)
+    assert ok is True and note == NOTE
+
+
+# ------- cross-date proximity bleed (principal review, 2026-07-30) ---------
+# Two REPRODUCED nulls of real deadlines: availability words admitted from a
+# DIFFERENT date's clause, obligation stated without "by". Both must KEEP
+# the deadline now — via (a) clause-clipped windows, (b) the second-date
+# abstain, and the soft-obligation vocabulary.
+
+def test_repro_open_and_expected_back_same_sentence_keeps_deadline():
+    # "open" belongs to the July-1 clause; "expected back" is a real
+    # obligation stated without "by".
+    text = (f'Forms open {AVAIL_TXT} and are expected back {DUE_TXT}.')
+    assert _deadline_is_availability_only(DUE_ISO, text) == (False, '')
+
+
+def test_repro_semicolon_open_bleed_keeps_deadline():
+    text = (f'Sign-ups open now; we will need these returned {DUE_TXT}.')
+    assert _deadline_is_availability_only(DUE_ISO, text) == (False, '')
+
+
+def test_structural_b_second_date_in_window_abstains():
+    # Vocabulary-free variant: "expected" alone is not obligation vocab, so
+    # only guard (b) saves this — the OTHER date inside the window is the
+    # bleed signature.
+    text = f'Forms open {AVAIL_TXT} and are expected {DUE_TXT}.'
+    assert _deadline_is_availability_only(DUE_ISO, text) == (False, '')
+    # ...and the same guard keeps the OPEN date's twin conservative too.
     assert _deadline_is_availability_only(AVAIL_ISO, text) == (False, '')
+
+
+def test_structural_a_clause_boundary_stops_the_bleed():
+    # Vocabulary-free variant: no obligation word, no second date — only
+    # guard (a) saves this. The date's own clause has no availability word;
+    # "open" sits across the semicolon and must not vouch for it.
+    text = f'Sign-ups open now; kindly get these to the office {DUE_TXT}.'
+    assert _deadline_is_availability_only(DUE_ISO, text) == (False, '')
 
 
 def test_closes_and_last_day_are_deadlines():

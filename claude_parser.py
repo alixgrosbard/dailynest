@@ -564,8 +564,49 @@ _OBLIGATION_FRAME_RE = re.compile(
     r'\b(?:due|deadline|must\s+be\s+(?:submitted|returned|completed|received)|'
     r'submit(?:ted)?\s+by|return(?:ed)?\s+by|complete(?:d)?\s+by|'
     r'turn(?:ed)?\s+in\s+by|no\s+later\s+than|closes?|closing|ends?|'
-    r'last\s+day\s+to|final\s+day|expires?|by\s+the\s+end\s+of)\b',
+    r'last\s+day\s+to|final\s+day|expires?|by\s+the\s+end\s+of'
+    # Soft-obligation forms (principal review 2026-07-30): real deadlines
+    # are often stated without "by" — "expected back July 31", "we will
+    # need these returned July 31", "bring back", "hand in". Matching them
+    # here only ever KEEPS a deadline, the safe direction.
+    r'|expected\s+back|returned|return\s+(?:it|them|this|these|the|your|all)'
+    r'|need(?:ed)?\s+(?:these|this|them|it)\s+(?:returned|back)'
+    r'|bring\s+back|hand(?:ed)?\s+in)\b',
     re.IGNORECASE)
+
+# Any human date rendering — the second-date bleed signature (see below).
+_ANY_DATE_RE = re.compile(
+    r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|'
+    r'dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b'
+    r'|(?<!\d)\d{1,2}/\d{1,2}(?:/\d{2,4})?(?!\d)'
+    r'|\b\d{4}-\d{2}-\d{2}\b',
+    re.IGNORECASE)
+
+
+def _avail_norm(text):
+    """Normalization that PRESERVES clause boundaries as newlines (unlike
+    _norm_guide_text, which strips periods and would glue clauses together).
+    Month-abbreviation and a.m./p.m. periods are folded first so 'Jul. 31'
+    still matches the date patterns; every remaining . ; ! ? or newline
+    becomes a clause boundary."""
+    t = (text or '').lower()
+    t = re.sub(r'[​‌]', '', t)
+    t = re.sub(r'\b(jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.',
+               r'\1', t)
+    t = re.sub(r'\b([ap])\.m\.?', r'\1m', t)
+    t = re.sub(r'[.;!?\n]+', '\n', t)
+    return re.sub(r'[ \t]+', ' ', t)
+
+
+def _clause_window(t, s, e):
+    """The ±_AVAIL_FRAME_WINDOW window around [s:e), CLIPPED to the date's
+    own clause — frame words from a neighboring clause never bleed in."""
+    lo = t.rfind('\n', 0, s) + 1
+    hi = t.find('\n', e)
+    if hi == -1:
+        hi = len(t)
+    return max(lo, s - _AVAIL_FRAME_WINDOW), min(hi, e + _AVAIL_FRAME_WINDOW)
 
 
 def _deadline_is_availability_only(deadline_iso, source_text):
@@ -574,6 +615,18 @@ def _deadline_is_availability_only(deadline_iso, source_text):
     language nearby — the only shape the backstop acts on. Anything else
     (date not visible, any obligation-framed occurrence, any occurrence with
     neither frame) returns (False, '') and the deadline is left alone.
+
+    CROSS-DATE PROXIMITY BLEED guards (principal review 2026-07-30 —
+    reproduced nulls of real deadlines like "Forms open July 1 and are
+    expected back July 31"):
+      (a) frame windows are CLIPPED to the date's own clause
+          (_clause_window over _avail_norm boundaries), so "open" in
+          "Sign-ups open now; we will need these returned July 31" cannot
+          vouch for July 31 across the semicolon;
+      (b) a DIFFERENT date rendering inside the window is the bleed
+          signature — the frame words may belong to that date's clause —
+          so the guard ABSTAINS (keeps the deadline).
+
     Fee-increase dates carry neither frame word, so they are never nulled
     here (documented judgment call: a price step-up is real money stakes).
     Pure + deterministic."""
@@ -581,23 +634,29 @@ def _deadline_is_availability_only(deadline_iso, source_text):
         d = datetime.strptime((deadline_iso or '')[:10], '%Y-%m-%d')
     except (TypeError, ValueError):
         return (False, '')
-    t = _norm_guide_text(source_text)
+    t = _avail_norm(source_text)
     if not t:
         return (False, '')
-    spans = []
+    dspans = []
     for p in _date_render_patterns(d):
         for m in re.finditer(p, t):
-            spans.append((m.start(), m.end()))
-    if not spans:
+            dspans.append((m.start(), m.end()))
+    if not dspans:
         # The model resolved a relative phrase ("by Friday") — the frames
         # around a literal date don't exist, so we cannot judge. Leave it.
         return (False, '')
-    windows = [t[max(0, s - _AVAIL_FRAME_WINDOW):
-                 min(len(t), e + _AVAIL_FRAME_WINDOW)] for s, e in spans]
-    if any(_OBLIGATION_FRAME_RE.search(w) for w in windows):
-        return (False, '')
-    if not all(_AVAILABILITY_FRAME_RE.search(w) for w in windows):
-        return (False, '')
+    for s, e in dspans:
+        lo, hi = _clause_window(t, s, e)
+        w = t[lo:hi]
+        if _OBLIGATION_FRAME_RE.search(w):
+            return (False, '')
+        if not _AVAILABILITY_FRAME_RE.search(w):
+            return (False, '')
+        # (b) second-date signature: any date in-window that is NOT a
+        # rendering of the deadline date itself -> abstain.
+        for m in _ANY_DATE_RE.finditer(t, lo, hi):
+            if not any(m.start() < de and ds < m.end() for ds, de in dspans):
+                return (False, '')
     return (True, f'Available starting {d.strftime("%B")} {d.day}')
 
 
