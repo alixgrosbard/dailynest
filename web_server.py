@@ -14336,6 +14336,456 @@ def admin_title_date_correct():
     return jsonify(resp), 200
 
 
+# Per-call row budget for /admin/repair-availability-deadlines. Each row does a
+# live Gmail fetch inside one gunicorn worker, so an unbounded fleet call can
+# run past Render's request timeout. This is a manual one-time repair, not a
+# recurring job, so a hard cap + explicit override beats real pagination.
+_REPAIR_AVAIL_DEFAULT_CAP = 200
+_REPAIR_AVAIL_HARD_CAP = 500
+
+
+def _repair_avail_frames(deadline_iso, source_text, max_frames=3):
+    """Text frames around each rendering of deadline_iso in source_text, using
+    the SAME clause-scoped window claude_parser._deadline_is_availability_only
+    uses internally, so a human can eyeball the verdict. DISPLAY ONLY -- never
+    consulted for the verdict itself, which comes exclusively from the
+    imported comparator. Fail-open to an empty list."""
+    from claude_parser import _avail_norm, _clause_window, _date_render_patterns
+    frames = []
+    try:
+        d = datetime.strptime((deadline_iso or '')[:10], '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return frames
+    try:
+        t = _avail_norm(source_text)
+        if not t:
+            return frames
+        seen = set()
+        for p in _date_render_patterns(d):
+            for m in re.finditer(p, t):
+                lo, hi = _clause_window(t, m.start(), m.end())
+                frame = t[lo:hi].strip()
+                if frame and frame not in seen:
+                    seen.add(frame)
+                    frames.append(frame)
+                if len(frames) >= max_frames:
+                    return frames
+    except Exception:                                    # noqa: BLE001 display-only
+        return frames
+    return frames
+
+
+def _repair_avail_abstain_reason(deadline_iso, source_text):
+    """Best-effort, DISPLAY-ONLY annotation of why the comparator abstained
+    (kept the deadline). Never used to decide anything -- purely so the dry-run
+    JSON is readable without re-deriving the comparator's internal reasoning by
+    hand. Fail-open to ''."""
+    from claude_parser import (_avail_norm, _clause_window, _date_render_patterns,
+                               _OBLIGATION_FRAME_RE, _ANY_DATE_RE)
+    try:
+        d = datetime.strptime((deadline_iso or '')[:10], '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return ''
+    try:
+        t = _avail_norm(source_text)
+        if not t:
+            return 'source text empty after normalization'
+        dspans = [(m.start(), m.end()) for p in _date_render_patterns(d)
+                  for m in re.finditer(p, t)]
+        if not dspans:
+            return 'deadline date does not appear literally in the source text'
+        for s, e in dspans:
+            lo, hi = _clause_window(t, s, e)
+            w = t[lo:hi]
+            if _OBLIGATION_FRAME_RE.search(w):
+                return 'obligation language found near the date'
+            for m in _ANY_DATE_RE.finditer(t, lo, hi):
+                if not any(m.start() < de and ds < m.end() for ds, de in dspans):
+                    return 'a different date sits in the same clause (ambiguous)'
+        return 'no availability-only frame matched every occurrence'
+    except Exception:                                    # noqa: BLE001 display-only
+        return ''
+
+
+@app.route('/admin/repair-availability-deadlines')
+def admin_repair_availability_deadlines():
+    """REPAIR TOOL: null a STORED action_items.deadline that is actually an
+    availability/opening date, not a real deadline -- the class documented in
+    docs/handoffs/AVAILABILITY_DATE_AS_DEADLINE_2026-07-30.md.
+
+    Anchor: a customer (Lauren Freeman) was texted "Due tomorrow: Complete the
+    PUSD Annual Update..." when the source email said the portal was merely
+    "available ... starting July 31st at 9:00 AM" -- no deadline stated
+    anywhere. AVAILABILITY_DATE_SEMANTICS (prompt rule 2n + the parse-time
+    backstop apply_availability_deadline_guard) now protects NEW mail. This
+    endpoint is the one-time backfill for the ~28 rows across ~13 users that
+    were already wrong before the fix shipped -- stale bad data sitting in the
+    DB, not a pipeline defect anymore.
+
+    Reuses claude_parser._deadline_is_availability_only -- the EXACT comparator
+    the parse-time backstop uses -- so this tool and the parser can never
+    disagree about what counts as availability-only. No second implementation
+    of the judgment call; only its clause-scoped helpers are re-imported here,
+    and only to build a human-readable text frame / abstain reason for the
+    dry-run JSON, never to re-decide anything.
+
+    Scope: each target user's OPEN action_items (dismissed_at IS NULL, not
+    done) with a non-null deadline. For each row:
+      1. source_email_id missing, or the live Gmail fetch fails/errors ->
+         verdict 'source_unfetchable'. Skipped, listed separately, never
+         silently dropped.
+      2. task text already carries the availability note (case-insensitive
+         'available' substring -- the exact marker the parse-time guard
+         writes) -> verdict 'already_availability_tagged'. Skipped; this row
+         was already fixed by a prior run of this tool, or by hand.
+      3. Otherwise run the comparator against subject+body vs. the stored
+         deadline:
+           - True  -> verdict 'availability_only' (would null on execute).
+           - False -> verdict 'has_obligation_language' (left alone). The
+             `abstain_reason` field is a best-effort, DISPLAY-ONLY annotation
+             of why -- it never affects the verdict.
+
+    On dry (default-safe path): full JSON, zero writes. Every candidate row
+    carries item_id, task, deadline, verdict, matched text frame(s) around the
+    date, and (for the 'has_obligation_language' bucket) the abstain reason,
+    so a human can eyeball every null before trusting it.
+
+    On execute: for 'availability_only' verdicts ONLY --
+      - db.demote_action_dateless(user_id, item_id) -- the SAME reversible
+        stash+null machinery the critic sweep's DEMOTE already uses
+        (action_items.demoted_deadline). db.restore_action_date is its
+        existing, already-tested undo; this tool does not reimplement either
+        half, so the pair stays symmetric no matter which caller wrote the
+        stash.
+      - The availability note is appended to task text in EXACTLY the format
+        apply_availability_deadline_guard uses at parse time: "{task}
+        ({available starting Month D, lowercased first letter})" -- guarded
+        by the same 'available' substring check so a re-run never double-
+        appends.
+      - Every applied row writes an editor_actions row (action=
+        'availability_deadline_repair', from_value=the original deadline,
+        reason_class='availability_date_repair_tool' -- the origin stamp that
+        distinguishes a REPAIR-TOOL null from the parse-time guard's console-
+        only log, since the parse-time path writes no editor_actions row at
+        all) and a digest_quality_events row (kind='auto_fixed', detail=
+        'availability_deadline_repair'). This is the undo: replay
+        db.restore_action_date(user_id, item_id) per logged row_id.
+      - restore_action_date does NOT revert the appended task-text note (same
+        documented limitation as title-date-correct's end_time note) -- if you
+        restore a wrongly-nulled row, also strip the parenthetical by hand.
+
+    Runaway guard: caps how many candidate rows get a live Gmail fetch in one
+    call (Render single-worker request timeout). Default cap 200, override
+    with &cap=N; N > 500 refuses unless &allow_large_cap=1 is also passed.
+    Rows beyond the cap are not examined at all and are reported as
+    'not_processed_due_to_cap' -- re-run narrower (&user=<email>) or raise the
+    cap explicitly.
+
+    Fail-soft: one user's credential/Gmail failure marks that user's
+    candidate rows 'source_unfetchable' and the batch continues; one row's
+    write failure is recorded on that row and the batch continues.
+
+    Usage:
+      /admin/repair-availability-deadlines?key=...&user=<email>&dry=1
+      /admin/repair-availability-deadlines?key=...&all_users=1&dry=1
+      /admin/repair-availability-deadlines?key=...&user=<email>&execute=1
+      /admin/repair-availability-deadlines?key=...&all_users=1&cap=50&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email = (request.args.get('user') or '').strip().lower()
+    all_users = (request.args.get('all_users') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not email and not all_users:
+        return {'error': 'pass &user=<email> or &all_users=1'}, 400
+    if email and all_users:
+        return {'error': 'pass either &user=<email> or &all_users=1, not both'}, 400
+
+    dry = (request.args.get('dry') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if not dry and not execute:
+        return {'error': 'must pass &dry=1 (preview, no writes) or '
+                          '&execute=1 (apply) -- refuses to run with neither'}, 400
+    if dry and execute:
+        # Safe side wins: treat as dry, note the conflict rather than guess.
+        execute = False
+
+    try:
+        cap = int(request.args.get('cap', _REPAIR_AVAIL_DEFAULT_CAP))
+    except (TypeError, ValueError):
+        cap = _REPAIR_AVAIL_DEFAULT_CAP
+    allow_large_cap = (request.args.get('allow_large_cap') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if cap > _REPAIR_AVAIL_HARD_CAP and not allow_large_cap:
+        return {'error': f'cap={cap} exceeds the {_REPAIR_AVAIL_HARD_CAP}-row '
+                          f'hard limit for a single call; pass &allow_large_cap=1 '
+                          f'to override. This is a manual one-time repair, not a '
+                          f'recurring job -- narrow with &user=<email> instead if '
+                          f'you can.'}, 400
+    cap = max(1, cap)
+
+    from claude_parser import _deadline_is_availability_only
+    import sqlite3 as _sq
+
+    db = Database()
+
+    if all_users:
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                target_users = [dict(r) for r in conn.execute(
+                    "SELECT id, email FROM users WHERE email IS NOT NULL "
+                    "ORDER BY id").fetchall()]
+        except Exception as e:                           # noqa: BLE001
+            return {'error': f'user list failed: {e}'}, 500
+    else:
+        user = db.get_user_by_email(email)
+        if not user:
+            return {'error': f'no user for {email}'}, 404
+        target_users = [{'id': user.get('id') or user.get('user_id'),
+                         'email': email}]
+
+    def _open_action_rows(uid):
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            rows = conn.execute(
+                """SELECT item_id, task, deadline, source_email_id,
+                          source_subject, hidden_at, hidden_reason
+                     FROM action_items
+                    WHERE user_id = ?
+                      AND dismissed_at IS NULL
+                      AND (done IS NULL OR done = 0)
+                      AND deadline IS NOT NULL AND TRIM(deadline) != ''
+                    ORDER BY item_id""",
+                (uid,)).fetchall()
+        return [dict(r) for r in rows]
+
+    all_rows = []            # every eligible row, tagged with its user
+    for ur in target_users:
+        try:
+            for r in _open_action_rows(ur['id']):
+                r['user_id'] = ur['id']
+                r['user_email'] = ur['email']
+                all_rows.append(r)
+        except Exception as e:                           # noqa: BLE001 fail-soft
+            print(f"[repair-availability] row query failed for "
+                  f"{ur.get('email')}: {e}")
+
+    total_eligible = len(all_rows)
+    truncated = total_eligible > cap
+    to_process = all_rows[:cap]
+    not_processed_due_to_cap = total_eligible - len(to_process)
+
+    availability_only = []
+    has_obligation_language = []
+    already_tagged = []
+    unfetchable = []
+
+    # One Gmail client per user, built once, fail-soft: a broken credential
+    # marks that user's whole slice unfetchable and moves on.
+    gmail_clients = {}
+    gmail_errors = {}
+
+    from auth import get_user_credentials
+    from main import _build_gmail_client_from_creds
+
+    def _gmail_for(uid, uemail):
+        if uid in gmail_clients:
+            return gmail_clients[uid]
+        if uid in gmail_errors:
+            return None
+        try:
+            creds = get_user_credentials(uid)
+            if not creds:
+                raise RuntimeError('no OAuth credentials on file')
+            gc = _build_gmail_client_from_creds(creds)
+            gmail_clients[uid] = gc
+            return gc
+        except Exception as e:                           # noqa: BLE001 fail-soft
+            gmail_errors[uid] = str(e)[:200]
+            print(f"[repair-availability] Gmail client failed for "
+                  f"{uemail}: {e}")
+            return None
+
+    for r in to_process:
+        item_id = r['item_id']
+        task = r.get('task') or ''
+        deadline = r.get('deadline') or ''
+        uid, uemail = r['user_id'], r['user_email']
+        base = {
+            'user': uemail,
+            'user_id': uid,
+            'item_id': item_id,
+            'task': task,
+            'deadline': deadline,
+            'source_email_id': r.get('source_email_id'),
+            'hidden_at': r.get('hidden_at'),
+            'hidden_reason': r.get('hidden_reason'),
+        }
+
+        if 'available' in task.lower():
+            base['verdict'] = 'already_availability_tagged'
+            already_tagged.append(base)
+            continue
+
+        gmail_id = (r.get('source_email_id') or '').strip()
+        if not gmail_id:
+            base['verdict'] = 'source_unfetchable'
+            base['error'] = 'no source_email_id stored on this row'
+            unfetchable.append(base)
+            continue
+
+        gc = _gmail_for(uid, uemail)
+        if gc is None:
+            base['verdict'] = 'source_unfetchable'
+            base['error'] = (f'Gmail client unavailable for {uemail}: '
+                             f'{gmail_errors.get(uid, "unknown error")}')
+            unfetchable.append(base)
+            continue
+
+        try:
+            detail = gc._get_email_details(gmail_id)
+        except Exception as e:                           # noqa: BLE001 fail-soft
+            detail = None
+            fetch_err = str(e)[:200]
+        else:
+            fetch_err = None
+
+        if not detail:
+            base['verdict'] = 'source_unfetchable'
+            base['error'] = fetch_err or 'message not found / fetch returned nothing'
+            unfetchable.append(base)
+            continue
+
+        subject = detail.get('subject') or ''
+        body = detail.get('body') or detail.get('snippet') or ''
+        source_text = f"{subject}\n{body}"
+
+        try:
+            only_avail, note = _deadline_is_availability_only(deadline, source_text)
+        except Exception as e:                           # noqa: BLE001 fail-open
+            base['verdict'] = 'has_obligation_language'
+            base['abstain_reason'] = f'comparator error, left alone: {e}'
+            has_obligation_language.append(base)
+            continue
+
+        base['subject'] = subject
+        base['frames'] = _repair_avail_frames(deadline, source_text)
+
+        if only_avail:
+            base['verdict'] = 'availability_only'
+            base['availability_note'] = note
+            availability_only.append(base)
+        else:
+            base['verdict'] = 'has_obligation_language'
+            base['abstain_reason'] = _repair_avail_abstain_reason(
+                deadline, source_text)
+            has_obligation_language.append(base)
+
+    resp = {
+        'scope': 'all' if all_users else email,
+        'dry_run': not execute,
+        'execute': execute,
+        'comparator': 'claude_parser._deadline_is_availability_only',
+        'cap': cap,
+        'users_scanned': len(target_users),
+        'total_eligible_rows': total_eligible,
+        'rows_examined': len(to_process),
+        'truncated': truncated,
+        'not_processed_due_to_cap': not_processed_due_to_cap,
+        'counts': {
+            'availability_only': len(availability_only),
+            'has_obligation_language': len(has_obligation_language),
+            'already_availability_tagged': len(already_tagged),
+            'source_unfetchable': len(unfetchable),
+        },
+        'availability_only': availability_only,
+        'has_obligation_language': has_obligation_language,
+        'already_availability_tagged': already_tagged,
+        'source_unfetchable': unfetchable,
+    }
+    if truncated:
+        resp['truncated_note'] = (
+            f'{not_processed_due_to_cap} eligible row(s) were NOT examined '
+            f'because they exceeded &cap={cap}. Narrow with &user=<email> or '
+            f're-run with a higher &cap (and &allow_large_cap=1 if >'
+            f'{_REPAIR_AVAIL_HARD_CAP}).')
+
+    if not execute:
+        resp['applied'] = 0
+        return jsonify(resp), 200
+
+    run_started = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    applied = 0
+    for row in availability_only:
+        uid, item_id = row['user_id'], row['item_id']
+        original_deadline = row['deadline']
+        try:
+            ok = db.demote_action_dateless(uid, item_id)
+        except Exception as e:                           # noqa: BLE001 fail-soft
+            row['applied'] = False
+            row['error'] = str(e)[:200]
+            continue
+        if not ok:
+            row['applied'] = False
+            row['error'] = ('demote_action_dateless refused this row -- it may '
+                            'have been dismissed or user-unhidden since the '
+                            'dry-run scan')
+            continue
+
+        task = row['task']
+        note = row.get('availability_note') or ''
+        new_task = task
+        if note and 'available' not in task.lower():
+            note_lc = note[0].lower() + note[1:] if note else ''
+            new_task = f'{task} ({note_lc})'
+        if new_task != task:
+            try:
+                with db._connection() as conn:
+                    conn.execute(
+                        "UPDATE action_items SET task = ? "
+                        "WHERE item_id = ? AND user_id = ?",
+                        (new_task, item_id, uid))
+                    conn.commit()
+            except Exception as e:                       # noqa: BLE001 fail-soft
+                row['task_update_error'] = str(e)[:200]
+
+        applied += 1
+        row['applied'] = True
+        row['new_task'] = new_task
+        row['new_deadline'] = None
+        db.log_editor_action(
+            user_id=uid, user_email=row['user'], item_kind='action',
+            item_id=str(item_id), action='availability_deadline_repair',
+            from_value=original_deadline, to_value=None,
+            reason_class='availability_date_repair_tool')
+        db.log_quality_event(
+            user_id=uid, user_email=row['user'], kind='auto_fixed',
+            detail='availability_deadline_repair')
+        print(f"[repair-availability] {row['user']} action={item_id} "
+              f"deadline {original_deadline} nulled (availability-only): "
+              f"{task[:70]!r}")
+
+    resp['applied'] = applied
+    resp['run_started_utc'] = run_started
+    resp['undo'] = {
+        'method': 'db.restore_action_date(user_id, item_id) per applied row_id '
+                  '(reads editor_actions for the exact original deadline); this '
+                  'is the SAME undo the critic sweep DEMOTE already uses.',
+        'audit_table': "editor_actions WHERE action = "
+                       "'availability_deadline_repair'",
+        'note': ('restore_action_date puts the deadline back but does NOT '
+                 'strip the appended "(available starting ...)" note from '
+                 'task text -- remove that by hand if you restore a row.'),
+    }
+    return jsonify(resp), 200
+
+
 _JUDGE_DRYRUN_JOBS = {}
 
 
