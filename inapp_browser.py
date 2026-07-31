@@ -290,7 +290,19 @@ def sms_handoff_enabled() -> bool:
 def sms_handoff_body(target_url) -> str:
     """The text we actually send. Says what the link is, what tapping it
     does, and how to make us stop. STOP sits before the URL so no client
-    swallows it into the link."""
+    swallows it into the link.
+
+    THE URL IS PROSE HERE. Pass a URL built with carry_params(...,
+    sms_safe=True): `referer_url` dropped, every other carried value
+    reduced to _SMS_SAFE_VALUE. That is MITIGATION, NOT ELIMINATION. The
+    four utm_* values still come from the sender's own ad click, so a
+    hyphenated phrase like `ug=Chase-Bank-Security` survives the charset
+    unchanged. What is gone is the free-form canvas: colons, spaces,
+    digits-as-phone-numbers separated by punctuation, and the 300-char
+    Referer that carried the worst of it. Eliminating the rest means
+    carrying an opaque handoff id instead of the params themselves;
+    flagged to the architect rather than built here.
+    """
     return ("DailyNest sign-in link. Tap it to finish signing in from "
             "your normal browser. Reply STOP to opt out. "
             + (target_url or '').strip())
@@ -332,7 +344,12 @@ SMS_HANDOFF_FAILED = ("We couldn't text that number. Use one of the options "
 # paste_demo.reserve_parse; one gunicorn sync worker, so in-process
 # counting is the whole fleet.
 
-SMS_SENDS_PER_PHONE_PER_HOUR = 3
+# ONE per destination number per hour. She needs exactly one text; three
+# was a 72-a-day harassment budget against a stranger's handset whose only
+# backstop was the victim knowing to reply STOP (review, 2026-07-31). A
+# second send costs the real use case nothing, because the first one
+# already arrived.
+SMS_SENDS_PER_PHONE_PER_HOUR = 1
 SMS_SENDS_PER_IP_PER_HOUR = 5
 SMS_SENDS_GLOBAL_PER_HOUR = 30
 SMS_RATE_WINDOW_SECONDS = 3600
@@ -366,6 +383,17 @@ def reserve_sms_send(ip, phone, now=None):
     Records the hit ONLY when granted, so a refused request doesn't
     deepen its own hole. Fails CLOSED: an unusable IP counts against a
     shared 'unknown' bucket rather than being waved through.
+
+    A REFUSED REQUEST ALLOCATES NOTHING. Every cap is checked with .get()
+    before any bucket is created, so the only thing that can grow these
+    maps is a GRANT, and grants are capped at SMS_SENDS_GLOBAL_PER_HOUR.
+    The first version used .setdefault() for the phone bucket ahead of the
+    IP check: an attacker who had already burned their own 5/hour then
+    POSTed fresh numbers forever, each one permanently allocating a bucket
+    that eviction never reached because eviction only ran on the grant
+    path. Review measured 170MB retained over 200,000 refusals, for zero
+    texts sent and zero cost to the attacker. One gunicorn worker, so that
+    is an outage, not a leak.
     """
     now = time.time() if now is None else now
     cutoff = now - SMS_RATE_WINDOW_SECONDS
@@ -375,19 +403,26 @@ def reserve_sms_send(ip, phone, now=None):
         _sms_prune(_SMS_GLOBAL_HITS, cutoff)
         if len(_SMS_GLOBAL_HITS) >= SMS_SENDS_GLOBAL_PER_HOUR:
             return False, 'global'
-        phone_hits = _SMS_PHONE_HITS.setdefault(phone_key, deque())
-        _sms_prune(phone_hits, cutoff)
-        if len(phone_hits) >= SMS_SENDS_PER_PHONE_PER_HOUR:
-            return False, 'phone'
-        ip_hits = _SMS_IP_HITS.setdefault(ip_key, deque())
-        _sms_prune(ip_hits, cutoff)
-        if len(ip_hits) >= SMS_SENDS_PER_IP_PER_HOUR:
-            return False, 'ip'
+        phone_hits = _SMS_PHONE_HITS.get(phone_key)
+        if phone_hits is not None:
+            _sms_prune(phone_hits, cutoff)
+            if len(phone_hits) >= SMS_SENDS_PER_PHONE_PER_HOUR:
+                return False, 'phone'
+        ip_hits = _SMS_IP_HITS.get(ip_key)
+        if ip_hits is not None:
+            _sms_prune(ip_hits, cutoff)
+            if len(ip_hits) >= SMS_SENDS_PER_IP_PER_HOUR:
+                return False, 'ip'
+        # Granted. Only now does anything get stored.
+        _sms_evict(_SMS_PHONE_HITS, cutoff)
+        _sms_evict(_SMS_IP_HITS, cutoff)
+        if phone_hits is None:
+            phone_hits = _SMS_PHONE_HITS.setdefault(phone_key, deque())
+        if ip_hits is None:
+            ip_hits = _SMS_IP_HITS.setdefault(ip_key, deque())
         phone_hits.append(now)
         ip_hits.append(now)
         _SMS_GLOBAL_HITS.append(now)
-        _sms_evict(_SMS_PHONE_HITS, cutoff)
-        _sms_evict(_SMS_IP_HITS, cutoff)
         return True, ''
 
 
@@ -460,20 +495,74 @@ APP_PARAM = 'hg'
 RETURNING_PARAM = 'hz'
 
 
+# ------------------------------------------- what may ride into an SMS
+# The Safari/intent URL is never read by a human: it sits behind a button
+# labelled "Open in Safari". The SMS is the opposite — the whole URL is
+# VISIBLE PROSE on someone's lock screen, sent from our verified number.
+#
+# Adversarial review, 2026-07-31, produced this through the real route by
+# priming the attacker's own session and then typing a stranger's number:
+#
+#   ...Reply STOP to opt out. https://dailynest.io/auth/login?dnh=1
+#   &hr=YOUR-ACCOUNT-IS-LOCKED-CALL-855-555-0142-NOW-TO-VERIFY
+#
+# `referer_url` is the raw HTTP Referer header, 300 characters of
+# anything, and it buys nothing in a text message. It does not travel.
+SMS_EXCLUDED_CARRY_KEYS = frozenset({'referer_url'})
+
+# Everything that DOES travel is reduced to this set first. Kills the
+# colons, spaces, and punctuation that let a query string read as a
+# sentence. NOT a complete answer on its own — see the note in
+# sms_handoff_body — but it removes the free-form canvas.
+#
+# NO DOT AND NO SLASH. The first cut of this allowed `._~/-` and a test
+# immediately produced `us=https//evil.example.com` in a body we would
+# have sent: a typeable domain reads worse in a text than the prose the
+# charset was added to stop. Every value that legitimately travels is a
+# token (`meta`, `cpc`, `sept-mom-01`, `demo_funnel`, a user id, the
+# urlsafe-base64 referral code) and survives this untouched.
+_SMS_SAFE_VALUE = re.compile(r'[^A-Za-z0-9_-]')
+
+# landing_path is the one carried value that is genuinely a path, and it
+# is NOT attacker-controlled: session['landing_path'] has a single writer
+# and every call site passes a hardcoded literal. It keeps its slash so
+# the attribution that arrives is the attribution we recorded.
+_SMS_SAFE_PATH = re.compile(r'[^A-Za-z0-9_/-]')
+_SMS_PATH_KEYS = frozenset({'landing_path'})
+
+
+def _sms_safe(val, key=None) -> str:
+    pattern = _SMS_SAFE_PATH if key in _SMS_PATH_KEYS else _SMS_SAFE_VALUE
+    return pattern.sub('', str(val))
+
+
 def carry_params(session_like, app_name='', is_returning=False,
-                 referral_code=None) -> dict:
+                 referral_code=None, sms_safe=False) -> dict:
     """Build the query params for the handoff URL from the current
-    session. Empty values are omitted so the URL stays short."""
+    session. Empty values are omitted so the URL stays short.
+
+    `sms_safe=True` builds the narrowed version for a URL we are going to
+    TEXT to a phone number a stranger typed: `referer_url` is dropped and
+    every surviving value is reduced to a safe character set. The
+    Safari/intent path passes False and is unchanged.
+    """
     out = {MARKER: '1'}
     if app_name:
-        out[APP_PARAM] = app_name[:24]
+        out[APP_PARAM] = _sms_safe(app_name)[:24] if sms_safe else app_name[:24]
     if is_returning:
         out[RETURNING_PARAM] = '1'
     for key, param, cap in CARRY_KEYS:
+        if sms_safe and key in SMS_EXCLUDED_CARRY_KEYS:
+            continue
         val = (session_like or {}).get(key)
         if val is None or val == '':
             continue
-        out[param] = str(val)[:cap]
+        val = str(val)[:cap]
+        if sms_safe:
+            val = _sms_safe(val, key)
+            if not val:
+                continue
+        out[param] = val
     if referral_code:
         # The signed /r/<code> form, never the raw user_id from the
         # dn_ref cookie. A raw id in a URL is a forgeable referral-credit

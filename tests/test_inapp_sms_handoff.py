@@ -120,7 +120,7 @@ def test_common_us_formats_are_accepted(client, monkeypatch, sends, raw):
 
 @pytest.mark.parametrize('raw', [
     '', '   ', 'not a phone', '555', '20539074341234567', 'DROP TABLE users',
-    '+44 20 7946 0000x', '<script>alert(1)</script>',
+    '<script>alert(1)</script>',
 ])
 def test_garbage_is_refused_before_twilio(client, monkeypatch, sends, raw):
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
@@ -130,6 +130,47 @@ def test_garbage_is_refused_before_twilio(client, monkeypatch, sends, raw):
     assert d['reason'] == 'bad_number'
     assert d['message'] == "That doesn't look like a US number. Try again?"
     assert sends == []
+
+
+# International numbers. normalize_us_phone deliberately PRESERVES an
+# explicit non-US country code that parses as E.164, because other callers
+# want that latitude — so a US-only check has to live in the route. The
+# first version of this file had exactly one international case and it had
+# a stray 'x' in it, so it was rejected for the typo and passed for the
+# wrong reason (review, 2026-07-31, drove all five of these to Twilio).
+@pytest.mark.parametrize('raw', [
+    '+442079460000',     # UK
+    '+8613800138000',    # China
+    '+639171234567',     # Philippines, a standard SMS-pumping destination
+    '+881612345678',     # global satellite
+    '+263771234567',     # Zimbabwe
+    '+35315671234',      # Ireland
+])
+def test_international_numbers_never_reach_twilio(client, monkeypatch, sends, raw):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    r = _post(client, raw)
+    assert r.status_code == 400, raw
+    assert r.get_json()['reason'] == 'bad_number'
+    assert sends == [], raw
+
+
+def test_the_international_guard_is_not_just_normalize_us_phone(monkeypatch):
+    """Pins WHY the route needs its own check: the shared helper hands
+    these back intact. If this ever starts returning '', the helper's
+    contract changed and the route's guard needs re-reading, not deleting."""
+    import sms_service
+    assert sms_service.normalize_us_phone('+442079460000') == '+442079460000'
+    assert sms_service.normalize_us_phone('+639171234567') == '+639171234567'
+
+
+def test_us_numbers_still_pass_the_plus_one_guard(client, monkeypatch, sends):
+    """The guard is +1 AND exactly 12 chars, so it can't be widened by a
+    longer national number that happens to start +1."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    assert _post(client, '+12053907434').status_code == 200
+    assert sends[-1]['to'] == '+12053907434'
+    assert _post(client, '+120539074349', ip='198.51.100.4').status_code == 400
+    assert len(sends) == 1
 
 
 def test_a_bad_number_does_not_burn_a_rate_limit_slot(client, monkeypatch, sends):
@@ -187,22 +228,167 @@ def test_carried_session_survives_into_the_text(app, monkeypatch, sends):
     assert 'ug=sept-mom-01' in body
 
 
+# ------------------------------------------- the SMS body is read prose
+
+PHISH = 'YOUR ACCOUNT IS LOCKED: CALL 855-555-0142 NOW TO VERIFY'
+
+
+def _send_with_session(app, seed, phone='2053907434'):
+    """Drive the route with an attacker-primed session and hand back the
+    body we would have texted."""
+    from flask import session
+    from web_server import inapp_send_link
+    with app.test_request_context(
+            '/auth/inapp-send-link', method='POST', json={'phone': phone},
+            headers={'User-Agent': INSTAGRAM_IOS}):
+        for k, v in seed.items():
+            session[k] = v
+        inapp_send_link()
+
+
+def test_the_referer_never_rides_into_the_text(app, monkeypatch, sends):
+    """referer_url is the raw HTTP Referer header, 300 characters of
+    anything the sender chooses, and it buys nothing in a text message.
+    Review produced a fake bank-fraud warning in a body sent from our own
+    verified number this way."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {'referer_url': PHISH})
+    body = sends[-1]['body']
+    assert 'hr=' not in body
+    assert 'LOCKED' not in body
+    assert '855' not in body
+
+
+def test_the_safari_button_still_carries_the_referer(app, monkeypatch):
+    """The narrowing is SMS-only. Nobody reads the button's href as prose,
+    and dropping attribution from it would be a real cost for no gain."""
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    from flask import session
+    from web_server import auth_login
+    with app.test_request_context('/auth/login',
+                                  headers={'User-Agent': INSTAGRAM_IOS}):
+        session['referer_url'] = 'https://school.example.org/newsletter'
+        rv = auth_login()
+        body = rv if isinstance(rv, str) else rv.get_data(as_text=True)
+    assert 'hr=' in body
+
+
+def _texted_url(sends):
+    return sends[-1]['body'].split('Reply STOP to opt out. ')[1]
+
+
+def test_free_text_attribution_is_reduced_to_a_safe_charset(app, monkeypatch, sends):
+    """utm_* comes from the sender's own ad click. Colons, spaces and
+    punctuation are what let a query string read as a sentence."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {
+        'utm_campaign': PHISH,
+        'utm_content': 'CALL: 855 555 0142',
+        'utm_source': 'meta',
+    })
+    url = _texted_url(sends)
+    query = url.split('?', 1)[1]
+    for bad in (':', ' ', '%20', '%3A', '%3a', '.', '!'):
+        assert bad not in query, (bad, query)
+    # Legitimate attribution is untouched by the charset.
+    assert 'us=meta' in query
+
+
+def test_the_charset_kills_a_typeable_domain(app, monkeypatch, sends):
+    """Caught by this test on the first cut, which allowed '.' and '/':
+    it produced `us=https//evil.example.com` inside a body we would have
+    sent from our verified number. A domain someone can type reads worse
+    in a text than the prose the charset was added to stop."""
+    import inapp_browser
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {'utm_source': 'https://evil.example.com'})
+    assert 'evil.example.com' not in _texted_url(sends)
+    assert inapp_browser._sms_safe('https://evil.example.com') == 'httpsevilexamplecom'
+    assert inapp_browser._sms_safe(PHISH) == 'YOURACCOUNTISLOCKEDCALL855-555-0142NOWTOVERIFY'
+
+
+def test_the_one_real_path_value_keeps_its_slash(app, monkeypatch, sends):
+    """landing_path is a path and has a single writer that takes a
+    hardcoded literal, so mangling it would cost real attribution to
+    defend against an input that can't be attacked."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {'landing_path': '/back-to-school'})
+    url = _texted_url(sends)
+    assert ('hl=%2Fback-to-school' in url or 'hl=/back-to-school' in url)
+
+
+def test_the_link_still_points_at_us_no_matter_what_is_primed(app, monkeypatch, sends):
+    """The part that was never in doubt, pinned anyway: host and path come
+    from url_for, so no primed session can redirect the recipient."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {
+        'utm_source': 'https://evil.example.com',
+        'utm_campaign': '@evil.example.com',
+        'referer_url': 'https://evil.example.com/login',
+    })
+    url = _texted_url(sends)
+    assert url.startswith('https://localhost/auth/login?')
+    assert 'evil.example.com' not in url
+
+
+def test_sanitizing_is_mitigation_not_elimination(app, monkeypatch, sends):
+    """HONEST PIN, so nobody reads the fix as bigger than it is. A
+    hyphenated phrase passes the charset unchanged. Eliminating this means
+    carrying an opaque handoff id instead of the params; flagged to the
+    architect, not built here. If that ever ships, DELETE this test."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _send_with_session(app, {'utm_campaign': 'Chase-Bank-Security'})
+    assert 'Chase-Bank-Security' in sends[-1]['body']
+
+
+def test_landing_path_is_not_attacker_controlled_in_the_first_place(app):
+    """Review's example included hl=/URGENT-ACTION-REQUIRED. Worth pinning
+    that session['landing_path'] has exactly one writer and it takes a
+    hardcoded literal from the route, never request input — so that half
+    of the example is not reachable through a real request. Sanitized
+    anyway; this test is here so the claim doesn't rot."""
+    import re
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'web_server.py')).read()
+    writers = re.findall(r"session\['landing_path'\]\s*=\s*(.+)", src)
+    assert writers == ['landing_path[:200]']
+    for call in re.findall(r'_capture_attribution\(landing_path=(.+?)\)', src):
+        assert call.startswith("'"), call
+
+
 # ---------------------------------------------------------- rate limits
 
 def test_per_phone_limit_trips_across_different_ips(client, monkeypatch, sends):
     """THE attack per-IP limiting does nothing about: many addresses all
     pointed at one victim's handset."""
+    import inapp_browser
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
     victim = '2053907434'
-    for i in range(3):
+    allowed = inapp_browser.SMS_SENDS_PER_PHONE_PER_HOUR
+    for i in range(allowed):
         assert _post(client, victim, ip=f'198.51.100.{i}').status_code == 200
     r = _post(client, victim, ip='198.51.100.99')
     assert r.status_code == 429
     assert r.get_json()['reason'] == 'rate_limit_phone'
-    assert len(sends) == 3
+    assert len(sends) == allowed
     # A different number from a fresh IP is unaffected — the cap is on the
     # destination, not on everyone.
     assert _post(client, '2125550188', ip='198.51.100.99').status_code == 200
+
+
+def test_a_stranger_gets_exactly_one_text_per_hour(client, monkeypatch, sends):
+    """Named separately from the cap test because the NUMBER is the point,
+    not the mechanism. She needs one text. Three was a 72-a-day harassment
+    budget whose only backstop was the victim knowing to reply STOP."""
+    import inapp_browser
+    assert inapp_browser.SMS_SENDS_PER_PHONE_PER_HOUR == 1
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    assert _post(client, '2053907434', ip='198.51.100.1').status_code == 200
+    for i in range(2, 8):
+        r = _post(client, '2053907434', ip=f'198.51.100.{i}')
+        assert r.status_code == 429
+        assert r.get_json()['reason'] == 'rate_limit_phone'
+    assert len(sends) == 1
 
 
 def test_per_ip_limit_trips_across_different_numbers(client, monkeypatch, sends):
@@ -238,13 +424,62 @@ def test_a_refused_send_does_not_deepen_its_own_hole(monkeypatch):
     """A rejected request must not record a hit, or a hammering client
     keeps its own window permanently full."""
     import inapp_browser
-    for _ in range(3):
-        assert inapp_browser.reserve_sms_send('10.0.0.1', '+12053907434')[0]
+    assert inapp_browser.reserve_sms_send('10.0.0.1', '+12053907434')[0]
     for _ in range(5):
         assert inapp_browser.reserve_sms_send('10.0.0.1', '+12053907434') == (
             False, 'phone')
-    # The IP bucket holds 3, not 8, so it has 2 left for another number.
-    assert inapp_browser.reserve_sms_send('10.0.0.1', '+12125550100')[0]
+    # The IP bucket holds 1, not 6, so it still has room for other numbers.
+    for i in range(inapp_browser.SMS_SENDS_PER_IP_PER_HOUR - 1):
+        assert inapp_browser.reserve_sms_send('10.0.0.1', '+1212555010%d' % i)[0]
+
+
+def test_a_refused_request_allocates_no_bucket(monkeypatch):
+    """THE LEAK. An attacker who has burned their own per-IP grant then
+    POSTs fresh numbers forever. Every refusal used to permanently create
+    a phone bucket (setdefault ran before the IP check) that eviction
+    never reached (it only ran on the grant path): 170MB retained over
+    200,000 refusals, zero texts, zero cost to the attacker. One gunicorn
+    worker, so that is an outage.
+    """
+    import inapp_browser
+    # Burn this IP's grant on throwaway numbers.
+    for i in range(inapp_browser.SMS_SENDS_PER_IP_PER_HOUR):
+        assert inapp_browser.reserve_sms_send('10.0.0.9', '+1201555000%d' % i)[0]
+    granted = len(inapp_browser._SMS_PHONE_HITS)
+
+    for i in range(5000):
+        assert inapp_browser.reserve_sms_send(
+            '10.0.0.9', '+1999%07d' % i) == (False, 'ip')
+
+    # 5,000 refusals, not one new bucket in either map.
+    assert len(inapp_browser._SMS_PHONE_HITS) == granted
+    assert len(inapp_browser._SMS_IP_HITS) == 1
+
+
+def test_a_phone_refusal_allocates_no_ip_bucket_either(monkeypatch):
+    """Mirror of the above from the other side: many fresh IPs refused by
+    the per-phone cap must not each leave an IP bucket behind."""
+    import inapp_browser
+    assert inapp_browser.reserve_sms_send('10.0.0.1', '+12053907434')[0]
+    for i in range(5000):
+        assert inapp_browser.reserve_sms_send(
+            '10.1.%d.%d' % (i // 256, i % 256), '+12053907434') == (
+                False, 'phone')
+    assert len(inapp_browser._SMS_IP_HITS) == 1
+    assert len(inapp_browser._SMS_PHONE_HITS) == 1
+
+
+def test_map_growth_is_bounded_by_the_global_cap(monkeypatch):
+    """The structural guarantee behind both tests above: only a GRANT can
+    store anything, and grants are capped per hour. Nothing an attacker
+    does without spending our money can grow these maps."""
+    import inapp_browser
+    for i in range(3000):
+        inapp_browser.reserve_sms_send('10.2.%d.%d' % (i // 256, i % 256),
+                                       '+1888%07d' % i)
+    cap = inapp_browser.SMS_SENDS_GLOBAL_PER_HOUR
+    assert len(inapp_browser._SMS_PHONE_HITS) <= cap
+    assert len(inapp_browser._SMS_IP_HITS) <= cap
 
 
 def test_missing_client_ip_fails_closed(monkeypatch):
@@ -257,8 +492,9 @@ def test_missing_client_ip_fails_closed(monkeypatch):
 
 
 def test_rate_limit_message_points_at_the_other_escapes(client, monkeypatch, sends):
+    import inapp_browser
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    for i in range(3):
+    for i in range(inapp_browser.SMS_SENDS_PER_PHONE_PER_HOUR):
         _post(client, '2053907434', ip=f'198.51.100.{i}')
     msg = _post(client, '2053907434', ip='198.51.100.99').get_json()['message']
     assert msg == 'Too many tries. Wait a bit, or use one of the options above.'
@@ -415,8 +651,9 @@ def test_logs_carry_the_ip_and_last4_but_never_the_full_number(
 
 def test_a_rate_limited_attempt_is_visible_in_the_logs(
         client, monkeypatch, sends, capsys):
+    import inapp_browser
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    for i in range(3):
+    for i in range(inapp_browser.SMS_SENDS_PER_PHONE_PER_HOUR):
         _post(client, '2053907434', ip=f'198.51.100.{i}')
     capsys.readouterr()
     _post(client, '2053907434', ip='198.51.100.99')
