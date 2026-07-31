@@ -1,0 +1,456 @@
+"""/auth/inapp-send-link — the escape that texts her the link from our number.
+
+This is the first endpoint in the product that can send a real SMS to a
+number a stranger typed, unauthenticated, on our bill. So most of what is
+below is about the refusals rather than the happy path: the flag, the two
+independent rate limits, the global backstop, the opt-out guard, and the
+promise that nothing about her number is written down.
+"""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+INSTAGRAM_IOS = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
+    "Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5_1; en_US)"
+)
+REAL_SAFARI = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 "
+    "Safari/604.1"
+)
+
+FORM_MARKUP = 'id="inapp-phone-form"'
+
+
+def inapp_browser_failed_message():
+    import inapp_browser
+    return inapp_browser.SMS_HANDOFF_FAILED
+
+
+@pytest.fixture(autouse=True)
+def _clean_limits():
+    import inapp_browser
+    inapp_browser.reset_sms_rate_limits()
+    yield
+    inapp_browser.reset_sms_rate_limits()
+
+
+@pytest.fixture
+def sends(monkeypatch):
+    """Capture send_sms calls at the route's import site. Returns the list
+    of kwargs; every call reports success."""
+    import sms_service
+    calls = []
+
+    def _fake(**kwargs):
+        calls.append(kwargs)
+        return {'sent': True, 'message_sid': 'SM-fake'}
+
+    monkeypatch.setattr(sms_service, 'send_sms', _fake)
+    return calls
+
+
+def _post(client, phone, ip='203.0.113.9', ua=INSTAGRAM_IOS):
+    return client.post('/auth/inapp-send-link', json={'phone': phone},
+                       environ_base={'REMOTE_ADDR': ip},
+                       headers={'User-Agent': ua})
+
+
+# ------------------------------------------------------------- the flag
+
+def test_flag_off_form_does_not_render(client, monkeypatch):
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    body = client.get('/auth/login',
+                      headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
+    # The banner is up (the other two escapes are already live) but the
+    # only affordance that can text a stranger is absent.
+    assert 'class="inapp-escape"' in body
+    assert FORM_MARKUP not in body
+    assert 'inapp-send-link' not in body
+
+
+def test_flag_off_route_refuses_and_sends_nothing(client, monkeypatch, sends):
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    r = _post(client, '2053907434')
+    assert r.status_code == 404
+    assert sends == []
+
+
+def test_flag_on_form_renders_with_its_copy(client, monkeypatch):
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    body = client.get('/auth/login',
+                      headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
+    assert FORM_MARKUP in body
+    assert "Or we&#39;ll text you the link" in body
+    assert 'placeholder="Your phone number"' in body
+    assert 'Text it to me' in body
+    # It has to be obvious this leaves the device, unlike the other two.
+    assert "We&#39;ll send one text with your sign-in link." in body
+    assert "won&#39;t save your number" in body
+
+
+def test_flag_registered_so_admin_flags_can_report_it(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    d = client.get('/admin/flags?key=test-admin-key-only').get_json()
+    assert d['flags']['INAPP_SMS_HANDOFF_ENABLED'] == {
+        'set': False, 'on': False, 'effective': False, 'default': 'off'}
+
+
+# ------------------------------------------------------- number handling
+
+@pytest.mark.parametrize('raw', [
+    '2053907434', '205-390-7434', '(205) 390-7434', '+12053907434',
+    ' 205.390.7434 ', '12053907434',
+])
+def test_common_us_formats_are_accepted(client, monkeypatch, sends, raw):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    r = _post(client, raw)
+    assert r.status_code == 200, raw
+    assert r.get_json()['message'] == 'Sent. Check your texts.'
+    assert sends[-1]['to'] == '+12053907434'
+
+
+@pytest.mark.parametrize('raw', [
+    '', '   ', 'not a phone', '555', '20539074341234567', 'DROP TABLE users',
+    '+44 20 7946 0000x', '<script>alert(1)</script>',
+])
+def test_garbage_is_refused_before_twilio(client, monkeypatch, sends, raw):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    r = _post(client, raw)
+    assert r.status_code == 400, raw
+    d = r.get_json()
+    assert d['reason'] == 'bad_number'
+    assert d['message'] == "That doesn't look like a US number. Try again?"
+    assert sends == []
+
+
+def test_a_bad_number_does_not_burn_a_rate_limit_slot(client, monkeypatch, sends):
+    """Typos are the common case. Five fat-fingered attempts must not lock
+    her out of the one that would have worked."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    for _ in range(8):
+        assert _post(client, '555').status_code == 400
+    assert _post(client, '2053907434').status_code == 200
+
+
+# ------------------------------------------------------- what we send
+
+def test_body_carries_the_real_handoff_url(client, monkeypatch, sends):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    assert _post(client, '2053907434').status_code == 200
+    body = sends[-1]['body']
+    assert 'https://localhost/auth/login?' in body
+    assert 'dnh=1' in body          # the arrival marker that rehydrates
+    assert 'hg=Instagram' in body   # which app she escaped from
+    assert body.startswith('DailyNest sign-in link.')
+    assert 'Reply STOP to opt out.' in body
+
+
+def test_send_is_forced_past_quiet_hours_and_gets_a_db(client, monkeypatch, sends):
+    """She is staring at the form waiting for it. Quiet hours are for
+    scheduled nudges, not for something she asked for ten seconds ago.
+    The db handle is not optional: it's what makes the opt-out check run."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _post(client, '2053907434')
+    assert sends[-1]['force'] is True
+    assert sends[-1]['db'] is not None
+    # Short timeout: one gunicorn sync worker, so this call is site-wide
+    # downtime while it runs.
+    assert sends[-1]['timeout'] <= 10
+
+
+def test_carried_session_survives_into_the_text(app, monkeypatch, sends):
+    """The texted link has to be the SAME url the Safari button points at,
+    attribution included, or the second door costs her the credit."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    from flask import session
+    from web_server import inapp_send_link
+    with app.test_request_context(
+            '/auth/inapp-send-link', method='POST',
+            json={'phone': '2053907434'},
+            headers={'User-Agent': INSTAGRAM_IOS}):
+        session['signup_cohort'] = 'demo_funnel'
+        session['utm_source'] = 'meta'
+        session['utm_campaign'] = 'sept-mom-01'
+        inapp_send_link()
+    body = sends[-1]['body']
+    assert 'hc=demo_funnel' in body
+    assert 'us=meta' in body
+    assert 'ug=sept-mom-01' in body
+
+
+# ---------------------------------------------------------- rate limits
+
+def test_per_phone_limit_trips_across_different_ips(client, monkeypatch, sends):
+    """THE attack per-IP limiting does nothing about: many addresses all
+    pointed at one victim's handset."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    victim = '2053907434'
+    for i in range(3):
+        assert _post(client, victim, ip=f'198.51.100.{i}').status_code == 200
+    r = _post(client, victim, ip='198.51.100.99')
+    assert r.status_code == 429
+    assert r.get_json()['reason'] == 'rate_limit_phone'
+    assert len(sends) == 3
+    # A different number from a fresh IP is unaffected — the cap is on the
+    # destination, not on everyone.
+    assert _post(client, '2125550188', ip='198.51.100.99').status_code == 200
+
+
+def test_per_ip_limit_trips_across_different_numbers(client, monkeypatch, sends):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    numbers = ['201555010%d' % i for i in range(6)]
+    for n in numbers[:5]:
+        assert _post(client, n, ip='192.0.2.7').status_code == 200
+    r = _post(client, numbers[5], ip='192.0.2.7')
+    assert r.status_code == 429
+    assert r.get_json()['reason'] == 'rate_limit_ip'
+    assert len(sends) == 5
+    # Same untouched number, different IP: allowed. The cap is per-actor.
+    assert _post(client, numbers[5], ip='192.0.2.8').status_code == 200
+
+
+def test_global_cap_is_the_backstop(client, monkeypatch, sends):
+    """Spread thin enough to clear both per-IP and per-phone, and the
+    process cap still stops it."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    import inapp_browser
+    n = 0
+    for i in range(inapp_browser.SMS_SENDS_GLOBAL_PER_HOUR):
+        r = _post(client, '20155501%02d' % i, ip='198.18.0.%d' % (i % 200))
+        assert r.status_code == 200, i
+        n += 1
+    r = _post(client, '2015559999', ip='198.18.99.1')
+    assert r.status_code == 429
+    assert r.get_json()['reason'] == 'rate_limit_global'
+    assert len(sends) == n
+
+
+def test_a_refused_send_does_not_deepen_its_own_hole(monkeypatch):
+    """A rejected request must not record a hit, or a hammering client
+    keeps its own window permanently full."""
+    import inapp_browser
+    for _ in range(3):
+        assert inapp_browser.reserve_sms_send('10.0.0.1', '+12053907434')[0]
+    for _ in range(5):
+        assert inapp_browser.reserve_sms_send('10.0.0.1', '+12053907434') == (
+            False, 'phone')
+    # The IP bucket holds 3, not 8, so it has 2 left for another number.
+    assert inapp_browser.reserve_sms_send('10.0.0.1', '+12125550100')[0]
+
+
+def test_missing_client_ip_fails_closed(monkeypatch):
+    """An unusable address shares one bucket rather than being waved
+    through — otherwise stripping the header is the bypass."""
+    import inapp_browser
+    for i in range(inapp_browser.SMS_SENDS_PER_IP_PER_HOUR):
+        assert inapp_browser.reserve_sms_send('', '201555010%d' % i)[0]
+    assert inapp_browser.reserve_sms_send(None, '2015559999') == (False, 'ip')
+
+
+def test_rate_limit_message_points_at_the_other_escapes(client, monkeypatch, sends):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    for i in range(3):
+        _post(client, '2053907434', ip=f'198.51.100.{i}')
+    msg = _post(client, '2053907434', ip='198.51.100.99').get_json()['message']
+    assert msg == 'Too many tries. Wait a bit, or use one of the options above.'
+
+
+# -------------------------------------------------------- the opt-out
+
+def test_opted_out_number_never_receives_a_send(client, monkeypatch, temp_dir):
+    """Not mocked: the real send_sms guard, against the real table. Someone
+    who texted us STOP must not be textable through a form on a public
+    page. Twilio's HTTP call is stubbed so a leak is visible as a call."""
+    import sms_service
+    from database import Database
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'AC-test')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'tok-test')
+    monkeypatch.setenv('TWILIO_PHONE_NUMBER', '+18885550100')
+
+    posted = []
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: posted.append(k) or (_ for _ in ()).throw(
+                            AssertionError('Twilio was called for an opted-out number')))
+
+    Database().add_sms_optout('+12053907434')
+    r = _post(client, '2053907434')
+    assert posted == []
+    assert r.status_code == 502
+    d = r.get_json()
+    assert d['ok'] is False
+    # We do NOT say "that number opted out". Confirming a stranger's
+    # opt-out state to whoever typed the number is a leak, so this is the
+    # SAME message a credential failure or a Twilio 500 produces.
+    assert 'opted out' not in d['message'].lower()
+    assert 'unsubscrib' not in d['message'].lower()
+    assert 'stop' not in d['message'].lower()
+    assert d['message'] == inapp_browser_failed_message()
+
+
+def test_a_number_that_never_opted_out_does_reach_twilio(client, monkeypatch):
+    """Control for the test above: proves the stub would have caught a leak."""
+    import sms_service
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'AC-test')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'tok-test')
+    monkeypatch.setenv('TWILIO_PHONE_NUMBER', '+18885550100')
+
+    posted = []
+
+    class _Resp:
+        status_code = 201
+
+        @staticmethod
+        def json():
+            return {'sid': 'SM-real'}
+
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: posted.append(k) or _Resp())
+    assert _post(client, '2053907434').status_code == 200
+    assert len(posted) == 1
+    assert posted[0]['data']['To'] == '+12053907434'
+
+
+def test_sms_master_flag_off_still_blocks_the_send(client, monkeypatch):
+    """Our own flag is IN ADDITION to send_sms's guards, not instead of
+    them. SMS_ENABLED off means no text, even here."""
+    import sms_service
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    monkeypatch.delenv('SMS_ENABLED', raising=False)
+    posted = []
+    monkeypatch.setattr(sms_service.requests, 'post',
+                        lambda *a, **k: posted.append(k))
+    r = _post(client, '2053907434')
+    assert posted == []
+    assert r.status_code == 502
+
+
+# ------------------------------------------------------ nothing is kept
+
+def _table_counts(db, tables):
+    out = {}
+    with db._connection() as conn:
+        for t in tables:
+            try:
+                out[t] = conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+            except Exception:
+                out[t] = None
+    return out
+
+
+PHONE_BEARING_TABLES = ('users', 'texting_beta_requests', 'sms_optouts',
+                        'user_drips', 'waitlist')
+
+
+def test_no_phone_number_is_persisted_anywhere(client, monkeypatch, sends):
+    """She has no account and has consented to exactly one message. No
+    customer row, no phone column, no marketing list."""
+    from database import Database
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    db = Database()
+    before = _table_counts(db, PHONE_BEARING_TABLES)
+
+    assert _post(client, '2053907434').status_code == 200
+
+    after = _table_counts(db, PHONE_BEARING_TABLES)
+    assert after == before
+    with db._connection() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM users WHERE phone IS NOT NULL "
+            "AND phone != ''").fetchone()[0] == 0
+
+
+def test_the_only_record_is_the_sms_log_and_it_holds_no_full_number(
+        client, monkeypatch):
+    """send_sms's own logging is the whole audit trail, and it stores four
+    digits. Anything more would be storing a stranger's phone number."""
+    import sms_service
+    from database import Database
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    monkeypatch.setenv('SMS_ENABLED', '1')
+    monkeypatch.setenv('TWILIO_ACCOUNT_SID', 'AC-test')
+    monkeypatch.setenv('TWILIO_AUTH_TOKEN', 'tok-test')
+    monkeypatch.setenv('TWILIO_PHONE_NUMBER', '+18885550100')
+
+    class _Resp:
+        status_code = 201
+
+        @staticmethod
+        def json():
+            return {'sid': 'SM-real'}
+
+    monkeypatch.setattr(sms_service.requests, 'post', lambda *a, **k: _Resp())
+    assert _post(client, '2053907434').status_code == 200
+
+    rows = Database().get_sms_log(limit=10)
+    assert rows and rows[0]['status'] == 'sent'
+    assert rows[0]['phone_last4'] == '7434'
+    for r in rows:
+        assert '2053907434' not in str(r)
+
+
+def test_logs_carry_the_ip_and_last4_but_never_the_full_number(
+        client, monkeypatch, sends, capsys):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    _post(client, '2053907434', ip='203.0.113.55')
+    out = capsys.readouterr().out
+    assert 'ip=203.0.113.55' in out
+    assert 'phone=...7434' in out
+    assert 'result=sent' in out
+    assert '2053907434' not in out
+    assert '+12053907434' not in out
+
+
+def test_a_rate_limited_attempt_is_visible_in_the_logs(
+        client, monkeypatch, sends, capsys):
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    for i in range(3):
+        _post(client, '2053907434', ip=f'198.51.100.{i}')
+    capsys.readouterr()
+    _post(client, '2053907434', ip='198.51.100.99')
+    out = capsys.readouterr().out
+    assert 'result=rate_limited:phone' in out
+    assert 'ip=198.51.100.99' in out
+
+
+# ------------------------------------------------------------ the copy
+
+def test_no_em_dashes_anywhere_in_the_copy():
+    import inapp_browser
+    strings = [
+        inapp_browser.sms_handoff_body('https://dailynest.io/auth/login?dnh=1'),
+        inapp_browser.sms_handoff_label(),
+        inapp_browser.sms_handoff_note(),
+        inapp_browser.sms_handoff_placeholder(),
+        inapp_browser.sms_handoff_button(),
+        inapp_browser.SMS_HANDOFF_SENT,
+        inapp_browser.SMS_HANDOFF_BAD_NUMBER,
+        inapp_browser.SMS_HANDOFF_RATE_LIMITED,
+        inapp_browser.SMS_HANDOFF_FAILED,
+    ]
+    for s in strings:
+        assert '—' not in s, s
+        assert '–' not in s, s
+        assert '&mdash;' not in s, s
+
+
+def test_the_stop_instruction_is_not_swallowed_by_the_link():
+    """URL last, STOP before it. A trailing 'Reply STOP' after a URL gets
+    linkified into the href by some clients."""
+    import inapp_browser
+    url = 'https://dailynest.io/auth/login?dnh=1&hg=Instagram'
+    body = inapp_browser.sms_handoff_body(url)
+    assert body.endswith(url)
+    assert body.index('Reply STOP to opt out.') < body.index(url)

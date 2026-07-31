@@ -145,7 +145,7 @@ def _dt_now(tz):
 # ---------------------------------------------------------------------------
 
 def send_sms(to: str, body: str, db=None, user_tz: str = 'America/New_York',
-             force: bool = False) -> dict:
+             force: bool = False, timeout: int = 30) -> dict:
     """Send one SMS via Twilio. NEVER raises into the caller.
 
     Guards, in order (each returns a {'sent': False, 'skipped': <reason>} dict):
@@ -161,6 +161,10 @@ def send_sms(to: str, body: str, db=None, user_tz: str = 'America/New_York',
 
     `force=True` bypasses quiet hours only (used by the explicit admin test
     send). It does NOT bypass the flag, opt-out, or credential guards.
+
+    `timeout` is the Twilio HTTP timeout. Callers that run INSIDE a request
+    thread should shorten it: the service runs one gunicorn sync worker, so
+    every second spent here is a second the whole site is unavailable.
     """
     result = {'sent': False}
 
@@ -208,7 +212,7 @@ def send_sms(to: str, body: str, db=None, user_tz: str = 'America/New_York',
             f"{TWILIO_API_BASE}/Accounts/{sid}/Messages.json",
             auth=(sid, token),
             data={'To': to, 'From': from_number, 'Body': body},
-            timeout=30,
+            timeout=timeout,
         )
         if resp.status_code in (200, 201):
             try:

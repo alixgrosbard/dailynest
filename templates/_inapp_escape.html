@@ -83,6 +83,55 @@
         color: var(--text-mute, #8A8A94);
         margin: 0 0 2px;
     }
+    /* Third escape: we send the text ourselves. Divider above it because
+       this one asks for something, and the two above it don't. */
+    .inapp-escape-phone {
+        border-top: 1px solid var(--line, #E4DCD0);
+        margin-top: 16px;
+        padding-top: 14px;
+    }
+    .inapp-escape-phone-label {
+        font-size: 15px;
+        font-weight: 700;
+        color: var(--ink, #1A1A1F);
+        margin: 0 0 8px;
+    }
+    .inapp-escape-phone-row {
+        display: flex;
+        gap: 8px;
+    }
+    .inapp-escape-phone-row input {
+        flex: 1 1 auto;
+        min-width: 0;
+        box-sizing: border-box;
+        padding: 12px 14px;
+        border-radius: 999px;
+        border: 1px solid var(--line, #E4DCD0);
+        background: var(--paper, #fff);
+        color: var(--ink, #1A1A1F);
+        font-family: inherit;
+        font-size: 16px; /* under 16px, iOS zooms the page on focus */
+    }
+    .inapp-escape-phone-row button {
+        flex: 0 0 auto;
+        padding: 12px 18px;
+        border-radius: 999px;
+        border: 0;
+        background: var(--blue, #4A7AE5);
+        color: #fff;
+        font-family: inherit;
+        font-size: 15px;
+        font-weight: 700;
+    }
+    .inapp-escape-phone-row button[disabled] { opacity: 0.55; }
+    .inapp-escape-phone-note {
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text-mute, #8A8A94);
+        margin: 8px 0 0;
+    }
+    .inapp-escape-phone-note.is-ok { color: var(--blue-deep, #3A63C4); font-weight: 700; }
+    .inapp-escape-phone-note.is-err { color: var(--coral-deep, #C4544C); font-weight: 700; }
     /* The Google button stays, de-emphasised. Plenty of people are
        already signed in and will sail straight through it. */
     .google-btn-quiet {
@@ -99,6 +148,21 @@
     {% if inapp.sms_url %}
     <a class="inapp-escape-sms" id="inapp-sms-btn" href="{{ inapp.sms_url }}">{{ inapp.sms_label }}</a>
     <p class="inapp-escape-sms-help">{{ inapp.sms_help }}</p>
+    {% endif %}
+    {% if inapp.send_link %}
+    {# onsubmit="return false" so a no-JS submit can't navigate to raw
+       JSON. The handler below is what actually sends. #}
+    <form class="inapp-escape-phone" id="inapp-phone-form" onsubmit="return false;">
+        <p class="inapp-escape-phone-label">{{ inapp.send_link_label }}</p>
+        <div class="inapp-escape-phone-row">
+            <input id="inapp-phone-input" type="tel" name="phone"
+                   autocomplete="tel" inputmode="tel"
+                   placeholder="{{ inapp.send_link_placeholder }}"
+                   aria-label="{{ inapp.send_link_placeholder }}">
+            <button type="submit" id="inapp-phone-btn">{{ inapp.send_link_button }}</button>
+        </div>
+        <p class="inapp-escape-phone-note" id="inapp-phone-note">{{ inapp.send_link_note }}</p>
+    </form>
     {% endif %}
 </div>
 <script>
@@ -121,3 +185,44 @@
     beacon('inapp-sms-btn', 'sms_tap');
 })();
 </script>
+{% if inapp.send_link %}
+<script>
+(function () {
+    var form = document.getElementById('inapp-phone-form');
+    var input = document.getElementById('inapp-phone-input');
+    var btn = document.getElementById('inapp-phone-btn');
+    var note = document.getElementById('inapp-phone-note');
+    if (!form || !input || !btn || !note) { return; }
+    var sending = false;
+    var say = function (msg, cls) {
+        note.textContent = msg;
+        note.className = 'inapp-escape-phone-note' + (cls ? ' ' + cls : '');
+    };
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (sending) { return; }
+        sending = true;
+        btn.disabled = true;
+        say('Sending...');
+        fetch('/auth/inapp-send-link', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({phone: input.value})
+        }).then(function (r) {
+            return r.json().then(function (d) { return {ok: r.ok, d: d}; });
+        }).then(function (out) {
+            var msg = (out.d && out.d.message) ? out.d.message
+                : "We couldn't send that. Use one of the options above.";
+            say(msg, out.ok ? 'is-ok' : 'is-err');
+            // Sent is terminal: re-enabling invites a second identical
+            // text she didn't ask for and that burns her 3/hour.
+            if (!out.ok) { sending = false; btn.disabled = false; }
+        }).catch(function () {
+            say("We couldn't send that. Use one of the options above.", 'is-err');
+            sending = false;
+            btn.disabled = false;
+        });
+    });
+})();
+</script>
+{% endif %}

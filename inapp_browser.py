@@ -50,7 +50,9 @@ than a miss.
 
 import os
 import re
-from collections import namedtuple
+import threading
+import time
+from collections import deque, namedtuple
 from urllib.parse import quote, urlsplit
 
 
@@ -251,6 +253,150 @@ def sms_compose_url(target_url, platform):
 
 def sms_label() -> str:
     return 'Text myself the link instead'
+
+
+# --------------------------------------------- server-sent handoff text
+# THIRD escape, and the only one with a backend. Founder ask 2026-07-31,
+# after looking at how Ollie AI onboards: stop trying to defeat the
+# webview with OS tricks and just move the conversation to a real text
+# thread. She types her number, WE text her the handoff link from our own
+# Twilio number, she taps it in Messages and lands in her real browser.
+#
+# WHAT TRAVELS. The same URL the Safari button points at, and nothing
+# more. It carries attribution (utm/cohort/landing path), a copy hint,
+# and the HMAC-signed referral code — no session, no token, no auth of
+# any kind. Tapping it lands her on /auth/login where she still does
+# Google OAuth normally. That is what makes it safe to put in an SMS,
+# which is neither encrypted end-to-end nor delivered only to the handset.
+#
+# ABUSE IS THE DESIGN CONSTRAINT. This is the first endpoint that can
+# send a real text to a number a stranger typed, on our bill and against
+# our number's carrier reputation. Its own flag, its own rate limits, and
+# nothing is persisted about the number.
+
+def sms_handoff_enabled() -> bool:
+    """INAPP_SMS_HANDOFF_ENABLED. Default OFF, read at call time.
+
+    Deliberately SEPARATE from INAPP_BROWSER_HANDOFF: the banner's other
+    two escapes are a link and an `sms:` href with no abuse surface and
+    are already live. This one spends money at a stranger's request, so
+    it gets a kill switch that can be flipped without taking the banner
+    down with it.
+    """
+    v = (os.environ.get('INAPP_SMS_HANDOFF_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def sms_handoff_body(target_url) -> str:
+    """The text we actually send. Says what the link is, what tapping it
+    does, and how to make us stop. STOP sits before the URL so no client
+    swallows it into the link."""
+    return ("DailyNest sign-in link. Tap it to finish signing in from "
+            "your normal browser. Reply STOP to opt out. "
+            + (target_url or '').strip())
+
+
+def sms_handoff_label() -> str:
+    return "Or we'll text you the link"
+
+
+def sms_handoff_note() -> str:
+    """Under the field. It has to be obvious this sends a real text to a
+    real phone, because the other two escapes don't leave the device."""
+    return ("We'll send one text with your sign-in link. Nothing else, "
+            "and we won't save your number.")
+
+
+def sms_handoff_placeholder() -> str:
+    return 'Your phone number'
+
+
+def sms_handoff_button() -> str:
+    return 'Text it to me'
+
+
+SMS_HANDOFF_SENT = 'Sent. Check your texts.'
+SMS_HANDOFF_BAD_NUMBER = "That doesn't look like a US number. Try again?"
+SMS_HANDOFF_RATE_LIMITED = ("Too many tries. Wait a bit, or use one of the "
+                            "options above.")
+SMS_HANDOFF_FAILED = ("We couldn't text that number. Use one of the options "
+                      "above instead.")
+
+
+# ------------------------------------------------ handoff rate limiting
+# Two independent caps, because they stop different attacks. Per-IP stops
+# one actor burning our balance. Per-PHONE stops many actors (or one
+# behind a proxy pool) pointing this at a single victim's handset, which
+# per-IP alone does nothing about. The global cap is the backstop for
+# anything both of them miss. Same in-process shape as
+# paste_demo.reserve_parse; one gunicorn sync worker, so in-process
+# counting is the whole fleet.
+
+SMS_SENDS_PER_PHONE_PER_HOUR = 3
+SMS_SENDS_PER_IP_PER_HOUR = 5
+SMS_SENDS_GLOBAL_PER_HOUR = 30
+SMS_RATE_WINDOW_SECONDS = 3600
+_SMS_MAP_SOFT_MAX = 5000
+
+_SMS_LOCK = threading.Lock()
+_SMS_IP_HITS = {}
+_SMS_PHONE_HITS = {}
+_SMS_GLOBAL_HITS = deque()
+
+
+def _sms_prune(dq, cutoff):
+    while dq and dq[0] < cutoff:
+        dq.popleft()
+
+
+def _sms_evict(mapping, cutoff):
+    """Caller holds _SMS_LOCK. Drops buckets whose NEWEST hit has aged
+    out — checking the newest is O(1) and needs no pruning pass, which is
+    the bug paste_demo._evict_expired had to fix."""
+    if len(mapping) <= _SMS_MAP_SOFT_MAX:
+        return
+    for k in [k for k, dq in mapping.items() if not dq or dq[-1] < cutoff]:
+        mapping.pop(k, None)
+
+
+def reserve_sms_send(ip, phone, now=None):
+    """Claim one send slot. Returns (ok, reason) with reason in
+    ('global', 'phone', 'ip') on refusal.
+
+    Records the hit ONLY when granted, so a refused request doesn't
+    deepen its own hole. Fails CLOSED: an unusable IP counts against a
+    shared 'unknown' bucket rather than being waved through.
+    """
+    now = time.time() if now is None else now
+    cutoff = now - SMS_RATE_WINDOW_SECONDS
+    ip_key = (ip or '').strip() or 'unknown'
+    phone_key = (phone or '').strip() or 'unknown'
+    with _SMS_LOCK:
+        _sms_prune(_SMS_GLOBAL_HITS, cutoff)
+        if len(_SMS_GLOBAL_HITS) >= SMS_SENDS_GLOBAL_PER_HOUR:
+            return False, 'global'
+        phone_hits = _SMS_PHONE_HITS.setdefault(phone_key, deque())
+        _sms_prune(phone_hits, cutoff)
+        if len(phone_hits) >= SMS_SENDS_PER_PHONE_PER_HOUR:
+            return False, 'phone'
+        ip_hits = _SMS_IP_HITS.setdefault(ip_key, deque())
+        _sms_prune(ip_hits, cutoff)
+        if len(ip_hits) >= SMS_SENDS_PER_IP_PER_HOUR:
+            return False, 'ip'
+        phone_hits.append(now)
+        ip_hits.append(now)
+        _SMS_GLOBAL_HITS.append(now)
+        _sms_evict(_SMS_PHONE_HITS, cutoff)
+        _sms_evict(_SMS_IP_HITS, cutoff)
+        return True, ''
+
+
+def reset_sms_rate_limits():
+    """TEST SEAM. Production never calls this."""
+    with _SMS_LOCK:
+        _SMS_IP_HITS.clear()
+        _SMS_PHONE_HITS.clear()
+        _SMS_GLOBAL_HITS.clear()
 
 
 def sms_help() -> str:
