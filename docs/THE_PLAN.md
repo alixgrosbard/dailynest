@@ -26,10 +26,19 @@ engines earn their way in by WRAPPING the live one with weeks of proof
 every report and "fixed, don't worry" is banned. docs/CONVERGENCE_PLAN.md
 governs; exit = 95% / WRONG_DATE=0 x4 weeks + usefulness bar.
 
-## WHERE WE ACTUALLY ARE (2026-07-30)
+## WHERE WE ACTUALLY ARE (2026-07-30, updated end of day)
 
-**The number: 30% window recall, measured 2026-07-27, NOT re-run since.**
-Nothing here claims improvement until it is re-measured.
+**The 30% number is RETIRED as uncalibrated.** It came from sim_september
+grading raw `_parse_batch` output — a mirror of production, not production
+(measurement-parity rule, memory file). The class audit is now the calibrated
+instrument: production pipeline, real DB reads, temperature pinned, runs=N
+median, dup census, error self-reporting. A new fleet recall number does not
+exist yet and nothing is quoted until it does.
+
+**Proven on real data today (before/after on the founder's own phase-in
+email, production, deployed):** 3 of 8 schedule days extracted -> 8 of 8,
+zero other-group leakage, zero time misses. Delivered-bytes pill census
+(4 baseline users, same-day): blank-pill rate 13.5% -> 2.5%, Family flat.
 
 **Exit criteria: 0 of 6 met.** (1) 95%/WRONG_DATE=0 x4 — no, 30% and the
 clock has not started. (2) Tray rate — not measured. (3) 30 days without a
@@ -114,11 +123,9 @@ zero-downtime deploys, not just scale.**
 
 ## KNOWN DEFECTS — found, not yet fixed (do not rediscover these)
 
-1. **Holder unsubscribe is blocked.** After "stop my digests", the "Start
-   digests again" button does nothing — stopping sets the same flag that
-   means "account deactivated", and the remembered-login check refuses to
-   restore a session for a deactivated account. Needs a separate
-   `digests_stopped_at` concept. Flag stays OFF until fixed.
+1. **FIXED + DEPLOYED 2026-07-30: holder unsubscribe** — `digests_stopped_at`
+   column separates "stop digests" from "deactivate account"; resume works
+   with no login. (Kept here so it is not rediscovered; see Production Log.)
 2. **Two items differing ONLY by kid name still merge** when they share two
    other words (`_v2_dedup_events`, bar is `max(2, 50%)`). Fleet-wide, hits
    every family, and is the real cause behind the cross-kid merges. Threshold
@@ -150,14 +157,30 @@ already retired, `count_invented_name_attributions` shadow telemetry), plus
 retiring any Phase-1 flag that proves out — a flag that has been ON and clean
 for two weeks should become the default and lose its switch.
 
-## PHASE 2 — AUGUST (next)
+## PHASE 2 — AUGUST (in progress; status marked 2026-07-30 EOD)
+
+Shipped today under this phase (all reviewed, deployed, switches ON):
+DEDUP_CROSS_DATE_GUARD (cross-day silent delete in same-email dedup — the
+phase-in killer), PHASE_IN_GROUP_SCOPE + PHASE_IN_DAY_COLLAPSE,
+TITLE_KID_OVERRIDE (single wrong-kid override path; two looser live
+mechanisms DELETED — moratorium paid down by one), DEDUP_RESURRECT_MACHINE_HIDES
+(the Aug-14 tombstone: judge hides resurrect on re-arrival, parent decisions
+final), CLASS_AUDIT_EXONERATE_DROPPED. Dark, staged for next deploy:
+JUDGE_VERDICT_CACHE + JUDGE_HAIKU_SHADOW (cost levers; judgment_layer is
+2/3 of the AI bill). API monthly cap was hit mid-day and raised by founder.
+
+New calibrated-audit findings queued: closure dates in newsletter calendar
+blobs extracted 0-for-4 (top open extraction defect); runs=N aggregator
+drops detail; batch-flake retry.
 
 Ordered. Each item names how it will be judged.
 
 1. **MEASURE FIRST (this week).**
    a. Post-fix pill census vs the 07-29 baseline. Test: Family rate falls
       WITHOUT the blank rate rising.
-   b. Re-run the September simulator for a current number.
+   b. ~~Re-run the September simulator~~ RETIRE or migrate the sim to the
+      shared production pipeline first — its number is uncalibrated by
+      construction (same raw-extraction gap the audit had).
    c. Re-run the September class audit — it scored 0% on all five classes
       before the fixes; that is the school-prep scorecard.
 2. **CAPTURE LOOP** (makes September survivable regardless of recall).
