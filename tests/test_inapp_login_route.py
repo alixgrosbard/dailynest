@@ -123,6 +123,51 @@ def test_unknown_platform_renders_instructions_but_no_dead_button(client):
     assert 'paste it into Safari or Chrome' in body
 
 
+# ------------------------------------------------------ the two screens
+# The banner has two legitimate shapes, because the phone form has its own
+# flag. Both have to look deliberate, so both are pinned.
+
+def test_sms_flag_off_leaves_the_browser_button_primary(client, monkeypatch):
+    """TONIGHT'S ACTUAL PROD STATE: INAPP_BROWSER_HANDOFF on,
+    INAPP_SMS_HANDOFF_ENABLED off pending a carrier filing.
+
+    With no phone form there is no hero to demote the button in favour of,
+    so it keeps the filled-blue primary styling. The failure this guards is
+    shipping a screen whose only action is a greyed-out fallback.
+    """
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    assert MARKER_MARKUP in body
+    # Primary: the base class, with no is-secondary demotion. (The rule
+    # itself is always in the stylesheet, so this asserts on the element.)
+    assert 'class="inapp-escape-btn"' in body
+    assert 'class="inapp-escape-btn is-secondary"' not in body
+    # No form, and therefore no "or open it here yourself" either: there is
+    # nothing for it to be an alternative to.
+    assert 'Text me the sign-in link' not in body
+    assert 'Or open it here yourself.' not in body
+    # The promise points at the button, since that is what is on screen.
+    assert 'Open this in your regular browser' in body
+    # Google still there, still quiet.
+    assert 'google-btn google-btn-quiet' in body
+    assert 'Continue with Google' in body
+
+
+def test_unknown_platform_with_the_form_up_has_no_orphan_or_line(
+        client, monkeypatch):
+    """On an unrecognised platform escape_url is None and no button
+    renders, so "Or open it here yourself." would be pointing at nothing.
+    The form still stands on its own, which is the case for it being the
+    primary affordance."""
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    body = _get(client, REAL_SAFARI,
+                '/auth/login?inapp=other').get_data(as_text=True)
+    assert 'Text me the sign-in link' in body
+    assert 'id="inapp-escape-btn"' not in body
+    assert 'Or open it here yourself.' not in body
+
+
 # ------------------------------------------------------- above the fold
 
 @pytest.mark.parametrize('path,headline', [

@@ -12,12 +12,25 @@
   button that does nothing, with no second path, is a dead end.
 
   THREE THINGS ON THIS SCREEN, and that is the spec (founder, 2026-07-31):
-  the open-in-external-browser button, the "text me the sign-in link"
-  form, and the Google button (which lives in login.html, below this
-  partial). A fourth escape used to sit between them, a client-side `sms:`
-  compose sheet for texting herself the link; it was cut because the form
-  below does the same job without making her send her own message. The
-  builder for it is still in inapp_browser.sms_compose_url, unrendered.
+  the "text me the sign-in link" form, the open-in-external-browser button,
+  and the Google button (which lives in login.html, below this partial). A
+  fourth escape used to sit between them, a client-side `sms:` compose
+  sheet for texting herself the link; it was cut because the form below
+  does the same job without making her send her own message. The builder
+  for it is still in inapp_browser.sms_compose_url, unrendered.
+
+  WHICH ONE IS THE HERO (founder, 2026-07-31, later the same day). The
+  texted link is the only escape that RELIABLY works: a link tapped in
+  Messages opens whatever her default browser is. The x-safari- button
+  silently no-ops when Safari isn't her default, which is the founder's
+  own phone. So the form is first and loud, the browser button drops to an
+  outline "or open it here yourself", and Google stays quietest of all.
+
+  BUT THE FORM IS SEPARATELY FLAGGED (INAPP_SMS_HANDOFF_ENABLED, off in
+  prod as of this writing pending a carrier filing). With it off there is
+  no hero to demote anything in favour of, so the browser button keeps the
+  filled-blue primary styling it has today. Both states have to look
+  deliberate, so the button's class is conditional on the form, not fixed.
 #}
 <style>
     .inapp-escape {
@@ -56,22 +69,46 @@
         margin-bottom: 12px;
     }
     .inapp-escape-btn:hover { background: var(--blue-deep, #3A63C4); }
+    /* Demoted to "or open it here yourself" whenever the phone form is on
+       the screen above it. Outline instead of filled, one step smaller. */
+    .inapp-escape-btn.is-secondary {
+        background: transparent;
+        color: var(--blue, #4A7AE5);
+        border: 1px solid var(--blue, #4A7AE5);
+        font-size: 15px;
+        padding: 12px 20px;
+        margin-bottom: 10px;
+    }
+    .inapp-escape-btn.is-secondary:hover { background: var(--paper, #fff); }
+    /* The "or open it here yourself" line, and the rule that separates the
+       fallback from the hero. Only rendered when both exist. */
+    .inapp-escape-or {
+        border-top: 1px solid var(--line, #E4DCD0);
+        margin: 18px 0 12px;
+        padding-top: 14px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--text-dim, #4A4A52);
+    }
     .inapp-escape-help {
         font-size: 13px;
         line-height: 1.5;
         color: var(--text-mute, #8A8A94);
         margin: 0;
     }
-    /* Second escape: we send the text ourselves. Divider above it because
-       this one asks for something, and the button above it doesn't. */
+    /* The reliable escape: we send the text ourselves. It sits FIRST and
+       reads as the primary action, which is why it gets the white card
+       against the banner's cream. */
     .inapp-escape-phone {
-        border-top: 1px solid var(--line, #E4DCD0);
-        margin-top: 16px;
-        padding-top: 14px;
+        background: var(--paper, #fff);
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 12px;
+        padding: 14px 14px 12px;
+        margin: 0;
     }
     .inapp-escape-phone-label {
-        font-size: 15px;
-        font-weight: 700;
+        font-size: 16px;
+        font-weight: 800;
         color: var(--ink, #1A1A1F);
         margin: 0 0 8px;
     }
@@ -93,13 +130,13 @@
     }
     .inapp-escape-phone-row button {
         flex: 0 0 auto;
-        padding: 12px 18px;
+        padding: 14px 20px;
         border-radius: 999px;
         border: 0;
         background: var(--blue, #4A7AE5);
         color: #fff;
         font-family: inherit;
-        font-size: 15px;
+        font-size: 16px;
         font-weight: 700;
     }
     .inapp-escape-phone-row button[disabled] { opacity: 0.55; }
@@ -122,8 +159,6 @@
 <div class="inapp-escape">
     <p class="inapp-escape-reason">{{ inapp.reason }}</p>
     <p class="inapp-escape-promise">{{ inapp.promise }}</p>
-    {% if inapp.escape_url %}<a class="inapp-escape-btn" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
-    <p class="inapp-escape-help">{{ inapp.instructions }}</p>
     {% if inapp.send_link %}
     {# onsubmit="return false" so a no-JS submit can't navigate to raw
        JSON. The handler below is what actually sends. #}
@@ -139,6 +174,9 @@
         <p class="inapp-escape-phone-note" id="inapp-phone-note">{{ inapp.send_link_note }}</p>
     </form>
     {% endif %}
+    {% if inapp.send_link and inapp.escape_url %}<p class="inapp-escape-or">Or open it here yourself.</p>{% endif %}
+    {% if inapp.escape_url %}<a class="inapp-escape-btn{% if inapp.send_link %} is-secondary{% endif %}" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
+    <p class="inapp-escape-help">{{ inapp.instructions }}</p>
 </div>
 <script>
 (function () {

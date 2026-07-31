@@ -193,7 +193,7 @@ def test_copy_has_no_em_dashes_and_names_the_app():
     strings = [
         ib.escape_label('ios'), ib.escape_label('android'),
         ib.escape_reason('Instagram'), ib.escape_reason(''),
-        ib.escape_promise('ios'), ib.escape_promise('android'),
+        ib.escape_promise(True), ib.escape_promise(False), ib.escape_promise(),
         ib.escape_instructions('ios'), ib.escape_instructions('android'),
         ib.escape_instructions(''),
     ]
@@ -218,7 +218,26 @@ def test_the_button_label_never_names_a_browser(platform):
     assert label == 'Open in external browser'
     for named in ('Safari', 'Chrome', 'Firefox'):
         assert named not in label
-        assert named not in ib.escape_promise(platform)
+        assert named not in ib.escape_promise(True)
+        assert named not in ib.escape_promise(False)
+
+
+def test_the_promise_points_at_whichever_escape_is_the_hero():
+    """2026-07-31: escape_promise took `platform` and ignored it. It now
+    takes `can_text`, which is the thing the line actually has to track.
+
+    With the phone form up, the reliable escape is the one to point at.
+    With it down, the form isn't on the screen, so the line has to fall
+    back to the browser button or it points at nothing.
+    """
+    texting = ib.escape_promise(True)
+    assert 'text' in texting.lower()
+    assert 'one tap' in texting
+
+    button = ib.escape_promise(False)
+    assert 'text' not in button.lower()
+    assert 'regular browser' in button
+    assert ib.escape_promise() == button
 
 
 # ------------------------------------- sms compose escape (NOT RENDERED)
