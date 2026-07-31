@@ -23,30 +23,47 @@
 
 <div class="card">
     <form action="{{ url_for('settings_digest') }}" method="POST">
+        {# A <select> can only ever post back a value it lists. If the stored
+           setting isn't one of the options below, NOTHING gets `selected`, the
+           browser displays the first option, and saving anything at all on this
+           page silently rewrites the setting to that first option. That is how a
+           twice-daily pair ("07:00,19:00") became 06:00 -- and, via the +8 rule
+           in scheduler.py, how a 7 AM / 7 PM customer started getting 6 AM and
+           2 PM without ever choosing it. So: always render her real value. #}
+        {% set _known_times = ['06:00', '07:00', '08:00', '12:00', '17:00', '18:00', '19:00', '20:00', '21:00'] %}
+        {% set _cur_time = (user.digest_time or '07:00')|trim %}
         <div class="form-group">
             <label for="digest_time">Digest time</label>
             <select id="digest_time" name="digest_time">
-                <option value="06:00" {% if user.digest_time == '06:00' %}selected{% endif %}>6:00 AM</option>
-                <option value="07:00" {% if user.digest_time == '07:00' %}selected{% endif %}>7:00 AM</option>
-                <option value="08:00" {% if user.digest_time == '08:00' %}selected{% endif %}>8:00 AM</option>
-                <option value="12:00" {% if user.digest_time == '12:00' %}selected{% endif %}>12:00 PM</option>
-                <option value="17:00" {% if user.digest_time == '17:00' %}selected{% endif %}>5:00 PM</option>
-                <option value="18:00" {% if user.digest_time == '18:00' %}selected{% endif %}>6:00 PM</option>
-                <option value="19:00" {% if user.digest_time == '19:00' %}selected{% endif %}>7:00 PM</option>
-                <option value="20:00" {% if user.digest_time == '20:00' %}selected{% endif %}>8:00 PM</option>
-                <option value="21:00" {% if user.digest_time == '21:00' %}selected{% endif %}>9:00 PM</option>
+                {% if _cur_time not in _known_times %}
+                <option value="{{ _cur_time }}" selected>{{ _cur_time|format_time }} (your current time)</option>
+                {% endif %}
+                <option value="06:00" {% if _cur_time == '06:00' %}selected{% endif %}>6:00 AM</option>
+                <option value="07:00" {% if _cur_time == '07:00' %}selected{% endif %}>7:00 AM</option>
+                <option value="08:00" {% if _cur_time == '08:00' %}selected{% endif %}>8:00 AM</option>
+                <option value="12:00" {% if _cur_time == '12:00' %}selected{% endif %}>12:00 PM</option>
+                <option value="17:00" {% if _cur_time == '17:00' %}selected{% endif %}>5:00 PM</option>
+                <option value="18:00" {% if _cur_time == '18:00' %}selected{% endif %}>6:00 PM</option>
+                <option value="19:00" {% if _cur_time == '19:00' %}selected{% endif %}>7:00 PM</option>
+                <option value="20:00" {% if _cur_time == '20:00' %}selected{% endif %}>8:00 PM</option>
+                <option value="21:00" {% if _cur_time == '21:00' %}selected{% endif %}>9:00 PM</option>
             </select>
         </div>
 
+        {% set _known_zones = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu'] %}
+        {% set _cur_zone = (user.timezone or 'America/New_York')|trim %}
         <div class="form-group">
             <label for="timezone">Timezone</label>
             <select id="timezone" name="timezone">
-                <option value="America/New_York" {% if user.timezone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
-                <option value="America/Chicago" {% if user.timezone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
-                <option value="America/Denver" {% if user.timezone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
-                <option value="America/Los_Angeles" {% if user.timezone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
-                <option value="America/Anchorage" {% if user.timezone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
-                <option value="Pacific/Honolulu" {% if user.timezone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>
+                {% if _cur_zone not in _known_zones %}
+                <option value="{{ _cur_zone }}" selected>{{ _cur_zone|format_timezone }}</option>
+                {% endif %}
+                <option value="America/New_York" {% if _cur_zone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
+                <option value="America/Chicago" {% if _cur_zone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
+                <option value="America/Denver" {% if _cur_zone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
+                <option value="America/Los_Angeles" {% if _cur_zone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
+                <option value="America/Anchorage" {% if _cur_zone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
+                <option value="Pacific/Honolulu" {% if _cur_zone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>
             </select>
         </div>
 

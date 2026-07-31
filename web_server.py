@@ -4653,8 +4653,15 @@ def settings_digest():
     db = Database()
     user_id = session['user_id']
 
-    digest_time = request.form.get('digest_time', '07:00')
-    timezone = request.form.get('timezone', 'America/New_York')
+    # Absent means UNCHANGED, not "reset to the default". These used to fall
+    # back to 07:00 / Eastern whenever the field didn't arrive, so any form that
+    # omitted or disabled a control silently rescheduled a paying customer.
+    # Keeping her stored value is always the safe read of "she didn't touch it".
+    existing = db.get_user(user_id) or {}
+    posted_time = (request.form.get('digest_time') or '').strip()
+    posted_tz = (request.form.get('timezone') or '').strip()
+    digest_time = posted_time or (existing.get('digest_time') or '07:00')
+    timezone = posted_tz or (existing.get('timezone') or 'America/New_York')
     freq_value = request.form.get('digest_frequency', 'daily')
 
     # Map the single form value to the two underlying DB fields.
