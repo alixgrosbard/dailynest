@@ -1,0 +1,16 @@
+{
+  "captured": "2026-07-30 post-fix, all 10 baseline users (morning 4 + midday/evening 6), delivered bytes via Resend",
+  "method": "scripts/pill_census.py census(), same as PILL_BASELINE_2026-07-29_prefix.json",
+  "combined_10user": {
+    "postfix": {"rows": 166, "family": 20, "named": 140, "nopill": 6},
+    "baseline": {"rows": 161, "family": 19, "named": 121, "nopill": 21},
+    "shares": {"nopill": "13.0% -> 3.6%", "named": "75.2% -> 84.3%", "family": "11.8% -> 12.0% (flat, as intended)"}
+  },
+  "evening6": {
+    "postfix": {"rows": 85, "family": 9, "named": 72, "nopill": 4},
+    "baseline": {"rows": 87, "family": 9, "named": 67, "nopill": 11}
+  },
+  "defect_greps": {"m2_title_echo": 0, "undefined_or_None_visible": 0},
+  "residual_blanks_read": "4 evening blanks are genuinely un-attributable single generic rows (camp nurse check-in, last day of camp, tennis registration), not a pill-drop regression.",
+  "caveat": "Different day's content than baseline: shares, not absolute counts. Coverage proven; per-name correctness rides the nightly QA spot-check."
+}
