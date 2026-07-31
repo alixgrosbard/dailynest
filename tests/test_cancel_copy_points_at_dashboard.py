@@ -25,13 +25,14 @@ _SURFACES = [
     'templates/onboard/schedule.html',
     'templates/onboard/start.html',
     'templates/pair.html',
+    'templates/faq.html',
 ]
 
-# "from Settings", "in Settings", "from settings" ... as a destination for a
-# billing action. Case-insensitive: the lowercase form is what shipped on the
-# landing page.
+# "from Settings", "in Settings", "from your Settings page" ... as a
+# destination for a billing action. Case-insensitive: the lowercase form is
+# what shipped on the landing page.
 _MISDIRECT = re.compile(
-    r'(cancel|switch|manage|change)[^.<>]{0,40}\b(from|in)\s+settings\b',
+    r'(cancel|switch|manage|change)[^.<>]{0,40}\b(from|in)\s+(your\s+)?settings\b',
     re.IGNORECASE)
 
 
