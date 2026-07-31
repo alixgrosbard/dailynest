@@ -16,6 +16,7 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
 
 from database import Database
+from digest_schedule import normalize_digest_time
 import referral_codes
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
@@ -3038,7 +3039,9 @@ def onboard_schedule():
         if digest_frequency not in ('daily', 'weekdays', 'weekly'):
             digest_frequency = 'daily'
 
-        digest_time = request.form.get('digest_time', '07:00')
+        # The form is now a free <input type="time">, so the nine-option select
+        # is no longer what keeps junk out of the cron. See digest_schedule.
+        digest_time = normalize_digest_time(request.form.get('digest_time'))
 
         # Map the form value to digest_frequency + digest_days (same logic as settings_digest)
         if digest_frequency == 'weekdays':
@@ -4659,11 +4662,26 @@ def settings_digest():
     # omitted or disabled a control silently rescheduled a paying customer.
     # Keeping her stored value is always the safe read of "she didn't touch it".
     existing = db.get_user(user_id) or {}
+    existing_time = (existing.get('digest_time') or '07:00')
     posted_time = (request.form.get('digest_time') or '').strip()
     posted_tz = (request.form.get('timezone') or '').strip()
-    digest_time = posted_time or (existing.get('digest_time') or '07:00')
     timezone = posted_tz or (existing.get('timezone') or 'America/New_York')
     freq_value = request.form.get('digest_frequency', 'daily')
+
+    # A retired-but-live twice-daily customer gets two time inputs, and her two
+    # values are stored as the comma pair the scheduler reads. Only when she is
+    # STILL twice-daily -- if she used this same save to switch to plain daily,
+    # the evening field is stale and joining it would leave a pair behind.
+    posted_evening = (request.form.get('digest_time_evening') or '').strip()
+    staying_twice_daily = (freq_value == 'twice_daily'
+                           and existing.get('digest_frequency') == 'twice_daily')
+    if posted_time and posted_evening and staying_twice_daily:
+        posted_time = f'{posted_time},{posted_evening}'
+
+    # Junk falls back to her CURRENT time, not to 07:00: rewriting her because
+    # a form posted garbage is itself the silent reschedule we're fixing.
+    digest_time = normalize_digest_time(posted_time or existing_time,
+                                        fallback=existing_time)
 
     # Map the single form value to the two underlying DB fields.
     if freq_value == 'weekdays':

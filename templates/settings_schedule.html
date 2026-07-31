@@ -23,31 +23,43 @@
 
 <div class="card">
     <form action="{{ url_for('settings_digest') }}" method="POST">
-        {# A <select> can only ever post back a value it lists. If the stored
-           setting isn't one of the options below, NOTHING gets `selected`, the
-           browser displays the first option, and saving anything at all on this
-           page silently rewrites the setting to that first option. That is how a
-           twice-daily pair ("07:00,19:00") became 06:00 -- and, via the +8 rule
-           in scheduler.py, how a 7 AM / 7 PM customer started getting 6 AM and
-           2 PM without ever choosing it. So: always render her real value. #}
-        {% set _known_times = ['06:00', '07:00', '08:00', '12:00', '17:00', '18:00', '19:00', '20:00', '21:00'] %}
-        {% set _cur_time = (user.digest_time or '07:00')|trim %}
+        {# A control can only post back a value it can hold. The nine-option
+           <select> that used to live here could not hold a twice-daily pair
+           ("07:00,19:00"), so nothing got `selected`, the browser showed the
+           first option, and saving anything at all on this page rewrote her to
+           06:00 -- which the hour+8 rule in scheduler.py turned into 6 AM and
+           2 PM. A native time input holds any HH:MM, and the pair is split
+           across two of them, so the control can always show her real setting.
+
+           Chips are a shortcut into the field, not a second control: they set
+           its value, so there is nothing that can disagree with it. #}
+        {% set _times = (user.digest_time or '07:00').split(',') %}
+        {% set _cur_time = _times[0]|trim %}
+        {% set _cur_evening = (_times[1]|trim) if _times|length > 1 else '19:00' %}
         <div class="form-group">
-            <label for="digest_time">Digest time</label>
-            <select id="digest_time" name="digest_time">
-                {% if _cur_time not in _known_times %}
-                <option value="{{ _cur_time }}" selected>{{ _cur_time|format_time }} (your current time)</option>
-                {% endif %}
-                <option value="06:00" {% if _cur_time == '06:00' %}selected{% endif %}>6:00 AM</option>
-                <option value="07:00" {% if _cur_time == '07:00' %}selected{% endif %}>7:00 AM</option>
-                <option value="08:00" {% if _cur_time == '08:00' %}selected{% endif %}>8:00 AM</option>
-                <option value="12:00" {% if _cur_time == '12:00' %}selected{% endif %}>12:00 PM</option>
-                <option value="17:00" {% if _cur_time == '17:00' %}selected{% endif %}>5:00 PM</option>
-                <option value="18:00" {% if _cur_time == '18:00' %}selected{% endif %}>6:00 PM</option>
-                <option value="19:00" {% if _cur_time == '19:00' %}selected{% endif %}>7:00 PM</option>
-                <option value="20:00" {% if _cur_time == '20:00' %}selected{% endif %}>8:00 PM</option>
-                <option value="21:00" {% if _cur_time == '21:00' %}selected{% endif %}>9:00 PM</option>
-            </select>
+            <label for="digest_time">{% if current_freq == 'twice_daily' %}Morning digest{% else %}Digest time{% endif %}</label>
+            {% if current_freq != 'twice_daily' %}
+            <div style="display: flex; gap: 8px; margin-bottom: 10px;">
+                <button type="button" class="time-chip" data-time="07:00"
+                        style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Morning</button>
+                <button type="button" class="time-chip" data-time="19:00"
+                        style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Evening</button>
+            </div>
+            {% endif %}
+            <input type="time" id="digest_time" name="digest_time" value="{{ _cur_time }}" required
+                   style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
+            {% if current_freq != 'twice_daily' %}
+            <p class="text-muted" style="font-size: 13px; margin: 8px 0 0;">Any time you like. Morning is 7:00 AM, evening is 7:00 PM.</p>
+            {% endif %}
+        </div>
+
+        {# Second field only for a customer already on twice daily. Hidden the
+           moment she picks a different frequency, and the POST ignores it then
+           too, so switching away can't leave half a pair behind. #}
+        <div id="evening-time" class="form-group" style="display: {% if current_freq == 'twice_daily' %}{% else %}none{% endif %};">
+            <label for="digest_time_evening">Evening digest</label>
+            <input type="time" id="digest_time_evening" name="digest_time_evening" value="{{ _cur_evening }}"
+                   style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
         </div>
 
         {% set _known_zones = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu'] %}
@@ -86,7 +98,7 @@
             </select>
             {% if current_freq == 'twice_daily' %}
             <p class="text-muted" style="font-size: 13px; line-height: 1.5; margin: 8px 0 0;">
-                You're on twice daily, at {{ _cur_time|format_time }}. You can switch to a single
+                You're on twice daily, at {{ user.digest_time|format_time }}. You can switch to a single
                 daily digest any time. We're not offering twice daily to new accounts, so switching
                 away is a one-way door.
             </p>
@@ -133,6 +145,30 @@
 function toggleWeeklyDay() {
     var freq = document.getElementById('digest_frequency').value;
     document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
+    var evening = document.getElementById('evening-time');
+    if (evening) evening.style.display = freq === 'twice_daily' ? '' : 'none';
 }
+
+// The chips write into the time field. One value, nothing to disagree.
+function syncTimeChips() {
+    var field = document.getElementById('digest_time');
+    var chips = document.querySelectorAll('.time-chip');
+    for (var i = 0; i < chips.length; i++) {
+        var on = field && chips[i].getAttribute('data-time') === field.value;
+        chips[i].style.borderColor = on ? 'var(--blue, #4A7AE5)' : 'var(--line, #E4DCD0)';
+        chips[i].style.background = on ? '#F0F5FF' : 'transparent';
+        chips[i].style.color = on ? 'var(--blue-deep, #3565C7)' : 'var(--text, #2D3748)';
+    }
+}
+document.addEventListener('click', function(e) {
+    if (e.target && e.target.classList.contains('time-chip')) {
+        document.getElementById('digest_time').value = e.target.getAttribute('data-time');
+        syncTimeChips();
+    }
+});
+document.addEventListener('input', function(e) {
+    if (e.target && e.target.id === 'digest_time') syncTimeChips();
+});
+syncTimeChips();
 </script>
 {% endblock %}

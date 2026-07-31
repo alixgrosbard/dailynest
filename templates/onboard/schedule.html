@@ -47,19 +47,21 @@
             </select>
         </div>
 
+        {#- Founder 2026-07-31: pick any time, not one of nine. The two chips
+            keep the one-tap path (they just write into the field below), and
+            anyone who wants 6:15 edits it. A native time input opens the iOS
+            wheel and always posts HH:MM in 24-hour form. -#}
         <div id="single-time" class="form-group">
             <label for="digest_time">Time</label>
-            <select id="digest_time" name="digest_time">
-                <option value="06:00">6:00 AM</option>
-                <option value="07:00" selected>7:00 AM (recommended)</option>
-                <option value="08:00">8:00 AM</option>
-                <option value="12:00">12:00 PM</option>
-                <option value="17:00">5:00 PM</option>
-                <option value="18:00">6:00 PM</option>
-                <option value="19:00">7:00 PM</option>
-                <option value="20:00">8:00 PM</option>
-                <option value="21:00">9:00 PM</option>
-            </select>
+            <div class="time-chips" style="display: flex; gap: 8px; margin-bottom: 10px;">
+                <button type="button" class="time-chip" data-time="07:00"
+                        style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Morning</button>
+                <button type="button" class="time-chip" data-time="19:00"
+                        style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Evening</button>
+            </div>
+            <input type="time" id="digest_time" name="digest_time" value="07:00" required
+                   style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
+            <p style="font-size: 13px; color: var(--text-mute, #8A8A94); margin: 8px 0 0;">Morning is 7:00 AM, evening is 7:00 PM. Change it to any time you like.</p>
         </div>
 
         <div class="form-group">
@@ -189,6 +191,29 @@ function toggleTimeFields() {
     var freq = document.getElementById('digest_frequency').value;
     document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
 }
+
+// The chips are a shortcut into the time field, not a separate control, so
+// there is only ever one value to post and no way for the two to disagree.
+function syncTimeChips() {
+    var field = document.getElementById('digest_time');
+    var chips = document.querySelectorAll('.time-chip');
+    for (var i = 0; i < chips.length; i++) {
+        var on = field && chips[i].getAttribute('data-time') === field.value;
+        chips[i].style.borderColor = on ? 'var(--blue, #4A7AE5)' : 'var(--line, #E4DCD0)';
+        chips[i].style.background = on ? '#F0F5FF' : 'transparent';
+        chips[i].style.color = on ? 'var(--blue-deep, #3565C7)' : 'var(--text, #2D3748)';
+    }
+}
+document.addEventListener('click', function(e) {
+    if (e.target && e.target.classList.contains('time-chip')) {
+        document.getElementById('digest_time').value = e.target.getAttribute('data-time');
+        syncTimeChips();
+    }
+});
+document.addEventListener('input', function(e) {
+    if (e.target && e.target.id === 'digest_time') syncTimeChips();
+});
+syncTimeChips();
 
 // Auto-detect timezone on page load
 try {

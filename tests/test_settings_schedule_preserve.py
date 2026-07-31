@@ -29,20 +29,26 @@ def _render(app, user):
         return render_template('settings_schedule.html', user=user)
 
 
-def _selected_time(html):
-    """The value the browser would post for digest_time on an untouched form.
+def _field(html, name):
+    """The value the browser would post for `name` on an untouched form.
 
-    A <select> with no selected option posts its first option, which is exactly
-    the bug, so mirror that here rather than asserting on `selected` alone.
+    The control is now <input type="time">, so this reads its value attribute.
+    While it was a <select>, an unmatched value selected nothing and the browser
+    posted the FIRST option -- which is the bug these tests exist for, so the
+    helper deliberately models what gets POSTED, not what is marked selected.
     """
-    block = re.search(
-        r'<select[^>]*name="digest_time".*?</select>', html, re.S)
-    assert block, 'digest_time select not found'
-    options = re.findall(r'<option value="([^"]*)"([^>]*)>', block.group(0))
-    for value, attrs in options:
-        if 'selected' in attrs:
-            return value
-    return options[0][0]
+    m = re.search(r'<input[^>]*name="%s"[^>]*>' % re.escape(name), html)
+    assert m, f'{name} input not found'
+    v = re.search(r'value="([^"]*)"', m.group(0))
+    return v.group(1) if v else ''
+
+
+def _selected_time(html):
+    """What the whole form posts for the digest time, pair included."""
+    morning = _field(html, 'digest_time')
+    if 'name="digest_time_evening"' in html and 'twice daily' in html:
+        return f"{morning},{_field(html, 'digest_time_evening')}"
+    return morning
 
 
 def _selected_zone(html):
@@ -89,18 +95,11 @@ def test_hand_set_offbeat_time_survives_a_render(app):
     assert _selected_time(html) == '07:30'
 
 
-def test_listed_times_still_select_normally(app):
-    for t in ('06:00', '07:00', '08:00', '12:00', '17:00',
-              '18:00', '19:00', '20:00', '21:00'):
+def test_any_time_renders_as_itself(app):
+    for t in ('00:00', '06:00', '06:15', '07:00', '12:00', '19:00',
+              '21:45', '23:59'):
         html = _render(app, _user(digest_time=t))
         assert _selected_time(html) == t
-
-
-def test_no_duplicate_option_for_a_listed_time(app):
-    html = _render(app, _user(digest_time='19:00'))
-    block = re.search(
-        r'<select[^>]*name="digest_time".*?</select>', html, re.S).group(0)
-    assert block.count('value="19:00"') == 1
 
 
 def test_unlisted_timezone_is_not_silently_reset_to_eastern(app):
@@ -180,7 +179,8 @@ def test_round_trip_of_a_twice_daily_pair_preserves_both_sends(app, temp_db):
                 digest_frequency='twice_daily')
     html = _render(app, temp_db.get_user(uid))
     _post(app, uid, {
-        'digest_time': _selected_time(html),
+        'digest_time': _field(html, 'digest_time'),
+        'digest_time_evening': _field(html, 'digest_time_evening'),
         'timezone': _selected_zone(html),
         'digest_frequency': 'twice_daily',
         'saturday_recap_enabled': '1',
@@ -188,3 +188,83 @@ def test_round_trip_of_a_twice_daily_pair_preserves_both_sends(app, temp_db):
     row = temp_db.get_user(uid)
     assert row['digest_time'] == '07:00,19:00'
     assert row['digest_frequency'] == 'twice_daily'
+
+
+# ---------------- any time, not one of nine ----------------
+
+def test_she_can_save_a_time_that_was_never_on_the_list(app, temp_db):
+    uid = _seed(temp_db, 'six-fifteen@example.com', digest_time='07:00')
+    _post(app, uid, {'digest_time': '06:15', 'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '06:15'
+
+
+def test_onboarding_accepts_an_arbitrary_time(app, temp_db):
+    from flask import session
+    uid = temp_db.create_user('onb@example.com', 'g-onb', 'P')
+    with app.test_request_context('/onboard/schedule', method='POST', data={
+            'digest_frequency': 'daily', 'digest_time': '08:20',
+            'timezone': 'America/Denver'}):
+        session['user_id'] = uid
+        ws.onboard_schedule()
+    assert temp_db.get_user(uid)['digest_time'] == '08:20'
+
+
+def test_junk_posted_to_settings_does_not_move_her(app, temp_db):
+    """An <input> can't enforce a format the way a <select> did, so the server
+    has to. Junk keeps her CURRENT time, it does not reset her to 07:00."""
+    uid = _seed(temp_db, 'junk@example.com', digest_time='06:15')
+    _post(app, uid, {'digest_time': 'lunchtime',
+                     'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '06:15'
+
+
+def test_out_of_range_posted_to_settings_does_not_move_her(app, temp_db):
+    uid = _seed(temp_db, 'range@example.com', digest_time='19:30')
+    _post(app, uid, {'digest_time': '25:99', 'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '19:30'
+
+
+def test_junk_posted_to_onboarding_lands_on_the_default(app, temp_db):
+    """No prior time to fall back to, so a new signup gets 07:00, never junk."""
+    from flask import session
+    uid = temp_db.create_user('junk-onb@example.com', 'g-junk-onb', 'P')
+    with app.test_request_context('/onboard/schedule', method='POST', data={
+            'digest_frequency': 'daily', 'digest_time': 'whenever',
+            'timezone': 'America/New_York'}):
+        session['user_id'] = uid
+        ws.onboard_schedule()
+    assert temp_db.get_user(uid)['digest_time'] == '07:00'
+
+
+def test_a_stored_time_survives_the_scheduler_parse(app, temp_db):
+    """Whatever settings stores, scheduler.py must be able to build a cron
+    from it -- that parse raises on anything but HH:MM."""
+    uid = _seed(temp_db, 'parse@example.com', digest_time='07:00')
+    for posted in ('06:15', '23:59', '00:00', 'junk', '7:00 PM', '  08:05 '):
+        _post(app, uid, {'digest_time': posted,
+                         'timezone': 'America/New_York'})
+        stored = temp_db.get_user(uid)['digest_time']
+        for part in stored.split(','):
+            hour, minute = map(int, part.split(':'))
+            assert 0 <= hour <= 23 and 0 <= minute <= 59
+
+
+def test_switching_off_twice_daily_does_not_leave_half_a_pair(app, temp_db):
+    """The evening field is still in the DOM when she changes the dropdown."""
+    uid = _seed(temp_db, 'halfpair@example.com', digest_time='07:00,19:00',
+                digest_frequency='twice_daily')
+    _post(app, uid, {'digest_time': '07:00', 'digest_time_evening': '19:00',
+                     'digest_frequency': 'daily',
+                     'timezone': 'America/New_York'})
+    row = temp_db.get_user(uid)
+    assert row['digest_frequency'] == 'daily'
+    assert row['digest_time'] == '07:00'
+
+
+def test_a_twice_daily_customer_can_move_both_of_her_times(app, temp_db):
+    uid = _seed(temp_db, 'movepair@example.com', digest_time='07:00,19:00',
+                digest_frequency='twice_daily')
+    _post(app, uid, {'digest_time': '06:45', 'digest_time_evening': '20:15',
+                     'digest_frequency': 'twice_daily',
+                     'timezone': 'America/New_York'})
+    assert temp_db.get_user(uid)['digest_time'] == '06:45,20:15'
