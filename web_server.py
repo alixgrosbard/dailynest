@@ -18,6 +18,7 @@ from flask import Flask, render_template, render_template_string, redirect, url_
 from database import Database
 from digest_schedule import normalize_digest_time, normalize_timezone
 import referral_codes
+import inapp_browser
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, handle_oauth_callback, logout, get_user_credentials
@@ -2235,6 +2236,122 @@ def join_waitlist():
     return redirect('https://dailynest.io/', code=301)
 
 
+def _inapp_arrival(resp_cookies):
+    """She just landed in her REAL browser after tapping the escape.
+
+    Safari has its own cookie jar, so everything the Instagram webview
+    stashed in the Flask session is gone. Re-hydrate what was carried in
+    the URL. Appends (name, value) to resp_cookies for anything that has
+    to be re-set as a cookie rather than session state.
+
+    Gated on the marker param, NOT on INAPP_BROWSER_HANDOFF: flipping the
+    flag off between her tap and her arrival must not strand an in-flight
+    handoff without its attribution. With the flag off nobody generates
+    these URLs, and a hand-crafted one only mislabels its own visitor.
+
+    Returns the app she escaped from, or ''.
+    """
+    app_name = (request.args.get(inapp_browser.APP_PARAM) or '')[:24]
+    restored = []
+    try:
+        if 'user_id' not in session:
+            # Same guard as _capture_attribution: never overwrite an
+            # existing user's original attribution.
+            restored = inapp_browser.rehydrate(request.args, session)
+        # Referral credit rides as the signed /r/<code> form, so we
+        # re-derive the user_id here instead of trusting a raw id in a URL.
+        code = (request.args.get('hk') or '').strip()
+        if code and referral_codes.referral_flow_enabled():
+            ref_id = referral_codes.user_id_for_referral_code(code)
+            if ref_id:
+                resp_cookies.append(('dn_ref', ref_id))
+                restored.append('dn_ref')
+        session['inapp_handoff'] = app_name or 'unknown'
+    except Exception as e:
+        # Never fail the login page over instrumentation or attribution.
+        print(f"[inapp] arrival rehydrate failed (non-fatal): {e}")
+    print(f"[inapp] handoff_arrival app={app_name or 'unknown'} "
+          f"carried={','.join(restored) if restored else 'none'}")
+    return app_name
+
+
+def _inapp_login_treatment(is_returning):
+    """Build the escape-hatch context for the sign-in screen, or None.
+
+    None means render exactly what we rendered before this existed.
+    """
+    preview = (request.args.get('inapp') or '').strip().lower()
+    if preview in ('1', 'true', 'yes', 'ios'):
+        result = inapp_browser.InAppResult(True, 'ios', 'Instagram')
+    elif preview == 'android':
+        result = inapp_browser.InAppResult(True, 'android', 'Instagram')
+    elif preview in ('other', 'unknown'):
+        result = inapp_browser.InAppResult(True, '', 'Instagram')
+    elif not inapp_browser.handoff_enabled():
+        return None
+    else:
+        result = inapp_browser.detect(request.headers.get('User-Agent'))
+    if not result.is_inapp:
+        return None
+
+    # The referral cookie is httponly and scoped to .dailynest.io, so
+    # Safari cannot see it. Convert the id back to its signed code for
+    # the trip; only a valid code grants credit on the other side.
+    ref_code = None
+    try:
+        raw_ref = request.cookies.get('dn_ref')
+        if raw_ref and referral_codes.referral_flow_enabled():
+            ref_code = referral_codes.referral_code_for(raw_ref)
+    except Exception:
+        ref_code = None
+
+    params = inapp_browser.carry_params(
+        session, app_name=result.app_name, is_returning=is_returning,
+        referral_code=ref_code,
+    )
+    try:
+        target = url_for('auth_login', _external=True, _scheme='https',
+                         **params)
+    except Exception as e:
+        print(f"[inapp] handoff url build failed (non-fatal): {e}")
+        return None
+
+    print(f"[inapp] arrival app={result.app_name} platform="
+          f"{result.platform or 'unknown'} preview={'1' if preview else '0'}")
+    return {
+        'app_name': result.app_name,
+        'platform': result.platform,
+        'escape_url': inapp_browser.escape_url(target, result.platform),
+        'label': inapp_browser.escape_label(result.platform),
+        'reason': inapp_browser.escape_reason(result.app_name),
+        'promise': inapp_browser.escape_promise(result.platform),
+        'instructions': inapp_browser.escape_instructions(
+            result.platform, result.app_name),
+    }
+
+
+@app.route('/auth/inapp-event', methods=['POST'])
+def inapp_event():
+    """navigator.sendBeacon target for the escape tap.
+
+    The escape link has to be a plain href (an interstitial redirect to a
+    custom scheme is far less reliable than a direct tap), so the tap
+    itself is otherwise invisible to the server. This is best-effort by
+    construction: beacons get dropped. The exact number is the
+    handoff_arrival count in _inapp_arrival, which only fires when the
+    escape actually worked. The gap between them IS the failure rate of
+    the x-safari- scheme, which is the number we most want.
+    """
+    ev = (request.form.get('e') or request.args.get('e') or '').strip()
+    if ev not in ('escape_tap',):
+        return ('', 204)
+    app_name = (request.form.get('app') or '')[:24]
+    platform = (request.form.get('platform') or '')[:16]
+    print(f"[inapp] escape_tap app={app_name or 'unknown'} "
+          f"platform={platform or 'unknown'}")
+    return ('', 204)
+
+
 @app.route('/auth/login')
 def auth_login():
     """Show the login interstitial page.
@@ -2278,6 +2395,13 @@ def auth_login():
         session.pop('signup_plan', None)
         session.pop('signup_cadence', None)
 
+    # In-app-browser handoff, arrival half. Must run before the copy
+    # branch below, because the carried "she's a returning user" hint is
+    # the only thing that survives the cookie-jar change.
+    _inapp_cookies = []
+    if (request.args.get(inapp_browser.MARKER) or '') == '1':
+        _inapp_arrival(_inapp_cookies)
+
     # Safari ITP silent-recovery (May 2026): if the user has a valid
     # remember cookie OR the dn_authed marker, attempt prompt=none
     # OAuth so Google bounces them straight back without a consent
@@ -2294,8 +2418,22 @@ def auth_login():
         bool(session.get('next'))
         or has_dn_authed
         or has_remember
+        # Carried across the handoff: dn_authed and the remember cookie
+        # live in the webview's cookie jar, so without this a six-month
+        # customer who escapes to Safari gets the first-time
+        # "Connect your Gmail to get started" pitch.
+        or (request.args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
     )
-    return render_template('login.html', is_returning=is_returning)
+    inapp = _inapp_login_treatment(is_returning)
+    if inapp is None and not _inapp_cookies:
+        return render_template('login.html', is_returning=is_returning)
+    resp = make_response(
+        render_template('login.html', is_returning=is_returning, inapp=inapp))
+    for name, value in _inapp_cookies:
+        resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
+                        httponly=True, secure=True, samesite='Lax',
+                        domain='.dailynest.io')
+    return resp
 
 
 @app.route('/auth/google')
@@ -2483,6 +2621,15 @@ def auth_callback():
         return redirect(url_for('auth_login', show_login='1'))
     try:
         result = handle_oauth_callback(request.args)
+        # In-app handoff, third funnel counter: she escaped the webview AND
+        # finished Google auth. Pop so a later re-auth doesn't double-count.
+        try:
+            _ih = session.pop('inapp_handoff', None)
+            if _ih:
+                print(f"[inapp] auth_complete app={_ih} "
+                      f"new_user={result.get('is_new_user')}")
+        except Exception as _ihe:
+            print(f"[inapp] auth_complete log failed (non-fatal): {_ihe}")
         # Household-pairing branch: a partner just accepted an invite. Route
         # them to the dedicated post-pair landing page instead of the normal
         # signup/dashboard destination. Skip the welcome-digest fire too —
@@ -31823,6 +31970,11 @@ _KNOWN_FLAGS = (
     ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
+    # Escape hatch out of the Instagram/Facebook webview on the sign-in
+    # screen (inapp_browser.handoff_enabled). Default OFF; ?inapp=1 forces
+    # the treatment for a founder preview on a desktop browser, so 'off'
+    # here does NOT mean she can't see it.
+    ('INAPP_BROWSER_HANDOFF', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('SMS_INBOUND_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),

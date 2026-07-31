@@ -1,0 +1,85 @@
+{#
+  In-app-browser escape hatch, rendered above the Google button on the
+  sign-in screen when we detect an embedded webview (Instagram, Facebook,
+  TikTok, ...). See inapp_browser.py for why this exists.
+
+  Everything here is inside the caller's `{% if inapp %}` guard, styles
+  included, so with INAPP_BROWSER_HANDOFF off the rendered page is
+  byte-identical to what it was before this shipped.
+
+  The instructions render whether or not there is a button, because the
+  iOS x-safari- scheme is undocumented and can silently do nothing. A
+  button that does nothing, with no second path, is a dead end.
+#}
+<style>
+    .inapp-escape {
+        background: var(--cream-deep, #F8F0E6);
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px;
+        padding: 20px 18px 16px;
+        margin-bottom: 22px;
+        text-align: left;
+    }
+    .inapp-escape-reason {
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.45;
+        color: var(--ink, #1A1A1F);
+        margin: 0 0 6px;
+    }
+    .inapp-escape-promise {
+        font-size: 15px;
+        line-height: 1.5;
+        color: var(--text-dim, #4A4A52);
+        margin: 0 0 16px;
+    }
+    .inapp-escape-btn {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 15px 24px;
+        border-radius: 999px;
+        background: var(--blue, #4A7AE5);
+        color: #fff;
+        font-size: 17px;
+        font-weight: 700;
+        text-align: center;
+        text-decoration: none;
+        margin-bottom: 12px;
+    }
+    .inapp-escape-btn:hover { background: var(--blue-deep, #3A63C4); }
+    .inapp-escape-help {
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text-mute, #8A8A94);
+        margin: 0;
+    }
+    /* The Google button stays, de-emphasised. Plenty of people are
+       already signed in and will sail straight through it. */
+    .google-btn-quiet {
+        font-weight: 500;
+        color: var(--text-dim, #4A4A52);
+        opacity: 0.85;
+    }
+</style>
+<div class="inapp-escape">
+    <p class="inapp-escape-reason">{{ inapp.reason }}</p>
+    <p class="inapp-escape-promise">{{ inapp.promise }}</p>
+    {% if inapp.escape_url %}<a class="inapp-escape-btn" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
+    <p class="inapp-escape-help">{{ inapp.instructions }}</p>
+</div>
+<script>
+(function () {
+    var btn = document.getElementById('inapp-escape-btn');
+    if (!btn || !navigator.sendBeacon) { return; }
+    btn.addEventListener('click', function () {
+        try {
+            var d = new FormData();
+            d.append('e', 'escape_tap');
+            d.append('app', {{ inapp.app_name | tojson }});
+            d.append('platform', {{ inapp.platform | tojson }});
+            navigator.sendBeacon('/auth/inapp-event', d);
+        } catch (e) { /* never block the escape over a counter */ }
+    });
+})();
+</script>
