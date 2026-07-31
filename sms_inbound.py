@@ -747,6 +747,53 @@ _ITEM_BUCKETS = (
 # nothing-pending fallback is already a sane message. This set is only the
 # words that mean NOTHING but "closing the loop," with no other meaning
 # anywhere else in the routing chain.
+# ---- FRUSTRATION ----------------------------------------------------------
+# "this doesn't work" got the generic parse-failure reply: an instruction
+# to try a photo of a flyer, aimed at someone telling us we're broken.
+# Tone-deaf, and worse, it threw away the single most valuable signal a
+# beta user can send. A complaint is a product report — acknowledge it
+# honestly and get it in front of the founder the same minute.
+_FRUSTRATION_RE = re.compile(
+    r"(does\s?n'?t|do\s?n'?t|not)\s+work|"
+    r"\bnot\s+working\b|\bisn'?t\s+working\b|"
+    r"\b(this|it|that)\s+is\s+(broken|useless|terrible|wrong|annoying)|"
+    r"\byou'?re\s+(broken|wrong|useless)|"
+    r"\bmakes?\s+no\s+sense\b|"
+    r"\bwhy\s+(did|does|is|are|isn'?t|doesn'?t)\s+(you|it|this|that)\b|"
+    r"\bthat'?s\s+(wrong|not\s+right)\b|"
+    r"\bstill\s+(broken|wrong|not)\b|"
+    r"\bwrong\s+(date|day|kid|time)\b|"
+    # "that date is wrong" — noun-first order. A wrong-date report is the
+    # single most valuable complaint this product can receive, so it must
+    # not fall through to the parser.
+    r"\b(date|day|kid|time|item|event)\s+is\s+wrong\b|"
+    r"\b(that|this)\s+is\s?n'?t\s+(right|correct)\b", re.I)
+
+REPLY_FRUSTRATION = (
+    "Sorry, that's on me. I've flagged this so a human sees exactly what "
+    "happened. If something's missing, text me the details and I'll get "
+    "it in.")
+
+
+def _looks_frustrated(text: str) -> bool:
+    return bool(_FRUSTRATION_RE.search(text or ''))
+
+
+def _alert_founder_frustration(user, body_text: str, log) -> None:
+    """Put the complaint in front of the founder immediately. Fail-soft:
+    a mail error must never change what the parent gets back."""
+    try:
+        import notifications
+        who = (user or {}).get('email') or 'unknown user'
+        notifications.send_alert_email(
+            subject='DailyNest SMS: a user said something is wrong',
+            body=(f"{who} texted:\n\n  {(body_text or '').strip()[:400]}\n\n"
+                  f"They got the acknowledgement reply. Check "
+                  f"/admin/sms/debug-last for the parse behind it."))
+    except Exception as e:                            # noqa: BLE001
+        log(f"frustration alert failed (non-fatal): {type(e).__name__}: {e}")
+
+
 # ---- OPT-OUT INTENT -------------------------------------------------------
 # Twilio Advanced Opt-Out only auto-handles the EXACT carrier keywords
 # (STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT). A parent who types
@@ -1475,6 +1522,15 @@ def _process_inbound_sms(params: dict, db, *,
                log, result)
         _mark_processed(db, owner_uid, sms_id, 'Day query', user.get('phone'))
         result['status'] = f'answered_{_day}'
+        return result
+
+    # ---- A COMPLAINT is a product report, not content to parse ---------------
+    if (_looks_frustrated(body_text)
+            and not (params.get('NumMedia') or '0').strip('0 ')):
+        _reply(send_sms, user, REPLY_FRUSTRATION, log, result)
+        _alert_founder_frustration(user, body_text, log)
+        _mark_processed(db, owner_uid, sms_id, 'Feedback', user.get('phone'))
+        result['status'] = 'frustration_ack'
         return result
 
     # ---- Tapbacks and emoji-only messages get silence ------------------------

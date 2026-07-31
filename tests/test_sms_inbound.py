@@ -975,3 +975,81 @@ def test_a_mixed_note_still_asks(temp_db):
         {'action_items': [{'task': 'Pick up my dry cleaning'},
                           {'task': "Sign Jack's slip"}],
          'events': [], 'schedule_changes': [], 'items_to_bring': []}) is False
+
+
+# ---- a complaint is a product report, not content (founder 2026-07-30) ----
+
+def test_frustration_gets_an_honest_ack_not_flyer_instructions(temp_db,
+                                                                monkeypatch):
+    """'this doesn't work' got the generic parse-failure reply -- telling
+    someone who says we're broken to send a photo of a flyer."""
+    _opted_in_user(temp_db)
+    alerts = []
+    import notifications
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda subject, body, recipient=None:
+                        alerts.append((subject, body)))
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body="this doesn't work"), temp_db, send_sms=sink)
+    assert result['status'] == 'frustration_ack'
+    body = sink.bodies[0]
+    assert "Sorry, that's on me" in body
+    assert 'flyer' not in body
+    assert "couldn't find" not in body
+    # The founder hears about it the same minute.
+    assert len(alerts) == 1
+    assert "this doesn't work" in alerts[0][1]
+
+
+def test_a_wrong_date_report_is_routed_as_feedback(temp_db, monkeypatch):
+    """The most valuable complaint this product can get must never fall
+    through to the parser."""
+    _opted_in_user(temp_db)
+    import notifications
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda **kw: None)
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda subject, body, recipient=None: None)
+    for body in ('that date is wrong', 'wrong kid', 'this is broken',
+                 'why did you add that'):
+        sink = _SmsSink()
+        result = sms_inbound.process_inbound_sms(
+            _params(body=body, message_sid=f'SM{abs(hash(body)) % 9999}'),
+            temp_db, send_sms=sink)
+        assert result['status'] == 'frustration_ack', body
+
+
+def test_real_content_is_never_mistaken_for_a_complaint():
+    """The detector must not swallow items she's trying to add."""
+    for ok in ('library books friday', 'bake sale is on friday',
+               'the dentist is on tuesday',
+               'soccer practice moved to thursday',
+               'Water Day tomorrow, pack a towel'):
+        assert sms_inbound._looks_frustrated(ok) is False, ok
+
+
+def test_alert_failure_never_changes_the_reply(temp_db, monkeypatch):
+    """Mail is best-effort; the parent still gets acknowledged."""
+    _opted_in_user(temp_db)
+    import notifications
+    monkeypatch.setattr(
+        notifications, 'send_alert_email',
+        lambda subject, body, recipient=None: (_ for _ in ()).throw(
+            RuntimeError('smtp down')))
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='this is useless'), temp_db, send_sms=sink)
+    assert result['status'] == 'frustration_ack'
+    assert "Sorry, that's on me" in sink.bodies[0]
+
+
+def test_opt_out_still_outranks_a_complaint(temp_db):
+    """'stop texting me, this doesn't work' is an OPT-OUT first."""
+    uid = _opted_in_user(temp_db)
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body="stop texting me, this doesn't work"), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'opted_out_intent'
+    assert temp_db.get_user(uid)['sms_opted_in_at'] is None
