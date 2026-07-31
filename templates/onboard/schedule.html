@@ -66,14 +66,21 @@
 
         <div class="form-group">
             <label for="timezone">Timezone</label>
+            {#- Arizona needs its own row, not a nearest-offset match: it doesn't
+                observe DST, so Denver is right for half the year and Los
+                Angeles for the other half. Everywhere else the offset match
+                below lands correctly (Detroit and Indianapolis on Eastern,
+                Boise on Mountain, and so on). -#}
             <select id="timezone" name="timezone">
                 <option value="America/New_York" selected>Eastern Time (ET)</option>
                 <option value="America/Chicago">Central Time (CT)</option>
                 <option value="America/Denver">Mountain Time (MT)</option>
+                <option value="America/Phoenix">Arizona (MST, no daylight saving)</option>
                 <option value="America/Los_Angeles">Pacific Time (PT)</option>
                 <option value="America/Anchorage">Alaska Time (AKT)</option>
                 <option value="Pacific/Honolulu">Hawaii Time (HT)</option>
             </select>
+            <p id="tz-note" class="text-muted" style="display: none; font-size: 13px; line-height: 1.5; margin: 8px 0 0;"></p>
         </div>
 
         {#- 2026-07-30: this block had NO condition, so every new signup was
@@ -215,19 +222,76 @@ document.addEventListener('input', function(e) {
 });
 syncTimeChips();
 
-// Auto-detect timezone on page load
-try {
-    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+// Auto-detect timezone on page load.
+//
+// This used to require an EXACT string match against the listed options and
+// silently leave Eastern selected otherwise. America/Phoenix wasn't listed, so
+// an Arizona parent who asked for a 7 AM digest got it at 4 AM and had no way
+// to know why. Detroit, Indianapolis and Boise had the same problem.
+//
+// So: exact match wins, otherwise pick the option whose CURRENT UTC offset is
+// nearest (computed live, so daylight saving is handled), and say out loud that
+// we guessed. If we can't tell at all, say that too rather than pretending
+// Eastern is an answer.
+function tzOffsetMinutes(zone) {
+    var now = new Date();
+    var utc = new Date(now.toLocaleString('en-US', { timeZone: 'UTC' }));
+    var there = new Date(now.toLocaleString('en-US', { timeZone: zone }));
+    return Math.round((there - utc) / 60000);
+}
+
+function noteTimezone(message) {
+    var note = document.getElementById('tz-note');
+    if (!note) return;
+    note.textContent = message;
+    note.style.display = '';
+}
+
+(function detectTimezone() {
     var select = document.getElementById('timezone');
-    if (select) {
-        for (var i = 0; i < select.options.length; i++) {
-            if (select.options[i].value === tz) {
-                select.selectedIndex = i;
-                break;
-            }
+    if (!select) return;
+    var tz = null;
+    try {
+        tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch (e) { tz = null; }
+
+    if (!tz) {
+        noteTimezone("We couldn't read your timezone from this device, so this is a guess. Please check it.");
+        return;
+    }
+
+    for (var i = 0; i < select.options.length; i++) {
+        if (select.options[i].value === tz) {
+            select.selectedIndex = i;
+            return;
         }
     }
-} catch(e) {}
+
+    var mine;
+    try {
+        mine = tzOffsetMinutes(tz);
+    } catch (e) {
+        noteTimezone("We couldn't match " + tz + " to one of these, so this is a guess. Please check it.");
+        return;
+    }
+
+    var best = -1, bestGap = null;
+    for (var j = 0; j < select.options.length; j++) {
+        try {
+            var gap = Math.abs(tzOffsetMinutes(select.options[j].value) - mine);
+        } catch (e) { continue; }
+        // Strict <, so a tie keeps the earlier (easternmost) option and the
+        // result is stable rather than depending on iteration luck.
+        if (bestGap === null || gap < bestGap) { bestGap = gap; best = j; }
+    }
+
+    if (best >= 0) {
+        select.selectedIndex = best;
+        noteTimezone('Your device says ' + tz + ', so we picked the closest match. Change it if that\'s wrong.');
+    } else {
+        noteTimezone("We couldn't tell your timezone, so this is a guess. Please check it.");
+    }
+})();
 
 syncCadenceCards();
 </script>

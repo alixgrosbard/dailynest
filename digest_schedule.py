@@ -26,6 +26,7 @@ independently and the pair is kept a pair.
 import re
 
 DEFAULT_DIGEST_TIME = '07:00'
+DEFAULT_TIMEZONE = 'America/New_York'
 
 # "7:00 PM", "7pm", "07:00 p.m." -- an <input type="time"> never posts these,
 # but a hand-crafted POST or a future control might, and reading "7:00 PM" as
@@ -90,3 +91,25 @@ def normalize_digest_time(value, fallback=DEFAULT_DIGEST_TIME):
     except Exception:                            # noqa: BLE001 -- fail-safe
         pass
     return DEFAULT_DIGEST_TIME
+
+
+def normalize_timezone(value, fallback=DEFAULT_TIMEZONE):
+    """Coerce a posted timezone to one pytz can actually load.
+
+    This is not cosmetic. scheduler._schedule_household_digest does
+    `pytz.timezone(timezone_str)` and RETURNS on failure, so an unrecognized
+    zone doesn't send her digest at the wrong hour -- it schedules no cron for
+    her household at all and she silently stops getting digests. There was no
+    check on this field on either write path.
+    """
+    import pytz
+    for candidate in (value, fallback, DEFAULT_TIMEZONE):
+        name = str(candidate or '').strip()
+        if not name:
+            continue
+        try:
+            pytz.timezone(name)
+            return name
+        except Exception:                        # noqa: BLE001 -- fail-safe
+            continue
+    return DEFAULT_TIMEZONE

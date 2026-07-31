@@ -62,7 +62,7 @@
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
         </div>
 
-        {% set _known_zones = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu'] %}
+        {% set _known_zones = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu'] %}
         {% set _cur_zone = (user.timezone or 'America/New_York')|trim %}
         <div class="form-group">
             <label for="timezone">Timezone</label>
@@ -73,6 +73,9 @@
                 <option value="America/New_York" {% if _cur_zone == 'America/New_York' %}selected{% endif %}>Eastern Time (ET)</option>
                 <option value="America/Chicago" {% if _cur_zone == 'America/Chicago' %}selected{% endif %}>Central Time (CT)</option>
                 <option value="America/Denver" {% if _cur_zone == 'America/Denver' %}selected{% endif %}>Mountain Time (MT)</option>
+                {# Arizona doesn't observe DST, so it can't be folded into
+                   Mountain -- that would be an hour wrong half the year. #}
+                <option value="America/Phoenix" {% if _cur_zone == 'America/Phoenix' %}selected{% endif %}>Arizona (MST, no daylight saving)</option>
                 <option value="America/Los_Angeles" {% if _cur_zone == 'America/Los_Angeles' %}selected{% endif %}>Pacific Time (PT)</option>
                 <option value="America/Anchorage" {% if _cur_zone == 'America/Anchorage' %}selected{% endif %}>Alaska Time (AKT)</option>
                 <option value="Pacific/Honolulu" {% if _cur_zone == 'Pacific/Honolulu' %}selected{% endif %}>Hawaii Time (HT)</option>

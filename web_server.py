@@ -16,7 +16,7 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
 
 from database import Database
-from digest_schedule import normalize_digest_time
+from digest_schedule import normalize_digest_time, normalize_timezone
 import referral_codes
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
@@ -3029,7 +3029,9 @@ def onboard_schedule():
     user_id = session['user_id']
 
     if request.method == 'POST':
-        timezone = request.form.get('timezone', 'America/New_York')
+        # A zone pytz can't load means scheduler builds NO cron for her
+        # household, so she gets no digest at all rather than a mistimed one.
+        timezone = normalize_timezone(request.form.get('timezone'))
         # Twice-daily retired for new signups 2026-07-31 (founder). The option
         # is gone from the form, and this allowlist means a hand-crafted POST
         # can't put a brand-new account into a state we no longer sell.
@@ -4665,7 +4667,9 @@ def settings_digest():
     existing_time = (existing.get('digest_time') or '07:00')
     posted_time = (request.form.get('digest_time') or '').strip()
     posted_tz = (request.form.get('timezone') or '').strip()
-    timezone = posted_tz or (existing.get('timezone') or 'America/New_York')
+    existing_tz = (existing.get('timezone') or 'America/New_York')
+    timezone = normalize_timezone(posted_tz or existing_tz,
+                                  fallback=existing_tz)
     freq_value = request.form.get('digest_frequency', 'daily')
 
     # A retired-but-live twice-daily customer gets two time inputs, and her two
