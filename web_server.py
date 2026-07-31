@@ -224,6 +224,15 @@ def _restore_session_from_remember_cookie():
 # (which would lose the body).
 @app.before_request
 def _redirect_join_subdomain():
+    # 2026-07-31 incident: Render's own health prober was getting 301'd by
+    # this hook and marking the instance unhealthy, cycling exit 137 every
+    # few minutes. join.dailynest.io is still CNAMEd to this same service
+    # (see CLAUDE.md), so a health check presenting that host, or any other
+    # host-based redirect logic added here later, must never be able to
+    # turn /health into anything but a real 200/503. A health endpoint
+    # redirecting on Host is wrong regardless of the exact mechanism.
+    if request.path == '/health':
+        return None
     host = (request.host or '').lower()
     if 'join.dailynest.io' not in host:
         return None
