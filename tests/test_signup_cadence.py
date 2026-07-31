@@ -11,17 +11,44 @@ import unittest
 
 import billing
 
-# Compare against the module's own constants, not literals. Another test in
-# the suite may import billing first with different env, so hardcoding price
-# strings here passes alone and fails in the full run.
-ANNUAL_IND = billing.STRIPE_PRICE_ID
-MONTHLY_IND = billing.STRIPE_PRICE_ID_MONTHLY
-ANNUAL_HH = billing.STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
-MONTHLY_HH = billing.STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
+# Distinct sentinels, INSTALLED onto the module in setUp. Reading the real
+# constants here (what this file did until 2026-07-30) made every assertion
+# below vacuous: no Stripe env vars are set in a test run, so all four were ''
+# and every `assertEqual(resolve(...), MONTHLY_IND)` was '' == ''. The file
+# passed green through the entire life of the cadence bug it was written to
+# catch. See tests/test_checkout_cadence_matrix.py for the primary guard.
+ANNUAL_IND = 'price_TEST_ind_annual'
+MONTHLY_IND = 'price_TEST_ind_monthly'
+ANNUAL_HH = 'price_TEST_hh_annual'
+MONTHLY_HH = 'price_TEST_hh_monthly'
+
+
+class _PatchedPrices(unittest.TestCase):
+    """Install the sentinels for the duration of each test."""
+
+    def setUp(self):
+        self._saved = (billing.STRIPE_PRICE_ID, billing.STRIPE_PRICE_ID_MONTHLY,
+                       billing.STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID,
+                       billing.STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID)
+        billing.STRIPE_PRICE_ID = ANNUAL_IND
+        billing.STRIPE_PRICE_ID_MONTHLY = MONTHLY_IND
+        billing.STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID = ANNUAL_HH
+        billing.STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID = MONTHLY_HH
+
+    def tearDown(self):
+        (billing.STRIPE_PRICE_ID, billing.STRIPE_PRICE_ID_MONTHLY,
+         billing.STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID,
+         billing.STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID) = self._saved
 
 
 def resolve(form_cadence, session_plan=None, session_cadence=None):
-    """Mirror of the cadence resolution in web_server.onboard_schedule."""
+    """Mirror of the cadence resolution in web_server.onboard_schedule.
+
+    A MIRROR, and therefore weak evidence: it can pass while the route it
+    imitates is broken, which is what happened for the 2026-07-30 monthly bug.
+    Kept for the input-sanitizing cases it covers cheaply. The route itself is
+    driven for real in tests/test_checkout_cadence_matrix.py.
+    """
     cadence = (form_cadence or '').strip().lower()
     if cadence not in ('monthly', 'annual'):
         cadence = session_cadence or 'annual'
@@ -31,7 +58,7 @@ def resolve(form_cadence, session_plan=None, session_cadence=None):
     return billing._resolve_price_id(plan, cadence)
 
 
-class TestCadenceResolution(unittest.TestCase):
+class TestCadenceResolution(_PatchedPrices):
     def test_ad_visitor_can_choose_monthly(self):
         # The whole point: no session state, chose monthly on the form.
         self.assertEqual(resolve('monthly'), MONTHLY_IND)
@@ -54,9 +81,13 @@ class TestCadenceResolution(unittest.TestCase):
         # monthly chooser as annual; the value rides the form POST.
         self.assertEqual(resolve('monthly', None, None), MONTHLY_IND)
 
-    def test_household_cadences(self):
-        self.assertEqual(resolve('monthly', 'household', 'monthly'), MONTHLY_HH)
-        self.assertEqual(resolve('annual', 'household', 'annual'), ANNUAL_HH)
+    def test_household_cadences_fold_onto_the_single_price(self):
+        # HOUSEHOLD TIER RETIRED 2026-07-29. A stale ?plan=household link must
+        # land on the individual price at the chosen cadence, never the
+        # retired household rate. (This assertion said MONTHLY_HH/ANNUAL_HH
+        # until 2026-07-30 and passed anyway, because every constant was ''.)
+        self.assertEqual(resolve('monthly', 'household', 'monthly'), MONTHLY_IND)
+        self.assertEqual(resolve('annual', 'household', 'annual'), ANNUAL_IND)
 
     def test_garbage_form_value_falls_back_not_crashes(self):
         self.assertEqual(resolve('../../etc/passwd', None, 'monthly'), MONTHLY_IND)

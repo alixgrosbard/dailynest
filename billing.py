@@ -189,31 +189,50 @@ def _set_household_tier(db, household_id, tier):
 
 
 def _resolve_price_id(plan: str = None, cadence: str = None) -> str:
-    """Pick the Stripe Price ID based on plan + cadence.
+    """Pick the Stripe Price ID from plan + cadence. CADENCE IS AUTHORITATIVE.
 
-    plan='household' + cadence='monthly'  → STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID
-    plan='household' + (annual / unset)   → STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID
-    plan='monthly'  (legacy single-tier)  → STRIPE_PRICE_ID_MONTHLY
-    everything else (incl. 'annual', None) → STRIPE_PRICE_ID (individual annual)
+    cadence='monthly' (any plan)          → STRIPE_PRICE_ID_MONTHLY
+    cadence='annual'  (any plan)          → STRIPE_PRICE_ID
+    cadence unset/garbage, plan='monthly' → STRIPE_PRICE_ID_MONTHLY (legacy)
+    everything else                        → STRIPE_PRICE_ID (individual annual)
 
-    Falls back to the individual annual price when a requested env var is missing,
-    so a misconfigured deploy doesn't 500 the checkout flow.
+    Falls back to the individual annual price when the monthly env var is
+    missing, so a misconfigured deploy doesn't 500 the checkout flow. That
+    fallback is the one silent path left, so it logs loudly.
+
+    HOUSEHOLD TIER RETIRED 2026-07-29: both inboxes are included in the single
+    plan, so a stale ?plan=household link, a bookmarked checkout, or the
+    rollback page's tier toggle all fold onto the single price at whatever
+    cadence was chosen.
+
+    WHY CADENCE LEADS, third time this class has bitten us (2026-07-28, then
+    the household fold, then 2026-07-30 when the founder clicked $24/month and
+    landed on the $240 annual page). Every earlier version keyed the monthly
+    branch off `plan` and treated `cadence` as a household-only modifier, so
+    every caller had to remember to MIRROR its cadence into plan first. One
+    that didn't — /billing/checkout, which reads plan and cadence from
+    independent sources — silently billed a monthly chooser annually. Reading
+    the field that actually carries the answer removes the mirroring step, and
+    with it the whole bug class.
     """
     p = (plan or '').strip().lower()
     c = (cadence or '').strip().lower()
     if p == 'household':
-        # HOUSEHOLD TIER RETIRED 2026-07-29: both inboxes are included in the
-        # single plan. A stale ?plan=household link, a bookmarked checkout, or
-        # the rollback page's tier toggle must all land on the single price
-        # rather than the retired household rate. Falls through to the normal
-        # cadence handling below so plan=household&cadence=monthly still gets
-        # the monthly price, not the annual one. The cadence has to be mapped
-        # onto `plan` explicitly: the check below reads `p`, not `c`, so
-        # clearing `p` alone would silently bill a monthly chooser annually —
-        # the same class of bug as the 2026-07-28 cadence fix.
-        p = 'monthly' if c == 'monthly' else ''
-    if p == 'monthly' and STRIPE_PRICE_ID_MONTHLY:
-        return STRIPE_PRICE_ID_MONTHLY
+        p = ''
+    if c in ('monthly', 'annual'):
+        want_monthly = (c == 'monthly')
+    else:
+        # No usable cadence: honor the legacy plan='monthly' param.
+        want_monthly = (p == 'monthly')
+    if want_monthly:
+        if STRIPE_PRICE_ID_MONTHLY:
+            return STRIPE_PRICE_ID_MONTHLY
+        # Real money: this bills a monthly chooser at the annual rate. Not
+        # raising is deliberate (a missing env var must not 500 checkout), but
+        # it must never be silent again.
+        print("[Billing] WARNING: monthly requested "
+              f"(plan={plan!r}, cadence={cadence!r}) but STRIPE_PRICE_ID_MONTHLY "
+              "is unset — falling back to the ANNUAL price. Set it in Render.")
     return STRIPE_PRICE_ID
 
 
