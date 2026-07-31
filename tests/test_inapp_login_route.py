@@ -118,6 +118,74 @@ def test_unknown_platform_renders_instructions_but_no_dead_button(client):
     assert 'paste it into Safari or Chrome' in body
 
 
+# ------------------------------------------------------- above the fold
+
+@pytest.mark.parametrize('path,headline', [
+    ('/auth/login?inapp=1', 'Connect your Gmail to get started'),
+    ('/auth/login?inapp=1&hz=1', 'Welcome back'),
+])
+def test_escape_renders_before_the_headline(client, path, headline):
+    """Founder on a real phone, 2026-07-31: the banner was below the fold.
+
+    Asserting presence would have passed on the broken version too, so
+    this asserts ORDER: the reason she needs to leave Instagram has to be
+    the first thing in the card, above the headline and the permissions
+    copy that used to push it down.
+    """
+    body = _get(client, REAL_SAFARI, path).get_data(as_text=True)
+    assert headline in body
+    assert MARKER_MARKUP in body
+    assert body.index(MARKER_MARKUP) < body.index(headline)
+    # And above the permissions paragraph / privacy note too, since those
+    # were the other things doing the pushing.
+    assert body.index(MARKER_MARKUP) < body.index('Continue with Google')
+
+
+# ------------------------------------------------ the text-myself escape
+
+def test_ios_renders_both_escapes(client, monkeypatch):
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    assert 'href="x-safari-https://' in body
+    assert 'href="sms:&amp;body=' in body
+    assert 'Text myself the link instead' in body
+    assert 'it works with any browser' in body
+
+
+def test_android_renders_both_escapes(client, monkeypatch):
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    body = _get(client, INSTAGRAM_ANDROID).get_data(as_text=True)
+    assert 'href="intent://' in body
+    assert 'href="sms:?body=' in body
+    assert 'Text myself the link instead' in body
+
+
+def test_sms_link_carries_the_handoff_url(client, monkeypatch):
+    """The text has to land her on the SAME url the button would, carried
+    params and all, or she loses her attribution by taking the second
+    door."""
+    from urllib.parse import unquote
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    href = body.split('href="sms:&amp;body=')[1].split('"')[0]
+    decoded = unquote(href)
+    assert 'https://' in decoded
+    assert '/auth/login' in decoded
+    assert 'dnh=1' in decoded
+    assert 'hg=Instagram' in decoded
+
+
+def test_unknown_platform_gets_no_sms_link_and_no_broken_href(client):
+    """We don't know which separator that OS's Messages app wants, and a
+    compose sheet that opens empty is worse than no offer."""
+    body = _get(client, REAL_SAFARI,
+                '/auth/login?inapp=other').get_data(as_text=True)
+    assert MARKER_MARKUP in body
+    assert 'sms:' not in body
+    assert 'id="inapp-sms-btn"' not in body
+    assert 'Text myself the link instead' not in body
+
+
 # ------------------------------------------------- OFF is byte-identical
 
 LOGIN_HTML = os.path.join(
@@ -128,6 +196,9 @@ LOGIN_HTML = os.path.join(
 # that the false branch emits exactly what was there before: the include
 # sits alone on what used to be a blank line (so it emits just that line's
 # newline), and the class suffix sits inside an existing attribute.
+#
+# 2026-07-31: the include count dropped 2 -> 1 when the banner moved above
+# the {% if is_returning %} split, where one site covers both branches.
 INCLUDE_LINE = '{% if inapp %}{% include "_inapp_escape.html" %}{% endif %}'
 QUIET_CLASS = '{% if inapp %} google-btn-quiet{% endif %}'
 
@@ -142,7 +213,7 @@ def _login_src_without_the_handoff():
     below are the only thing the handoff added.
     """
     src = open(LOGIN_HTML).read()
-    assert src.count(INCLUDE_LINE) == 2, 'handoff include moved or changed'
+    assert src.count(INCLUDE_LINE) == 1, 'handoff include moved or changed'
     assert src.count(QUIET_CLASS) == 2, 'handoff class hook moved or changed'
     return src.replace(INCLUDE_LINE + '\n', '\n').replace(QUIET_CLASS, '')
 
@@ -294,6 +365,14 @@ def test_beacon_endpoint_accepts_the_tap(client):
 def test_beacon_endpoint_ignores_anything_else(client):
     assert client.post('/auth/inapp-event',
                        data={'e': 'whatever'}).status_code == 204
+
+
+def test_beacon_endpoint_logs_the_sms_tap(client, capsys):
+    r = client.post('/auth/inapp-event',
+                    data={'e': 'sms_tap', 'app': 'Instagram',
+                          'platform': 'ios'})
+    assert r.status_code == 204
+    assert '[inapp] sms_tap app=Instagram platform=ios' in capsys.readouterr().out
 
 
 def test_arrival_logs_a_handoff_arrival(client, capsys):

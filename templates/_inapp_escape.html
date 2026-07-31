@@ -10,6 +10,11 @@
   The instructions render whether or not there is a button, because the
   iOS x-safari- scheme is undocumented and can silently do nothing. A
   button that does nothing, with no second path, is a dead end.
+
+  Two ways in, both rendered together, neither an error state: the
+  Safari/intent button for the people it happens to work for, and the
+  text-myself link for everyone else. The founder's own phone is in the
+  second group, which is why the second one exists.
 #}
 <style>
     .inapp-escape {
@@ -54,6 +59,30 @@
         color: var(--text-mute, #8A8A94);
         margin: 0;
     }
+    /* Second escape, not a consolation prize: secondary weight, full
+       width, still obviously tappable. The Safari/intent button doesn't
+       work for everyone; this one does. */
+    .inapp-escape-sms {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 13px 24px;
+        border-radius: 999px;
+        border: 1px solid var(--blue, #4A7AE5);
+        background: transparent;
+        color: var(--blue, #4A7AE5);
+        font-size: 16px;
+        font-weight: 700;
+        text-align: center;
+        text-decoration: none;
+        margin: 14px 0 8px;
+    }
+    .inapp-escape-sms-help {
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text-mute, #8A8A94);
+        margin: 0 0 2px;
+    }
     /* The Google button stays, de-emphasised. Plenty of people are
        already signed in and will sail straight through it. */
     .google-btn-quiet {
@@ -67,19 +96,28 @@
     <p class="inapp-escape-promise">{{ inapp.promise }}</p>
     {% if inapp.escape_url %}<a class="inapp-escape-btn" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
     <p class="inapp-escape-help">{{ inapp.instructions }}</p>
+    {% if inapp.sms_url %}
+    <a class="inapp-escape-sms" id="inapp-sms-btn" href="{{ inapp.sms_url }}">{{ inapp.sms_label }}</a>
+    <p class="inapp-escape-sms-help">{{ inapp.sms_help }}</p>
+    {% endif %}
 </div>
 <script>
 (function () {
-    var btn = document.getElementById('inapp-escape-btn');
-    if (!btn || !navigator.sendBeacon) { return; }
-    btn.addEventListener('click', function () {
-        try {
-            var d = new FormData();
-            d.append('e', 'escape_tap');
-            d.append('app', {{ inapp.app_name | tojson }});
-            d.append('platform', {{ inapp.platform | tojson }});
-            navigator.sendBeacon('/auth/inapp-event', d);
-        } catch (e) { /* never block the escape over a counter */ }
-    });
+    if (!navigator.sendBeacon) { return; }
+    var beacon = function (id, ev) {
+        var el = document.getElementById(id);
+        if (!el) { return; }
+        el.addEventListener('click', function () {
+            try {
+                var d = new FormData();
+                d.append('e', ev);
+                d.append('app', {{ inapp.app_name | tojson }});
+                d.append('platform', {{ inapp.platform | tojson }});
+                navigator.sendBeacon('/auth/inapp-event', d);
+            } catch (e) { /* never block the escape over a counter */ }
+        });
+    };
+    beacon('inapp-escape-btn', 'escape_tap');
+    beacon('inapp-sms-btn', 'sms_tap');
 })();
 </script>

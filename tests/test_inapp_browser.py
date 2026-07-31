@@ -204,6 +204,75 @@ def test_copy_has_no_em_dashes_and_names_the_app():
     assert ib.escape_reason('') .startswith('This browser')
 
 
+# -------------------------------------------------- sms compose escape
+
+SMS_TARGET = ('https://dailynest.io/auth/login?dnh=1&hg=Instagram'
+              '&hl=%2Fback-to-school&ug=sept mom 01')
+
+
+def test_ios_sms_uses_the_ampersand_separator():
+    """iOS Messages wants `sms:&body=`, not the RFC 5724 `?`. Undocumented
+    by Apple, same as x-safari-, which is exactly why this is a SECOND
+    path and not the only one."""
+    u = ib.sms_compose_url(SMS_TARGET, 'ios')
+    assert u.startswith('sms:&body=')
+
+
+def test_android_sms_uses_the_question_mark_separator():
+    """Android follows RFC 5724: sms:<recipients>?<hfields>."""
+    u = ib.sms_compose_url(SMS_TARGET, 'android')
+    assert u.startswith('sms:?body=')
+
+
+def test_sms_has_no_recipient_so_she_picks_who_to_text():
+    for p in ('ios', 'android'):
+        u = ib.sms_compose_url(SMS_TARGET, p)
+        assert u[4] in ('&', '?'), 'a recipient snuck in before the body'
+
+
+@pytest.mark.parametrize('platform', ['', 'windows', None, 'IOS'])
+def test_unknown_platform_gets_no_sms_link(platform):
+    """A wrong separator can open Messages with an EMPTY body on some OEM
+    apps, which is worse than not offering it."""
+    assert ib.sms_compose_url(SMS_TARGET, platform) is None
+
+
+@pytest.mark.parametrize('bad', [
+    '', None, 'http://dailynest.io/auth/login', '/auth/login',
+    'javascript:alert(1)',
+])
+def test_non_https_targets_get_no_sms_link(bad):
+    assert ib.sms_compose_url(bad, 'ios') is None
+    assert ib.sms_compose_url(bad, 'android') is None
+
+
+def test_sms_body_is_fully_encoded_and_round_trips():
+    """The target url carries `&`, `=`, `:`, `/`, a pre-encoded `%2F` and a
+    space. Naive interpolation would truncate the body at the first `&`,
+    so she'd text herself half a link."""
+    from urllib.parse import unquote
+    u = ib.sms_compose_url(SMS_TARGET, 'ios')
+    encoded = u[len('sms:&body='):]
+    # Nothing that a Messages app would read as a new query field survives
+    # raw inside the body.
+    for ch in ('&', '=', ' ', ':', '/', '?'):
+        assert ch not in encoded, f"unencoded {ch!r} in sms body"
+    assert unquote(encoded) == ib.sms_body(SMS_TARGET)
+    assert SMS_TARGET in unquote(encoded)
+
+
+def test_sms_copy_stands_alone_and_has_no_em_dashes():
+    strings = [ib.sms_body(SMS_TARGET), ib.sms_label(), ib.sms_help()]
+    for s in strings:
+        assert '—' not in s, f"em dash in customer copy: {s}"
+        assert '&mdash;' not in s
+    # It has to make sense read cold, hours later, with no memory of
+    # tapping anything.
+    assert 'DailyNest' in ib.sms_body(SMS_TARGET)
+    # And it must not oversell itself as one tap.
+    assert 'extra step' in ib.sms_help()
+
+
 # ------------------------------------------- session carry / rehydrate
 
 def test_carry_params_only_includes_what_is_set():

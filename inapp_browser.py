@@ -35,6 +35,10 @@ each mechanism:
   unknown  None. Instructions only. Never render a button we can't
            make do something.
 
+`sms_compose_url()` is the second, independent escape, added after the
+founder found the first one does nothing for anyone who doesn't use
+Safari. See the block comment above it.
+
 DETECTION SCOPE (deliberately conservative)
 -------------------------------------------
 Named apps only. The generic Android `; wv)` webview marker would catch
@@ -189,6 +193,71 @@ def escape_instructions(platform, app_name='') -> str:
                 "screen, then Open in Safari.")
     return ("Copy this page's link and paste it into Safari or Chrome, "
             "then sign in there.")
+
+
+# ------------------------------------------------- text-myself escape
+# Founder, on her own iPhone, 2026-07-31: "a lot of people dont have
+# safari (like me), so the button does nothing." That is not a bug in
+# escape_url. `x-safari-` is Safari-specific by construction, and if
+# Safari is not the default browser (or has been removed from the Home
+# Screen / restricted) it silently no-ops. There is no tuning that fixes
+# it, so this is a SECOND, independent path rather than a replacement.
+#
+# `sms:` hands off to the OS's own Messages compose sheet. A link tapped
+# from inside Messages opens in whatever browser she actually uses, which
+# is the property we need and the one x-safari- cannot have.
+#
+# SEPARATOR, and how sure we are:
+#   android  `sms:?body=` — the RFC 5724 form (`sms:<recipients>?<hfields>`,
+#            `body` is a defined hfield). Standards-backed.
+#   ios      `sms:&body=` — NOT RFC 5724 and not documented by Apple. It is
+#            a de-facto convention (pre-iOS-8 the community form was
+#            `sms:;body=`). Same epistemic status as `x-safari-`: widely
+#            used, undocumented, could change.
+#   unknown  None. A wrong separator can open Messages with an EMPTY body,
+#            which is worse than not offering the option at all.
+#
+# The body carries the full handoff URL, so session continuity survives
+# the trip exactly as it does through the button.
+
+def sms_body(target_url) -> str:
+    """The text that lands in the compose sheet. It has to make sense to
+    someone reading it later with no memory of tapping this, so it says
+    what the link is and what tapping it does."""
+    return ("Your DailyNest sign-in link. Tap it to finish signing in "
+            "from your normal browser: " + (target_url or '').strip())
+
+
+def sms_compose_url(target_url, platform):
+    """Build the `sms:` compose-sheet URL, or None when we can't.
+
+    No recipient on purpose: the sheet opens with the To: field empty so
+    she picks herself (or anyone), instead of us guessing a number we
+    don't have.
+    """
+    url = (target_url or '').strip()
+    if not url.lower().startswith('https://'):
+        return None
+
+    if platform == 'ios':
+        sep = '&'
+    elif platform == 'android':
+        sep = '?'
+    else:
+        return None
+
+    return 'sms:' + sep + 'body=' + quote(sms_body(url), safe='')
+
+
+def sms_label() -> str:
+    return 'Text myself the link instead'
+
+
+def sms_help() -> str:
+    """Honest about the cost. It is visibly not one tap, and overselling
+    it here would be the same small lie as a button that does nothing."""
+    return ("Takes an extra step (send the text, then tap the link in "
+            "Messages), but it works with any browser.")
 
 
 # -------------------------------------------- session carry-across
