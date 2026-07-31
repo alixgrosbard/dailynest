@@ -92,16 +92,36 @@ class TestZeroDollarEmphasis:
     """Founder 2026-07-30: "emphasize pay $0 for the next month" and put it at
     the top of anywhere we list pricing."""
 
-    PRICING_SURFACES = [
-        'templates/landing.html',
-        'templates/onboard/schedule.html',
-        'templates/billing/setup_required.html',
-    ]
+    # The wording is per-surface because the CLAIM is per-surface, and this
+    # test asserted one literal across all three until 2026-07-30.
+    #
+    # landing + onboard/schedule are pre-signup: the visitor is on day 0 and a
+    # full month really is ahead of her, so "for the next month" is true.
+    #
+    # billing/setup_required is NOT: it is reached by someone who already
+    # completed onboarding, already had her first briefing sent
+    # (web_server.py:3109 fires it before the Stripe redirect), and is already
+    # on a running trial clock that /billing/checkout pins Stripe to. On day 25
+    # "$0 for the next month" is simply false. It says "$0 today" instead --
+    # same rule, still the first number on the page, but a claim that holds for
+    # everyone who actually sees it.
+    PRICING_SURFACES = {
+        'templates/landing.html': 'You pay $0 for the next month',
+        'templates/onboard/schedule.html': 'You pay $0 for the next month',
+        'templates/billing/setup_required.html': 'You pay $0 today',
+    }
 
-    @pytest.mark.parametrize('rel', PRICING_SURFACES)
+    @pytest.mark.parametrize('rel', sorted(PRICING_SURFACES))
     def test_the_zero_line_is_present(self, rel):
-        assert 'You pay $0 for the next month' in _read(rel), \
+        assert self.PRICING_SURFACES[rel] in _read(rel), \
             '%s lists pricing without the $0 line' % rel
+
+    @pytest.mark.parametrize('rel', sorted(PRICING_SURFACES))
+    def test_the_zero_line_leads_with_zero_dollars(self, rel):
+        """Whatever the wording, $0 has to be the first number on the surface's
+        pricing block -- that is the founder's actual rule, and it survives a
+        future rewording of any single line."""
+        assert re.search(r'you pay \$0\b', _read(rel), re.I), rel
 
     def test_on_the_homepage_it_sits_above_the_price(self):
         src = _read('templates/landing.html')

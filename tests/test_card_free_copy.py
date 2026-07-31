@@ -78,7 +78,12 @@ CARD_REQUIRED_CLAIMS = [
     r'next:\s*payment setup',
     r"your card isn't charged",
     r'add a card to start',
-    r'add card and start free trial',
+    # 2026-07-30: the setup-required CTA was "Add card and start free trial"
+    # until it turned out that everyone who reaches that screen has ALREADY had
+    # her first briefing sent (web_server.py:3109 fires it before the Stripe
+    # redirect, unconditionally). The claim list tracks the copy that actually
+    # ships, so the literal moved with it.
+    r'add card and keep my briefings',
     r"we don't charge until day\s*\d+",
 ]
 

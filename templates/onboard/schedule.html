@@ -4,9 +4,17 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    <div class="step-indicator">Last step &middot; 2 of 2</div>
+    {#- "Last step" is only true when CARD_FREE_TRIAL_ENABLED is on. With the
+        flag off (card required, the state after the 2026-07-30 reversal) Stripe
+        comes next, and the box 150px below this line says so: "Next: payment
+        setup". The form chain is still 2 of 2 either way -- Stripe's screen
+        isn't ours to number. -#}
+    <div class="step-indicator">{% if card_free_on %}Last step &middot; 2 of 2{% else %}Step 2 of 2{% endif %}</div>
     <h1>When should we send your digest?</h1>
-    <p>Pick a time and we'll have it waiting in your inbox. This is the only step we actually need.</p>
+    {#- "This is the only step we actually need" deleted 2026-07-30, same reason
+        as the two subheads cut from onboard/start.html: name, school and grade
+        are required on the children screen before this one. -#}
+    <p>Pick a time and we'll have it waiting in your inbox.</p>
 </div>
 
 <div class="card">
