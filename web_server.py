@@ -2364,12 +2364,20 @@ def _inapp_login_treatment(is_returning):
         'promise': inapp_browser.escape_promise(result.platform),
         'instructions': inapp_browser.escape_instructions(
             result.platform, result.app_name),
+        'sms_url': inapp_browser.sms_compose_url(target, result.platform),
+        'sms_label': inapp_browser.sms_label(),
+        'sms_help': inapp_browser.sms_help(),
     }
 
 
 @app.route('/auth/inapp-event', methods=['POST'])
 def inapp_event():
-    """navigator.sendBeacon target for the escape tap.
+    """navigator.sendBeacon target for the escape tap and the sms tap.
+
+    Two events share this endpoint because they answer the same question
+    from opposite sides: `escape_tap` minus handoff_arrival is the
+    x-safari- failure rate, and `sms_tap` is how many people the Safari
+    button was never going to work for in the first place.
 
     The escape link has to be a plain href (an interstitial redirect to a
     custom scheme is far less reliable than a direct tap), so the tap
@@ -2380,11 +2388,11 @@ def inapp_event():
     the x-safari- scheme, which is the number we most want.
     """
     ev = (request.form.get('e') or request.args.get('e') or '').strip()
-    if ev not in ('escape_tap',):
+    if ev not in ('escape_tap', 'sms_tap'):
         return ('', 204)
     app_name = (request.form.get('app') or '')[:24]
     platform = (request.form.get('platform') or '')[:16]
-    print(f"[inapp] escape_tap app={app_name or 'unknown'} "
+    print(f"[inapp] {ev} app={app_name or 'unknown'} "
           f"platform={platform or 'unknown'}")
     return ('', 204)
 
