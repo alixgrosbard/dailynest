@@ -152,10 +152,14 @@
             <span style="margin: 0 6px; color: var(--border);">|</span>
             <a href="{{ url_for('about') }}">About</a>
         </div>
-
-        <div style="font-size: 13px; color: var(--text-secondary); margin-top: 20px; line-height: 1.5;">
-            Your 30-day free trial starts after connecting.
-        </div>
+        {# 2026-07-31: cut "Your 30-day free trial starts after connecting."
+           Connecting Gmail starts no billing trial. The Stripe trial that
+           decides when she is charged is created two screens later, at
+           checkout, and onboard/schedule.html already says so accurately
+           off billing.TRIAL_DAYS. This line was a second, hardcoded copy of
+           the number, which is how it sat here reading "14" after the trial
+           went to 30. No replacement claim belongs on this screen: the
+           screen that asks for the card is the one that should carry it. #}
         {% endif %}
     </div>
 </div>
