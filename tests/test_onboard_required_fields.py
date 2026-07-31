@@ -61,16 +61,18 @@ def test_flag_off_adds_child_without_school_or_grade(app, temp_db, mock_user, mo
 def test_flag_on_rejects_missing_school(app, temp_db, mock_user, monkeypatch):
     monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
     uid = temp_db.create_user('s1@x.com', 'g1', 'P')
-    resp = _post_children(app, uid, {'name': 'Jack', 'grade': '2'})
-    assert resp.status_code == 302
+    # Re-renders the form (a string) rather than redirecting — see
+    # test_kids_screen_redesign.py for the value-preservation assertions.
+    html = _post_children(app, uid, {'name': 'Jack', 'grade': '2'})
+    assert isinstance(html, str)
     assert temp_db.get_user_children(uid) == []  # not added
 
 
 def test_flag_on_rejects_missing_grade(app, temp_db, mock_user, monkeypatch):
     monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
     uid = temp_db.create_user('s2@x.com', 'g2', 'P')
-    resp = _post_children(app, uid, {'name': 'Jack', 'school': 'PS 234'})
-    assert resp.status_code == 302
+    html = _post_children(app, uid, {'name': 'Jack', 'school': 'PS 234'})
+    assert isinstance(html, str)
     assert temp_db.get_user_children(uid) == []
 
 
@@ -92,14 +94,17 @@ def _get_children_page(app, uid):
 
 
 def test_form_renders_required_markers_when_flag_on(app, temp_db, monkeypatch):
+    # Copy updated 2026-07-31 with the redesigned screen (children_v2.html).
+    # The two required fields still carry their "why we ask" line; the camp
+    # field is still summer-gated, now as a single optional text line.
     monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
-    # Force summer so the camp nudge line renders too.
+    # Force summer so the camp line renders too.
     monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: True)
     uid = temp_db.create_user('r1@x.com', 'gr1', 'P')
     html = _get_children_page(app, uid)
-    assert 'School tells us which senders matter.' in html
-    assert "We use the grade to filter out other grades' noise." in html
-    assert "Add camps now and we'll catch their emails from day one." in html
+    assert 'Tells us which senders matter.' in html
+    assert "Lets us drop other grades' noise." in html
+    assert 'Camp or program this summer' in html
     assert 'required' in html
 
 
