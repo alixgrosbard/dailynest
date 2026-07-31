@@ -50,6 +50,7 @@ than a miss.
 
 import os
 import re
+import secrets
 import threading
 import time
 from collections import deque, namedtuple
@@ -292,19 +293,20 @@ def sms_handoff_body(target_url) -> str:
     does, and how to make us stop. STOP sits before the URL so no client
     swallows it into the link.
 
-    THE URL IS PROSE HERE. Pass a URL built with carry_params(...,
-    sms_safe=True): `referer_url` dropped, every other carried value
-    reduced to _SMS_SAFE_VALUE. That is MITIGATION, NOT ELIMINATION. The
-    four utm_* values still come from the sender's own ad click, so a
-    hyphenated phrase like `ug=Chase-Bank-Security` survives the charset
-    unchanged. What is gone is the free-form canvas: colons, spaces,
-    digits-as-phone-numbers separated by punctuation, and the 300-char
-    Referer that carried the worst of it. Eliminating the rest means
-    carrying an opaque handoff id instead of the params themselves;
-    flagged to the architect rather than built here.
+    THE URL IS PROSE HERE, so it carries NOTHING but `dnh=1&ht=<token>`.
+    See the SMS HANDOFF TOKEN block below for why sanitizing the params
+    instead was the wrong answer twice running.
+
+    ONE SEGMENT, and the length is now CONSTANT because the token is
+    fixed-width. "DailyNest sign-in link. Tap it to finish signing in
+    from your normal browser." said sign-in twice and came to 164 with
+    the URL, four over the 160-char GSM-7 boundary — every send billed as
+    two. STOP still sits before the URL so no client swallows it into the
+    link. If you edit this line, re-check the total; the guard is
+    tests/test_inapp_sms_handoff.py::test_the_body_fits_in_one_sms_segment.
     """
-    return ("DailyNest sign-in link. Tap it to finish signing in from "
-            "your normal browser. Reply STOP to opt out. "
+    return ("DailyNest: tap this to finish signing in from your normal "
+            "browser. Reply STOP to opt out. "
             + (target_url or '').strip())
 
 
@@ -434,6 +436,114 @@ def reset_sms_rate_limits():
         _SMS_GLOBAL_HITS.clear()
 
 
+# ----------------------------------------------- the SMS handoff token
+# THE SMS URL CARRIES NOTHING BUT AN OPAQUE ID. Not the attribution, not
+# a narrowed subset of it, not a sanitized version of it. `dnh=1&ht=…`
+# and that is the whole query string.
+#
+# We arrived here by getting it wrong twice, and the shape of both
+# mistakes is why the params cannot ride at all:
+#
+#   Round 1  `referer_url` (raw HTTP Referer, 300 chars) rode into the
+#            body verbatim. Fix: drop it, sanitize the rest.
+#   Round 2  the sanitizer held, but the model behind it did not. The
+#            claim was "landing_path has one writer and it takes a
+#            hardcoded literal". FALSE: rehydrate() below is a SECOND
+#            writer, it assigns straight from the query string, and
+#            _inapp_arrival reaches it on any GET carrying dnh=1 with no
+#            flag required. So an attacker primes their OWN session with
+#            one GET, then POSTs a stranger's number, and review drove
+#            exactly that through real HTTP:
+#              GET  /auth/login?dnh=1&hl=/YOUR-ACCOUNT-IS-LOCKED-CALL-…
+#              POST /auth/inapp-send-link  -> that string, texted.
+#
+# Every carried key is reachable that way, not just landing_path. The
+# lesson is not "sanitize harder": it is that ANY value chosen by the
+# sender and rendered into a message delivered to someone else is a
+# publishing surface on our verified number, and the only reliable
+# defence is to publish nothing.
+#
+# The params live here instead, server-side, keyed by a random token.
+#
+# NOT SINGLE-USE, deliberately. iMessage and several carriers fetch a URL
+# to build a link preview, which would consume a one-shot token before
+# she ever taps it and cost her the attribution the token exists to
+# preserve. Reads are idempotent until the TTL expires.
+#
+# NOT SECURITY-SENSITIVE, also deliberately. A token grants no access; it
+# resolves to attribution and nothing else. A guessed or expired token
+# means an unattributed signup, which is why every miss fails open to no
+# attribution rather than erroring.
+
+SMS_TOKEN_PARAM = 'ht'
+# Generous next to the seconds-to-minutes she actually needs, because
+# carrier delivery can lag and the only cost of a longer window is a
+# slightly larger map. The map is bounded by the global SEND cap, not by
+# this number.
+SMS_TOKEN_TTL_SECONDS = 900
+# Belt and braces on top of that bound. Minting stops rather than growing
+# past this; an unattributed send beats an unbounded map.
+SMS_TOKEN_MAX = 200
+_SMS_TOKEN_BYTES = 16
+
+_SMS_TOKENS = {}
+_SMS_TOKEN_LOCK = threading.Lock()
+
+
+def _sweep_sms_tokens(now):
+    """Caller holds _SMS_TOKEN_LOCK."""
+    for k in [k for k, v in _SMS_TOKENS.items()
+              if now - v['created'] > SMS_TOKEN_TTL_SECONDS]:
+        _SMS_TOKENS.pop(k, None)
+
+
+def mint_sms_token(params, now=None) -> str:
+    """Stash `params` and return the opaque id that stands for them.
+
+    Returns '' when the map is full, which the caller treats as "send it
+    without attribution" rather than as a failure.
+
+    MINT ONLY AFTER reserve_sms_send HAS GRANTED. Minting before the cap
+    check would rebuild, in this map, the exact allocate-on-refusal leak
+    that reserve_sms_send had to be rewritten to remove.
+    """
+    now = time.time() if now is None else now
+    with _SMS_TOKEN_LOCK:
+        _sweep_sms_tokens(now)
+        if len(_SMS_TOKENS) >= SMS_TOKEN_MAX:
+            print('[inapp] sms token map full, sending without attribution')
+            return ''
+        token = secrets.token_urlsafe(_SMS_TOKEN_BYTES)
+        _SMS_TOKENS[token] = {'created': now, 'params': dict(params or {})}
+        return token
+
+
+def resolve_sms_token(token, now=None):
+    """Params for `token`, or None if unknown or expired.
+
+    Read-only and repeatable: a link-preview fetch must not burn it.
+    """
+    now = time.time() if now is None else now
+    key = (token or '').strip()[:64]
+    if not key:
+        return None
+    with _SMS_TOKEN_LOCK:
+        _sweep_sms_tokens(now)
+        entry = _SMS_TOKENS.get(key)
+        return dict(entry['params']) if entry else None
+
+
+def sms_token_count():
+    with _SMS_TOKEN_LOCK:
+        return len(_SMS_TOKENS)
+
+
+def reset_sms_tokens():
+    """TEST SEAM. Production never calls this."""
+    with _SMS_TOKEN_LOCK:
+        _SMS_TOKENS.clear()
+
+
 def sms_help() -> str:
     """Honest about the cost. It is visibly not one tap, and overselling
     it here would be the same small lie as a button that does nothing."""
@@ -495,74 +605,20 @@ APP_PARAM = 'hg'
 RETURNING_PARAM = 'hz'
 
 
-# ------------------------------------------- what may ride into an SMS
-# The Safari/intent URL is never read by a human: it sits behind a button
-# labelled "Open in Safari". The SMS is the opposite — the whole URL is
-# VISIBLE PROSE on someone's lock screen, sent from our verified number.
-#
-# Adversarial review, 2026-07-31, produced this through the real route by
-# priming the attacker's own session and then typing a stranger's number:
-#
-#   ...Reply STOP to opt out. https://dailynest.io/auth/login?dnh=1
-#   &hr=YOUR-ACCOUNT-IS-LOCKED-CALL-855-555-0142-NOW-TO-VERIFY
-#
-# `referer_url` is the raw HTTP Referer header, 300 characters of
-# anything, and it buys nothing in a text message. It does not travel.
-SMS_EXCLUDED_CARRY_KEYS = frozenset({'referer_url'})
-
-# Everything that DOES travel is reduced to this set first. Kills the
-# colons, spaces, and punctuation that let a query string read as a
-# sentence. NOT a complete answer on its own — see the note in
-# sms_handoff_body — but it removes the free-form canvas.
-#
-# NO DOT AND NO SLASH. The first cut of this allowed `._~/-` and a test
-# immediately produced `us=https//evil.example.com` in a body we would
-# have sent: a typeable domain reads worse in a text than the prose the
-# charset was added to stop. Every value that legitimately travels is a
-# token (`meta`, `cpc`, `sept-mom-01`, `demo_funnel`, a user id, the
-# urlsafe-base64 referral code) and survives this untouched.
-_SMS_SAFE_VALUE = re.compile(r'[^A-Za-z0-9_-]')
-
-# landing_path is the one carried value that is genuinely a path, and it
-# is NOT attacker-controlled: session['landing_path'] has a single writer
-# and every call site passes a hardcoded literal. It keeps its slash so
-# the attribution that arrives is the attribution we recorded.
-_SMS_SAFE_PATH = re.compile(r'[^A-Za-z0-9_/-]')
-_SMS_PATH_KEYS = frozenset({'landing_path'})
-
-
-def _sms_safe(val, key=None) -> str:
-    pattern = _SMS_SAFE_PATH if key in _SMS_PATH_KEYS else _SMS_SAFE_VALUE
-    return pattern.sub('', str(val))
-
-
 def carry_params(session_like, app_name='', is_returning=False,
-                 referral_code=None, sms_safe=False) -> dict:
+                 referral_code=None) -> dict:
     """Build the query params for the handoff URL from the current
-    session. Empty values are omitted so the URL stays short.
-
-    `sms_safe=True` builds the narrowed version for a URL we are going to
-    TEXT to a phone number a stranger typed: `referer_url` is dropped and
-    every surviving value is reduced to a safe character set. The
-    Safari/intent path passes False and is unchanged.
-    """
+    session. Empty values are omitted so the URL stays short."""
     out = {MARKER: '1'}
     if app_name:
-        out[APP_PARAM] = _sms_safe(app_name)[:24] if sms_safe else app_name[:24]
+        out[APP_PARAM] = app_name[:24]
     if is_returning:
         out[RETURNING_PARAM] = '1'
     for key, param, cap in CARRY_KEYS:
-        if sms_safe and key in SMS_EXCLUDED_CARRY_KEYS:
-            continue
         val = (session_like or {}).get(key)
         if val is None or val == '':
             continue
-        val = str(val)[:cap]
-        if sms_safe:
-            val = _sms_safe(val, key)
-            if not val:
-                continue
-        out[param] = val
+        out[param] = str(val)[:cap]
     if referral_code:
         # The signed /r/<code> form, never the raw user_id from the
         # dn_ref cookie. A raw id in a URL is a forgeable referral-credit
