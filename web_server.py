@@ -1470,12 +1470,30 @@ def paste_demo():
     page to find or index before launch.
     """
     import paste_demo as _pd
+    import paste_demo_samples as _ps
     if not _pd.demo_available(request.args):
+        abort(404)
+    # SAMPLES ARE THE DEFAULT EXPERIENCE (founder, 2026-07-31). She tested
+    # live paste with a real Pre-K transition email that said her child was
+    # in Group A and got back the schedule for both groups. Until extraction
+    # is trustworthy, a stranger's first contact is a frozen, verified
+    # result that cannot fail. Live paste is a second, separately-flagged
+    # step below.
+    samples = _ps.available_samples()
+    live = _ps.live_paste_enabled()
+    if not samples and not live:
+        # Nothing verified to show and no paste box. 404 rather than an
+        # empty page — this is what an unminted fixture file looks like,
+        # and it should be loud.
+        print('[paste-demo] /try has no verified samples and live paste '
+              'is off; nothing to render')
         abort(404)
     # The preview param has to ride through to the JSON endpoints, or the
     # founder's own parse would 404 while the page renders fine.
     suffix = _paste_demo_query_suffix()
     return render_template('try.html',
+                           samples=samples,
+                           live_paste=live,
                            parse_url=url_for('paste_demo_parse') + suffix,
                            max_chars=_pd.MAX_INPUT_CHARS)
 
@@ -1506,7 +1524,8 @@ def paste_demo_parse():
     the page polls /try/result/<token>.
     """
     import paste_demo as _pd
-    if not _pd.demo_available(request.args):
+    import paste_demo_samples as _ps
+    if not _pd.demo_available(request.args) or not _ps.live_paste_enabled():
         abort(404)
     payload = request.get_json(silent=True) or {}
     text = payload.get('text') or request.form.get('text') or ''
@@ -1542,7 +1561,8 @@ def paste_demo_result(token):
     her email outlives the moment she sees it.
     """
     import paste_demo as _pd
-    if not _pd.demo_available(request.args):
+    import paste_demo_samples as _ps
+    if not _pd.demo_available(request.args) or not _ps.live_paste_enabled():
         abort(404)
     out = _pd.take_result(token)
     if out is None:
@@ -1551,6 +1571,48 @@ def paste_demo_result(token):
     if out['status'] == 'pending':
         return {'ok': True, 'status': 'pending'}, 200
     return out['result']
+
+
+@app.route('/admin/paste-demo/mint-samples')
+def admin_paste_demo_mint_samples():
+    """Run the /try sample emails through the REAL parser and return the
+    fixture JSON to freeze. Runs server-side because that is where
+    ANTHROPIC_API_KEY lives.
+
+    Read-only: parses text and returns it. Writes no file, changes no
+    state, and marks every sample verified=false. A human reads the rows
+    and sets that flag by hand — a sample that parses badly gets REPLACED,
+    never hand-edited, because the whole point is that the page shows real
+    output we checked.
+
+      /admin/paste-demo/mint-samples?key=...
+      /admin/paste-demo/mint-samples?key=...&sample=camp_week
+      ...&render=1  also shows the rows exactly as the page would draw them
+
+    Costs one Claude call per sample. Fail-closed on ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import paste_demo_samples as _ps
+    only = (request.args.get('sample') or '').strip() or None
+    out = _ps.mint(only=only)
+    if request.args.get('render'):
+        import paste_demo as _pd
+        from time_utils import today_iso as _today
+        today = _today('America/New_York')
+        preview = {}
+        for key, fx in out['samples'].items():
+            parsed = fx.get('parsed') or {}
+            shifted = _ps.shift_parsed(
+                parsed, _ps.week_shift_days(parsed, today))
+            preview[key] = _pd.build_rows(shifted, today_iso=today)
+        out['rendered_preview'] = preview
+    out['note'] = ('Paste the "samples" object into paste_demo_fixtures.json, '
+                   'read the rows, then set verified=true only on the ones '
+                   'you would put in front of a customer.')
+    return out
 
 
 @app.route('/r/<code>')
@@ -31727,6 +31789,10 @@ _KNOWN_FLAGS = (
     # OFF; ?preview=1 forces the page on for the founder without flipping
     # it fleet-wide, so 'off' here does NOT mean she can't reach it.
     ('PASTE_DEMO_ENABLED', 'bool', None),
+    # Second gate on /try: does the "paste your own email" box exist at
+    # all? Default OFF so the page ships samples-only. Chained, because
+    # live paste is unreachable when the demo itself is off.
+    ('PASTE_DEMO_LIVE_ENABLED', 'bool', 'PASTE_DEMO_ENABLED'),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
     ('PORTAL_POST_POINTER_ENABLED', 'bool', None),

@@ -36,6 +36,15 @@ def _no_real_model(monkeypatch):
     monkeypatch.setattr(paste_demo, '_build_parser', _explode)
 
 
+@pytest.fixture(autouse=True)
+def _live_paste_on(monkeypatch):
+    """This whole file is about the LIVE paste path, which now sits behind
+    its own second flag (samples became the default experience on
+    2026-07-31). tests/test_paste_demo_samples.py owns the flag-off case:
+    no affordance, and both JSON endpoints 404."""
+    monkeypatch.setenv('PASTE_DEMO_LIVE_ENABLED', '1')
+
+
 def _parsed(events=(), actions=(), changes=(), brings=()):
     return {'events': list(events), 'action_items': list(actions),
             'schedule_changes': list(changes), 'items_to_bring': list(brings)}

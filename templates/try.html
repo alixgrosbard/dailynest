@@ -87,6 +87,26 @@
       font-family: 'Nunito', sans-serif; font-size: 14px; font-weight: 700;
       color: var(--text-dim); padding: 16px 0; text-align: center;
   }
+
+  /* Sample cards — the default experience. Tapping one is instant: the
+     rows are already on the page, frozen from a real parse. */
+  .try-samples { display: flex; flex-direction: column; gap: 12px; }
+  .try-sample {
+      display: block; width: 100%; text-align: left; cursor: pointer;
+      background: var(--paper); border: 1px solid var(--line);
+      border-radius: 14px; padding: 16px 18px;
+  }
+  .try-sample:hover { border-color: var(--blue); }
+  .try-sample.is-active { border-color: var(--blue); background: var(--blue-soft); }
+  .try-sample-label {
+      display: block; font-family: 'Fraunces', Georgia, serif;
+      font-size: 18px; color: var(--ink); margin-bottom: 3px;
+  }
+  .try-sample-blurb {
+      display: block; font-family: 'Nunito', sans-serif; font-size: 14px;
+      line-height: 1.45; color: var(--text-mute);
+  }
+  .try-live { margin-top: 44px; padding-top: 28px; border-top: 1px solid var(--line); }
   .try-ask { margin-top: 26px; text-align: center; }
   .try-ask p {
       font-family: 'Nunito', sans-serif; font-size: 15px; line-height: 1.55;
@@ -113,18 +133,25 @@
 <div class="try-wrap">
   <a href="/"><img class="try-mark" src="/static/logo.svg" alt="DailyNest"></a>
 
+  {% if samples %}
+  <h1>This is a school email.<em>This is your morning.</em></h1>
+  <p class="try-lede">Tap one. You'll see exactly what DailyNest would have
+     put in your briefing. No account, no sign-in.</p>
+
+  <div class="try-samples" id="try-samples">
+    {% for s in samples %}
+    <button type="button" class="try-sample" data-key="{{ s.key }}">
+      <span class="try-sample-label">{{ s.label }}</span>
+      <span class="try-sample-blurb">{{ s.blurb }}</span>
+    </button>
+    {% endfor %}
+  </div>
+  {% else %}
   <h1>Paste a school email.<em>See what we'd send you.</em></h1>
   <p class="try-lede">Copy the text of one email from your kid's school, camp,
      or team, and paste it below. You'll see the row we'd put in your morning
      briefing. No account, no sign-in.</p>
-
-  <form id="try-form">
-    <textarea id="try-text" class="try-box" maxlength="{{ max_chars }}"
-              placeholder="Paste the email here. The whole thing is fine."></textarea>
-    <button type="submit" id="try-submit" class="try-cta">Show me my digest row</button>
-  </form>
-  <p class="try-fine">We read it once to show you this. We don't save it,
-     and we never see your inbox until you connect it.</p>
+  {% endif %}
 
   <div id="try-note" class="try-note" style="display:none;"></div>
 
@@ -136,9 +163,34 @@
          and sends you one briefing a day.</p>
       <a class="btn-connect" href="{{ url_for('auth_login') }}">Connect Gmail</a>
       <br>
+      {% if samples %}
+      <button type="button" class="try-again" id="try-another-sample">See another</button>
+      {% endif %}
+      {% if live_paste %}
       <button type="button" class="try-again" id="try-again">Paste another</button>
+      {% endif %}
     </div>
   </div>
+
+  {% if live_paste %}
+  {# Live paste is the SECOND step, below the samples, behind its own flag
+     (PASTE_DEMO_LIVE_ENABLED). When it's off nothing here renders and
+     POST /try/parse 404s. #}
+  <div class="try-live">
+    {% if samples %}
+    <div class="try-eyebrow">Or use your own</div>
+    <p class="try-lede" style="font-size:15px;">Paste the text of an email
+       you actually got. Same thing, on your own mail.</p>
+    {% endif %}
+    <form id="try-form">
+      <textarea id="try-text" class="try-box" maxlength="{{ max_chars }}"
+                placeholder="Paste the email here. The whole thing is fine."></textarea>
+      <button type="submit" id="try-submit" class="try-cta">Show me my digest row</button>
+    </form>
+    <p class="try-fine">We read it once to show you this. We don't save it,
+       and we never see your inbox until you connect it.</p>
+  </div>
+  {% endif %}
 </div>
 
 <script>
@@ -152,6 +204,10 @@
   var eyebrow = document.getElementById('try-result-eyebrow');
   var again  = document.getElementById('try-again');
   var endpoint = {{ parse_url|tojson }};
+  // Frozen, already-parsed samples. No fetch, no model call, no failure
+  // mode — the rows are on the page before she taps.
+  var SAMPLES = {{ samples|tojson }};
+  var sampleIdx = -1;
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -198,13 +254,43 @@
   }
 
   function done(msgIfNoRows, data) {
-    submit.disabled = false;
-    submit.textContent = 'Show me my digest row';
+    if (submit) {
+      submit.disabled = false;
+      submit.textContent = 'Show me my digest row';
+    }
     if (data && data.rows && data.rows.length) {
       renderRows(data);
       return;
     }
     showNote((data && data.message) || msgIfNoRows);
+  }
+
+  // ---- samples: the default path, entirely local ----
+  function showSample(i) {
+    if (!SAMPLES.length) return;
+    sampleIdx = ((i % SAMPLES.length) + SAMPLES.length) % SAMPLES.length;
+    var cards = document.querySelectorAll('.try-sample');
+    for (var c = 0; c < cards.length; c++) {
+      cards[c].classList.toggle('is-active', c === sampleIdx);
+    }
+    showNote('');
+    renderRows(SAMPLES[sampleIdx]);
+  }
+
+  var cards = document.querySelectorAll('.try-sample');
+  for (var i = 0; i < cards.length; i++) {
+    (function(idx) {
+      cards[idx].addEventListener('click', function() { showSample(idx); });
+    })(i);
+  }
+
+  var another = document.getElementById('try-another-sample');
+  if (another) {
+    another.addEventListener('click', function() {
+      showSample(sampleIdx + 1);
+      var el = document.querySelectorAll('.try-sample')[sampleIdx];
+      if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
+    });
   }
 
   var GENERIC = 'Something went wrong on our side. Try again in a minute.';
@@ -228,33 +314,38 @@
     }).catch(function() { done(GENERIC, null); });
   }
 
-  form.addEventListener('submit', function(e) {
-    e.preventDefault();
-    reset();
-    var text = box.value || '';
-    submit.disabled = true;
-    submit.textContent = 'Reading it...';
-    fetch(endpoint, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({text: text})
-    }).then(function(res) {
-      return res.json().catch(function() { return {}; });
-    }).then(function(data) {
-      if (data && data.poll_url) {
-        poll(data.poll_url, Date.now() + 150000);
-        return;
-      }
-      done(GENERIC, data);
-    }).catch(function() { done(GENERIC, null); });
-  });
+  // ---- live paste: only present when PASTE_DEMO_LIVE_ENABLED is on ----
+  if (form) {
+    form.addEventListener('submit', function(e) {
+      e.preventDefault();
+      reset();
+      var text = box.value || '';
+      submit.disabled = true;
+      submit.textContent = 'Reading it...';
+      fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text: text})
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; });
+      }).then(function(data) {
+        if (data && data.poll_url) {
+          poll(data.poll_url, Date.now() + 150000);
+          return;
+        }
+        done(GENERIC, data);
+      }).catch(function() { done(GENERIC, null); });
+    });
+  }
 
-  again.addEventListener('click', function() {
-    reset();
-    box.value = '';
-    box.focus();
-    box.scrollIntoView({behavior: 'smooth', block: 'center'});
-  });
+  if (again) {
+    again.addEventListener('click', function() {
+      reset();
+      box.value = '';
+      box.focus();
+      box.scrollIntoView({behavior: 'smooth', block: 'center'});
+    });
+  }
 })();
 </script>
 {% endblock %}

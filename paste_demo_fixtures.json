@@ -1,0 +1,18 @@
+{
+  "_readme": [
+    "Frozen output of the REAL parser over the sample emails in",
+    "paste_demo_samples.SAMPLES. Produced by",
+    "scripts/mint_paste_demo_samples.py (or the admin endpoint",
+    "/admin/paste-demo/mint-samples), never written by hand.",
+    "",
+    "A sample renders on /try only when its entry here has",
+    "\"verified\": true. Minting always writes false; a human sets it to",
+    "true after reading the rows and deciding they are correct AND worth",
+    "showing a stranger. If a sample parses badly, replace the SAMPLE in",
+    "paste_demo_samples.py and re-mint. Do not edit \"parsed\" by hand.",
+    "",
+    "Empty on purpose right now: nothing has been minted against the real",
+    "model yet, so /try has no sample to show and says so by 404ing."
+  ],
+  "samples": {}
+}
