@@ -232,6 +232,42 @@ def test_catchup_skips_orphaned_household_silently_no_dispatch():
     assert fake.onboarded_called is False, "must skip BEFORE reaching later gates"
 
 
+def test_run_household_digest_skips_orphaned_household_silently_no_dispatch():
+    """Same guard, same class, the OTHER dispatch path: the daily APScheduler
+    cron callback (_run_household_digest) has its own `if not primary_uid`
+    check for a NULL primary, but until this fix nothing caught the sibling
+    case — primary_uid SET but pointing at a deleted user. Without the guard
+    this would sail past into get_subscription_status/create_digest_job and
+    fail deep inside run_digest_for_household, firing a spurious admin
+    alert on every scheduled fire. Mirrors
+    test_catchup_skips_orphaned_household_silently_no_dispatch."""
+    pytest.importorskip('apscheduler')
+    from scheduler import MultiUserScheduler
+
+    class _FakeDB:
+        def __init__(self):
+            self.created_jobs = 0
+
+        def fetch_household(self, hh_id):
+            return {'id': hh_id, 'primary_user_id': 'deleted-user-1',
+                    'timezone': 'America/New_York'}
+
+        def get_user(self, uid):
+            return None   # the deleted primary — the whole point of the test
+
+        def create_digest_job(self, uid, trigger_source='scheduled'):
+            self.created_jobs += 1
+            return 'job-x'
+
+    fake = _FakeDB()
+    s = MultiUserScheduler.__new__(MultiUserScheduler)
+    s.db = fake
+
+    s._run_household_digest('hh-orphan')
+
+    assert fake.created_jobs == 0, "must never create a digest job for an orphan"
+
+
 def test_catchup_skips_household_with_no_primary_id_at_all():
     """A household row with a NULL/blank primary_user_id (a different but
     adjacent malformed-row shape) is also skipped, not just the 'points at

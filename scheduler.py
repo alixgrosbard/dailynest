@@ -553,6 +553,19 @@ class MultiUserScheduler:
                 print(f"[Scheduler] Household {household_id} has no primary, skipping")
                 return
 
+            # ORPHANED-HOUSEHOLD GUARD (2026-07-31, mirrors the same guard in
+            # _catch_up_missed_household_digests): primary_uid is SET but no
+            # longer resolves to a real users row. Without this, the daily
+            # scheduled callback sails past into get_subscription_status /
+            # create_digest_job / run_digest_for_household, which can only
+            # ever fail deep inside run_digest_for_user and fire a spurious
+            # admin alert. Skip silently — no job row, no alert — same as
+            # the catch-up path.
+            if not self.db.get_user(primary_uid):
+                print(f"[Scheduler] Household {household_id}: primary "
+                      f"{primary_uid} no longer exists, skipping")
+                return
+
             # Explicit cancellations always skip the digest. Trial-expired
             # and past-due used to send regardless; that is now governed by
             # the entitlement gate immediately below (default OFF, so this
