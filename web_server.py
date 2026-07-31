@@ -2794,30 +2794,97 @@ def onboard():
     return render_template('onboard/start.html')
 
 
+def _onboard_children_v2_context(db, user_id, form=None):
+    """Render context for the redesigned kids screen (children_v2.html).
+
+    `form` is the submitted MultiDict when we're re-rendering after a failed
+    validation — the old code flashed and REDIRECTED, which re-drew an empty
+    form and told the parent to add the one thing she missed, with everything
+    she had already typed gone.
+
+    School prefills from the most recently added kid (second kid, same school
+    is the common case). Ordering matters here: get_user_children sorts by
+    NAME, so pick by created_at rather than trusting list position.
+    """
+    children = db.get_user_children(user_id)
+    prefill_school = None
+    prefill_school_from = None
+    if children:
+        newest = max(children, key=lambda c: (c.get('created_at') or ''))
+        prefill_school = (newest.get('school') or '').strip() or None
+        prefill_school_from = newest.get('name')
+    form = form if form is not None else {}
+    return dict(
+        children=children,
+        grade_labels=GRADE_LABELS,
+        grade_label_by_int=GRADE_LABEL_BY_INT,
+        prefill_school=prefill_school,
+        prefill_school_from=prefill_school_from,
+        summer_camp_nudge=_in_summer_months(),
+        form_values={
+            'name': (form.get('name') or '').strip(),
+            'nicknames': (form.get('nicknames') or '').strip(),
+            'school': (form.get('school') or '').strip(),
+            'grade': (form.get('grade') or '').strip(),
+            'program_name_0': (form.get('program_name_0') or '').strip(),
+        },
+    )
+
+
+def _stamp_roster_confirmed(db, user_id):
+    """Stamp users.roster_confirmed_at, never fatally.
+
+    Failure to stamp shouldn't trap a parent mid-onboarding, so this logs and
+    returns. Shared by onboard_children (the "That's everyone" button on the
+    redesigned screen) and onboard_children_continue (the flag-off Continue
+    button), so both paths stamp identically.
+    """
+    try:
+        db.mark_roster_confirmed(user_id)
+    except Exception as e:
+        print(
+            f"[onboard] mark_roster_confirmed failed user={user_id[:8]}: "
+            f"exc_type={type(e).__name__} exc={e!r}"
+        )
+
+
 @app.route('/onboard/children', methods=['GET', 'POST'])
 @login_required
 def onboard_children():
     """Onboarding step 1: Optionally add kids' names."""
     db = Database()
     user_id = session['user_id']
+    # ONBOARD_REQUIRED_FIELDS. On = the redesigned four-field screen
+    # (children_v2.html) plus server-enforced school + grade. Off = the
+    # original screen and route behavior, byte for byte.
+    redesign = _onboard_required_fields_enabled()
 
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
         nicknames = _csv_to_list(request.form.get('nicknames', ''))
         school = request.form.get('school', '').strip()
         programs = _parse_program_rows(request.form)
-        camp = request.form.get('camp', '').strip()  # legacy fallback
-        class_identifier = request.form.get('class_identifier', '').strip()
-        keywords = _csv_to_list(request.form.get('keywords', ''))
-        allergies = _csv_to_list(request.form.get('allergies', ''))
-        activities = _csv_to_list(request.form.get('activities', ''))
         grade = _parse_grade_field(request.form.get('grade'))
+        if redesign:
+            # Teacher / activities / allergies / keywords left the onboarding
+            # screen; they're edited per-child in Settings → Children. Not
+            # read here so a stray field can't sneak in off-form.
+            camp = ''
+            class_identifier = ''
+            keywords = []
+            allergies = []
+            activities = []
+        else:
+            camp = request.form.get('camp', '').strip()  # legacy fallback
+            class_identifier = request.form.get('class_identifier', '').strip()
+            keywords = _csv_to_list(request.form.get('keywords', ''))
+            allergies = _csv_to_list(request.form.get('allergies', ''))
+            activities = _csv_to_list(request.form.get('activities', ''))
 
-        # ONBOARD_REQUIRED_FIELDS (default OFF): grade + school become required
-        # per kid on the new-signup path. Server-side enforcement so the rule
-        # holds even if the client-side `required` attributes are bypassed.
-        # Fail-safe: flag-off skips this block entirely (form unchanged).
-        if name and _onboard_required_fields_enabled():
+        # School + grade are required per kid on the new-signup path.
+        # Server-side enforcement so the rule holds even if the client-side
+        # `required` attributes are bypassed. Flag-off skips this entirely.
+        if name and redesign:
             missing = []
             if not school:
                 missing.append('school')
@@ -2829,11 +2896,14 @@ def onboard_children():
                 # forgot the grade was told to add the thing already on
                 # screen, which reads as the form being broken.
                 flash(
-                    f"Add {' and '.join(missing)} for {name} so we can route "
-                    "their emails to the right kid.",
+                    f"Add {' and '.join(missing)} for {name} so we can send "
+                    "their emails to the right place.",
                     'error',
                 )
-                return redirect(url_for('onboard_children'))
+                return render_template(
+                    'onboard/children_v2.html',
+                    **_onboard_children_v2_context(db, user_id, request.form),
+                )
 
         if name:
             db.add_child(
@@ -2850,17 +2920,29 @@ def onboard_children():
             )
             flash(f'Added {name}.', 'success')
 
+        # Redesigned screen: both buttons submit the SAME form, so a parent
+        # who fills the fields and reaches straight for the primary button
+        # doesn't lose the kid she just typed. action=done IS the affirmation
+        # that replaced the "I've added all my kids" checkbox, so it stamps.
+        if redesign and (request.form.get('action') or '').strip() == 'done':
+            _stamp_roster_confirmed(db, user_id)
+            return redirect(url_for('onboard_schedule'))
+
         return redirect(url_for('onboard_children'))
+
+    if redesign:
+        return render_template(
+            'onboard/children_v2.html',
+            **_onboard_children_v2_context(db, user_id),
+        )
 
     children = db.get_user_children(user_id)
     return render_template(
         'onboard/children.html',
         children=children,
         grade_labels=GRADE_LABELS,
-        require_kid_fields=_onboard_required_fields_enabled(),
-        summer_camp_nudge=(
-            _onboard_required_fields_enabled() and _in_summer_months()
-        ),
+        require_kid_fields=False,
+        summer_camp_nudge=False,
     )
 
 
@@ -2889,15 +2971,7 @@ def onboard_children_continue():
     db = Database()
     user_id = session['user_id']
     if (request.form.get('roster_confirmed') or '').strip().lower() in ('1', 'on', 'true', 'yes'):
-        try:
-            db.mark_roster_confirmed(user_id)
-        except Exception as e:
-            # Non-fatal — log and continue. Failure to stamp the
-            # timestamp shouldn't trap a user mid-onboarding.
-            print(
-                f"[onboard] mark_roster_confirmed failed user={user_id[:8]}: "
-                f"exc_type={type(e).__name__} exc={e!r}"
-            )
+        _stamp_roster_confirmed(db, user_id)
     # 2026-07-30 (founder): the co-parent step moves to AFTER Stripe. It was
     # already skippable, i.e. optional, and an optional screen standing
     # between a new customer and her first digest is pure friction. It now
