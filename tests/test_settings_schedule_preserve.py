@@ -422,11 +422,46 @@ def test_the_picker_is_constrained_to_half_hours(app):
     assert 'step="1800"' in m.group(0)
 
 
-def test_an_off_grid_value_gets_no_step_so_she_can_still_save(app):
-    """A value violating step fails HTML constraint validation and blocks the
-    WHOLE form -- a 07:12 customer would find she can't save anything at all
-    until she changed her time. That is the same trap as the bug above."""
+def test_the_wheel_is_constrained_even_for_an_off_grid_customer(app):
+    """30-minute increments for EVERYONE. What she has stored doesn't change
+    what the picker offers."""
     html = _render(app, _user(digest_time='07:12'))
     m = re.search(r'<input[^>]*name="digest_time"[^>]*>', html)
-    assert 'step=' not in m.group(0)
-    assert 'value="07:12"' in m.group(0)
+    assert 'step="1800"' in m.group(0)
+    assert 'value="07:12"' in m.group(0)      # still shows her real setting
+
+
+def test_the_evening_field_is_constrained_too(app):
+    html = _render(app, _user(digest_time='07:00,19:00',
+                              digest_frequency='twice_daily'))
+    m = re.search(r'<input[^>]*name="digest_time_evening"[^>]*>', html)
+    assert 'step="1800"' in m.group(0)
+
+
+def test_a_normal_customer_gets_a_normally_validated_form(app):
+    """The escape hatch below must not leak onto the screen everyone sees."""
+    for stored in ('06:00', '07:00', '06:30', '19:00', '23:30'):
+        html = _render(app, _user(digest_time=stored))
+        assert 'novalidate' not in html, stored
+
+
+def test_an_off_grid_customer_is_not_locked_out_of_her_own_settings(app):
+    """A value violating step fails HTML constraint validation and blocks the
+    WHOLE form, so a 07:12 customer could not save a timezone change until she
+    changed her time. Same trap as the bug this page started with. Only that
+    case drops client-side validation, and she still sees the same wheel."""
+    html = _render(app, _user(digest_time='07:12'))
+    assert 'novalidate' in html
+
+
+def test_the_escape_hatch_covers_an_off_grid_evening(app):
+    html = _render(app, _user(digest_time='07:00,19:12',
+                              digest_frequency='twice_daily'))
+    assert 'novalidate' in html
+
+
+def test_an_off_grid_evening_is_ignored_when_she_is_not_twice_daily(app):
+    """The evening field is hidden and unused then, so it must not drag a
+    normal customer onto the escape hatch."""
+    html = _render(app, _user(digest_time='07:00'))
+    assert 'novalidate' not in html

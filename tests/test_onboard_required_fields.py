@@ -95,14 +95,16 @@ def _get_children_page(app, uid):
 
 def test_form_renders_required_markers_when_flag_on(app, temp_db, monkeypatch):
     # Copy updated 2026-07-31 with the redesigned screen (children_v2.html).
-    # The two required fields still carry their "why we ask" line; the camp
-    # field is still summer-gated, now as a single optional text line.
+    # School's "why we ask" line was cut the same day (founder: the screen
+    # already reads as busy, and School's own placeholder makes the ask
+    # self-evident) -- grade keeps its helper since "other grades' noise"
+    # is not obvious without it. Camp is still summer-gated, one optional line.
     monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
     # Force summer so the camp line renders too.
     monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: True)
     uid = temp_db.create_user('r1@x.com', 'gr1', 'P')
     html = _get_children_page(app, uid)
-    assert 'Tells us which senders matter.' in html
+    assert 'Tells us which senders matter.' not in html
     assert "Lets us drop other grades' noise." in html
     assert 'Camp or program this summer' in html
     assert 'required' in html

@@ -83,8 +83,6 @@
                    value="{{ form_values.school or prefill_school or '' }}">
             {% if prefill_school and prefill_school_from and not form_values.school %}
             <small class="text-muted">Same school as {{ prefill_school_from }}. Change it if it's different.</small>
-            {% else %}
-            <small class="text-muted">Tells us which senders matter.</small>
             {% endif %}
         </div>
 

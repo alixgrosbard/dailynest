@@ -21,31 +21,36 @@
     {% set current_freq = 'daily' %}
 {% endif %}
 
-<div class="card">
-    <form action="{{ url_for('settings_digest') }}" method="POST">
-        {# A control can only post back a value it can hold. The nine-option
-           <select> that used to live here could not hold a twice-daily pair
-           ("07:00,19:00"), so nothing got `selected`, the browser showed the
-           first option, and saving anything at all on this page rewrote her to
-           06:00 -- which the hour+8 rule in scheduler.py turned into 6 AM and
-           2 PM. A native time input holds any HH:MM, and the pair is split
-           across two of them, so the control can always show her real setting.
+{# A control can only post back a value it can hold. The nine-option <select>
+   that used to live here could not hold a twice-daily pair ("07:00,19:00"), so
+   nothing got `selected`, the browser showed the first option, and saving
+   anything at all on this page rewrote her to 06:00 -- which the hour+8 rule in
+   scheduler.py turned into 6 AM and 2 PM. A native time input holds any HH:MM,
+   and the pair is split across two of them, so the control can always show her
+   real setting.
 
-           Chips are a shortcut into the field, not a second control: they set
-           its value, so there is nothing that can disagree with it. #}
-        {% set _times = (user.digest_time or '07:00').split(',') %}
-        {% set _cur_time = _times[0]|trim|clock_value %}
-        {% set _cur_evening = ((_times[1]|trim) if _times|length > 1 else '19:00')|clock_value %}
-        {#- step="1800" is what constrains the iOS wheel to :00 and :30. It is
-            applied ONLY when the stored value already sits on a half hour: a
-            value that violates step makes the whole form fail HTML constraint
-            validation, so a legacy 07:12 customer would open this page and find
-            she cannot save anything at all until she changed her time. That is
-            the same "the control can't hold her setting" trap as the bug above,
-            so off-grid values keep an unconstrained field and are left alone
-            until she edits them. -#}
-        {% set _step_ok = _cur_time.endswith(':00') or _cur_time.endswith(':30') %}
-        {% set _step_ok_evening = _cur_evening.endswith(':00') or _cur_evening.endswith(':30') %}
+   Chips are a shortcut into the field, not a second control: they set its
+   value, so there is nothing that can disagree with it. #}
+{% set _times = (user.digest_time or '07:00').split(',') %}
+{% set _cur_time = _times[0]|trim|clock_value %}
+{% set _cur_evening = ((_times[1]|trim) if _times|length > 1 else '19:00')|clock_value %}
+{% set _step_ok = _cur_time.endswith(':00') or _cur_time.endswith(':30') %}
+{% set _step_ok_evening = _cur_evening.endswith(':00') or _cur_evening.endswith(':30') %}
+{#- 30-minute increments, for everyone: step="1800" is always on the field, so
+    the wheel offers :00 and :30 and nothing else no matter what she has stored.
+
+    The one wrinkle is that a stored value which VIOLATES step (a legacy 07:12,
+    only reachable via our own admin reschedule tool -- prod has zero of these)
+    makes the form fail HTML constraint validation, which would block her from
+    saving ANYTHING on this page, including a timezone change. So in that one
+    case, and only that case, the form drops client-side validation. She still
+    sees the same constrained wheel; she just isn't held hostage by a value she
+    didn't choose. The server validates regardless, and treats an untouched
+    field as unchanged, so nothing rides on the browser here. -#}
+{% set _needs_novalidate = (not _step_ok) or (current_freq == 'twice_daily' and not _step_ok_evening) %}
+
+<div class="card">
+    <form action="{{ url_for('settings_digest') }}" method="POST"{% if _needs_novalidate %} novalidate{% endif %}>
         <div class="form-group">
             <label for="digest_time">{% if current_freq == 'twice_daily' %}Morning digest{% else %}Digest time{% endif %}</label>
             {% if current_freq != 'twice_daily' %}
@@ -56,8 +61,7 @@
                         style="border: 2px solid var(--line, #E4DCD0); background: transparent; border-radius: 999px; padding: 9px 20px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;">Evening</button>
             </div>
             {% endif %}
-            <input type="time" id="digest_time" name="digest_time" value="{{ _cur_time }}" required
-                   {% if _step_ok %}step="1800"{% endif %}
+            <input type="time" id="digest_time" name="digest_time" value="{{ _cur_time }}" required step="1800"
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
             {% if current_freq != 'twice_daily' %}
             <p class="text-muted" style="font-size: 13px; margin: 8px 0 0;">On the hour or the half hour. Morning is 7:00 AM, evening is 7:00 PM.</p>
@@ -69,8 +73,7 @@
            too, so switching away can't leave half a pair behind. #}
         <div id="evening-time" class="form-group" style="display: {% if current_freq == 'twice_daily' %}{% else %}none{% endif %};">
             <label for="digest_time_evening">Evening digest</label>
-            <input type="time" id="digest_time_evening" name="digest_time_evening" value="{{ _cur_evening }}"
-                   {% if _step_ok_evening %}step="1800"{% endif %}
+            <input type="time" id="digest_time_evening" name="digest_time_evening" value="{{ _cur_evening }}" step="1800"
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
         </div>
 
