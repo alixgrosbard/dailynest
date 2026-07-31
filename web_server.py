@@ -1458,6 +1458,60 @@ def landing_back_to_school():
     )
 
 
+@app.route('/try')
+def paste_demo():
+    """The pre-auth paste demo. She pastes one school email and sees the
+    digest row we'd send her, before we ask for anything.
+
+    Dark until PASTE_DEMO_ENABLED is set, read at call time so the flag
+    can be flipped in Render without a redeploy. ?preview=1 forces the
+    page on regardless, so the founder can use it while it's off for
+    everyone else. Flag off and no preview = 404, so there is no orphan
+    page to find or index before launch.
+    """
+    import paste_demo as _pd
+    if not _pd.demo_available(request.args):
+        abort(404)
+    # The preview param has to ride through to the POST endpoint, or the
+    # founder's own parse would 404 while the page renders fine.
+    parse_url = url_for('paste_demo_parse')
+    if _pd.preview_requested(request.args) and not _pd.paste_demo_enabled():
+        parse_url += '?preview=1'
+    return render_template('try.html', parse_url=parse_url,
+                           max_chars=_pd.MAX_INPUT_CHARS)
+
+
+@app.route('/try/parse', methods=['POST'])
+def paste_demo_parse():
+    """Parse pasted text and return digest rows as JSON.
+
+    UNAUTHENTICATED AND IT SPENDS TOKENS, so every refusal below is a cost
+    control, not a nicety: length cap, per-IP hourly cap, and a global
+    per-process hourly backstop. Nothing is persisted — the pasted text
+    lives for this request only.
+    """
+    import paste_demo as _pd
+    if not _pd.demo_available(request.args):
+        abort(404)
+    payload = request.get_json(silent=True) or {}
+    text = payload.get('text') or request.form.get('text') or ''
+    # Length is checked BEFORE the rate-limit slot is claimed: an oversized
+    # paste costs nothing, so it shouldn't burn one of her five tries.
+    cleaned, err = _pd.validate_input(text)
+    if err:
+        return {'ok': False, 'reason': 'input', 'message': err}, 413
+    ok, why = _pd.reserve_parse(_pd.client_ip(request))
+    if not ok:
+        msg = ("You've tried a few in a row. Give it an hour, or connect "
+               "Gmail and we'll do this for every email you get."
+               if why == 'ip' else
+               "Lots of people are trying this right now. Give it a few "
+               "minutes.")
+        return {'ok': False, 'reason': f'rate_limit_{why}',
+                'message': msg}, 429
+    return _pd.run_demo(cleaned)
+
+
 @app.route('/r/<code>')
 def referral_link(code):
     """Referral redirect: resolves a per-user code, drops the dn_ref
@@ -31628,6 +31682,10 @@ _KNOWN_FLAGS = (
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('SMS_INBOUND_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
+    # Pre-auth paste demo at /try (paste_demo.paste_demo_enabled). Default
+    # OFF; ?preview=1 forces the page on for the founder without flipping
+    # it fleet-wide, so 'off' here does NOT mean she can't reach it.
+    ('PASTE_DEMO_ENABLED', 'bool', None),
     ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
     ('PORTAL_POST_POINTER_ENABLED', 'bool', None),

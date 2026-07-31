@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+
+{% block title %}See DailyNest read one of your emails{% endblock %}
+{% block meta_description %}Paste a school email and see the digest row DailyNest would send you. No account, no sign-in.{% endblock %}
+{% block canonical_url %}https://dailynest.io/try{% endblock %}
+{% block og_url %}https://dailynest.io/try{% endblock %}
+{% block og_title %}Paste a school email. See what we'd send you.{% endblock %}
+{% block og_description %}No account, no sign-in. Paste the text of one school email and see it turn into a DailyNest row.{% endblock %}
+
+{% block extra_head %}
+{# Dark page: never index the demo while it's behind a flag, and don't
+   index it afterwards either -- it's an ad landing surface, not content. #}
+<meta name="robots" content="noindex, nofollow">
+<style>
+  .try-wrap { max-width: 560px; margin: 0 auto; padding: 8px 0 56px; }
+  .try-mark { display: block; margin: 0 auto 26px; height: 30px; }
+  .try-wrap h1 {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 34px; line-height: 1.15; font-weight: 600;
+      color: var(--coral); margin: 0 0 14px; letter-spacing: -0.01em;
+  }
+  .try-wrap h1 em { color: var(--blue); font-style: italic; display: block; }
+  .try-lede {
+      font-family: 'Nunito', sans-serif; font-size: 16px; line-height: 1.55;
+      color: var(--text-dim); margin: 0 0 24px;
+  }
+  .try-box {
+      width: 100%; min-height: 190px; resize: vertical;
+      background: var(--paper); border: 1px solid var(--line);
+      border-radius: 14px; padding: 16px;
+      font-family: 'Nunito', sans-serif; font-size: 15px; line-height: 1.5;
+      color: var(--text); -webkit-appearance: none;
+  }
+  .try-box:focus { outline: none; border-color: var(--blue); }
+  .try-box::placeholder { color: var(--text-mute); }
+  .try-cta {
+      display: block; width: 100%; margin-top: 14px; border: none;
+      background: var(--blue); color: #fff; cursor: pointer;
+      font-family: 'Nunito', sans-serif; font-size: 17px; font-weight: 700;
+      padding: 15px 24px; border-radius: 100px;
+  }
+  .try-cta:hover { background: var(--blue-deep); }
+  .try-cta[disabled] { opacity: 0.55; cursor: default; }
+  .try-fine {
+      font-family: 'Nunito', sans-serif; font-size: 13px;
+      color: var(--text-mute); text-align: center; margin: 14px 0 0;
+  }
+  .try-note {
+      font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.5;
+      color: var(--coral-deep); background: var(--coral-soft);
+      border-radius: 12px; padding: 12px 14px; margin: 16px 0 0;
+  }
+
+  /* Result. Same visual vocabulary as a real digest row: uppercase date
+     eyebrow, Fraunces title, tinted kid pill, warm hairline between rows. */
+  .try-result { display: none; margin-top: 30px; }
+  .try-eyebrow {
+      font-family: 'Nunito', sans-serif; font-size: 12px; font-weight: 800;
+      color: var(--coral); letter-spacing: 2.4px; text-transform: uppercase;
+      margin: 0 0 14px;
+  }
+  .try-card {
+      background: var(--paper); border: 1px solid var(--line);
+      border-radius: 16px; padding: 6px 20px;
+  }
+  .try-row { padding: 18px 0; border-bottom: 1px solid var(--line); }
+  .try-row:last-child { border-bottom: none; }
+  .try-date {
+      font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 800;
+      color: var(--text-mute); letter-spacing: 1.6px; text-transform: uppercase;
+      margin: 0 0 6px;
+  }
+  .try-title {
+      font-family: 'Fraunces', Georgia, serif; font-size: 19px;
+      line-height: 1.3; color: var(--ink); margin: 0 0 8px;
+  }
+  .try-pill {
+      display: inline-block; border-radius: 100px; padding: 3px 11px;
+      font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 600;
+      margin-right: 6px;
+  }
+  .try-kind {
+      font-family: 'Nunito', sans-serif; font-size: 11px; font-weight: 700;
+      color: var(--text-mute); letter-spacing: 0.3px;
+  }
+  .try-ask { margin-top: 26px; text-align: center; }
+  .try-ask p {
+      font-family: 'Nunito', sans-serif; font-size: 15px; line-height: 1.55;
+      color: var(--text-dim); margin: 0 0 16px;
+  }
+  .try-ask .btn-connect {
+      display: inline-block; background: var(--blue); color: #fff;
+      font-family: 'Nunito', sans-serif; font-size: 17px; font-weight: 700;
+      padding: 15px 34px; border-radius: 100px; text-decoration: none;
+  }
+  .try-ask .btn-connect:hover { background: var(--blue-deep); }
+  .try-again {
+      display: inline-block; margin-top: 16px; background: none; border: none;
+      cursor: pointer; font-family: 'Nunito', sans-serif; font-size: 15px;
+      font-weight: 700; color: var(--blue); text-decoration: underline;
+  }
+  @media (max-width: 480px) {
+      .try-wrap h1 { font-size: 29px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="try-wrap">
+  <a href="/"><img class="try-mark" src="/static/logo.svg" alt="DailyNest"></a>
+
+  <h1>Paste a school email.<em>See what we'd send you.</em></h1>
+  <p class="try-lede">Copy the text of one email from your kid's school, camp,
+     or team, and paste it below. You'll see the row we'd put in your morning
+     briefing. No account, no sign-in.</p>
+
+  <form id="try-form">
+    <textarea id="try-text" class="try-box" maxlength="{{ max_chars }}"
+              placeholder="Paste the email here. The whole thing is fine."></textarea>
+    <button type="submit" id="try-submit" class="try-cta">Show me my digest row</button>
+  </form>
+  <p class="try-fine">We read it once to show you this. We don't save it,
+     and we never see your inbox until you connect it.</p>
+
+  <div id="try-note" class="try-note" style="display:none;"></div>
+
+  <div id="try-result" class="try-result">
+    <div class="try-eyebrow" id="try-result-eyebrow">Here's your briefing</div>
+    <div class="try-card" id="try-rows"></div>
+    <div class="try-ask">
+      <p>That's one email. DailyNest does this to every school email you get,
+         and sends you one briefing a day.</p>
+      <a class="btn-connect" href="{{ url_for('auth_login') }}">Connect Gmail</a>
+      <br>
+      <button type="button" class="try-again" id="try-again">Paste another</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  var form   = document.getElementById('try-form');
+  var box    = document.getElementById('try-text');
+  var submit = document.getElementById('try-submit');
+  var note   = document.getElementById('try-note');
+  var result = document.getElementById('try-result');
+  var rowsEl = document.getElementById('try-rows');
+  var eyebrow = document.getElementById('try-result-eyebrow');
+  var again  = document.getElementById('try-again');
+  var endpoint = {{ parse_url|tojson }};
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function showNote(msg) {
+    note.textContent = msg;
+    note.style.display = msg ? 'block' : 'none';
+  }
+
+  function reset() {
+    showNote('');
+    result.style.display = 'none';
+    rowsEl.innerHTML = '';
+  }
+
+  function renderRows(data) {
+    var html = '';
+    for (var i = 0; i < data.rows.length; i++) {
+      var r = data.rows[i];
+      html += '<div class="try-row">'
+            +   '<div class="try-date">' + esc(r.date_label) + '</div>'
+            +   '<div class="try-title">' + esc(r.title) + '</div>'
+            +   '<span class="try-pill" style="background:' + esc(r.colors.bg)
+            +     ';color:' + esc(r.colors.fg) + ';">' + esc(r.kid) + '</span>'
+            +   '<span class="try-kind">' + esc(r.kind_label) + '</span>'
+            + '</div>';
+    }
+    rowsEl.innerHTML = html;
+    eyebrow.textContent = data.source_label
+      ? ('From ' + data.source_label) : "Here's your briefing";
+    result.style.display = 'block';
+    result.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+
+  form.addEventListener('submit', function(e) {
+    e.preventDefault();
+    reset();
+    var text = box.value || '';
+    submit.disabled = true;
+    submit.textContent = 'Reading it...';
+    fetch(endpoint, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: text})
+    }).then(function(res) {
+      return res.json().catch(function() { return {}; });
+    }).then(function(data) {
+      submit.disabled = false;
+      submit.textContent = 'Show me my digest row';
+      if (!data || !data.rows || !data.rows.length) {
+        showNote((data && data.message) ||
+          'Something went wrong on our side. Try again in a minute.');
+        return;
+      }
+      renderRows(data);
+    }).catch(function() {
+      submit.disabled = false;
+      submit.textContent = 'Show me my digest row';
+      showNote('Something went wrong on our side. Try again in a minute.');
+    });
+  });
+
+  again.addEventListener('click', function() {
+    reset();
+    box.value = '';
+    box.focus();
+    box.scrollIntoView({behavior: 'smooth', block: 'center'});
+  });
+})();
+</script>
+{% endblock %}

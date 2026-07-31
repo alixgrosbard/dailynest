@@ -6363,7 +6363,12 @@ Return ONLY this JSON shape, no other text:
             messages=[{"role": "user", "content": prompt}])
         try:
             from claude_usage import log as _log_claude
-            _log_claude(response, caller='parser_user_submitted',
+            # _usage_caller lets a caller that shares this prompt slice its
+            # own spend (paste_demo sets 'paste_demo'). Unset everywhere
+            # else, so the SMS/save@ path keeps its existing tag exactly.
+            _log_claude(response,
+                       caller=(getattr(self, '_usage_caller', None)
+                               or 'parser_user_submitted'),
                        model=self.model, user_id=getattr(self, 'user_id', None))
         except Exception:
             pass
