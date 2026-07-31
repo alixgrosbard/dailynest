@@ -79,8 +79,11 @@ def test_flag_on_instagram_ios_gets_the_escape(client, monkeypatch):
     assert r.status_code == 200
     assert MARKER_MARKUP in body
     assert 'href="x-safari-https://' in body
-    assert 'Open in Safari' in body
-    # It says WHY. "Open in Safari" with no reason reads as a broken site.
+    # The LABEL names no browser: x-safari- silently no-ops when Safari
+    # isn't her default, which is the founder's own phone. The
+    # instructions below it still say Safari, and should.
+    assert '>Open in external browser</a>' in body
+    # It says WHY. A bare label with no reason reads as a broken site.
     # (Jinja escapes the apostrophes; the browser renders them back.)
     assert "Instagram&#39;s browser can&#39;t see your saved Google password." in body
     # The Google button survives, de-emphasised, never removed.
@@ -94,7 +97,9 @@ def test_flag_on_instagram_android_gets_an_intent(client, monkeypatch):
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     body = _get(client, INSTAGRAM_ANDROID).get_data(as_text=True)
     assert 'href="intent://' in body
-    assert 'Open in your browser' in body
+    # Same generic label as iOS. The intent opens whatever her default
+    # browser is, so naming one would be a guess.
+    assert 'Open in external browser' in body
     assert 'then Open in browser.' in body
 
 
@@ -141,48 +146,28 @@ def test_escape_renders_before_the_headline(client, path, headline):
     assert body.index(MARKER_MARKUP) < body.index('Continue with Google')
 
 
-# ------------------------------------------------ the text-myself escape
+# --------------------------------------- the retired compose-sheet escape
 
-def test_ios_renders_both_escapes(client, monkeypatch):
+@pytest.mark.parametrize('ua,path', [
+    (INSTAGRAM_IOS, '/auth/login'),
+    (INSTAGRAM_ANDROID, '/auth/login'),
+    (REAL_SAFARI, '/auth/login?inapp=other'),
+])
+def test_no_compose_sheet_escape_renders_on_any_platform(client, monkeypatch,
+                                                         ua, path):
+    """Founder, 2026-07-31: three options on this screen, not four.
+
+    The client-side `sms:` compose sheet (she texts HERSELF the link) was
+    the fourth. It is gone from the render on every platform, including
+    the two where it used to work. inapp_browser.sms_compose_url still
+    exists and is still unit-tested; nothing calls it.
+    """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
-    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
-    assert 'href="x-safari-https://' in body
-    assert 'href="sms:&amp;body=' in body
-    assert 'Text myself the link instead' in body
-    assert 'it works with any browser' in body
-
-
-def test_android_renders_both_escapes(client, monkeypatch):
-    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
-    body = _get(client, INSTAGRAM_ANDROID).get_data(as_text=True)
-    assert 'href="intent://' in body
-    assert 'href="sms:?body=' in body
-    assert 'Text myself the link instead' in body
-
-
-def test_sms_link_carries_the_handoff_url(client, monkeypatch):
-    """The text has to land her on the SAME url the button would, carried
-    params and all, or she loses her attribution by taking the second
-    door."""
-    from urllib.parse import unquote
-    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
-    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
-    href = body.split('href="sms:&amp;body=')[1].split('"')[0]
-    decoded = unquote(href)
-    assert 'https://' in decoded
-    assert '/auth/login' in decoded
-    assert 'dnh=1' in decoded
-    assert 'hg=Instagram' in decoded
-
-
-def test_unknown_platform_gets_no_sms_link_and_no_broken_href(client):
-    """We don't know which separator that OS's Messages app wants, and a
-    compose sheet that opens empty is worse than no offer."""
-    body = _get(client, REAL_SAFARI,
-                '/auth/login?inapp=other').get_data(as_text=True)
+    body = _get(client, ua, path).get_data(as_text=True)
     assert MARKER_MARKUP in body
     assert 'sms:' not in body
     assert 'id="inapp-sms-btn"' not in body
+    assert 'inapp-escape-sms' not in body
     assert 'Text myself the link instead' not in body
 
 
@@ -367,12 +352,15 @@ def test_beacon_endpoint_ignores_anything_else(client):
                        data={'e': 'whatever'}).status_code == 204
 
 
-def test_beacon_endpoint_logs_the_sms_tap(client, capsys):
+def test_beacon_endpoint_no_longer_logs_a_sms_tap(client, capsys):
+    """Retired with the compose-sheet escape that emitted it. A stale page
+    still in a webview can post it, so this must stay a quiet 204 rather
+    than an error, but it does not go in the log."""
     r = client.post('/auth/inapp-event',
                     data={'e': 'sms_tap', 'app': 'Instagram',
                           'platform': 'ios'})
     assert r.status_code == 204
-    assert '[inapp] sms_tap app=Instagram platform=ios' in capsys.readouterr().out
+    assert 'sms_tap' not in capsys.readouterr().out
 
 
 def test_arrival_logs_a_handoff_arrival(client, capsys):

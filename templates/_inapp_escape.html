@@ -11,10 +11,13 @@
   iOS x-safari- scheme is undocumented and can silently do nothing. A
   button that does nothing, with no second path, is a dead end.
 
-  Two ways in, both rendered together, neither an error state: the
-  Safari/intent button for the people it happens to work for, and the
-  text-myself link for everyone else. The founder's own phone is in the
-  second group, which is why the second one exists.
+  THREE THINGS ON THIS SCREEN, and that is the spec (founder, 2026-07-31):
+  the open-in-external-browser button, the "text me the sign-in link"
+  form, and the Google button (which lives in login.html, below this
+  partial). A fourth escape used to sit between them, a client-side `sms:`
+  compose sheet for texting herself the link; it was cut because the form
+  below does the same job without making her send her own message. The
+  builder for it is still in inapp_browser.sms_compose_url, unrendered.
 #}
 <style>
     .inapp-escape {
@@ -59,32 +62,8 @@
         color: var(--text-mute, #8A8A94);
         margin: 0;
     }
-    /* Second escape, not a consolation prize: secondary weight, full
-       width, still obviously tappable. The Safari/intent button doesn't
-       work for everyone; this one does. */
-    .inapp-escape-sms {
-        display: block;
-        width: 100%;
-        box-sizing: border-box;
-        padding: 13px 24px;
-        border-radius: 999px;
-        border: 1px solid var(--blue, #4A7AE5);
-        background: transparent;
-        color: var(--blue, #4A7AE5);
-        font-size: 16px;
-        font-weight: 700;
-        text-align: center;
-        text-decoration: none;
-        margin: 14px 0 8px;
-    }
-    .inapp-escape-sms-help {
-        font-size: 13px;
-        line-height: 1.5;
-        color: var(--text-mute, #8A8A94);
-        margin: 0 0 2px;
-    }
-    /* Third escape: we send the text ourselves. Divider above it because
-       this one asks for something, and the two above it don't. */
+    /* Second escape: we send the text ourselves. Divider above it because
+       this one asks for something, and the button above it doesn't. */
     .inapp-escape-phone {
         border-top: 1px solid var(--line, #E4DCD0);
         margin-top: 16px;
@@ -145,10 +124,6 @@
     <p class="inapp-escape-promise">{{ inapp.promise }}</p>
     {% if inapp.escape_url %}<a class="inapp-escape-btn" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
     <p class="inapp-escape-help">{{ inapp.instructions }}</p>
-    {% if inapp.sms_url %}
-    <a class="inapp-escape-sms" id="inapp-sms-btn" href="{{ inapp.sms_url }}">{{ inapp.sms_label }}</a>
-    <p class="inapp-escape-sms-help">{{ inapp.sms_help }}</p>
-    {% endif %}
     {% if inapp.send_link %}
     {# onsubmit="return false" so a no-JS submit can't navigate to raw
        JSON. The handler below is what actually sends. #}
@@ -182,7 +157,6 @@
         });
     };
     beacon('inapp-escape-btn', 'escape_tap');
-    beacon('inapp-sms-btn', 'sms_tap');
 })();
 </script>
 {% if inapp.send_link %}
@@ -212,13 +186,13 @@
             return r.json().then(function (d) { return {ok: r.ok, d: d}; });
         }).then(function (out) {
             var msg = (out.d && out.d.message) ? out.d.message
-                : "We couldn't send that. Use one of the options above.";
+                : "We couldn't send that. Open this page in your browser instead.";
             say(msg, out.ok ? 'is-ok' : 'is-err');
             // Sent is terminal: re-enabling invites a second identical
             // text she didn't ask for and that burns her 3/hour.
             if (!out.ok) { sending = false; btn.disabled = false; }
         }).catch(function () {
-            say("We couldn't send that. Use one of the options above.", 'is-err');
+            say("We couldn't send that. Open this page in your browser instead.", 'is-err');
             sending = false;
             btn.disabled = false;
         });

@@ -204,7 +204,30 @@ def test_copy_has_no_em_dashes_and_names_the_app():
     assert ib.escape_reason('') .startswith('This browser')
 
 
-# -------------------------------------------------- sms compose escape
+@pytest.mark.parametrize('platform', ['ios', 'android', '', 'weird'])
+def test_the_button_label_never_names_a_browser(platform):
+    """Founder's words, 2026-07-31: "Open in external browser".
+
+    Naming one is wrong on both platforms for different reasons. Android
+    opens whatever her default is via the intent, so "Safari" is a lie.
+    iOS uses the x-safari- scheme, which silently does nothing when Safari
+    is not her default, so naming Safari promises what the button can't
+    deliver. That failure is the founder's own phone.
+    """
+    label = ib.escape_label(platform)
+    assert label == 'Open in external browser'
+    for named in ('Safari', 'Chrome', 'Firefox'):
+        assert named not in label
+        assert named not in ib.escape_promise(platform)
+
+
+# ------------------------------------- sms compose escape (NOT RENDERED)
+# These cover sms_compose_url as a pure function. Nothing has rendered it
+# since 2026-07-31, when the sign-in screen was cut to three options; the
+# builder is kept because it is the only escape with no backend and no
+# cost, and it is the fallback if the Twilio one has to come down. The
+# guard that it does NOT render lives in
+# tests/test_inapp_login_route.py::test_no_compose_sheet_escape_renders_on_any_platform.
 
 SMS_TARGET = ('https://dailynest.io/auth/login?dnh=1&hg=Instagram'
               '&hl=%2Fback-to-school&ug=sept mom 01')
