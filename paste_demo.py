@@ -18,9 +18,20 @@ Extraction reuses the EXISTING user-submitted path
 (ClaudeParser._parse_user_submitted_batch, the dedicated prompt behind
 SMS_DEDICATED_EXTRACTION_PROMPT). Pasted text is the same shape of
 problem as a texted photo or a save@ forward: she deliberately submitted
-it, so the job is to extract, not to decide whether to skip. This calls
-that prompt directly rather than going through parse_emails, because the
-post-extraction guard stack reads db/user state that does not exist here.
+it, so the job is to extract, not to decide whether to skip.
+
+After extraction, the result runs through the SAME post-extraction
+pipeline production runs (ClaudeParser.run_post_extraction_pipeline) —
+one pipeline, no mirror. The demo's promise is "this is what your digest
+would show", and raw extraction is not that: the founder pasted a real
+phase-in email ("Your child is in GROUP A") and got BOTH groups back,
+while production's group scoping would have hidden the Group-B-only
+rows. The pipeline runs in a no-user mode (db=None, user_id=None, no
+registered kids — every user-dependent pass skips itself) and with
+INBOX semantics (user_submitted=False), because the digest being
+demonstrated is the inbox path. Rows the pipeline hides land in the
+_hidden_* sidecars, which build_rows never reads — in the real product
+they'd sit in the recoverable Hidden footer.
 
 QUALITY FLOOR. A thin answer is worse than none — it proves we do not
 know her family. If nothing dated and future survives normalization, the
@@ -202,11 +213,62 @@ def _build_parser():
     return parser
 
 
+def _stamp_source_fields(parsed, email):
+    """Mirror the source-stamping parse_emails' merge loop does for a
+    single-email batch. run_post_extraction_pipeline requires items to
+    carry gmail_id/source_sender (group scoping keys hides by gmail_id;
+    routing reads source_sender), and _parse_user_submitted_batch does
+    not stamp them."""
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring'):
+        for item in (parsed or {}).get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            item.setdefault('gmail_id', email.get('id', ''))
+            item.setdefault('source_sender', email.get('sender', ''))
+            item.setdefault('source_subject_full', email.get('subject', ''))
+            item.setdefault('thread_id', '')
+    return parsed
+
+
+def _run_production_pipeline(parser, parsed, email):
+    """Run the post-extraction pipeline production runs, in no-user mode.
+
+    Two deliberate choices:
+      - INBOX semantics (user_submitted=False for the pipeline only): the
+        demo's promise is "this is what your digest would show", and the
+        digest is the inbox path. The dedicated user-submitted prompt
+        stays in charge of EXTRACTION; but the pipeline's user_submitted
+        exemptions (group scoping's "a deliberate forward is never
+        filtered", the camp narrowing) would misrepresent the product
+        here — the founder's phase-in paste showed BOTH groups while
+        production would have scoped to Group A.
+      - Fail-open to the raw extraction: a pipeline error degrades the
+        demo to pre-pipeline behavior, never to a 500 or a false floor.
+
+    db=None / user_id=None / known_children=[] are handled inside the
+    pipeline — every user-dependent pass guards on db/user and skips.
+    A parser without the method (test fakes that only stub extraction)
+    passes through untouched.
+    """
+    pipeline = getattr(parser, 'run_post_extraction_pipeline', None)
+    if pipeline is None:
+        return parsed
+    try:
+        parser.user_submitted = False
+        return pipeline(parsed, [email]) or parsed
+    except Exception as e:                                   # noqa: BLE001
+        print(f"[paste-demo] pipeline failed open, showing raw "
+              f"extraction: {type(e).__name__}: {e}")
+        return parsed
+
+
 def parse_pasted_text(text, parser_factory=None):
-    """Run the dedicated user-submitted prompt over pasted text.
+    """Extract with the dedicated user-submitted prompt, then run the
+    production post-extraction pipeline over the result.
 
     parser_factory is the injectable seam the offline tests use; nothing
-    in production passes it. Returns the raw parsed dict, or {} when the
+    in production passes it. Returns the parsed dict, or {} when the
     call failed — the caller treats {} as the quality floor, so an
     Anthropic outage shows "try a different email" rather than a stack
     trace.
@@ -221,10 +283,12 @@ def parse_pasted_text(text, parser_factory=None):
     }
     try:
         parser = (parser_factory or _build_parser)()
-        return parser._parse_user_submitted_batch([email]) or {}
+        parsed = parser._parse_user_submitted_batch([email]) or {}
     except Exception as e:                                   # noqa: BLE001
         print(f"[paste-demo] parse failed: {type(e).__name__}: {e}")
         return {}
+    _stamp_source_fields(parsed, email)
+    return _run_production_pipeline(parser, parsed, email)
 
 
 # ------------------------------------------------------------- rendering
