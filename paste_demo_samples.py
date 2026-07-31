@@ -20,18 +20,32 @@ verified rather than output we wrote.
 FAILS CLOSED. A sample with no verified fixture does not render. There is
 no code path that shows invented rows.
 
-DATES ARE RE-ANCHORED, NOT REWRITTEN. A fixture minted in July would be
-all past dates by September, and build_rows correctly drops past dates,
-so the sample would empty itself out. Every date shifts forward by a
-whole number of WEEKS, the smallest that puts the earliest item in the
-future. Whole weeks so "Field trip Friday" is still a Friday. This moves
-the calendar anchor only: which items exist, what they are called, who
-they belong to, and the spacing between them are exactly what the parser
-returned.
+WE SHOW HER THE EMAIL. That is the actual argument: the wall of prose she
+would otherwise have to read, next to the one line she needed. Rows she
+cannot check against anything are a claim, not proof.
+
+DATES ARE RE-ANCHORED IN BOTH, FROM ONE ANCHOR. A fixture minted in July
+is all past dates by September, and build_rows correctly drops past
+dates, so the sample would quietly empty itself out. So every date shifts
+forward by a whole number of WEEKS (whole weeks, so "Visiting Day is
+Sunday" stays a Sunday).
+
+The catch: if only the ROWS shifted, the email would say August 9 while
+the row said September 13, and showing both would make that a visible
+lie. So dates in the email body are TOKENS relative to the sample's
+base_date, and the same integer shift moves the base_date and the frozen
+row dates in one operation. The email and the rows cannot disagree by
+construction, and a test pins it rather than trusting it
+(tests/test_paste_demo_samples.py TestEmailAndRowsAgree).
+
+Only the calendar anchor moves. Which items exist, what they are called,
+who they belong to, and the spacing between them are exactly what the
+parser returned.
 """
 
 import json
 import os
+import re
 from datetime import datetime, timedelta
 
 FIXTURES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -46,51 +60,67 @@ def live_paste_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
-# The corpus. Source text lives HERE, next to the card copy, so anyone can
-# re-derive a fixture from the same input that produced it.
+# The corpus.
+#
+# EVERY ONE OF THESE IS COMPOSED. Not one is a real email from a real
+# family's inbox. Every school, camp, venue, street, and person in them is
+# invented for this page, checked against the repo so it collides with
+# nothing we already use. These get published on a public marketing page
+# whose entire pitch is that we are careful with a mother's inbox, so a
+# real school's mail appearing here would be the most expensive
+# contradiction available to us. If you add a sample, compose it.
 #
 # Chosen for the audience (kids 5-12, suburban school/camp/activity mail),
 # for having several dated items plus a real to-do, and for NOT containing
 # a per-child conditional (the Group A/B class that just failed).
+#
+# DATES ARE TOKENS: {{OFFSET|FORMAT}}, offset in days from base_date.
+#   full -> "Sunday, August 9"    md -> "August 9"    dow -> "Sunday"
+# base_date is a real calendar date, so the weekday words are true; the
+# whole-week shift keeps them true forever. Never hardcode a date in the
+# body — test_no_hardcoded_dates_in_any_sample fails if you do, because a
+# literal would sit still while everything around it moved.
 SAMPLES = [
     {
         'key': 'camp_week',
         'label': 'A camp week-ahead email',
         'blurb': 'Four dates and a form, buried in a friendly newsletter.',
-        'source_text': (
-            "Hollow Creek Day Camp\n"
+        'base_date': '2026-08-03',          # a Monday
+        'source_template': (
+            "Wrenfield Day Camp\n"
             "Week 5 News\n\n"
             "Hi families,\n\n"
             "What a week. The Frogs group finished their raft and it even "
             "floated, mostly. Photos are up in the parent portal.\n\n"
             "Looking ahead:\n\n"
-            "Visiting Day is Sunday, August 9. Gates open at 10:00 and we "
-            "ask that you park in the lower lot.\n\n"
-            "Color War breaks Tuesday, August 11. Campers should wear white.\n\n"
-            "Thursday, August 13 is our overnight for Frogs and Herons. "
-            "Pickup is Friday morning at the usual time.\n\n"
-            "Last day of camp is Friday, August 21.\n\n"
+            "Visiting Day is {{+6|full}}. Gates open at 10:00 and we ask "
+            "that you park in the lower lot.\n\n"
+            "Color War breaks {{+8|full}}. Campers should wear white.\n\n"
+            "{{+10|full}} is our overnight for Frogs and Herons. Pickup is "
+            "{{+11|dow}} morning at the usual time.\n\n"
+            "Last day of camp is {{+18|full}}.\n\n"
             "One thing we need from you: the updated medication form is due "
-            "back to the health office by Monday, August 3. Campers without "
-            "a form on file cannot attend the overnight.\n\n"
+            "back to the health office by {{+0|full}}. Campers without a "
+            "form on file cannot attend the overnight.\n\n"
             "See you at drop-off,\n"
-            "The Hollow Creek Team"),
+            "The Wrenfield Team"),
     },
     {
         'key': 'birthday_invite',
         'label': 'A birthday invite',
         'blurb': 'The party, the RSVP, and the date it actually is.',
-        'source_text': (
+        'base_date': '2026-09-12',          # a Saturday
+        'source_template': (
             "You're invited!\n\n"
             "Maya is turning 8 and we would love for Ella to celebrate "
             "with us.\n\n"
-            "Saturday, September 13\n"
+            "{{+0|full}}\n"
             "2:00 - 4:00 pm\n"
-            "The Clay Studio, 44 Sycamore Ave\n\n"
+            "The Pottery Loft, 12 Larkspur Lane\n\n"
             "We'll be throwing pots and eating cake, in that order. Wear "
             "something that can get messy.\n\n"
-            "Please RSVP by Tuesday, September 9 so we can give the studio "
-            "a final count. Just reply to this email.\n\n"
+            "Please RSVP by {{-4|full}} so we can give the studio a final "
+            "count. Just reply to this email.\n\n"
             "Thank you!\n"
             "Dana (Maya's mom)"),
     },
@@ -98,26 +128,71 @@ SAMPLES = [
         'key': 'school_week',
         'label': 'A school week-ahead note',
         'blurb': 'Picture day, an early dismissal, and a permission slip.',
-        'source_text': (
-            "Maple Grove Elementary\n"
+        'base_date': '2026-09-16',          # a Wednesday
+        'source_template': (
+            "Brightwater Elementary\n"
             "The Week Ahead\n\n"
             "Good afternoon, families.\n\n"
             "A few things to put on your calendar for the coming week.\n\n"
-            "Picture day is Wednesday, September 17. Order envelopes went "
-            "home in backpacks on Friday; you can also order online.\n\n"
-            "Thursday, September 18 is a half day. Dismissal is at 12:15 "
-            "for staff development. There is no afternoon bus.\n\n"
-            "The second grade walking trip to the town library is Friday, "
-            "September 19. Students should bring a water bottle and wear "
+            "Picture day is {{+0|full}}. Order envelopes went home in "
+            "backpacks on Friday; you can also order online.\n\n"
+            "{{+1|full}} is a half day. Dismissal is at 12:15 for staff "
+            "development. There is no afternoon bus.\n\n"
+            "The second grade walking trip to the town library is "
+            "{{+2|full}}. Students should bring a water bottle and wear "
             "sneakers.\n\n"
             "Permission slips for the library trip are due back to your "
-            "child's teacher by Wednesday, September 17.\n\n"
+            "child's teacher by {{+0|full}}.\n\n"
             "Warmly,\n"
             "The Main Office"),
     },
 ]
 
 SAMPLES_BY_KEY = {s['key']: s for s in SAMPLES}
+
+TOKEN_RE = re.compile(r'\{\{([+-]?\d+)\|(\w+)\}\}')
+
+# Any month-name date left in a rendered body. Used by the corpus test to
+# catch a hardcoded date someone typed instead of a token — the one thing
+# that could sit still while the rest of the sample moved.
+LITERAL_DATE_RE = re.compile(
+    r'\b(?:January|February|March|April|May|June|July|August|September|'
+    r'October|November|December)\s+\d{1,2}\b')
+
+_FORMATS = {
+    'full': '%A, %B %-d',      # Sunday, August 9
+    'md': '%B %-d',            # August 9
+    'dow': '%A',               # Sunday
+}
+
+
+def _token_date(base_date, offset_days):
+    return (datetime.strptime(base_date, '%Y-%m-%d')
+            + timedelta(days=int(offset_days)))
+
+
+def concretize(sample, shift_days=0):
+    """The email body as a reader sees it, with every date token resolved
+    against base_date + shift_days."""
+    base = sample['base_date']
+
+    def _sub(m):
+        d = _token_date(base, int(m.group(1)) + shift_days)
+        fmt = _FORMATS.get(m.group(2))
+        if not fmt:                       # unknown format: fail loudly-ish
+            return m.group(0)
+        return d.strftime(fmt)
+    return TOKEN_RE.sub(_sub, sample['source_template'])
+
+
+def body_dates(sample, shift_days=0):
+    """ISO dates every token in this body resolves to. The set the rendered
+    rows must live inside — see TestEmailAndRowsAgree."""
+    out = set()
+    for m in TOKEN_RE.finditer(sample['source_template']):
+        out.add(_token_date(sample['base_date'],
+                            int(m.group(1)) + shift_days).strftime('%Y-%m-%d'))
+    return out
 
 
 def load_fixtures(path=None):
@@ -146,9 +221,19 @@ def _iso_dates(parsed):
     return out
 
 
+# 52 weeks. A whole number of WEEKS so weekday words stay true ("Visiting
+# Day is Sunday" is still a Sunday), and a whole number of YEARS-ish so the
+# SEASON stays true too. Shifting by bare weeks was the first version and
+# it put a summer camp's "Last day of camp" in April, which quietly
+# undercuts the sample it was meant to protect. 364 keeps both; it drifts
+# about 1.2 days earlier per year, which stays in season for decades.
+SHIFT_QUANTUM_DAYS = 364
+
+
 def week_shift_days(parsed, today_iso):
-    """Whole weeks to add so the EARLIEST dated item lands on or after
-    today. Zero when the fixture is already in the future."""
+    """Days to add so the EARLIEST dated item lands on or after today,
+    in whole SHIFT_QUANTUM_DAYS steps. Zero when the fixture is already in
+    the future."""
     dates = sorted(_iso_dates(parsed))
     if not dates:
         return 0
@@ -160,7 +245,8 @@ def week_shift_days(parsed, today_iso):
     if earliest >= today:
         return 0
     behind = (today - earliest).days
-    return ((behind + 6) // 7) * 7
+    q = SHIFT_QUANTUM_DAYS
+    return ((behind + q - 1) // q) * q
 
 
 def shift_parsed(parsed, days):
@@ -207,7 +293,11 @@ def sample_payload(key, fixtures=None, today_iso=None):
     if today_iso is None:
         from time_utils import today_iso as _today
         today_iso = _today('America/New_York')
-    shifted = shift_parsed(parsed, week_shift_days(parsed, today_iso))
+    # ONE shift, applied to the email body and the frozen rows together.
+    # Splitting this is the only way the two can disagree, so they are
+    # computed here and nowhere else.
+    shift = week_shift_days(parsed, today_iso)
+    shifted = shift_parsed(parsed, shift)
     rows = paste_demo.build_rows(shifted, today_iso=today_iso)
     if not rows:
         print(f"[paste-demo-samples] {key}: fixture produced no rows, "
@@ -219,6 +309,8 @@ def sample_payload(key, fixtures=None, today_iso=None):
         'label': sample['label'],
         'blurb': sample['blurb'],
         'source_label': fx.get('source_label') or '',
+        # She reads this next to the rows. Same shift, same anchor.
+        'source_text': concretize(sample, shift),
         'rows': shown,
         'count': len(rows),
         'shown': len(shown),
@@ -250,7 +342,10 @@ def mint(parser_factory=None, only=None):
     for s in SAMPLES:
         if only and s['key'] != only:
             continue
-        parsed = paste_demo.parse_pasted_text(s['source_text'],
+        # Mint at shift 0, i.e. against base_date, so the frozen dates and
+        # the body tokens share one origin. Render then moves both.
+        text = concretize(s, 0)
+        parsed = paste_demo.parse_pasted_text(text,
                                               parser_factory=parser_factory)
         parsed = {k: v for k, v in parsed.items()
                   if k != paste_demo.ERROR_KEY}
@@ -259,7 +354,8 @@ def mint(parser_factory=None, only=None):
             # said so. sample_payload refuses to render anything else.
             'verified': False,
             'minted_at': datetime.utcnow().strftime('%Y-%m-%d'),
-            'source_label': paste_demo.source_label(s['source_text']),
+            'base_date': s['base_date'],
+            'source_label': paste_demo.source_label(text),
             'parsed': parsed,
         }
     return {'samples': minted}

@@ -107,6 +107,16 @@
       line-height: 1.45; color: var(--text-mute);
   }
   .try-live { margin-top: 44px; padding-top: 28px; border-top: 1px solid var(--line); }
+
+  /* The source email, shown so she can check our work. Deliberately
+     plain and a little dense — it should read as the chore it is. */
+  .try-email {
+      background: var(--cream-deep); border: 1px solid var(--line);
+      border-radius: 14px; padding: 16px 18px;
+      font-family: 'Nunito', sans-serif; font-size: 13.5px; line-height: 1.6;
+      color: var(--text-dim); white-space: pre-wrap;
+      max-height: 260px; overflow-y: auto;
+  }
   .try-ask { margin-top: 26px; text-align: center; }
   .try-ask p {
       font-family: 'Nunito', sans-serif; font-size: 15px; line-height: 1.55;
@@ -156,6 +166,12 @@
   <div id="try-note" class="try-note" style="display:none;"></div>
 
   <div id="try-result" class="try-result">
+    {# The email first, then the rows. That contrast IS the argument: the
+       wall of prose she'd have to read, next to the line she needed. #}
+    <div id="try-email-wrap" style="display:none;">
+      <div class="try-eyebrow">The email</div>
+      <div class="try-email" id="try-email"></div>
+    </div>
     <div class="try-eyebrow" id="try-result-eyebrow">Here's your briefing</div>
     <div class="try-card" id="try-rows"></div>
     <div class="try-ask">
@@ -202,6 +218,8 @@
   var result = document.getElementById('try-result');
   var rowsEl = document.getElementById('try-rows');
   var eyebrow = document.getElementById('try-result-eyebrow');
+  var emailEl = document.getElementById('try-email');
+  var emailWrap = document.getElementById('try-email-wrap');
   var again  = document.getElementById('try-again');
   var endpoint = {{ parse_url|tojson }};
   // Frozen, already-parsed samples. No fetch, no model call, no failure
@@ -224,6 +242,8 @@
     showNote('');
     result.style.display = 'none';
     rowsEl.innerHTML = '';
+    emailEl.textContent = '';
+    emailWrap.style.display = 'none';
   }
 
   function renderRows(data) {
@@ -247,6 +267,15 @@
             + ' we found in this one</div>';
     }
     rowsEl.innerHTML = html;
+    // textContent, never innerHTML: the body is displayed verbatim and
+    // must never be interpreted as markup.
+    if (data.source_text) {
+      emailEl.textContent = data.source_text;
+      emailWrap.style.display = 'block';
+    } else {
+      emailEl.textContent = '';
+      emailWrap.style.display = 'none';
+    }
     eyebrow.textContent = data.source_label
       ? ('From ' + data.source_label) : "Here's your briefing";
     result.style.display = 'block';

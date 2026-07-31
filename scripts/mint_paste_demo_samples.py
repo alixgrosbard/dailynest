@@ -35,17 +35,28 @@ import paste_demo_samples  # noqa: E402
 
 def _preview(key, fx, today_iso):
     """Render the fixture the way the page will, so the operator reads
-    what the visitor would actually see."""
+    what the visitor would actually see — the email AND the rows, since a
+    mismatch between them is the thing worth catching by eye."""
     parsed = fx.get('parsed') or {}
-    shifted = paste_demo_samples.shift_parsed(
-        parsed, paste_demo_samples.week_shift_days(parsed, today_iso))
-    rows = paste_demo.build_rows(shifted, today_iso=today_iso)
-    print(f"\n=== {key} — {len(rows)} row(s) ===")
+    sample = paste_demo_samples.SAMPLES_BY_KEY[key]
+    shift = paste_demo_samples.week_shift_days(parsed, today_iso)
+    rows = paste_demo.build_rows(
+        paste_demo_samples.shift_parsed(parsed, shift), today_iso=today_iso)
+    print(f"\n{'=' * 68}\n{key} — {len(rows)} row(s)\n{'=' * 68}")
+    print(paste_demo_samples.concretize(sample, shift))
+    print(f"\n--- becomes ---")
     if not rows:
         print("  NOTHING RENDERED. This sample cannot ship as-is.")
     for r in rows:
         print(f"  {r['date_label']:<16} {r['title']}"
               f"   [{r['kid']} · {r['kind_label']}]")
+    # The drift check, by eye and by assertion: every row date must be a
+    # date the email actually names.
+    body = paste_demo_samples.body_dates(sample, shift)
+    stray = sorted({r['date_iso'] for r in rows} - body)
+    if stray:
+        print(f"\n  !! ROW DATES NOT IN THE EMAIL: {stray}")
+        print("     Do not freeze this until you understand why.")
 
 
 def main():
