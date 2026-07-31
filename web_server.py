@@ -2380,6 +2380,32 @@ def inapp_event():
     return ('', 204)
 
 
+@app.route('/auth/ua-check')
+def auth_ua_check():
+    """Diagnostic, 2026-07-31: the founder tested a real Instagram ad on a
+    real iPhone and the handoff banner never appeared. Rather than guess at
+    a UA-regex fix in the dark, this echoes the requester's OWN User-Agent
+    (already visible to them, no PII) plus what inapp_browser.detect()
+    makes of it, so opening this one URL from inside the Instagram app
+    tells us the real string instead of a hypothesis.
+
+    No side effects, no auth required. noindex so it never shows up
+    anywhere but a link typed or pasted by hand."""
+    ua = request.headers.get('User-Agent', '')
+    result = inapp_browser.detect(ua)
+    body = (
+        f"User-Agent:\n{ua}\n\n"
+        f"is_inapp: {result.is_inapp}\n"
+        f"platform: {result.platform!r}\n"
+        f"app_name: {result.app_name!r}\n"
+        f"handoff_enabled: {inapp_browser.handoff_enabled()}\n"
+    )
+    resp = make_response(body)
+    resp.headers['Content-Type'] = 'text/plain; charset=utf-8'
+    resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
+    return resp
+
+
 @app.route('/auth/login')
 def auth_login():
     """Show the login interstitial page.
