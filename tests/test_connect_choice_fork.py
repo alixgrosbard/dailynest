@@ -20,6 +20,15 @@ What these tests defend:
   5. Copy: no child named in the connect-link subject, no first-name greeting
      anywhere before the Google attach, the payment sentence on the card
      screen, no em dashes.
+  6. An ABANDONED direct connect does not stay in the browser. Tapping the
+     Google button writes the account id to the session before the hop, and
+     walking away at Google leaves it there aimed at an unclaimed account. The
+     next OAuth completion in that browser would then attach a stranger's
+     mailbox to her row. Reaching the fork or choosing the mailed link both
+     mean she is not mid-OAuth, so both clear it.
+  7. The direct path names the address her briefings go to, and offers a way
+     back to fix it. The mailed link proved she can read what she typed;
+     direct connect proves nothing, so a typo has to be correctable here.
 """
 
 import pytest
@@ -50,6 +59,60 @@ def _session_cookie_reaches_the_next_request(app, monkeypatch):
     talks to localhost, so without this every multi-request flow looks logged
     out. Scoping only."""
     monkeypatch.setitem(app.config, 'SESSION_COOKIE_DOMAIN', None)
+
+
+@pytest.fixture
+def google_returns(monkeypatch):
+    """Finish a REAL OAuth callback without touching Google.
+
+    Only the two network hops are faked: the token exchange and the userinfo
+    read. The branch decision under test, and every guard past it, is the live
+    code in auth.handle_oauth_callback, because a test that stubbed the branch
+    would pass on the bug.
+    """
+    import requests
+    import auth
+    import web_server
+
+    state = {'info': {}}
+
+    class _TokenResponse:
+        status_code = 200
+        text = ''
+
+        @staticmethod
+        def json():
+            return {'access_token': 'a', 'refresh_token': 'r',
+                    'expires_in': 3600,
+                    'scope': 'https://www.googleapis.com/auth/gmail.readonly'}
+
+    class _UserInfoService:
+        def userinfo(self):
+            return self
+
+        def get(self):
+            return self
+
+        def execute(self):
+            return state['info']
+
+    monkeypatch.setattr(requests, 'post', lambda *a, **kw: _TokenResponse())
+    monkeypatch.setattr(auth, 'get_google_client_config',
+                        lambda: {'web': {'client_id': 'c',
+                                         'client_secret': 's'}})
+    monkeypatch.setattr(auth, 'build', lambda *a, **kw: _UserInfoService())
+    # A side effect of the connect branch, not the branch decision. Left armed
+    # it would start a real pipeline run from inside the test.
+    monkeypatch.setattr(web_server, '_fire_first_digest_async',
+                        lambda *a, **kw: None)
+
+    def _complete(client, google_id, email, name='Chris'):
+        state['info'] = {'id': google_id, 'email': email, 'name': name}
+        with client.session_transaction() as s:
+            s['oauth_state'] = 'state-token'
+        return client.get('/auth/callback?code=code&state=state-token')
+
+    return _complete
 
 
 @pytest.fixture
@@ -328,6 +391,116 @@ class TestTheMailedPathStillWorks:
         assert no_mail == []
 
 
+# ------------------------------------- an abandoned connect must not stick
+
+class TestAbandonedConnectDoesNotStickToTheBrowser:
+    """The Google button writes session['connect_account_id'] BEFORE the hop
+    to Google, and only a completed callback pops it. Walk away at the Google
+    screen and that key stays in the browser, still aimed at an account nobody
+    has claimed yet.
+
+    Two people get hurt by it. The next OAuth completion in that browser, with
+    any Google account not already in DailyNest, goes down the connect branch
+    and attaches that mailbox to HER row: no second users row is created, so
+    nothing looks wrong, and her address starts receiving briefings built from
+    his inbox. And a real existing customer signing in normally on that browser
+    is diverted into the same branch, where guard (a) refuses them their own
+    login.
+
+    The fork manufactures these at exactly the rate of the failure it exists to
+    route around, because the in-app variant deliberately offers "Connect here
+    anyway" on the device where Google auth is expected to fail.
+    """
+
+    def _abandon_at_google(self, client, email='sarah@school-mom.com'):
+        """Reach the fork, tap the Google button, and never come back from
+        Google. Returns the signup account id."""
+        from flask import session
+        with client:
+            _reach_the_fork(client, email=email)
+            uid = session['user_id']
+            resp = client.post('/signup/connect/google')
+            assert '/auth/google' in resp.headers['Location']
+            assert session['connect_account_id'] == uid
+        return uid
+
+    def test_choosing_the_mailed_link_clears_it(self, client, no_mail):
+        """The reviewer's exact sequence, which ends with the key still set."""
+        from flask import session
+        self._abandon_at_google(client)
+        with client:
+            client.post('/signup/connect/email')
+            client.get('/signup/check-email')
+            client.get('/start')
+            assert 'connect_account_id' not in session
+            assert 'connect_token' not in session
+
+    def test_coming_back_to_the_fork_clears_it(self, client, no_mail):
+        """Rendering the fork means she is not mid-OAuth, by definition."""
+        from flask import session
+        self._abandon_at_google(client)
+        with client:
+            assert client.get('/signup/connect').status_code == 200
+            assert 'connect_account_id' not in session
+            assert 'connect_token' not in session
+
+    def test_the_next_google_account_gets_its_own_row_not_hers(
+            self, client, no_mail, google_returns):
+        """The mis-attach itself, end to end through the real callback."""
+        from database import Database
+        d = Database()
+        sarah = self._abandon_at_google(client)
+        client.post('/signup/connect/email')
+        client.get('/start')
+
+        google_returns(client, 'g-chris', 'chris@example.com', 'Chris')
+
+        hers = d.get_user(sarah)
+        assert hers['google_id'] != 'g-chris'
+        assert hers['email'] == 'sarah@school-mom.com'
+        his = d.get_user_by_google_id('g-chris')
+        assert his is not None and his['id'] != sarah
+        assert his['email'] == 'chris@example.com'
+        # Her kid stays hers. This is the visible half of the failure: a
+        # promoted session on her account, looking at her child.
+        assert [k['name'] for k in d.get_user_children(sarah)] == ['Emma']
+        assert d.get_user_children(his['id']) == []
+
+    def test_an_existing_customer_is_not_refused_their_own_login(
+            self, client, no_mail, google_returns):
+        """The second consequence of the same stale key: a returning customer
+        diverted into the connect branch, where guard (a) fires and tells her
+        the Google account she has always used belongs to someone else."""
+        from flask import session
+        from database import Database
+        d = Database()
+        customer = d.create_user('returning@gmail.com', 'g-returning',
+                                 'Returning')
+        d.update_user(customer, onboarding_complete=1)
+
+        self._abandon_at_google(client)
+        client.post('/signup/connect/email')
+
+        with client:
+            resp = google_returns(client, 'g-returning', 'returning@gmail.com',
+                                  'Returning')
+            assert resp.status_code == 302
+            assert '/auth/login' not in resp.headers['Location']
+            assert session['user_id'] == customer
+
+    def test_the_google_button_still_sets_it(self, client, no_mail):
+        """Clear-then-set, not blanket-clear. This route legitimately writes
+        the key on its way to Google, and taking that away turns direct connect
+        into a fresh signup that collides with her own half-finished row."""
+        from flask import session
+        with client:
+            _reach_the_fork(client)
+            uid = session['user_id']
+            client.get('/signup/connect')
+            client.post('/signup/connect/google')
+            assert session['connect_account_id'] == uid
+
+
 class TestTheForkIsNotAnOpenSurface:
     def test_a_stranger_gets_sent_to_start(self, client):
         resp = client.get('/signup/connect')
@@ -339,6 +512,61 @@ class TestTheForkIsNotAnOpenSurface:
         her off the one screen she needs."""
         _reach_the_fork(client)
         assert client.get('/signup/connect').status_code == 200
+
+
+# ------------------------------------- the address is named and correctable
+
+class TestTheDestinationAddressIsNamedAndCorrectable:
+    """The mailed link proved she could read the address she typed, so a typo
+    corrected itself: she never got the link. The direct path proves nothing,
+    and users.email is the first briefing recipient, so an unnoticed typo would
+    send her briefing (her kids' names in it) to a stranger within moments and
+    keep going daily. Guard (b) does not catch it, because a plain typo is not
+    a claimed account.
+
+    So the address is LABELLED as the destination, and there is a way back.
+    """
+
+    def test_the_address_is_labelled_as_the_destination(self, client, no_mail):
+        _reach_the_fork(client, email='sarah@school-mom.com')
+        html = _fork_html(client, UA_DESKTOP)
+        assert signup_link.CONNECT_CHOICE_DESTINATION in html
+        assert 'sarah@school-mom.com' in html
+        # The label has to sit with the address, not float somewhere else on
+        # the page: unlabelled, the address reads as "the account".
+        assert (html.index('sarah@school-mom.com')
+                - html.index(signup_link.CONNECT_CHOICE_DESTINATION)) < 400
+
+    def test_she_can_get_back_to_the_email_step_to_fix_it(self, client,
+                                                          no_mail):
+        _reach_the_fork(client)
+        html = _fork_html(client, UA_DESKTOP)
+        assert signup_link.CONNECT_CHOICE_DESTINATION_FIX in html
+        fix_at = html.index(signup_link.CONNECT_CHOICE_DESTINATION_FIX)
+        # The link around it points at the email step.
+        assert 'href="/start"' in html[fix_at - 300:fix_at]
+
+    def test_it_is_above_the_buttons_not_a_footnote(self, client, no_mail):
+        """Before she commits, not after. Either device order."""
+        for ua in (UA_DESKTOP, UA_INSTAGRAM):
+            _reach_the_fork(client, ua=ua)
+            html = _fork_html(client, ua)
+            fix_at = html.index(signup_link.CONNECT_CHOICE_DESTINATION_FIX)
+            assert fix_at < html.index('dn-connect-primary')
+
+    def test_both_device_states_name_it(self, client, no_mail):
+        _reach_the_fork(client, email='sarah@school-mom.com', ua=UA_INSTAGRAM)
+        html = _fork_html(client, UA_INSTAGRAM)
+        assert signup_link.CONNECT_CHOICE_DESTINATION in html
+        assert signup_link.CONNECT_CHOICE_DESTINATION_FIX in html
+
+    def test_going_back_lands_on_the_email_field(self, client, no_mail):
+        """The link is only worth having if the screen it reaches actually lets
+        her type a different address."""
+        _reach_the_fork(client)
+        resp = client.get('/start')
+        assert resp.status_code == 200
+        assert 'name="email"' in resp.get_data(as_text=True)
 
 
 # ---------------------------------------------------------------------- copy

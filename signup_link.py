@@ -243,6 +243,17 @@ CONNECT_CHOICE_HEADLINE_EM = 'Connect your Gmail.'
 CONNECT_CHOICE_SUB = ("Your kids and your time are saved. Connecting Gmail is "
                       "what turns them into a daily briefing.")
 
+# The address is printed on this screen either way. These two lines say WHAT it
+# is and offer a way to fix it, and the direct path is why they exist: the
+# mailed link proved she can read the address she typed, so a typo corrected
+# itself ("I never got the link"). Connecting here proves nothing, and
+# users.email is the first briefing recipient, so an unnoticed typo would send
+# her briefing, with her kids' names in it, to a stranger within moments and
+# keep going every day. The realistic case is a typo rather than malice, so the
+# fix is proportionate: name the destination, and let her go back.
+CONNECT_CHOICE_DESTINATION = 'Your briefing will go to'
+CONNECT_CHOICE_DESTINATION_FIX = 'Wrong address? Change it.'
+
 CONNECT_CHOICE_GOOGLE = 'Continue with Google'
 CONNECT_CHOICE_EMAIL = 'Email me the link instead'
 
