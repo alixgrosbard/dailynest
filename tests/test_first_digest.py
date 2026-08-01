@@ -52,6 +52,15 @@ class TestFirstDigestHelperSingleFire:
         self._patch_digest_internals(monkeypatch)
         import web_server
         uid = temp_db.create_user("dup@example.com", "g-dup", "Dup")
+        # A user who has reached the first-digest fire HAS a connected
+        # mailbox: before email-first signup that was guaranteed by OAuth
+        # being step one, and _fire_first_digest_async now checks it rather
+        # than assuming it. Minting the tokens keeps this test about the
+        # single-fire claim, which is what it is for.
+        with temp_db._connection() as conn:
+            conn.execute(
+                "INSERT INTO user_tokens (user_id, access_token, refresh_token) "
+                "VALUES (?, ?, ?)", (uid, 'a', 'r'))
 
         web_server._fire_first_digest_async(uid)
         web_server._fire_first_digest_async(uid, source='billing_success')

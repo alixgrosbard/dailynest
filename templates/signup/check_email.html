@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Check your email{% endblock %}
+{% block content %}
+{# The screen she sits on while she walks to her inbox. It names the address
+   so a typo is obvious HERE, where fixing it costs one tap, instead of after
+   ten minutes of waiting for mail that went somewhere else.
+
+   The resend button posts no address. The route re-mails whatever is on the
+   account; taking an address from this form would make it an open relay on
+   our sending domain. #}
+<div class="container" style="max-width:540px;margin:48px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:32px;line-height:1.2;color:var(--ink);margin:0 0 16px;">
+    {{ copy.CHECK_EMAIL_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.CHECK_EMAIL_HEADLINE_EM }}</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 10px;">
+    {{ copy.CHECK_EMAIL_BODY }}
+  </p>
+  <p style="font-family:Nunito,sans-serif;font-weight:800;font-size:17px;color:var(--ink);margin:0 0 24px;word-break:break-word;">
+    {{ account_email }}
+  </p>
+  <p style="font-size:15px;line-height:1.5;color:var(--text-dim);margin:0 0 26px;">
+    {{ copy.CHECK_EMAIL_SPAM_NOTE }}
+  </p>
+
+  <form method="post" action="{{ url_for('signup_resend') }}" style="margin:0 0 16px;">
+    <button type="submit"
+            style="background:var(--blue);color:#fff;border:none;
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+                   padding:14px 28px;border-radius:999px;cursor:pointer;">
+      {{ copy.CHECK_EMAIL_RESEND }}
+    </button>
+  </form>
+
+  <p style="font-size:14px;color:var(--text-mute);margin:0;">
+    {{ copy.CHECK_EMAIL_WRONG }}
+    <a href="{{ url_for('signup_start') }}" style="color:var(--blue);text-decoration:none;font-weight:700;">Use a different address</a>
+  </p>
+</div>
+{% endblock %}
