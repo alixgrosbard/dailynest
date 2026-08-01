@@ -27,12 +27,18 @@ USAGE = {"input_tokens": 40000, "output_tokens": 6000}
 
 class TestBuildQaReport:
     def test_all_clear_day_is_a_one_liner(self):
+        # 2026-07-31 rewrite: subject changed from "all clear" to the
+        # need-you/nothing-needs-you split (founder: "me getting an email of
+        # problems is not helpful"). The verdict block itself (everything
+        # above the DETAILS header) stays a short one-liner-plus-reassurance
+        # even though a Details section now always follows.
         subject, body = build_qa_report(
             "2026-06-06", reviewed=[_rev("a@e.com", 5, []), _rev("b@e.com", 3, [])],
             coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
-        assert "all clear" in subject.lower()
+        assert "nothing needs you" in subject.lower()
         assert "2 " in subject or "(2" in subject  # N read shown
-        assert len(body.splitlines()) <= 6  # genuinely short
+        verdict = body.split("DETAILS", 1)[0]
+        assert len(verdict.splitlines()) <= 5  # genuinely short
 
     def test_novel_section_appears_above_known(self):
         reviewed = [_rev("becky@e.com", 9, [
@@ -90,7 +96,10 @@ class TestBuildQaReport:
             coverage_findings=[], kids_without_camp_count=0,
             token_usage=USAGE, recall_summary=recall)
         # A clean recall does not force the email to send / show a recall line.
-        assert "all clear" in subject.lower()
+        # (2026-07-31: subject wording changed from "all clear" to
+        # "nothing needs you"; the underlying "stay quiet" behavior is what
+        # this test actually pins.)
+        assert "nothing needs you" in subject.lower()
         assert "recall:" not in body.lower()
 
     def test_footer_is_plain_no_engineer_jargon(self):
