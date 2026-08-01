@@ -171,4 +171,29 @@ def test_how_it_works_figure_slot_is_present(app):
     assert 'lp-how-figure' in html
     assert 'how-it-works.png' in html
     assert 'onerror=' in html
-    assert 'alt="A scatter of school notes' in html
+    assert 'alt="On the left, a scatter of loose school notes' in html
+
+
+def test_how_it_works_figure_serves_webp_with_png_fallback(app):
+    """The source export was 3200px / 2.4 MB. The figure caps at 940px,
+    so anything above 2x that is bytes the visitor pays for and never
+    sees. WebP is 85 KB, the PNG fallback 422 KB."""
+    html = _r2_html(app)
+    assert '<picture>' in html
+    assert 'how-it-works.webp' in html
+    assert 'type="image/webp"' in html
+    assert 'loading="lazy"' in html
+    assert 'width="1880"' in html
+
+
+def test_how_it_works_assets_exist_and_stay_small(app):
+    """A homepage hero image is the easiest place to silently regress
+    load time. Fail if either asset is missing or someone drops a raw
+    export back in."""
+    import os
+    base = os.path.join(os.path.dirname(__file__), '..', 'static')
+    webp = os.path.join(base, 'how-it-works.webp')
+    png = os.path.join(base, 'how-it-works.png')
+    assert os.path.exists(webp) and os.path.exists(png)
+    assert os.path.getsize(webp) < 200 * 1024, 'webp over 200 KB'
+    assert os.path.getsize(png) < 600 * 1024, 'png fallback over 600 KB'

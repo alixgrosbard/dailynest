@@ -881,10 +881,17 @@
         Rendered only when the file is present so a missing asset can never
         leave a broken-image icon on the homepage. -#}
     <div class="lp-how-figure">
-        <img src="{{ url_for('static', filename='how-it-works.png') }}"
-             alt="A scatter of school notes (picture day forms, health forms due Friday, library books back Tuesday, early dismissal 12:15) all converging into one DailyNest daily digest on a phone."
-             loading="lazy" width="2000" height="1175"
-             onerror="this.closest('.lp-how-figure').style.display='none'">
+        {#- WebP first (85 KB), PNG fallback (422 KB, 256-colour palette:
+            the source was a 2.4 MB 3200px export, which is bytes a visitor
+            pays for and never sees since the figure caps at 940px). Sized
+            at 1880px = 2x the display width for retina. -#}
+        <picture>
+            <source srcset="{{ url_for('static', filename='how-it-works.webp') }}" type="image/webp">
+            <img src="{{ url_for('static', filename='how-it-works.png') }}"
+                 alt="On the left, a scatter of loose school notes: supply list, picture day forms, health forms due Friday, library books back Tuesday, early dismissal 12:15, bus route change. Dotted lines pull them all into one DailyNest daily digest on a phone, sorted by day with each item tagged to a kid."
+                 loading="lazy" decoding="async" width="1880" height="1104"
+                 onerror="this.closest('.lp-how-figure').style.display='none'">
+        </picture>
     </div>
     {%- endif %}
 
