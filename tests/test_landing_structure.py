@@ -270,3 +270,42 @@ def test_the_remembering_line_is_not_said_twice(app):
     # the page doesn't say it twice.
     assert 'An end to' in html
     assert html.count('I thought you had it') == 1
+
+
+# ---- press placements after pricing (founder 2026-08-01) ------------------
+
+def test_featured_in_credit_and_jordan_quote_render(app):
+    html = _r2_html(app)
+    assert 'As featured in' in html and 'The New York Post' in html
+    assert 'It has already saved me from missing picture day' in html
+    assert 'Jordan K.' in html
+    assert 'Manhattan, three kids under 10, two schools' in html
+
+
+def test_both_press_references_link_to_the_real_article(app):
+    html = _r2_html(app)
+    url = ('https://nypost.com/2026/05/15/lifestyle/'
+          'working-mom-vibe-codes-app-with-claude-for-maycember-madness/')
+    assert html.count(url) == 2
+
+
+def test_press_placements_sit_after_pricing_not_before(app):
+    html = _r2_html(app)
+    assert html.find('<!-- PRICING -->') < html.find('Jordan K.')
+    assert html.find('One membership.') < html.find('As featured in')
+
+
+def test_no_fabricated_avatar_photo_on_the_press_quote(app):
+    """Becky's and Laura's testimonials never used a photo either. A
+    stock/placeholder face on a real customer's real quote is exactly the
+    kind of thing that reads as deceptive once noticed."""
+    html = _r2_html(app)
+    i = html.find('Jordan K.')
+    nearby = html[max(0, i - 600):i + 200]
+    assert '<img' not in nearby
+
+
+def test_press_placements_excluded_from_mothers_day(app):
+    html = app.test_client().get('/mothers-day').get_data(as_text=True)
+    assert 'Jordan K.' not in html
+    assert 'As featured in' not in html

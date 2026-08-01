@@ -35339,6 +35339,51 @@ def admin_sms_moment_preview():
     return ev
 
 
+@app.route('/admin/back-to-school/verify-coupon')
+def admin_back_to_school_verify_coupon():
+    """One-shot proof that the promo coupons are real, live objects in
+    YOUR Stripe account — not just code that passed a mocked test.
+
+    Creates both coupons if absent (ensure_back_to_school_coupon is
+    idempotent — safe to hit this repeatedly) then reads them straight
+    back from Stripe via Coupon.retrieve, so what this returns is Stripe's
+    own record, not a copy of what the code intended to send.
+
+      /admin/back-to-school/verify-coupon?key=...
+
+    Read-only from the founder's point of view: creates a Coupon object
+    (no customer, no charge, no subscription) and reports it. Nothing to
+    set up in the Stripe dashboard — this endpoint IS the setup, and this
+    IS the proof it worked."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import billing
+    out = {}
+    for cadence, expect_amount, expect_price in (
+            ('annual', billing.BACK_TO_SCHOOL_ANNUAL_AMOUNT_OFF, '$119/yr'),
+            ('monthly', billing.BACK_TO_SCHOOL_MONTHLY_AMOUNT_OFF, '$14/mo')):
+        try:
+            coupon_id = billing.ensure_back_to_school_coupon(cadence)
+            c = billing.stripe.Coupon.retrieve(coupon_id)
+            out[cadence] = {
+                'coupon_id': coupon_id,
+                'exists_in_stripe': True,
+                'amount_off_cents': c.amount_off,
+                'matches_expected': c.amount_off == expect_amount,
+                'currency': c.currency,
+                'duration': c.duration,
+                'effective_price': expect_price,
+                'valid': c.valid,
+                'times_redeemed': c.times_redeemed,
+            }
+        except Exception as e:                        # noqa: BLE001
+            out[cadence] = {'exists_in_stripe': False, 'error': str(e)}
+    out['promo_active_right_now'] = billing.back_to_school_promo_active()
+    return jsonify(out)
+
+
 @app.route('/admin/sms/extraction-bench')
 def admin_sms_extraction_bench():
     """Run the REAL parser over frozen founder screenshots and report
