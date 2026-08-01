@@ -20,10 +20,11 @@ from digest_schedule import (
     normalize_digest_time, normalize_timezone, is_same_time)
 import referral_codes
 import inapp_browser
+import signup_link
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, handle_oauth_callback, logout, get_user_credentials,
-    ConnectRefused
+    ConnectRefused, user_is_claimed as auth_user_is_claimed
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
@@ -2070,6 +2071,34 @@ def _inject_card_free():
         return {'card_free_on': False}
 
 
+@app.context_processor
+def _inject_signup_cta_url():
+    """Where "Get started" goes. THE ENTRANCE, and the only thing
+    SIGNUP_LINK_CONNECT actually gates.
+
+    Off (today): exactly url_for('auth_login'), so every CTA that uses this
+    renders byte-identical HTML to what it rendered before. On: /start, the
+    email-first front door.
+
+    A template variable rather than a redirect inside /auth/login, because
+    /auth/login is ALSO the returning-customer path (Safari ITP silent
+    re-auth, the "Reconnect Gmail" links, every "Sign in" in the nav) and a
+    redirect there could not tell those apart from a new visitor. Here the two
+    are already distinct: "Sign in" links keep pointing at auth_login and are
+    left alone.
+
+    Read at call time so a Render flip moves the funnel on the next request,
+    and fail-open to the old target: a broken flag read must never take the
+    signup button off the homepage.
+    """
+    try:
+        if signup_link_connect_enabled():
+            return {'signup_cta_url': url_for('signup_start')}
+    except Exception as e:
+        print(f"[Signup] CTA url fell back to /auth/login: {e!r}")
+    return {'signup_cta_url': url_for('auth_login')}
+
+
 def _in_summer_months(now=None) -> bool:
     """True May–Aug (months 5–8) — when the camp-onboarding nudge is relevant."""
     now = now or datetime.now()
@@ -2788,6 +2817,29 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     if not user_id:
         return
     db = Database()
+    # NO MAILBOX, NO DIGEST. Email-first signup (2026-07-31) reorders the flow
+    # so kids and schedule are saved BEFORE Gmail is connected, which means
+    # this function's two onboarding call sites can now be reached by an
+    # account with no inbox to scan. Firing there would run a 30-day backfill
+    # against nothing and mail a hollow digest as her first impression.
+    #
+    # The check sits ahead of claim_first_digest ON PURPOSE: skipping must not
+    # burn the once-per-user claim, because the whole point is that the connect
+    # callback fires it for real a minute later. One seam covering all three
+    # call sites (/onboard/schedule, the card-free branch, /billing/success),
+    # which is why it is here and not at each of them.
+    #
+    # Byte-identical for every account that exists today: they all reached
+    # onboarding through OAuth, so they all have tokens.
+    try:
+        if not db.get_user_tokens(user_id):
+            print(f"[FirstDigest] skipped for user={user_id} (source={source}): "
+                  f"no connected mailbox yet")
+            return
+    except Exception as e:
+        # Fail OPEN. A read failure here must not cost a real customer her
+        # first digest; the pipeline itself handles a missing mailbox.
+        print(f"[FirstDigest] mailbox check failed for user={user_id}: {e!r}")
     # Atomic single-fire claim — only one caller per user proceeds.
     if not db.claim_first_digest(user_id):
         return
@@ -2998,6 +3050,26 @@ def auth_callback():
         if pending_token:
             resp = redirect(url_for('replay_pending_post', token=pending_token))
             # No flash — replay should feel seamless, not "welcome back."
+        elif result.get('is_connect_attach'):
+            # She came from the mailed link and just connected her mailbox.
+            # This is the point in the email-first flow where the account
+            # first HAS an inbox, so it is where the first digest fires: the
+            # onboarding call site skipped it for exactly this reason, and the
+            # claim it left unburned is still available.
+            #
+            # Then the card. /billing/setup-required is already the "add a
+            # card to start your trial" screen with a working checkout CTA,
+            # and it sends anyone who does not need it (grandfathered, or
+            # already paying) straight to the dashboard, so the card-free
+            # trial and returning-customer reconnects both land correctly
+            # without a second branch here.
+            _uid = result.get('user_id')
+            _fire_first_digest_async(_uid, source='connect_attach')
+            if not result.get('onboarding_complete'):
+                flash('You\'re connected. Let\'s finish setting up.', 'success')
+                resp = redirect(url_for('onboard'))
+            else:
+                resp = redirect(url_for('billing_setup_required'))
         elif result['is_new_user']:
             # 2026-07-30 (founder: "remove the preview digest builder which is
             # the current first step in the flow. That's critical."). New users
@@ -3700,7 +3772,22 @@ def onboard_schedule():
         # the parent's kids are set up — for ALL users, pre-payment, so the
         # first email they ever see is kid-aware. Atomic single-fire; the
         # post-payment /billing/success path no-ops via the same claim.
+        # On the email-first path this no-ops (no mailbox yet) and the connect
+        # callback fires it instead; see the guard inside the function.
         _fire_first_digest_async(user_id)
+
+        # EMAIL-FIRST SIGNUP ends here, not at Stripe. She typed an address,
+        # her kids and her time are saved, and the only thing missing is the
+        # mailbox — so this is the moment to mail the connect link and send
+        # her to her inbox. Card comes after she connects, because asking for
+        # a card before we can show her anything is the wrong order and
+        # because the Stripe redirect would strand her in the in-app browser
+        # this whole flow exists to get her out of.
+        if _signup_session_active():
+            _mail_connect_link(db.get_user(user_id),
+                               (request.remote_addr or '').strip(),
+                               reason='onboarding_complete')
+            return redirect(url_for('signup_check_email'))
 
         # Grandfathered users (internal testing, OAuth reviewers, pre-Apr-28
         # signups) skip Stripe checkout entirely — they never get charged.
@@ -6660,6 +6747,348 @@ def connect_resend(token):
                                reason='send_failed', token=token), 200
 
     return render_template('connect_sent.html', account_email=sent_to)
+
+
+# ===========================================================================
+# Email-first signup (2026-07-31, Phase 2)
+# ===========================================================================
+# The entrance moved. Signup used to open with Google OAuth, which inside
+# Instagram's in-app browser cannot see her saved Google password: she is
+# asked for a password she does not know, on a phone, and she leaves. Now she
+# types an address, adds her kids, picks a time, and connects Gmail LAST from
+# a link we mail her, which opens in her REAL browser where Google already
+# knows her.
+#
+# The account row exists from the moment she types the address, which makes
+# this the first place in the app that has to hold a line it has never had to
+# hold: A TYPED EMAIL IS NOT PROOF OF ANYTHING. It buys the right to fill in
+# kids and a schedule on the account it just created, and nothing else. The
+# guard below is what enforces that, and the mailed link is what turns it into
+# a real session.
+
+SIGNUP_UNVERIFIED_KEY = 'signup_unverified'
+SIGNUP_PENDING_EMAIL_KEY = 'signup_pending_email'
+
+# Everywhere a signup session may go. DENY BY DEFAULT, because a blacklist
+# would have to stay right about ~360 routes forever and this has to stay
+# right about a dozen. Anything else redirects to the check-your-email screen,
+# which is where she actually needs to be.
+_SIGNUP_ALLOWED_ENDPOINTS = frozenset({
+    'static',
+    'signup_start', 'signup_check_email', 'signup_resend',
+    # The two screens she is here to fill in. Reused unchanged: the only thing
+    # this feature changes about them is what comes before and after.
+    'onboard_children', 'onboard_children_continue', 'onboard_schedule',
+    # The mailed link and the OAuth hop it hands off to. Reachable in the
+    # same-browser case (she signed up and read her mail in one browser).
+    'connect_landing', 'connect_start', 'connect_resend',
+    'auth_google', 'auth_callback', 'auth_login', 'auth_logout',
+})
+
+
+def _signup_session_active() -> bool:
+    """True when session['user_id'] came from a typed, unverified address."""
+    return bool(session.get(SIGNUP_UNVERIFIED_KEY))
+
+
+def _begin_signup_session(user_id: str, email: str) -> None:
+    """The narrowest thing that still lets the existing kids and schedule
+    screens work.
+
+    It sets session['user_id'], because @login_required reads that and those
+    two screens are reused untouched. Everything else about it is deliberately
+    weaker than a real session:
+
+      * session.permanent = False, so the cookie dies with the browser;
+      * NO dn_authed cookie and NO dn_remember cookie, so Safari ITP silent
+        re-auth cannot resurrect it and _restore_session_from_remember_cookie
+        has nothing to restore;
+      * SIGNUP_UNVERIFIED_KEY set, which _signup_session_guard reads to keep
+        it off every customer surface.
+
+    handle_oauth_callback clears the marker when a real Google account
+    attaches. That is the only thing that promotes this into a session.
+    """
+    session.permanent = False
+    session['user_id'] = user_id
+    session['email'] = email
+    session[SIGNUP_UNVERIFIED_KEY] = True
+    session[SIGNUP_PENDING_EMAIL_KEY] = email
+
+
+def _clear_signup_session() -> None:
+    """Drop a signup session. Refuses to touch a real one: session['user_id']
+    is only cleared when the marker says it got there by typing."""
+    if not session.get(SIGNUP_UNVERIFIED_KEY):
+        return
+    session.pop(SIGNUP_UNVERIFIED_KEY, None)
+    session.pop(SIGNUP_PENDING_EMAIL_KEY, None)
+    session.pop('user_id', None)
+    session.pop('email', None)
+
+
+@app.before_request
+def _signup_session_guard():
+    """Keep an unverified typed email off every authenticated surface.
+
+    No-op for everyone who does not have the marker set, which is 100% of
+    traffic today and 100% of returning customers forever: they reach
+    session['user_id'] through OAuth or the remember cookie, neither of which
+    sets it.
+
+    /admin is exempt because it is key-gated on its own and locking ops out of
+    it from a browser that happens to hold a half-finished signup would be a
+    worse failure than the one this prevents.
+    """
+    if not session.get(SIGNUP_UNVERIFIED_KEY):
+        return None
+    path = request.path or ''
+    if path.startswith('/static/') or path.startswith('/admin'):
+        return None
+    endpoint = request.endpoint or ''
+    if endpoint in _SIGNUP_ALLOWED_ENDPOINTS:
+        return None
+    if endpoint.startswith('static'):
+        return None
+    if request.url_rule is None:
+        # A 404. Let it 404 rather than teaching a scanner that this session
+        # exists.
+        return None
+    print(f"[Signup] blocked endpoint={endpoint or path!r} for an unverified "
+          f"signup session")
+    return redirect(url_for('signup_check_email'))
+
+
+def _capture_signup_plan_params():
+    """Stash ?plan / ?cadence the same way /auth/login does.
+
+    The landing page's Annual/Monthly toggle rewrites the CTA href, and with
+    SIGNUP_LINK_CONNECT on that href points here instead. Without this, every
+    monthly chooser arriving through the new entrance would be quietly billed
+    annually. Same rules as auth_login, deliberately duplicated rather than
+    refactored: that function is on the returning-customer path and this
+    change must not be able to move it.
+    """
+    plan_choice = (request.args.get('plan') or '').strip().lower()
+    cadence_choice = (request.args.get('cadence') or '').strip().lower()
+    if plan_choice == 'monthly':
+        session['signup_plan'] = 'monthly'
+        session.pop('signup_cadence', None)
+    elif plan_choice == 'household':
+        session['signup_plan'] = 'household'
+        if cadence_choice == 'monthly':
+            session['signup_cadence'] = 'monthly'
+        else:
+            session.pop('signup_cadence', None)
+    elif plan_choice in ('annual', 'yearly', 'year'):
+        session.pop('signup_plan', None)
+        session.pop('signup_cadence', None)
+    if cadence_choice in ('monthly', 'annual'):
+        session['signup_cadence'] = cadence_choice
+
+
+def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
+    """Mint a link and mail it TO THE ADDRESS ON THE ACCOUNT.
+
+    The account dict is the only source of the destination. No caller passes
+    an address, because every address that reaches this file came out of a
+    form, and mailing a form-supplied address on our sending domain is an open
+    relay however carefully the form is validated.
+
+    Rate-limited HERE rather than at the callers, so no send point can be
+    added later that skips the cap. Returns False when refused or when the
+    send fails; callers show the same screen either way, because the parent
+    can do nothing different with the distinction and an attacker can.
+    """
+    if not user or not user.get('email'):
+        return False
+    ok, why = signup_link.reserve_signup_send(ip, user['email'])
+    if not ok:
+        print(f"[Signup] connect link refused ({reason}) rate_limit={why}")
+        return False
+    try:
+        from email_service import send_connect_link_email
+        raw = Database().mint_connect_token(user['id'])
+        send_connect_link_email(
+            to_email=user['email'],
+            user_name=user.get('display_name') or '',
+            connect_url=url_for('connect_landing', token=raw, _external=True),
+        )
+        print(f"[Signup] connect link sent ({reason}) user={user['id']}")
+        return True
+    except Exception as e:
+        print(f"[Signup] connect link send failed ({reason}) "
+              f"user={user.get('id')}: {e!r}")
+        return False
+
+
+@app.route('/start', methods=['GET', 'POST'])
+def signup_start():
+    """The new front door: one email field, no password.
+
+    Live in both flag states, the same way /connect is. SIGNUP_LINK_CONNECT
+    controls where the CTAs point, never whether a URL someone already has
+    works.
+
+    THREE COLLISION CASES, and the two that look like edge cases are the ones
+    that matter:
+
+      (a) a CLAIMED account already owns this address. Create nothing, mail a
+          link, show the check-your-email screen. She is a customer signing in;
+          the mailed link is a perfectly good sign-in for her.
+      (b) an UNCLAIMED account already owns it. Reuse the row. Continue in
+          place ONLY if this browser already owned it, otherwise fall back to
+          the mail-a-link path.
+      (c) nobody owns it. Create the account unclaimed and continue.
+
+    Without (a) and (b) this route is a denial of service: users.email is
+    UNIQUE, so one stranger typing victim@example.com once would take that
+    address forever and the victim could never sign up. With them, the two
+    outcomes a stranger can produce are "check your email" and "check your
+    email", which is also why the screen never says whether an account existed.
+
+    The (b) split is an information rule, not a convenience: an unclaimed
+    account can hold kid names and a school, and handing a session for it to
+    anyone who can type the address would publish them. Same browser means the
+    same person who created it; any other browser gets the mailed link, which
+    proves she reads that mailbox.
+    """
+    _capture_signup_plan_params()
+
+    # A real customer must never be routed into signup. Anyone with a live
+    # session or a remember cookie is one; send them where they were going.
+    if session.get('user_id') and not _signup_session_active():
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'GET':
+        return render_template('signup/start.html',
+                               copy=signup_link,
+                               prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
+                                        if _signup_session_active() else ''))
+
+    ip = (request.remote_addr or '').strip()
+    email = signup_link.normalize_email(request.form.get('email'))
+    if not email:
+        return render_template('signup/start.html', copy=signup_link,
+                               prefill='', error=signup_link.START_BAD_EMAIL), 200
+
+    # Bounds ACCOUNT CREATION, which the send limiter cannot: case (c) writes
+    # a row and deliberately sends no mail.
+    ok, why = signup_link.reserve_signup_attempt(ip)
+    if not ok:
+        print(f"[Signup] /start refused ip={ip or 'unknown'} limit={why}")
+        return render_template('signup/start.html', copy=signup_link,
+                               prefill='',
+                               error=signup_link.START_RATE_LIMITED), 429
+
+    db = Database()
+    existing = db.get_user_by_email(email)
+
+    if existing and not auth_user_is_claimed(existing):
+        # (b) Unclaimed. Reuse the row; never create a second.
+        if session.get('user_id') == existing['id'] and _signup_session_active():
+            _begin_signup_session(existing['id'], email)
+            return redirect(url_for('onboard_children'))
+        # Any half-finished signup in this browser was for a DIFFERENT
+        # address, and leaving it in place would name one address on the next
+        # screen while the resend button mailed another.
+        _clear_signup_session()
+        _mail_connect_link(existing, ip, reason='resume_unclaimed')
+        session[SIGNUP_PENDING_EMAIL_KEY] = email
+        return redirect(url_for('signup_check_email'))
+
+    if existing:
+        # (a) Claimed. She already has an account; the link signs her in.
+        _clear_signup_session()
+        _mail_connect_link(existing, ip, reason='existing_claimed')
+        session[SIGNUP_PENDING_EMAIL_KEY] = email
+        return redirect(url_for('signup_check_email'))
+
+    # (c) New. Attribution comes off the session the landing page filled in,
+    # exactly as auth.handle_oauth_callback does it for the OAuth path, so an
+    # ad-sourced signup is still attributable through the new entrance.
+    try:
+        user_id = db.create_user(
+            email=email,
+            google_id=signup_link.placeholder_google_id(),
+            display_name=email.split('@')[0],
+            signup_cohort=session.get('signup_cohort'),
+            utm_source=session.get('utm_source'),
+            utm_medium=session.get('utm_medium'),
+            utm_campaign=session.get('utm_campaign'),
+            utm_content=session.get('utm_content'),
+            landing_path=session.get('landing_path'),
+            referer_url=session.get('referer_url'),
+        )
+    except Exception as e:
+        print(f"[Signup] create_user failed for {email}: {e!r}")
+        return render_template('signup/start.html', copy=signup_link,
+                               prefill='',
+                               error=signup_link.START_RATE_LIMITED), 200
+
+    # Same clock the OAuth path stamps at account creation, for the same
+    # reason: the trial-length copy she is about to read has to match what
+    # Stripe will grant, and billing reads this column.
+    try:
+        from datetime import timedelta as _td
+        from billing import trial_days_for_cohort
+        trial_days = trial_days_for_cohort(session.get('signup_cohort'))
+        db.update_user_billing(
+            user_id,
+            trial_ends_at=(datetime.now() + _td(days=trial_days)).isoformat())
+    except Exception as e:
+        print(f"[Signup] trial stamp failed for {user_id}: {e!r}")
+
+    print(f"[Signup] created unclaimed account {user_id} "
+          f"(cohort={session.get('signup_cohort') or 'none'}, "
+          f"utm_source={session.get('utm_source') or 'organic'})")
+    _begin_signup_session(user_id, email)
+    return redirect(url_for('onboard_children'))
+
+
+@app.route('/signup/check-email')
+def signup_check_email():
+    """Where she sits while she goes to her inbox.
+
+    Renders for a signup session AND for the session-less collision cases,
+    which is why the address comes from SIGNUP_PENDING_EMAIL_KEY: it is a
+    display string she typed one screen ago and it grants nothing. With
+    neither, there is nothing to name, so start over.
+    """
+    pending = session.get(SIGNUP_PENDING_EMAIL_KEY) or ''
+    if not pending:
+        return redirect(url_for('signup_start'))
+    return render_template('signup/check_email.html', copy=signup_link,
+                           account_email=pending)
+
+
+@app.route('/signup/resend', methods=['POST'])
+def signup_resend():
+    """Re-mail the link to the ACCOUNT'S STORED ADDRESS.
+
+    It reads no address from the request. The account is resolved from the
+    signup session when there is one, and otherwise by looking up the address
+    already in the session, and a send happens only if that lookup finds a
+    real account. Accepting a typed address here would make this an open relay
+    on our sending domain, which is the same rule /connect/<token>/resend was
+    written to obey.
+    """
+    ip = (request.remote_addr or '').strip()
+    db = Database()
+    user = None
+    if _signup_session_active() and session.get('user_id'):
+        user = db.get_user(session['user_id'])
+    elif session.get(SIGNUP_PENDING_EMAIL_KEY):
+        user = db.get_user_by_email(session[SIGNUP_PENDING_EMAIL_KEY])
+
+    if not user:
+        return redirect(url_for('signup_start'))
+
+    sent = _mail_connect_link(user, ip, reason='resend')
+    flash(signup_link.RESEND_DONE if sent
+          else signup_link.RESEND_RATE_LIMITED,
+          'success' if sent else 'error')
+    return redirect(url_for('signup_check_email'))
 
 
 @app.route('/digests')

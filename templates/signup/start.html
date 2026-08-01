@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Start your DailyNest trial{% endblock %}
+{% block content %}
+{# The new front door. One field, no password, and no Google button anywhere
+   on it: this whole screen exists because the Google button is the thing that
+   fails inside Instagram's in-app browser. Gmail gets connected at the END,
+   from a link we mail her. #}
+<div class="container" style="max-width:520px;margin:48px auto;padding:24px;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:34px;line-height:1.2;color:var(--ink);margin:0 0 14px;">
+    {{ copy.START_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.START_HEADLINE_EM }}</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 26px;">
+    {{ copy.START_SUB }}
+  </p>
+
+  {% if error %}
+  <p style="font-family:Nunito,sans-serif;font-size:15px;line-height:1.5;color:var(--coral-deep);background:var(--coral-soft);border-radius:10px;padding:12px 14px;margin:0 0 18px;">
+    {{ error }}
+  </p>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('signup_start') }}" style="margin:0;">
+    <label for="signup-email" style="display:block;font-family:Nunito,sans-serif;font-weight:800;font-size:12px;letter-spacing:2.4px;text-transform:uppercase;color:var(--coral);margin:0 0 8px;">
+      Your email
+    </label>
+    <input id="signup-email" name="email" type="email" required autofocus
+           autocomplete="email" inputmode="email" autocapitalize="off"
+           spellcheck="false" value="{{ prefill or '' }}"
+           placeholder="{{ copy.START_PLACEHOLDER }}"
+           style="width:100%;box-sizing:border-box;font-family:Nunito,sans-serif;
+                  font-size:17px;padding:14px 16px;border:1px solid var(--line);
+                  border-radius:12px;background:var(--paper);color:var(--ink);">
+    <button type="submit"
+            style="width:100%;margin-top:14px;background:var(--blue);color:#fff;border:none;
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:16px;
+                   padding:15px 28px;border-radius:999px;cursor:pointer;">
+      {{ copy.START_BUTTON }}
+    </button>
+  </form>
+
+  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:20px 0 0;">
+    Already have an account?
+    <a href="{{ url_for('auth_login') }}" style="color:var(--blue);text-decoration:none;font-weight:700;">Sign in</a>
+  </p>
+</div>
+{% endblock %}

@@ -667,7 +667,11 @@
         <a href="{{ url_for('faq') }}">FAQ</a>
         <a href="{{ url_for('blog_index') }}">Blog</a>
         <a href="{{ url_for('auth_login') }}">Sign in</a>
-        <a href="{{ url_for('auth_login') }}" class="lp-nav-cta">Get Started</a>
+        {# signup_cta_url is url_for('auth_login') until SIGNUP_LINK_CONNECT is
+           on, so this renders identical HTML today. "Sign in" above keeps
+           pointing at auth_login either way: returning customers must never
+           be routed into the new-signup entrance. #}
+        <a href="{{ signup_cta_url }}" class="lp-nav-cta">Get Started</a>
     </div>
 </div>
 
@@ -719,7 +723,7 @@
             from the footer, ten screens down. Pattern borrowed from
             /mothers-day, which forks demo-first then "or" to the real trial. #}
         <div class="lp-cta-pair">
-            <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 30-day trial{% else %}Start your 30-day free trial{% endif %}</a>
+            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 30-day trial{% else %}Start your 30-day free trial{% endif %}</a>
             {%- if preview_r2 %}
             <a href="{{ url_for('sample_digest') }}" class="lp-cta-secondary">See a real DailyNest briefing</a>
             {%- endif %}
@@ -1374,7 +1378,7 @@
             {% endif %}
         </ul>
         {%- endif %}
-        <a href="{{ url_for('auth_login') }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
+        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}30 days free. Cancel anytime.{% endif %}</div>
     </div>
 </section>
@@ -1411,7 +1415,7 @@
     <div class="note">Card on file. $0 charged for 30 days. Cancel anytime from your dashboard.</div>
     {% else %}
     <h2>Try it free for 30 days. <em>Cancel in two clicks.</em></h2>
-    <a href="{{ url_for('auth_login') }}" class="cta">Start your 30-day free trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start your 30-day free trial</a>
     <div class="note">Read-only Gmail access. Cancel anytime from your dashboard.</div>
     {% endif %}
 </div>

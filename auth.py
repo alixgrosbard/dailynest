@@ -382,10 +382,32 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     existing_user = db.get_user_by_google_id(google_id)
     print(f"[Auth] Existing user: {existing_user is not None}")
 
+    # She typed this address at /start, left, and has now come in through the
+    # ordinary Google door instead of the mailed link. Without this,
+    # create_user below hits the users.email UNIQUE constraint and she gets
+    # "Login failed" forever, with her own half-finished account as the thing
+    # blocking her. Adopting the row also keeps the kids and the schedule she
+    # already entered. Returns None in every other case, including a CLAIMED
+    # account on this address, so the branches below are unchanged for
+    # everyone who exists today.
+    adopted_id = None
+    if not existing_user:
+        adopted_id = _adopt_unclaimed_account(db, email, google_id)
+
     if existing_user:
         user_id = existing_user['id']
         db.update_user(user_id, last_login=datetime.now())
         print(f"[Auth] Updated existing user {user_id}")
+    elif adopted_id:
+        user_id = adopted_id
+        db.update_user(user_id, last_login=datetime.now())
+        # Drips start at connect, not at account creation — the same rule
+        # _handle_connect_callback follows, for the same reason. INSERT OR
+        # IGNORE, so a later connect can't double-schedule.
+        try:
+            db.schedule_user_drips(user_id, signup_date=datetime.now())
+        except Exception as e:
+            print(f"[Auth] adopt: schedule_user_drips failed (non-fatal): {e}")
     else:
         print("[Auth] Creating new user...")
         # Cohort tagging (Mother's Day campaign + future): pass through
@@ -504,6 +526,14 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     session['user_id'] = user_id
     session['email'] = email
     session['display_name'] = display_name
+    # Any completed OAuth is proof of the address, so an email-first signup
+    # session in this browser is now a real one. _handle_connect_callback does
+    # the same at its own return; this covers every other way in, including
+    # the parent who ignores the mailed link and signs in with Google instead.
+    # Popped rather than checked, so nobody can end up authenticated and still
+    # flagged.
+    session.pop('signup_unverified', None)
+    session.pop('signup_pending_email', None)
 
     # FUNNEL INSTRUMENTATION (2026-07-29). Until now every Meta conversion
     # event fired on /billing/success, i.e. after Gmail + onboarding + card,
@@ -524,7 +554,11 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         'user_id': user_id,
         'email': email,
         'display_name': display_name,
-        'is_new_user': existing_user is None,
+        # An adopted account is NOT new: she already typed her kids and her
+        # time into it, and routing her back to the start of onboarding would
+        # ask for them a second time. The onboarding_complete flag below is
+        # what decides where she actually lands.
+        'is_new_user': existing_user is None and not adopted_id,
         'onboarding_complete': user.get('onboarding_complete', False)
     }
 
@@ -695,6 +729,44 @@ def user_is_claimed(user) -> bool:
     return bool(gid) and not gid.startswith('pending:')
 
 
+def _adopt_unclaimed_account(db, email: str, google_id: str):
+    """Attach a real Google identity to an account created from a typed
+    address, and return its id. None when there is nothing to adopt.
+
+    THE COLLISION THIS EXISTS FOR: email-first signup creates a real users row
+    the moment she types her address. users.email is UNIQUE. So if she then
+    ignores the mailed link and comes back through the ordinary Google door
+    (an ad, a bookmark, the flag flipped off, the 24-hour rescue email), the
+    new-user branch of handle_oauth_callback tries to insert her address a
+    second time, the constraint refuses, and she sees "Login failed" with her
+    own half-finished account as the thing blocking her. Forever, because
+    every retry does the same.
+
+    Adopting is also the better outcome: the kids and the schedule she already
+    entered are on that row.
+
+    Only ever adopts an UNCLAIMED row. A claimed one is a different person's
+    account and falls through to the existing behavior, unchanged.
+    """
+    if not email:
+        return None
+    try:
+        row = db.get_user_by_email(email)
+    except Exception as e:
+        print(f"[Auth] adopt lookup failed (non-fatal): {e}")
+        return None
+    if not row or user_is_claimed(row):
+        return None
+    if not db.attach_google_identity(row['id'], google_id):
+        # A race, or the google_id is already on another row. Fall through to
+        # the normal path, which will fail loudly rather than silently attach
+        # a mailbox to the wrong account.
+        print(f"[Auth] adopt REFUSED for {row['id']}: identity write refused")
+        return None
+    print(f"[Auth] adopted unclaimed account {row['id']} for {email}")
+    return row['id']
+
+
 def _handle_connect_callback(account_id: str, connect_token: str,
                              user_info: dict, credentials) -> dict:
     """OAuth-callback branch for the mailed connect link.
@@ -812,6 +884,14 @@ def _handle_connect_callback(account_id: str, connect_token: str,
         session['user_id'] = account_id
         session['email'] = account.get('email') or google_email
         session['display_name'] = display_name
+        # THE PROMOTION. Until this line the session (in the same-browser
+        # case) was an unverified typed email that web_server's
+        # _signup_session_guard kept off every customer surface. A real Google
+        # account is now attached, so the marker comes off and she is a
+        # customer. Popped rather than checked, so it is impossible to end up
+        # authenticated and still flagged.
+        session.pop('signup_unverified', None)
+        session.pop('signup_pending_email', None)
     except Exception as e:
         print(f"[Connect] session set failed (non-fatal): {e}")
 
