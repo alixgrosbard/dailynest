@@ -3671,6 +3671,33 @@ class Database:
                 "ON judge_shadow_results(created_at)"
             )
 
+            # CONNECT TOKENS (2026-07-31, email-first signup foundation). One
+            # row per "connect your Gmail" link we mail to a parent. The raw
+            # token is returned to the caller ONCE at mint time and never
+            # stored: this table holds only its sha256, so a DB dump, a
+            # backup, or an admin page can never yield a working link.
+            #
+            # consumed_at is stamped by the ATTACH (the OAuth callback), not
+            # by the GET — Gmail and Apple Mail prefetch links to build
+            # previews, and a one-shot GET would be burned before the parent
+            # ever taps it. revoked_at is stamped for every prior token when a
+            # new one is minted, so only the newest link works.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS connect_tokens (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id     TEXT NOT NULL,
+                    token_hash  TEXT NOT NULL UNIQUE,
+                    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    expires_at  TIMESTAMP,
+                    consumed_at TIMESTAMP,
+                    revoked_at  TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_connect_tokens_user "
+                "ON connect_tokens(user_id, created_at)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -4325,6 +4352,126 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
             conn.commit()
+
+    # ============ CONNECT TOKENS (mailed "connect your Gmail" links) ============
+    #
+    # The raw token exists in exactly two places: the URL in the email we send,
+    # and the return value of mint_connect_token. It is NEVER written to this
+    # database — only its sha256 is — so nothing recoverable from a dump, a
+    # backup, or an admin screen can be replayed as a working link.
+    #
+    # TTL is 7 days (CONNECT_TOKEN_TTL_DAYS). Fifteen minutes would be hostile
+    # to a parent who signs up on her phone and finishes after bedtime.
+
+    CONNECT_TOKEN_TTL_DAYS = 7
+
+    @staticmethod
+    def _hash_connect_token(raw_token: str) -> str:
+        """sha256 of the raw token. Plain digest, no salt on purpose: the token
+        is 32 bytes of CSPRNG output, so there is no dictionary to defend
+        against and the lookup has to be a single indexed equality match."""
+        import hashlib
+        return hashlib.sha256((raw_token or '').encode('utf-8')).hexdigest()
+
+    def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
+        """Create a connect link for `user_id` and return the RAW token, once.
+
+        Every prior token for this user is revoked in the same transaction, so
+        an older email's link stops working the moment a newer one is sent.
+        There is no way to read this value back later; a caller that loses it
+        must mint a new one.
+        """
+        if not user_id:
+            raise ValueError("mint_connect_token requires a user_id")
+        ttl = self.CONNECT_TOKEN_TTL_DAYS if ttl_days is None else ttl_days
+        raw = secrets.token_urlsafe(32)
+        token_hash = self._hash_connect_token(raw)
+        expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
+            '%Y-%m-%d %H:%M:%S')
+        # Revoke-then-insert in ONE transaction, same rationale as
+        # create_household_invite: a crash between them must not leave a user
+        # with every link revoked and no replacement.
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE connect_tokens SET revoked_at = CURRENT_TIMESTAMP "
+                " WHERE user_id = ? AND consumed_at IS NULL AND revoked_at IS NULL",
+                (user_id,),
+            )
+            conn.execute(
+                "INSERT INTO connect_tokens (user_id, token_hash, expires_at) "
+                "VALUES (?, ?, ?)",
+                (user_id, token_hash, expires_at),
+            )
+        return raw
+
+    def fetch_connect_token(self, raw_token: str):
+        """The row for a raw token, whatever its state (expired, revoked,
+        consumed), or None if no such token was ever minted. For callers that
+        need to tell 'expired' from 'never existed' when choosing what to show
+        a parent. Use verify_connect_token to decide whether it GRANTS."""
+        if not raw_token:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM connect_tokens WHERE token_hash = ?",
+                (self._hash_connect_token(raw_token),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def verify_connect_token(self, raw_token: str):
+        """Return the user_id this token grants a Gmail connection for, or None.
+
+        None for: unknown token, expired, revoked, already consumed. This is a
+        pure read — it consumes nothing, because the GET that calls it is
+        routinely fired by mail-client link prefetchers before the parent has
+        touched anything.
+        """
+        row = self.fetch_connect_token(raw_token)
+        if not row:
+            return None
+        if row.get('consumed_at') or row.get('revoked_at'):
+            return None
+        expires_at = row.get('expires_at')
+        if expires_at:
+            try:
+                if datetime.strptime(str(expires_at)[:19],
+                                     '%Y-%m-%d %H:%M:%S') < datetime.utcnow():
+                    return None
+            except (ValueError, TypeError):
+                # Unparseable expiry: treat as EXPIRED. A token whose lifetime
+                # we can't read is one we can't vouch for.
+                return None
+        return row.get('user_id')
+
+    def consume_connect_token(self, raw_token: str) -> bool:
+        """Stamp consumed_at. Called at ATTACH time (the OAuth callback), never
+        on the GET. Returns True only if this call is the one that consumed it,
+        so two racing callbacks can't both claim the same link."""
+        if not raw_token:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE connect_tokens SET consumed_at = CURRENT_TIMESTAMP "
+                " WHERE token_hash = ? AND consumed_at IS NULL AND revoked_at IS NULL",
+                (self._hash_connect_token(raw_token),),
+            )
+            return cursor.rowcount > 0
+
+    def revoke_connect_tokens_for_user(self, user_id: str) -> int:
+        """Revoke every live (unconsumed, unrevoked) connect token for a user.
+        Returns how many were revoked. Idempotent."""
+        if not user_id:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE connect_tokens SET revoked_at = CURRENT_TIMESTAMP "
+                " WHERE user_id = ? AND consumed_at IS NULL AND revoked_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount
 
     # ============ CHILDREN MANAGEMENT ============
 
