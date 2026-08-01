@@ -3,6 +3,29 @@
 Working doc, 2026-08-01. Live H1 is currently "The mental load, lifted."
 while the founder chooses. Nothing here is shipped.
 
+## SHIPPED 2026-08-01 (founder's own copy)
+
+> # Every school email, one daily summary.
+> Baseball practice schedule, picture day, permission slips. Pulled out
+> of school, camp, and activity emails.
+> No new app. No manual event entry. Never forward another email.
+
+Why it works: the H1 states input and output in six words and cannot be
+misread cold. The subhead LEADS with baseball, which answers "is this
+only school?" in the first three words, before the sentence names the
+categories. And it is both clear AND searchable, so the hook-vs-keywords
+split we needed for "The mental load, lifted." is no longer necessary:
+title, og:title and twitter:title all now carry the same line.
+
+STILL ON THE TABLE (proposed, not shipped) — moving the remaining lines
+into the section heads where context already exists:
+- HOW IT WORKS: "Do nothing. Miss nothing." (replaces "One step for you.
+  Then we do the rest.") The riddle problem disappears once she knows
+  what the product is.
+- SHARE THE LOAD: "You stopped being the one who remembers."
+  (replaces "Two parents, one briefing.")
+- FINAL CTA: "Never forward another email."
+
 ## THE DECISION RULE
 
 The homepage serves COLD traffic — someone who clicked an ad and knows
