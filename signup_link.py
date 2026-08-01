@@ -225,6 +225,41 @@ START_BAD_EMAIL = "That doesn't look like an email address. Try again?"
 START_RATE_LIMITED = ("We're seeing a lot of signups from here right now. "
                       "Give it a few minutes and try again.")
 
+# ------------------------------------------------------- the connect fork
+# The screen after the schedule step, and the reason it is a FORK and not a
+# redirect: mailing her a link is the right answer inside Instagram, where the
+# Google button cannot see her saved password, and the wrong answer everywhere
+# else, where she can connect in one tap and a trip to her inbox is friction we
+# invented.
+#
+# BOTH OPTIONS ALWAYS RENDER. The device decides only which one leads. A
+# device-RESTRICTED screen would be worse than the forced detour it replaces:
+# our detection is deliberately conservative (named apps only), so every miss
+# would strand someone in the webview with no way out, and every false positive
+# would deny a laptop the one-tap path for no reason.
+
+CONNECT_CHOICE_HEADLINE_LEAD = 'One last step.'
+CONNECT_CHOICE_HEADLINE_EM = 'Connect your Gmail.'
+CONNECT_CHOICE_SUB = ("Your kids and your time are saved. Connecting Gmail is "
+                      "what turns them into a daily briefing.")
+
+CONNECT_CHOICE_GOOGLE = 'Continue with Google'
+CONNECT_CHOICE_EMAIL = 'Email me the link instead'
+
+# In-app wording for the same two buttons. "Connect here anyway" does not shame
+# the choice on purpose: plenty of people are already signed in to Google
+# inside the app and will sail straight through, and telling those people they
+# picked wrong would be both rude and false.
+CONNECT_CHOICE_EMAIL_INAPP = 'Email me the link'
+CONNECT_CHOICE_GOOGLE_INAPP = 'Connect here anyway'
+CONNECT_CHOICE_INAPP_SECONDARY = ("Already signed in to Google? This works "
+                                  "fine too.")
+
+# The one place naming what we do is right rather than creepy: it names a
+# LIMIT. Everything else on this screen says what she gets.
+CONNECT_CHOICE_PERMISSION = ("Read only. We never send mail from your account, "
+                             "and you can disconnect anytime.")
+
 CHECK_EMAIL_HEADLINE_LEAD = 'Check your email.'
 CHECK_EMAIL_HEADLINE_EM = "One tap and you're set."
 CHECK_EMAIL_BODY = ("We sent a link to connect your inbox. Open it from your "

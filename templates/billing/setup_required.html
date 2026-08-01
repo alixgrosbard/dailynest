@@ -77,11 +77,27 @@
         sorted-by-kid / organized-by-child mechanic language sitewide (audit item
         8). This surface was missed in that sweep. -#}
     <p style="color: var(--text); font-size: 15px; margin-bottom: 8px; line-height: 1.6;">
-        DailyNest reads the school emails and sends you one briefing in the morning.
+        {#- Says what she gets, not what we do to her mailbox (founder rule
+            2026-08-01). -#}
+        One briefing every morning, with the school and activity dates already
+        pulled out.
     </p>
     <p style="color: #7C7C8A; font-size: 14px; margin-bottom: 24px; line-height: 1.6;">
         Picture day, permission slips, half-days, the room parent's group thread, pulled out and laid out so you can read it with coffee. That's the whole thing.
     </p>
+    {#- FOUNDER-VERBATIM, 2026-08-01, and it sits ABOVE the button on purpose:
+        the card itself is entered at Stripe, so this is the last screen before
+        she types one and the only place the sentence can do its job. It is
+        scoped to the card-REQUIRED state deliberately. Under CARD_FREE_TRIAL
+        her trial is already running (possibly on day 22), so "you'll add a
+        payment method to start your trial" and "you won't be charged for 30
+        days" would both be false, and the branches above already tell her the
+        truth for that state. -#}
+    {% if not card_free_on %}
+    <p class="dn-trial-promise" style="color: var(--text); font-size: 15px; font-weight: 700; margin-bottom: 20px; line-height: 1.6;">
+        You'll add a payment method to start your trial; you won't be charged for 30 days, and you can cancel anytime before then.
+    </p>
+    {% endif %}
     <form action="{{ url_for('billing_checkout') }}" method="POST">
         <button type="submit" class="btn btn-primary">{% if card_free_on %}Add card{% else %}Add card and keep my briefings{% endif %}</button>
     </form>

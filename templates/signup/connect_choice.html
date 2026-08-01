@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Connect your Gmail{% endblock %}
+{% block content %}
+{# The fork after the schedule step.
+
+   BOTH OPTIONS ALWAYS RENDER, in both device states. Only the ORDER and the
+   EMPHASIS move: `dn-connect-primary` is the filled pill, `dn-connect-secondary`
+   is the quiet one, and which button wears which is the whole device rule. The
+   tests assert on that pair of class names and on their order in the document,
+   because presence alone passes on either arrangement.
+
+   Neither button carries a token. The direct-connect POST resolves the account
+   from the SIGNUP SESSION server-side and hands it to the same connect branch
+   the mailed link uses, so nothing here can be aimed at another account. #}
+<div class="container" style="max-width:540px;margin:48px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:32px;line-height:1.2;color:var(--ink);margin:0 0 14px;">
+    {{ copy.CONNECT_CHOICE_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.CONNECT_CHOICE_HEADLINE_EM }}</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 10px;">
+    {{ copy.CONNECT_CHOICE_SUB }}
+  </p>
+  <p style="font-family:Nunito,sans-serif;font-weight:800;font-size:17px;color:var(--ink);margin:0 0 22px;word-break:break-word;">
+    {{ account_email }}
+  </p>
+
+  {% if in_app and inapp_reason %}
+  {# One honest line about why the order is what it is. It comes from
+     inapp_browser.escape_reason so this screen and the escape screen can never
+     drift into two different explanations of the same thing. #}
+  <p style="font-family:Nunito,sans-serif;font-size:15px;line-height:1.5;color:var(--blue-deep);background:var(--blue-soft);border-radius:10px;padding:12px 14px;margin:0 0 20px;">
+    {{ inapp_reason }}
+  </p>
+  {% endif %}
+
+  {% if in_app %}
+  <form method="post" action="{{ url_for('signup_connect_email') }}" style="margin:0 0 12px;">
+    <button type="submit" class="dn-connect-primary"
+            style="width:100%;background:var(--blue);color:#fff;border:none;
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:16px;
+                   padding:15px 28px;border-radius:999px;cursor:pointer;">
+      {{ copy.CONNECT_CHOICE_EMAIL_INAPP }}
+    </button>
+  </form>
+  <form method="post" action="{{ url_for('signup_connect_now') }}" style="margin:0;">
+    <button type="submit" class="dn-connect-secondary"
+            style="width:100%;background:transparent;color:var(--blue);
+                   border:1px solid var(--line);
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+                   padding:13px 28px;border-radius:999px;cursor:pointer;">
+      {{ copy.CONNECT_CHOICE_GOOGLE_INAPP }}
+    </button>
+  </form>
+  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:12px 0 0;">
+    {{ copy.CONNECT_CHOICE_INAPP_SECONDARY }}
+  </p>
+  {% else %}
+  <form method="post" action="{{ url_for('signup_connect_now') }}" style="margin:0 0 12px;">
+    <button type="submit" class="dn-connect-primary"
+            style="width:100%;background:var(--blue);color:#fff;border:none;
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:16px;
+                   padding:15px 28px;border-radius:999px;cursor:pointer;">
+      {{ copy.CONNECT_CHOICE_GOOGLE }}
+    </button>
+  </form>
+  <form method="post" action="{{ url_for('signup_connect_email') }}" style="margin:0;">
+    <button type="submit" class="dn-connect-secondary"
+            style="width:100%;background:transparent;color:var(--blue);
+                   border:1px solid var(--line);
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+                   padding:13px 28px;border-radius:999px;cursor:pointer;">
+      {{ copy.CONNECT_CHOICE_EMAIL }}
+    </button>
+  </form>
+  {% endif %}
+
+  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:22px 0 0;">
+    {{ copy.CONNECT_CHOICE_PERMISSION }}
+  </p>
+</div>
+{% endblock %}

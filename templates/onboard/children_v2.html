@@ -29,12 +29,16 @@
     roster_confirmed_at IS NULL still cleanly means "skipped or unfinished".
 #}
 
-{% block title %}Tell us about your kids - DailyNest{% endblock %}
+{% block title %}Your family - DailyNest{% endblock %}
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
     {% with step = 1 %}{% include 'onboard/_progress.html' %}{% endwith %}
-    <h1>Tell us about <em>your kids.</em></h1>
+    {#- Founder, 2026-08-01: "Tell us about your kids." became "Your family."
+        Same Fraunces treatment, coral upright plus blue italic; the split puts
+        the noun in the italic half so the emphasis lands on the word that
+        matters. -#}
+    <h1>Your <em>family.</em></h1>
 </div>
 
 {% if children %}

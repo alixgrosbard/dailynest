@@ -6,7 +6,10 @@
    forwarded email should be obvious to whoever opened it. No auto-redirect. #}
 <div class="container" style="max-width:560px;margin:48px auto;padding:24px;text-align:center;">
   <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:32px;line-height:1.2;color:var(--ink);margin:0 0 18px;">
-    {% if first_name %}Hi {{ first_name }}. {% endif %}Let's connect <em style="font-style:italic;color:var(--blue);">your Gmail.</em>
+    {#- NO FIRST-NAME GREETING. This screen is BEFORE the Google attach, so
+        display_name here is the local part of the address she typed. "Hi
+        sarah.k.jones." is worse than no greeting. -#}
+    Let's connect <em style="font-style:italic;color:var(--blue);">your Gmail.</em>
   </h1>
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 10px;">
     You're connecting Gmail to the DailyNest account for
@@ -15,7 +18,10 @@
     {{ account_email }}
   </p>
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 28px;">
-    DailyNest scans your inbox for kid-related email. School, activities, appointments, picture days, permission slips. It only reads, never sends. You can disconnect anytime.
+    {#- Says what she GETS, not what we do to her mailbox (founder rule
+        2026-08-01). The permission sentence stays, because it names a LIMIT,
+        and that is the part that builds trust. -#}
+    You'll get one daily briefing with the school dates, activities, appointments, picture days and permission slips already pulled out. Read only, never sends, and you can disconnect anytime.
   </p>
   <form action="{{ url_for('connect_start', token=token) }}" method="post" style="margin:0;">
     <button type="submit" class="cta" style="background:var(--blue);color:#fff;border:none;
