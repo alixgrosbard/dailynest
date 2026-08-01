@@ -130,7 +130,7 @@ Email 2 (Day 3): "Last week, DailyNest users were reminded about 847 school even
 
 Email 3 (Day 7): A customer story. "Sarah in Westchester signed up because she missed her daughter's field trip permission slip deadline. Here's her first week." Real name, real story (with permission).
 
-Email 4 (Day 10): "Your inbox got 23 school emails this week. (We checked.)" Obviously you didn't check their specific inbox, but the average parent gets 20-30 school-related emails per week. The number lands because it feels true. CTA: "Let us read them for you. 14-day free trial."
+Email 4 (Day 10): "Your inbox got 23 school emails this week. (We checked.)" Obviously you didn't check their specific inbox, but the average parent gets 20-30 school-related emails per week. The number lands because it feels true. CTA: "Let us read them for you. 30-day free trial."
 
 Email 5 (Day 14): Last chance framing. "We'll stop emailing you about this. But your school won't stop emailing you about everything. Start your free trial."
 

@@ -25,6 +25,22 @@ SURFACES = [
     'templates/blog_post.html',
     'templates/billing/setup_required.html',
     'templates/onboard/schedule.html',
+    # Added 2026-08-01 after a founder sweep ("double check it doesn't say
+    # 14 days free anywhere") found 16 stale claims OUTSIDE the original
+    # nine templates.
+    'static/design-final-1.html',   # reachable at /static/... (Flask serves
+    'static/design-final-2.html',   # /static/* directly, bypassing /v2's key)
+    'README.md',                    # the product's own description
+    'ads-strategy.md',              # copy that goes into live Google Ads
+]
+
+# Planning docs get the STALE check (a 14-day claim there would be copied
+# into something live) but NOT the exact-number check: they legitimately
+# propose promotional variants, e.g. growth-strategy.md's 60-day trial for
+# a back-to-school bundle, which is a different offer, not a stale claim.
+PLANNING_DOCS = [
+    'growth-strategy.md',
+    'social-strategy.md',
 ]
 
 # Phrases that would state a trial length. Deliberately narrow: "the past 14
@@ -68,7 +84,7 @@ def test_every_cohort_gets_the_same_length():
         assert billing.trial_days_for_cohort(cohort) == 30, cohort
 
 
-@pytest.mark.parametrize('rel', SURFACES)
+@pytest.mark.parametrize('rel', SURFACES + PLANNING_DOCS)
 def test_no_surface_still_says_fourteen(rel):
     hit = STALE.search(_read(rel))
     assert hit is None, (
