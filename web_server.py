@@ -22,7 +22,8 @@ import referral_codes
 import inapp_browser
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
-    get_authorization_url, handle_oauth_callback, logout, get_user_credentials
+    get_authorization_url, handle_oauth_callback, logout, get_user_credentials,
+    ConnectRefused
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
@@ -2943,6 +2944,15 @@ def auth_callback():
         except Exception as e:
             print(f"[Auth] Could not set dn_remember cookie: {e}")
         return resp
+
+    except ConnectRefused as e:
+        # A mailed-link connect we refused ON PURPOSE (the Google account
+        # already belongs to someone else). The message is written for the
+        # parent, so show it instead of the generic "Login failed" — she needs
+        # to know it was her Google account, not a broken product.
+        app.logger.info(f'Connect refused: {e}')
+        flash(str(e), 'error')
+        return redirect(url_for('auth_login'))
 
     except Exception as e:
         import traceback as _tb
@@ -6419,6 +6429,132 @@ def pair_accept(token):
 def pair_youre_in():
     """Post-OAuth landing the partner lands on after successful pairing."""
     return render_template('pair_youre_in.html')
+
+
+# ===========================================================================
+# Mailed connect link (2026-07-31, email-first signup foundation)
+# ===========================================================================
+# Signup on a phone frequently opens inside Instagram's in-app browser, where
+# Google OAuth can't see a saved password. So we mail her a link: tapping it
+# from the Mail app opens her REAL default browser, where Google signs her in
+# with one tap. Nothing has to be carried between browsers, because the
+# account is already saved server-side.
+#
+# These two routes are LIVE IN BOTH STATES of SIGNUP_LINK_CONNECT. The flag
+# controls where CTAs point (Phase 2), never whether a link already sitting in
+# someone's inbox works. Gate the entrance, never the completion.
+
+def signup_link_connect_enabled() -> bool:
+    """Default OFF. Read at call time so a Render env flip takes effect on the
+    next request, no redeploy. Phase 1 registers it and nothing reads it for
+    behavior yet: it gates only the Phase 2 entrance (where CTAs point). The
+    connect route and the OAuth connect branch deliberately do NOT consult it,
+    so flipping it off mid-flow cannot strand a parent holding a live link."""
+    return (os.environ.get('SIGNUP_LINK_CONNECT', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+@app.route('/connect/<token>', methods=['GET'])
+def connect_landing(token):
+    """Confirmation page for a mailed connect link.
+
+    Two properties here are load-bearing and should not be "simplified" later:
+
+    IT DOES NOT AUTO-REDIRECT TO GOOGLE. It names the account and waits for a
+    deliberate tap. A GET that bounced straight into OAuth would turn an
+    accidentally-forwarded email into a silent mailbox attach, which is the
+    worst failure this feature could have.
+
+    IT CONSUMES NOTHING. Gmail and Apple Mail prefetch links to build previews;
+    a one-shot GET would be burned before she ever touched it. The ATTACH (in
+    the OAuth callback) is what stamps the token consumed.
+    """
+    db = Database()
+    user_id = db.verify_connect_token(token)
+    if not user_id:
+        # Distinguish "expired/revoked" (we can offer a new link, because we
+        # know whose account it was) from "we've never seen this" (we can't).
+        row = db.fetch_connect_token(token)
+        known_user_id = row.get('user_id') if row else None
+        return render_template(
+            'connect_invalid.html',
+            reason='expired' if known_user_id else 'invalid',
+            token=token if known_user_id else None,
+        ), 200
+
+    user = db.get_user(user_id)
+    if not user:
+        return render_template('connect_invalid.html',
+                               reason='invalid', token=None), 200
+
+    return render_template('connect.html',
+                           account_email=user.get('email') or '',
+                           first_name=(user.get('display_name') or '').split(' ')[0],
+                           token=token)
+
+
+@app.route('/connect/<token>/start', methods=['POST'])
+def connect_start(token):
+    """The deliberate tap. Stashes the account id in the session and hands off
+    to Google. auth.handle_oauth_callback reads session['connect_account_id']
+    and takes the connect branch.
+
+    The account is resolved from the TOKEN here and put in the session; no
+    account reference is ever accepted from the request, so there is no way to
+    aim a link at a different account.
+    """
+    db = Database()
+    user_id = db.verify_connect_token(token)
+    if not user_id:
+        return redirect(url_for('connect_landing', token=token))
+
+    session['connect_account_id'] = user_id
+    session['connect_token'] = token
+    # login_hint pre-fills Google's account picker with the address she signed
+    # up with, so the common case is one tap. She can still pick another
+    # account; the callback guards decide whether that's allowed.
+    try:
+        user = db.get_user(user_id) or {}
+        if user.get('email'):
+            session['oauth_login_hint'] = user['email']
+    except Exception as e:
+        print(f"[Connect] login_hint lookup failed (non-fatal): {e}")
+    return redirect(url_for('auth_google'))
+
+
+@app.route('/connect/<token>/resend', methods=['POST'])
+def connect_resend(token):
+    """Mail a fresh link after an expired one, to the address ALREADY ON THE
+    ACCOUNT.
+
+    It deliberately accepts no email address from the form. Taking one would
+    make this an open mail relay on our sending domain: anyone could have us
+    send arbitrary addresses a branded DailyNest email. The token identifies
+    whose account it is; that's the only input.
+    """
+    db = Database()
+    row = db.fetch_connect_token(token)
+    user_id = row.get('user_id') if row else None
+    user = db.get_user(user_id) if user_id else None
+    if not user or not user.get('email'):
+        return render_template('connect_invalid.html',
+                               reason='invalid', token=None), 200
+
+    try:
+        from email_service import send_connect_link_email
+        fresh = db.mint_connect_token(user_id)
+        send_connect_link_email(
+            to_email=user['email'],
+            user_name=user.get('display_name') or '',
+            connect_url=url_for('connect_landing', token=fresh, _external=True),
+        )
+        sent_to = user['email']
+    except Exception as e:
+        print(f"[Connect] resend failed for user={user_id}: {e}")
+        return render_template('connect_invalid.html',
+                               reason='send_failed', token=token), 200
+
+    return render_template('connect_sent.html', account_email=sent_to)
 
 
 @app.route('/digests')
@@ -32897,6 +33033,11 @@ _KNOWN_FLAGS = (
     # still sends. This is the only route that can text a stranger's phone;
     # its readout has to be literal.
     ('INAPP_SMS_HANDOFF_ENABLED', 'bool', None),
+    # Email-first signup (2026-07-31). Default OFF. Gates only the ENTRANCE:
+    # where the signup CTAs point (Phase 2). /connect/<token> and the OAuth
+    # connect branch are live in BOTH states on purpose, so flipping this off
+    # mid-flow can't strand a parent holding a link we already mailed her.
+    ('SIGNUP_LINK_CONNECT', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('SMS_INBOUND_ENABLED', 'bool', None),
     ('BACK_TO_SCHOOL_ENABLED', 'bool', None),
