@@ -15,7 +15,7 @@ R2_STRINGS = [
     # inbox" is a coined phrase, not a category a visitor arriving from an
     # Instagram ad already has a name for) -> "The mental load, lifted."
     # (founder, 2026-08-01).
-    'The mental load, lifted.',
+    'Every school email, one daily summary.',
     'No new app. No manual event entry. Never forward another email.',
     'One step for you',
     'sorted in chronological order',   # step 02 copy (founder 2026-08-01)
@@ -75,13 +75,14 @@ class TestHomepageR2:
 
     def test_homepage_hero_headline(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'The mental load, lifted.' in body
+        assert 'Every school email, one daily summary.' in body
         # The accent word is a COLOUR change, not italics (removed
         # site-wide 2026-08-01), so the two-tone headline survives.
-        assert 'The mental load, <em>lifted.</em>' in body
+        assert 'Every school email, <em>one daily summary.</em>' in body
         # No previous hero may linger anywhere on the page.
         assert 'The kid inbox, handled' not in body
         assert 'Never miss another school deadline' not in body
+        assert 'The mental load, lifted' not in body
 
     def test_homepage_section_order(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -201,7 +202,7 @@ class TestPreviewPage:
         # even when HOMEPAGE_R2 is flipped off for the fleet.
         monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/preview').get_data(as_text=True)
-        assert 'The mental load, lifted.' in body
+        assert 'Every school email, one daily summary.' in body
         assert 'noindex, nofollow' in body
 
     def test_preview_section_order(self, client, app):
@@ -233,15 +234,15 @@ class TestSharePreviewMetadata:
         # "school, camp, sports and activity". og:title stays the pure hook
         # (social is emotional, not search) — different channel, different
         # job (2026-08-01).
-        assert '<title>The mental load, lifted. Every school and camp ' \
-               'email, read.</title>' in body
-        assert 'The mental load, lifted.' in body   # and the H1 itself
+        assert '<title>Every school email, one daily summary. ' \
+               'DailyNest.</title>' in body
+        assert 'Every school email, one daily summary.' in body   # and the H1 itself
 
     def test_homepage_og_tags_match_r2(self, client, app):
         body = client.get('/').get_data(as_text=True)
         # Share cards must carry the same promise as the page. A link pasted
         # into a group chat is often the first thing a parent sees.
-        assert 'The mental load, lifted.' in body
+        assert 'Every school email, one daily summary.' in body
         assert 'og-image-r2.png' in body
         assert 'og-image-v2.png' not in body
 
