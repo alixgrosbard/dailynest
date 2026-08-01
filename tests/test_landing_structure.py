@@ -197,3 +197,46 @@ def test_how_it_works_assets_exist_and_stay_small(app):
     assert os.path.exists(webp) and os.path.exists(png)
     assert os.path.getsize(webp) < 200 * 1024, 'webp over 200 KB'
     assert os.path.getsize(png) < 600 * 1024, 'png fallback over 600 KB'
+
+
+# ---- pricing cadence toggle (restored 2026-08-01) ------------------------
+
+def test_cadence_toggle_is_present_with_annual_preselected(app):
+    """Founder restored the toggle 2026-08-01 (hidden 07-29). Annual stays
+    the default so the cheaper price is what a cold visitor sees first."""
+    html = _r2_html(app)
+    assert 'lp-toggle-annual' in html and 'lp-toggle-monthly' in html
+    assert 'id="lp-toggle-annual" class="active"' in html
+    assert 'aria-label="Billing cadence"' in html
+
+
+def test_pricing_card_opens_on_the_annual_price(app):
+    html = _r2_html(app)
+    assert 'id="lp-price-amount">$20<' in html
+
+
+def test_server_cadence_copy_matches_the_js_default(app):
+    """renderPrice() runs on load. If the server string differs, the copy
+    visibly rewrites itself a beat after the page paints."""
+    html = _r2_html(app)
+    assert 'id="lp-price-cadence">when billed annually. Save 17% vs. ' \
+           'paying monthly.<' in html
+    assert "return {amt: '$20', cad: 'when billed annually. Save 17% vs. " \
+           "paying monthly.'};" in html
+
+
+def test_monthly_selection_reaches_every_cta_not_just_the_card(app):
+    """THE MONEY BUG: showing $24 and charging $20. A visitor who picks
+    Monthly at the pricing card and then clicks the HERO button must still
+    land on the monthly plan."""
+    html = _r2_html(app)
+    assert "params.push('plan=monthly')" in html
+    assert 'applyPlanParams(cardCta, cardCtaBase)' in html
+    assert 'for (var k = 0; k < otherCtas.length; k++)' in html
+
+
+def test_the_advertised_saving_is_arithmetically_true(app):
+    """$20/mo annual = $240/yr; $24/mo = $288/yr; $48 saved = 17%."""
+    html = _r2_html(app)
+    assert 'Save 17%' in html
+    assert round((24 - 20) / 24 * 100) == 17
