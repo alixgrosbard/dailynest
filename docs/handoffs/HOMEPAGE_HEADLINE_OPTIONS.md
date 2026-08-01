@@ -1,73 +1,127 @@
-# Homepage headline: live options
+# Homepage headline: the full option set
 
-Working doc, 2026-08-01. Not shipped copy — the current live H1 is
-"The mental load, lifted." while we iterate.
+Working doc, 2026-08-01. Live H1 is currently "The mental load, lifted."
+while the founder chooses. Nothing here is shipped.
 
-## LEADING OPTION (founder liked, 2026-08-01)
+## THE DECISION RULE
 
-> **Every kid email, read.**
-> **Do nothing. Miss nothing.**
+The homepage serves COLD traffic — someone who clicked an ad and knows
+nothing. Clarity beats cleverness there, every time. Founder, 2026-08-01:
+"I still don't think a scrolling mom will understand what we're trying to
+sell." Same conclusion the 2026-07-29 note reached: "comprehension on a
+phone from an ad has to be near-instant."
 
-Line 1 names the artifact, line 2 makes the claim no competitor can.
-Renders in the existing two-tone pattern (coral base, blue accent on the
-second line). "Kid email" beats "school email": it covers camp, sports,
-the pediatrician and the birthday thread, which is the real scope, and it
-is existing DailyNest brand language.
+Clever lines still earn their place in RETARGETING, social and the ads
+themselves, where she has already met you once. Do not force one line to
+serve both temperatures.
 
-Short variant: **Every kid email, read. You do nothing.**
+Also settled 2026-08-01: **stop fighting the word "school."** It is the
+word she uses in her own head for this whole category, even when the mail
+is from the soccer coach. Precision belongs in the subhead, which already
+says "school, camp, sports and activity emails."
 
-## RULED OUT
+---
 
-**"The mental load, lifted."** — currently live, being replaced.
-Saturated: a competitor's domain is literally mentalloadai.com ("Melo
-redistributes the mental load of running a household"). Also used by
-Momeaze, Skylight, Ohai, Maple, Hearth, and Jam's launch PR. Reads
-me-too and risks sounding like a rival's brand name in paid search.
+## A. PLAIN — for the homepage hero (cold traffic)
 
-**"Your parenting mental load, now in one email."** — three problems.
-Walks back into the saturated phrase; "parenting mental load" stacks
-three nouns and isn't how anyone speaks; and the promise is inverted —
-it offers to deliver her burden to her in one convenient package rather
-than take it away. You don't want your mental load *in* an email.
-The salvageable idea is "one email", which is concrete and true.
+> **We read the school emails. You get one summary.**   ← RECOMMENDED
 
-## THE COMPETITIVE FACTS THAT SHOULD DRIVE THE CHOICE
+> **You'll never read another school email.**
+
+> **Every email about your kids, read for you.**
+
+> **The school emails, read. The dates, caught.**
+
+> **School sends the emails. We send the summary.**
+
+> **Everything school sends you. One email a day.**
+
+## B. CONCRETE DREAD — name the things she is afraid of missing
+
+Specific nouns beat abstractions. "Picture day" is a universal parent
+trigger; it does the emotional work without an abstract noun.
+
+> **Picture day, permission slips, early dismissal. All caught.**
+
+> **You didn't miss picture day. We read the email.**
+
+> **Never miss picture day again.**  (already used as a campaign hero)
+
+## C. ZERO EFFORT — the differentiator no competitor can copy
+
+Verified: every rival advertising "AI that reads your school emails"
+actually makes the parent forward each one. Only FamilyHero connects
+Gmail passively, and they don't claim it.
+
+> **Every kid email, read. Do nothing. Miss nothing.**   ← founder liked
+
+> **Every kid email, read. You do nothing.**
+
+> **Do nothing. Miss nothing.**  (great in ads, too cryptic cold)
+
+> **We already read it.**
+
+> **You'll never open this app. That's the point.**
+
+> **Never forward another email.**  (kills five competitors at once;
+> already live in the hero kicker)
+
+## D. ROLE — name the job she was assigned without asking
+
+> **You are not the family calendar anymore.**
+
+> **You stopped being the one who remembers.**
+
+## E. ARITHMETIC — concrete, but needs a beat of thought
+
+Founder's read: too clever for a scrolling mom. Keep for ads.
+
+> **Forty emails a week. One from us.**
+
+> **Their school sends 40 a week. We send one.**
+
+---
+
+## RULED OUT, with reasons
+
+**"The mental load, lifted."** (currently live) — saturated. A rival's
+domain is literally mentalloadai.com. Also used by Momeaze, Skylight,
+Ohai, Maple, Hearth and Jam's launch PR. Reads me-too and risks sounding
+like a competitor's brand in paid search.
+
+**"Your parenting mental load, now in one email."** — inverts the
+promise. It offers to *deliver* her burden in a tidy package rather than
+take it away. Nobody wants their mental load in an email. Also stacks
+three nouns ("parenting mental load"), and "now" implies something
+changed. The salvageable idea was "one email."
+
+**"Never miss another school deadline."** (previous live hero) — fine
+and clear, but the founder's objection was right: it reads school-only
+when the product also covers camp, sports and the pediatrician.
+
+---
+
+## THE COMPETITIVE FACTS BEHIND ALL OF THIS
 
 Verified 2026-08-01 by fetching the actual homepages.
 
-1. **"Mental load" is the category default, not a differentiator.**
-   Eight-plus competitors use the exact phrase; one is named after it.
+| Product | Hero | How email really gets in |
+|---|---|---|
+| Sense | "The AI that reads your school emails and runs your family's week." | You forward it |
+| FamilyHero | "AI-powered family organizer" | OAuth Gmail (true peer) |
+| Ohai | "Your Household Manager" | Forward to o@ohai.ai |
+| Nori | AI family assistant positioning | Forward to add@heynori.com |
+| Melo | "AI Family Organizer for Moms" | Forward to a unique address |
+| Jam | "Meet the best all-in-one family calendar app." | You forward it |
+| Cozi | "Get the #1 family organizer app" | Manual entry |
+| Skylight | "Calendar 2 Has Arrived" | Manual entry |
+| Hearth | "Kids grow fast. Hearth grows with them." | Manual entry |
 
-2. **Everyone advertising "AI that reads your school emails" actually
-   makes the parent forward each one.** Ohai (`o@ohai.ai`), Nori
-   (`add@heynori.com`), Melo, Sense, and Jam all hand you a forwarding
-   address. That is per-email manual labor sold as automation.
-   Cozi, Skylight and Hearth do not touch email at all.
-
-3. **FamilyHero is the ONLY other product that connects Gmail by OAuth
-   and reads the inbox passively** — and it headlines "Calm the chaos of
-   modern parenting", throwing the advantage away.
-
-So the ownable position is the intersection nobody claims: **literal
-(name the emails) + passive (she does nothing).**
-
-## OTHER DIRECTIONS ON THE TABLE
-
-Concrete/arithmetic, borrowed from the "one email" idea:
-
-> **Forty emails a week. One from us.**
-> **Their school sends 40 emails a week. We send one.**
-> **All of it. One email. Every morning.**
-
-Zero-effort, straight:
-
-> **Every kid email. You'll never open this app.**
-> **We already read it.**
-> **Never forward another email.** (kills five competitors at once;
-> already live in the hero kicker and arguably the sharpest line on the
-> page)
+Two conclusions: "mental load" is the category default, not a
+differentiator; and the passive-inbox promise is effectively unclaimed at
+headline level.
 
 ## COPY RULES IN FORCE
 
 No em dashes. No italics (removed sitewide 2026-08-01; emphasis is a
-colour change). Never the phrase "sorted by kid".
+colour change, coral base with blue accent). Never "sorted by kid".
