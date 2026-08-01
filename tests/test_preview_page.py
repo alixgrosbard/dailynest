@@ -228,7 +228,13 @@ class TestSharePreviewMetadata:
 
     def test_homepage_title_matches_r2_hero(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert '<title>The mental load, lifted. DailyNest.</title>' in body
+        # The title is the SEARCH RESULT, and it is the only element that
+        # had no keywords: the subhead and meta description already carry
+        # "school, camp, sports and activity". og:title stays the pure hook
+        # (social is emotional, not search) — different channel, different
+        # job (2026-08-01).
+        assert '<title>The mental load, lifted. Every school and camp ' \
+               'email, read.</title>' in body
         assert 'The mental load, lifted.' in body   # and the H1 itself
 
     def test_homepage_og_tags_match_r2(self, client, app):
