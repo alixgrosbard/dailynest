@@ -43,6 +43,9 @@ Report anything wrong; do NOT fix anything. Look for:
 7. Embarrassing leakage - marketing/promo/package-pickup or adult-only content shown as a kid item; an empty digest that shouldn't be empty.
 8. Mismatch - a subject line that doesn't match the contents.
 9. Voice - a row that doesn't read like a calm, capable human wrote it.
+10. Contradicting itself - a date, name, or status stated one way in one place and a different way elsewhere in the SAME item (e.g. a task says a deadline "has already passed" right next to a date that is still in the future). This is different from #5: #5 is about a date going missing; this is about two claims in the same item disagreeing with each other.
+
+NOT A DEFECT - do not flag: an item showing NO child's name at all (blank, no pill) when nothing in that item's own text names which kid it's for. DailyNest deliberately leaves the label blank rather than guess wrong when it can't tell - a decided policy, not a bug. Only flag under #1 (Wrong kid) if the item's OWN text actually names a specific child and that name was dropped or replaced with the wrong one - a genuinely blank, contextless item is correct behavior and reads as "less helpful," not "wrong."
 
 Write each finding for a busy, non-technical parent (the founder) - plain
 English, no engineer jargon (no "orphan rows", "null", "render", "DOM", byte

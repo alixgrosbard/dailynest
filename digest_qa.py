@@ -302,7 +302,19 @@ def repair_queue_line(db, lookback_days=14):
 def _plain_repair_sentence(stats):
     """One ELI5 sentence for the headline: how many repairs are waiting and,
     if any are old, how long the oldest has waited. None input -> None (the
-    headline omits repair status entirely rather than guessing)."""
+    headline omits repair status entirely rather than guessing).
+
+    REPEAT CONTEXT (2026-07-31, founder: the nightly email "flags problems
+    with no solution, causing me anxiety"): a bare open_count answers "how
+    big is the pile" but not "is this pile growing, or is it the same known
+    backlog sitting still" -- two very different situations that read
+    identically as a raw number. stats['repeat_count'] (items seen 3+ nights
+    running) already existed but was only ever shown in the technical detail
+    line further down, never in the plain-English sentence a worried reader
+    actually reads first. Surfacing it here splits "waiting" into "still
+    working through the backlog" vs "actually stuck," which is closer to an
+    answer than a count alone. Appended only when repeat_count > 0, so a
+    fresh/all-new queue (the common case) renders exactly as before."""
     if not stats:
         return None
     if not stats.get('open_count'):
@@ -313,6 +325,11 @@ def _plain_repair_sentence(stats):
     if stats.get('oldest_days') is not None:
         d = stats['oldest_days']
         sentence += f" The oldest has waited {d} day{'s' if d != 1 else ''}."
+    rc = stats.get('repeat_count') or 0
+    if rc:
+        sentence += (f" {rc} of those have been open 3 or more nights "
+                     "running. The rest are newer and still moving "
+                     "through the normal queue.")
     return sentence
 
 

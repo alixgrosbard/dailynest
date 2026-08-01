@@ -11450,6 +11450,20 @@ class DigestSender:
     # "Weekend" do not.
     _END_MARKER_RE = re.compile(r'\(\s*end\s*\)', re.IGNORECASE)
 
+    # A sender's own boilerplate urgency claim ("next action date has
+    # already passed", "(next action date has passed, overdue)") that gets
+    # copied into the extracted title verbatim, contradicting our own
+    # correctly-computed future date shown right beside it. Observed
+    # verbatim from Magnus Health's automated portal reminders. Matches
+    # only this specific construction -- "next action date ... passed" --
+    # so a title genuinely discussing a passed date in ordinary prose is
+    # untouched. Optional parens and an "overdue" tag are both stripped
+    # along with it; the surrounding whitespace/punctuation cleanup after
+    # this substitution removes the comma or parenthesis it leaves dangling.
+    _STALE_URGENCY_RE = re.compile(
+        r'\(?\s*next action date has (?:already )?passed'
+        r'(?:\s*,\s*overdue)?\s*\)?', re.IGNORECASE)
+
     # --- weekday-vs-date reconciliation ----------------------------------
     # Founder spot-check 2026-07-25 (joshgold): an item for July 29 called it
     # "Tuesday" in the subject line AND in the body. July 29 is a Wednesday.
@@ -11674,6 +11688,29 @@ class DigestSender:
             t = DigestSender._END_MARKER_RE.sub('(last day)', t)
         except Exception as _em_e:
             print(f"[v2 end-marker] skipped (non-fatal): {_em_e}")
+        # Sender's own stale urgency boilerplate contradicting our date.
+        # Founder spot-check 2026-07-31 (anne.s.bruder, heather.n.soffer):
+        # "Complete ... Seizure Action Plan Form for Sam ... next action date
+        # has already passed" rendered directly beside "Wed, Aug 5" -- five
+        # days in the future. Both families' items came from Magnus Health's
+        # automated portal reminders, which stamp their own "next action
+        # date has (already) passed" urgency line onto the email regardless
+        # of the actual deadline, and the parser copied that boilerplate
+        # into the title verbatim alongside our own correctly-computed
+        # future date. The sender's claim and our own date cannot both be
+        # right; our date is the one grounded in the digest's own logic, so
+        # the sender's contradicting urgency phrase is noise, not signal.
+        # Strip it rather than let it stand next to (and contradict) the
+        # date we show. Case-insensitive; only the specific "next action
+        # date ... passed" construction, so a title that's legitimately
+        # about a passed deadline in prose isn't touched.
+        try:
+            t = DigestSender._STALE_URGENCY_RE.sub('', t)
+            t = re.sub(r'\s*,\s*(?=[.)]|$)', '', t)  # dangling comma left behind
+            t = re.sub(r'\s{2,}', ' ', t).strip()
+            t = re.sub(r'^[\s,;:/–—-]+|[\s,;:/–—-]+$', '', t)
+        except Exception as _su_e:
+            print(f"[v2 stale-urgency] skipped (non-fatal): {_su_e}")
         # CLASS 6 (CONTENT_QUALITY_FIXES, default OFF): strip raw URLs the parser
         # baked into a title/task (the link is preserved in the source; "See
         # email" carries it). Runs at the universal chokepoint so it covers both
