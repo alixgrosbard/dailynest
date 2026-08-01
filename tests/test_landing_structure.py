@@ -240,3 +240,23 @@ def test_the_advertised_saving_is_arithmetically_true(app):
     html = _r2_html(app)
     assert 'Save 17%' in html
     assert round((24 - 20) / 24 * 100) == 17
+
+
+def test_hero_eyebrow_carries_the_emotional_hook(app):
+    """Founder 2026-08-01. The hook and the explanation kept fighting for
+    the H1: a clever headline is unclear to cold traffic, a literal one
+    carries no feeling. Splitting them across an eyebrow and an H1 lets
+    each do one job. Eyebrow feels, H1 explains."""
+    html = _r2_html(app)
+    assert 'lp-hero-eyebrow' in html
+    assert 'Stop being the only one who remembers' in html
+    # It must sit ABOVE the headline, not after it.
+    assert html.find('lp-hero-eyebrow') < html.find('<h1>')
+
+
+def test_the_remembering_line_is_not_said_twice(app):
+    """It moved from the Share the Load H2 up to the hero eyebrow. The
+    page shouldn't make the same point in two places."""
+    html = _r2_html(app)
+    assert html.count('one who remembers') == 1
+    assert 'Two parents,' in html          # share-the-load headline restored
