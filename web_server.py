@@ -25570,9 +25570,10 @@ def admin_delivery_audit():
                     reason = 'household is_active=0 — update_household_schedule no-ops and the job is torn down'
             elif not household_onboarded:
                 classification = 'not_onboarded'
-                reason = ("no household member has onboarding_complete=1 AND the "
-                          "household has no prior digest send — scheduler skips "
-                          "it (household_is_onboarded=False; primary %s flag=%s)"
+                reason = ("no household member is both onboarding_complete=1 and "
+                          "connected to Gmail, AND the household has no prior "
+                          "digest send — scheduler skips it "
+                          "(household_is_onboarded=False; primary %s flag=%s)"
                           % (u.get('primary_email') or u.get('hh_primary_id'),
                              int(primary_onboarded)))
             elif billing_status == 'canceled':

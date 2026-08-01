@@ -13895,10 +13895,27 @@ class Database:
         """True if a household is provably set up and should be scheduled.
 
         Returns True when EITHER:
-          (a) any active member has onboarding_complete = 1, OR
+          (a) any active member has onboarding_complete = 1 AND at least one
+              active member has a user_tokens row (a connected inbox), OR
           (b) the household has at least one prior digest_history row
               (a digest was actually sent + delivered at some point),
               keyed by household_id OR by any active member's user_id.
+
+        Why the tokens half of (a) (2026-07-31, email-first signup): once an
+        account can exist BEFORE Gmail is connected, onboarding_complete alone
+        stops meaning "there is an inbox to scan". A half-finished account with
+        kids + a schedule but no tokens would otherwise be scheduled, fail on
+        "No OAuth tokens found", and get treated as a re-auth episode: founder
+        alert plus a "reconnect your Gmail" email to someone who never
+        connected one. This is the ONE seam that keeps those accounts out of
+        the digest machinery, so it is deliberately checked here rather than at
+        each of the five call sites.
+
+        Why (b) still stands alone, ahead of tokens: a long-time customer whose
+        tokens were revoked or deleted must stay SCHEDULED so she hits the
+        re-auth pause and gets the rescue email. Gating her on tokens would
+        silently un-schedule her instead of pausing her, which disables the
+        rescue for a paying customer. A prior send outranks everything.
 
         Why (b): the only place that sets onboarding_complete is the
         /onboard/schedule POST. A user can be delivered a real digest via a
@@ -13923,9 +13940,10 @@ class Database:
             # (a churned customer must not be re-scheduled off old household-keyed
             # history). This makes the prior-digest clause below respect is_active.
             return False
-        if any(m.get('onboarding_complete') for m in members):
-            return True
         member_ids = [m['id'] for m in members if m.get('id')]
+        if (any(m.get('onboarding_complete') for m in members)
+                and self._any_member_has_tokens(member_ids)):
+            return True
         with self._connection() as conn:
             cur = conn.cursor()
             # (1) household-keyed history (multi-account era rows)
@@ -13946,6 +13964,23 @@ class Database:
                 if row:
                     return True
         return False
+
+    def _any_member_has_tokens(self, member_ids) -> bool:
+        """True if any of these user_ids has a user_tokens row (i.e. an inbox
+        was connected at some point). Says nothing about whether the tokens
+        still WORK — a revoked-but-present row is deliberately still a yes, so
+        a live customer whose Google access lapsed keeps getting scheduled and
+        reaches the re-auth pause instead of vanishing from the scheduler.
+        Pure read; never raises on an empty list."""
+        if not member_ids:
+            return False
+        with self._connection() as conn:
+            placeholders = ",".join("?" for _ in member_ids)
+            row = conn.execute(
+                f"SELECT 1 FROM user_tokens WHERE user_id IN ({placeholders}) LIMIT 1",
+                member_ids,
+            ).fetchone()
+        return row is not None
 
     def fetch_household_recipients(self, household_id):
         """Return all delivery targets for a household digest.

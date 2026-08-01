@@ -638,8 +638,9 @@ class PostgresDatabase:
     def household_is_onboarded(self, household_id) -> bool:
         """True if a household is provably set up and should be scheduled.
         See database.py's docstring for the full (a)/(b) rationale
-        (onboarding_complete OR a prior digest_history send, keyed by
-        household_id or any active member's user_id). Pure read.
+        ((onboarding_complete AND a connected inbox) OR a prior
+        digest_history send, keyed by household_id or any active member's
+        user_id). Pure read.
 
         The dynamic `IN (?, ?, ...)` placeholder-count building for
         member_ids becomes `= ANY(%s)` over the Python list — same
@@ -650,9 +651,10 @@ class PostgresDatabase:
         members = self.fetch_active_users_for_household(household_id)
         if not members:
             return False
-        if any(m.get('onboarding_complete') for m in members):
-            return True
         member_ids = [m['id'] for m in members if m.get('id')]
+        if (any(m.get('onboarding_complete') for m in members)
+                and self._any_member_has_tokens(member_ids)):
+            return True
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -669,6 +671,21 @@ class PostgresDatabase:
                 if cursor.fetchone():
                     return True
         return False
+
+    def _any_member_has_tokens(self, member_ids) -> bool:
+        """True if any of these user_ids has a user_tokens row. See
+        database.py's counterpart for why a present-but-dead token row still
+        counts. `IN (?, ?, ...)` becomes `= ANY(%s)` over the Python list,
+        same as household_is_onboarded's own member-keyed lookup."""
+        if not member_ids:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM user_tokens WHERE user_id = ANY(%s) LIMIT 1",
+                (member_ids,),
+            )
+            return cursor.fetchone() is not None
 
     def fetch_household_recipients(self, household_id):
         """Return all delivery targets for a household digest: household

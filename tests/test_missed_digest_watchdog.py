@@ -66,6 +66,15 @@ def _mk_household(db, email, digest_time='07:00', tz='America/New_York',
         (digest_time, tz, freq, days, hh_id))
     conn.commit()
     conn.close()
+    if onboarded:
+        # ...and a connected inbox, which household_is_onboarded requires
+        # alongside the flag since 2026-07-31 (email-first signup). Same
+        # rationale as trial_ends_at above: without it the fixture describes a
+        # half-finished account the scheduler never touches, so every "should
+        # have received a digest" assertion would be testing the wrong thing.
+        # After conn.close() on purpose — the raw connection above holds a
+        # write lock until it commits, and SQLite would reject this insert.
+        db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     return uid, hh_id
 
 
