@@ -416,16 +416,18 @@
     /* HOW-IT-WORKS FIGURE (2026-08-01). Full-bleed within the reading
        column, capped so it never dwarfs the steps underneath it. */
     .lp-how-figure {
-        max-width: 940px;
-        margin: 30px auto 6px;
+        max-width: 1020px;
+        margin: 26px auto 4px;
     }
     .lp-how-figure img {
         width: 100%; height: auto; display: block;
-        border-radius: 16px;
+        /* No border-radius and no shadow: the rounded corner was what made
+           this read as a card sitting ON the page rather than part of it
+           (founder 2026-08-01, "the image needs to blend in"). The edges
+           are feathered in the asset itself instead. */
     }
     @media (max-width: 640px) {
         .lp-how-figure { margin: 22px auto 2px; }
-        .lp-how-figure img { border-radius: 12px; }
     }
     .lp-soon-pill {
         display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
