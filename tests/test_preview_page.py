@@ -10,12 +10,12 @@ never competes with the real homepage in search.
 
 # Anchors that identify the R2 copy/layout.
 R2_STRINGS = [
-    # Hero rewritten 2026-07-29 (founder): "The kid inbox, handled. You do
-    # nothing." became "Never miss another school deadline." because "kid
+    # Hero history: "The kid inbox, handled. You do nothing." ->
+    # "Never miss another school deadline." (2026-07-29, because "kid
     # inbox" is a coined phrase, not a category a visitor arriving from an
-    # Instagram ad already has a name for.
-    'Never miss another',
-    'school deadline',
+    # Instagram ad already has a name for) -> "The mental load, lifted."
+    # (founder, 2026-08-01).
+    'The mental load, lifted.',
     'No new app. No manual event entry. Never forward another email.',
     'One step for you',
     'sorted in chronological order',   # step 02 copy (founder 2026-08-01)
@@ -75,10 +75,13 @@ class TestHomepageR2:
 
     def test_homepage_hero_headline(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'Never miss another' in body
-        assert 'school deadline' in body
-        # The old hero must not linger anywhere on the page.
+        assert 'The mental load, lifted.' in body
+        # The accent word is a COLOUR change, not italics (removed
+        # site-wide 2026-08-01), so the two-tone headline survives.
+        assert 'The mental load, <em>lifted.</em>' in body
+        # No previous hero may linger anywhere on the page.
         assert 'The kid inbox, handled' not in body
+        assert 'Never miss another school deadline' not in body
 
     def test_homepage_section_order(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -198,7 +201,7 @@ class TestPreviewPage:
         # even when HOMEPAGE_R2 is flipped off for the fleet.
         monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/preview').get_data(as_text=True)
-        assert 'Never miss another' in body
+        assert 'The mental load, lifted.' in body
         assert 'noindex, nofollow' in body
 
     def test_preview_section_order(self, client, app):
@@ -225,13 +228,14 @@ class TestSharePreviewMetadata:
 
     def test_homepage_title_matches_r2_hero(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert '<title>Never miss another school deadline. DailyNest.</title>' in body
+        assert '<title>The mental load, lifted. DailyNest.</title>' in body
+        assert 'The mental load, lifted.' in body   # and the H1 itself
 
     def test_homepage_og_tags_match_r2(self, client, app):
         body = client.get('/').get_data(as_text=True)
         # Share cards must carry the same promise as the page. A link pasted
         # into a group chat is often the first thing a parent sees.
-        assert 'Never miss another school deadline.' in body
+        assert 'The mental load, lifted.' in body
         assert 'og-image-r2.png' in body
         assert 'og-image-v2.png' not in body
 

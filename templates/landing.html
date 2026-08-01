@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}Never miss another school deadline. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}The mental load, lifted. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
 {% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 30-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 30-day trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 30-day free trial.{% endif %}{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
-{% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}Never miss another school deadline.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The mental load, lifted.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 {% block og_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 {% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, the kid inbox handled, you do nothing{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
 
-{% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}Never miss another school deadline.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}The mental load, lifted.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block twitter_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 
@@ -58,7 +58,9 @@
         font-weight: 400; font-size: 80px; line-height: 1.02; letter-spacing: -2.4px;
         color: var(--coral); margin: 0 0 22px 0; max-width: 580px;
     }
-    .lp-hero h1 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    /* Accent = COLOUR only. Italics removed from all copy 2026-08-01;
+       the blue is what carries the two-tone headline. */
+    .lp-hero h1 em { font-style: normal; color: var(--blue); font-weight: 400; }
     .lp-hero p.lede {
         font-family: 'Nunito', sans-serif; font-size: 17px; line-height: 1.55;
         color: var(--text-dim); margin: 0 0 28px 0; max-width: 460px; font-weight: 500;
@@ -111,7 +113,7 @@
     .dnd-headline { font-family: 'Fraunces', Georgia, serif; font-size: 16px; font-weight: 400;
                     line-height: 1.1; letter-spacing: -0.3px; color: var(--coral);
                     margin: 0 0 5px; }
-    .dnd-headline em { color: var(--blue); font-style: italic; }
+    .dnd-headline em { color: var(--blue); font-style: normal; }
     .dnd-divider { display: flex; gap: 6px; margin: 8px 0 0; }
     .dnd-divider i { width: 4px; height: 5px; border-radius: 50%; background: var(--line); display: block; }
     .dnd-divider i:nth-child(2) { background: var(--coral); }
@@ -362,7 +364,7 @@
         font-weight: 400; font-size: 48px; line-height: 1.05; letter-spacing: -1.2px;
         color: var(--ink); margin: 0 0 20px 0; max-width: 720px;
     }
-    .lp-section-h2 em { font-style: italic; color: var(--blue); font-weight: 400; }
+    .lp-section-h2 em { font-style: normal; color: var(--blue); font-weight: 400; }
     .lp-block.center .lp-section-h2 { margin-left: auto; margin-right: auto; }
     .lp-section-body {
         font-family: 'Nunito', sans-serif; font-size: 16px; line-height: 1.65;
@@ -371,7 +373,7 @@
     .lp-subbeat-h3 { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 36px;
                      line-height: 1.1; letter-spacing: -0.8px; color: var(--ink); margin: 0 0 16px;
                      max-width: 480px; }
-    .lp-subbeat-h3 em { font-style: italic; color: var(--blue); }
+    .lp-subbeat-h3 em { font-style: normal; color: var(--blue); }
 
     /* HOW IT WORKS */
     .lp-how-grid {
@@ -712,7 +714,7 @@
            category she already has a name for, and comprehension on a
            phone from an ad has to be near-instant. Explicit beats
            clever here. #}
-        <h1>Never miss another school deadline.</h1>
+        <h1>The mental load, <em>lifted.</em></h1>
         {%- else %}
         <h1>Everything for your kids. Finally in one place.</h1>
         {%- endif %}
