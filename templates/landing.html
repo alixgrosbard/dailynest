@@ -354,6 +354,19 @@
     /* SECTION BLOCKS */
     .lp-block { max-width: 1100px; margin: 0 auto; padding: 72px 48px; }
     .lp-block.center { text-align: center; }
+    /* HERO EYEBROW (2026-08-01). Emotional hook above the literal H1:
+       she feels it, then reads what it is. Slightly larger than a section
+       eyebrow because it opens the page. */
+    .lp-hero-eyebrow {
+        font-family: Nunito, sans-serif;
+        font-size: 13px; font-weight: 800; color: var(--coral);
+        letter-spacing: 2.2px; text-transform: uppercase;
+        margin: 0 0 18px 0;
+    }
+    @media (max-width: 640px) {
+        .lp-hero-eyebrow { font-size: 11.5px; letter-spacing: 1.8px;
+                           margin-bottom: 14px; }
+    }
     .lp-section-eyebrow {
         font-size: 12px; font-weight: 800; color: var(--coral);
         letter-spacing: 2.4px; text-transform: uppercase; margin-bottom: 12px;
@@ -696,6 +709,9 @@
 <!-- HERO -->
 <section class="lp-hero">
     <div>
+        {%- if preview_r2 and hero_variant != 'mothers-day' %}
+        <div class="lp-hero-eyebrow">Stop being the only one who remembers</div>
+        {%- endif %}
         {% if hero_variant == 'mothers-day' %}
         <div class="lp-mothers-day-eyebrow">MOTHER'S DAY GIFT &middot; 30 DAYS FREE</div>
         <h1>Never forget picture day again.</h1>
@@ -987,7 +1003,7 @@
         styled like the capture section's header so it centers identically. #}
     <div style="text-align:center; max-width: 720px; margin: 0 auto;">
         <div class="lp-section-eyebrow">Share the load</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">You stopped being <em>the one who remembers.</em></h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, <em>one briefing.</em></h2>
         <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}Your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
         <p style="font-family: 'Fraunces', Georgia, serif; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
     </div>
