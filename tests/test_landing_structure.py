@@ -116,45 +116,21 @@ def test_texting_copy_has_no_em_dashes(app):
     assert '—' not in html[i - 200:i + 900]
 
 
-# ---- hero "works with" row (founder 2026-07-31) --------------------------
-
-def test_hero_works_with_row_renders(app):
-    html = _r2_html(app)
-    assert 'Works with Gmail, text, WhatsApp, and more' in html
-    assert html.count('lp-works-ico') >= 3
-
-
-def test_whatsapp_mark_is_the_real_logo_inline(app):
-    """Founder 2026-08-01: use the real mark, the integration is coming.
-    Still inline (CSP-safe, can't 404) and in WhatsApp's own green so it
-    reads as the brand rather than a generic bubble."""
-    html = _r2_html(app)
-    assert 'lp-works-wa' in html
-    assert '#25D366' in html
-    assert 'M17.472 14.382' in html      # the official glyph path
-
-
-def test_works_with_icons_are_inline_and_load_nothing(app):
-    """Inline SVG only. An external logo would break under CSP, 404 in
-    dev, and (for WhatsApp) imply a partnership we don't have."""
-    html = _r2_html(app)
-    i = html.find('class="lp-works"')
-    row = html[i:i + 2000]
-    assert '<svg' in row
-    assert 'http' not in row
-    assert '<img' not in row
-
-
-def test_works_with_row_is_described_for_screen_readers(app):
-    html = _r2_html(app)
-    assert 'aria-label="Works with Gmail, text messages, WhatsApp, ' \
-           'and more"' in html
-
+# ---- hero (works-with row removed 2026-08-01 at founder request) --------
+# The row and its four tests are gone with the feature. Kicker + the
+# once-only no-app claim are still worth pinning.
 
 def test_hero_kicker_is_the_three_promises(app):
     html = _r2_html(app)
     assert 'No new app. No manual event entry. Never forward another ' \
            'email.' in html
+
+
+def test_no_works_with_row_remains(app):
+    """Deleted 2026-08-01. Nothing should reference it."""
+    html = _r2_html(app)
+    assert 'lp-works' not in html
+    assert 'Works with Gmail' not in html
 
 
 def test_no_app_claim_appears_once_not_twice(app):

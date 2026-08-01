@@ -413,33 +413,6 @@
         font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.6;
         color: var(--text-dim); margin: 0; font-weight: 500;
     }
-    /* WORKS-WITH ROW (hero, 2026-07-31 founder). A single quiet line of
-       glyphs answering "will this fit how info already reaches me?" before
-       she scrolls. Deliberately monochrome and small: these are capability
-       hints, not partner badges, and DailyNest has no API integration with
-       WhatsApp — she screenshots or forwards, same as any other source.
-       Inline SVG so nothing loads off-host (CSP) and nothing 404s. */
-    .lp-works {
-        display: flex; align-items: center; justify-content: center;
-        gap: 18px; margin: 18px 0 4px; flex-wrap: wrap;
-    }
-    .lp-works svg { width: 22px; height: 22px; display: block; }
-    .lp-works .lp-works-ico {
-        color: var(--text-mute, #6e6e78); opacity: .78;
-    }
-    /* WhatsApp keeps its own brand green so it reads as the real mark.
-       Sized to match the outline glyphs' optical weight (a filled shape
-       reads heavier than a stroke at the same box size). */
-    .lp-works .lp-works-wa { color: #25D366; display: block; }
-    .lp-works .lp-works-wa svg { width: 20px; height: 20px; display: block; }
-    .lp-works-cap {
-        font-family: Nunito, sans-serif; font-size: 13px; font-weight: 600;
-        color: var(--text-mute, #6e6e78); letter-spacing: .2px;
-    }
-    @media (max-width: 520px) {
-        .lp-works { gap: 14px; }
-        .lp-works-cap { width: 100%; text-align: center; margin-top: 2px; }
-    }
     .lp-soon-pill {
         display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
         font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
@@ -707,25 +680,25 @@
     <div>
         {% if hero_variant == 'mothers-day' %}
         <div class="lp-mothers-day-eyebrow">MOTHER'S DAY GIFT &middot; 30 DAYS FREE</div>
-        <h1>Never forget <em>picture day</em> again.</h1>
+        <h1>Never forget picture day again.</h1>
         <p class="lede"><strong style="color: var(--blue); font-weight: 700;">Free for 30 days for Mother's Day.</strong> DailyNest reads every school, camp, and activity email and sends her one daily summary. Card on file, $0 charged for 30 days.</p>
         {% elif hero_variant == 'picture-day' %}
-        <h1>Never forget <em>picture day</em> again.</h1>
+        <h1>Never forget picture day again.</h1>
         <p class="lede">Permission slips. Field trips. Spirit days. Snack signups. DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.</p>
         {% elif hero_variant == 'back-to-school' %}
-        <h1>The first week of school. <em>Already handled.</em></h1>
+        <h1>The first week of school. Already handled.</h1>
         <p class="lede">Supply lists, forms, pickup changes, first-day logistics. Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.</p>
         {%- elif landing_v3 %}
         {%- if headline_variant == 'remember' %}
-        <h1>You don't have to be <em>the family's memory.</em></h1>
+        <h1>You don't have to be the family's memory.</h1>
         {%- elif preview_r2 %}
         {#- 2026-07-29 founder: "kid inbox" is clever but it is not a
            category she already has a name for, and comprehension on a
            phone from an ad has to be near-instant. Explicit beats
            clever here. #}
-        <h1>Never miss another <em>school deadline.</em></h1>
+        <h1>Never miss another school deadline.</h1>
         {%- else %}
-        <h1>Everything for your kids. <em>Finally in one place.</em></h1>
+        <h1>Everything for your kids. Finally in one place.</h1>
         {%- endif %}
         {#- Founder call 2026-07-16 (Option A): the subhead's closing triplet
             moved into the bold kicker below — shorter hero, the eight-word
@@ -736,41 +709,11 @@
         <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week.</p>
         {%- endif %}
         {%- else %}
-        <h1>Every kid email. <em>One daily briefing.</em></h1>
+        <h1>Every kid email. One daily briefing.</h1>
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
         {% endif %}
         {%- if landing_v3 %}
         <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No manual event entry. Never forward another email.{% else %}No new app. No new device. No extra work.{% endif %}</div>
-        {%- endif %}
-        {%- if preview_r2 %}
-        {#- Works-with row (founder 2026-07-31). Answers "does this fit how
-            information already reaches me?" in the hero, before she has to
-            scroll to the texting section to find out. Monochrome glyphs, not
-            partner logos: we have no WhatsApp integration, she just sends us
-            a screenshot, and a full-color third-party logo would imply one. -#}
-        <div class="lp-works" role="img" aria-label="Works with Gmail, text messages, WhatsApp, and more">
-            <span class="lp-works-ico" aria-hidden="true">
-                {#- envelope -#}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4.5" width="20" height="15" rx="2.5"/><path d="M2.8 6.2 12 13l9.2-6.8"/></svg>
-            </span>
-            <span class="lp-works-ico" aria-hidden="true">
-                {#- speech bubble -#}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.5 9.5 0 0 1-2.9-.4L3 21l1.6-4.6A8.2 8.2 0 0 1 3 11.5a8.4 8.4 0 0 1 9-8.4 8.4 8.4 0 0 1 9 8.4z"/></svg>
-            </span>
-            <span class="lp-works-wa" aria-hidden="true">
-                {#- WhatsApp official glyph. Founder 2026-08-01: use the real
-                    mark, the integration is on the roadmap. Kept in WhatsApp
-                    green so it reads as the actual brand rather than a
-                    generic bubble; inline path, so still nothing loads
-                    off-host. -#}
-                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.872.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413"/></svg>
-            </span>
-            <span class="lp-works-ico" aria-hidden="true">
-                {#- camera (a photo of the flyer) -#}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A2 2 0 0 1 5 6.5h2.2l1.3-2h7l1.3 2H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.4"/></svg>
-            </span>
-            <span class="lp-works-cap">Works with Gmail, text, WhatsApp, and more</span>
-        </div>
         {%- endif %}
         {#- Secondary CTA added 2026-07-29 (founder). Every path off this page
             used to end at the Google consent screen, so a visitor who was not
@@ -807,7 +750,7 @@
                 </div>
                 <div class="dnd-email">
                     <div class="dnd-brand"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></div>
-                    <h2 class="dnd-headline">This week <em>ahead, Sarah.</em></h2>
+                    <h2 class="dnd-headline">This week ahead, Sarah.</h2>
                     <div class="dnd-divider"><i></i><i></i><i></i></div>
 
                     <p class="dnd-eyebrow">Today</p>
@@ -861,7 +804,7 @@
 <!-- BACK-TO-SCHOOL PROOF POINTS -->
 <section class="lp-block center">
     <div class="lp-section-eyebrow">What September looks like</div>
-    <h2 class="lp-section-h2">Every first-week pileup, <em>sorted for you.</em></h2>
+    <h2 class="lp-section-h2">Every first-week pileup, sorted for you.</h2>
 
     <div class="lp-how-grid">
         <div class="lp-how-step">
@@ -916,7 +859,7 @@
 <!-- HOW IT WORKS -->
 <section class="lp-block center">
     <div class="lp-section-eyebrow">How it works</div>
-    <h2 class="lp-section-h2">{% if preview_r2 %}One step for you. <em>Then we do the rest.</em>{% else %}Three steps. <em>Ninety seconds a day.</em>{% endif %}</h2>
+    <h2 class="lp-section-h2">{% if preview_r2 %}One step for you. Then we do the rest.{% else %}Three steps. Ninety seconds a day.{% endif %}</h2>
 
     <div class="lp-how-grid">
         <div class="lp-how-step">
@@ -948,7 +891,7 @@
 <!-- CAPTURE (v3) — promoted directly after How it works -->
 <section class="lp-block center">
     <div class="lp-section-eyebrow">However it arrives</div>
-    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">However it arrives, <em>it lands in the briefing.</em></h2>
+    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">However it arrives, it lands in the briefing.</h2>
 
     <div class="lp-capture-grid">
         <div class="lp-capture-card">
@@ -995,7 +938,7 @@
     {%- if not landing_v3 %}
     <div style="text-align:center; max-width: 720px; margin: 0 auto 56px;">
         <div class="lp-section-eyebrow">What makes DailyNest different</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share the load. <em>Remember the moments.</em></h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Share the load. Remember the moments.</h2>
     </div>
     {%- endif %}
 
@@ -1006,7 +949,7 @@
         styled like the capture section's header so it centers identically. #}
     <div style="text-align:center; max-width: 720px; margin: 0 auto;">
         <div class="lp-section-eyebrow">Share the load</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, <em>one briefing.</em></h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, one briefing.</h2>
         <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}Your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
         <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
     </div>
@@ -1014,7 +957,7 @@
     <div class="lp-feature-split">
         <div class="lp-feature-content">
             <div class="lp-section-eyebrow" style="color: var(--blue);">Share the load</div>
-            <h3 class="lp-subbeat-h3">Who's <em>got it?</em></h3>
+            <h3 class="lp-subbeat-h3">Who's got it?</h3>
             <p class="lp-section-body">Two parents read the same briefing. But the remembering still defaults to one of you. Add your co-parent and the same briefing lands in their inbox every morning. Connect both inboxes and DailyNest reads the school mail that only ever goes to one of you.</p>
             <p class="lp-section-body">Co-parent. Sitter. Grandparent. Anyone who helps run your week. They get the same briefing in their own inbox. No account, no app.</p>
             <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 0;">A quiet end to "I thought you had it."</p>
@@ -1046,7 +989,7 @@
             </div>
             <div class="lp-ov-result">
                 <div class="lp-ov-result-eyebrow">Tomorrow's briefing</div>
-                <p class="lp-ov-result-text"><em>Today, Jordan is taking Lily to Sophia's party at 2.</em></p>
+                <p class="lp-ov-result-text">Today, Jordan is taking Lily to Sophia's party at 2.</p>
             </div>
         </div>
     </div>
@@ -1058,14 +1001,14 @@
     <div class="lp-feature-split reversed" style="margin-top: 88px;">
         <div class="lp-feature-content">
             <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
-            <h3 class="lp-subbeat-h3">A timeline of <em>their year.</em></h3>
+            <h3 class="lp-subbeat-h3">A timeline of their year.</h3>
             <p class="lp-section-body">Tap your kid's name in any briefing. You'll land on a timeline of their year. Field trips. Lost teeth. Camp drop-offs. Spirit days.</p>
             <p class="lp-section-body">By the end of the year, every "what week was that thing" is sorted by month, waiting for you.</p>
         </div>
         <div class="lp-tl-vis">
             <div class="lp-tl-head">
                 <div class="lp-tl-eyebrow">Lily · 4th grade</div>
-                <h3 class="lp-tl-title">Lily's <em>year so far.</em></h3>
+                <h3 class="lp-tl-title">Lily's year so far.</h3>
             </div>
             <div class="lp-tl-track">
                 <div class="lp-tl-month">May 2026</div>
@@ -1115,7 +1058,7 @@
     <div class="lp-faq-inner">
         <div class="lp-faq-head">
             <div class="lp-section-eyebrow">Parents usually ask</div>
-            <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A few <em>questions.</em></h2>
+            <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A few questions.</h2>
         </div>
         {# "Wait, you read my email?" REMOVED 2026-07-29 (founder: "its too
            defensive"). Putting the objection in our own mouth, in the
@@ -1217,7 +1160,7 @@
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Capture from anywhere</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. <em>You send us the rest.</em></h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. You send us the rest.</h2>
         <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, we text you. And we know information comes at you from everywhere: the class WhatsApp, another parent's text, a flyer taped to the door. Text it over and it lands in tomorrow's digest.</p>
     </div>
     <div class="dnx-stage">
@@ -1283,7 +1226,7 @@
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Remember the moments</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A timeline of <em>their year.</em></h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">A timeline of their year.</h2>
     </div>
     <div class="lp-feature-split reversed">
         <div class="lp-feature-content">
@@ -1293,7 +1236,7 @@
         <div class="lp-tl-vis">
             <div class="lp-tl-head">
                 <div class="lp-tl-eyebrow">Lily · 4th grade</div>
-                <h3 class="lp-tl-title">Lily's <em>year so far.</em></h3>
+                <h3 class="lp-tl-title">Lily's year so far.</h3>
             </div>
             <div class="lp-tl-track">
                 <div class="lp-tl-month">May 2026</div>
@@ -1367,13 +1310,13 @@
 <section class="lp-block center">
     {% if hero_variant == 'mothers-day' %}
     <div class="lp-section-eyebrow" style="color: var(--coral-deep);">Mother's Day cohort &middot; 30 days free</div>
-    <h2 class="lp-section-h2">One plan. <em>Free for 30 days.</em></h2>
+    <h2 class="lp-section-h2">One plan. Free for 30 days.</h2>
     {% else %}
     <div class="lp-section-eyebrow">What you'll get</div>
     {%- if landing_v3 %}
-    <h2 class="lp-section-h2">One membership. <em>Everything covered.</em></h2>
+    <h2 class="lp-section-h2">One membership. Everything covered.</h2>
     {%- else %}
-    <h2 class="lp-section-h2">One plan. <em>Both parents.</em></h2>
+    <h2 class="lp-section-h2">One plan. Both parents.</h2>
     {%- endif %}
     {% endif %}
 
@@ -1492,7 +1435,7 @@
 <!-- CLOSER -->
 <div class="lp-closer">
     {% if hero_variant == 'mothers-day' %}
-    <h2>30 days free for Mother's Day. <em>Cancel in two clicks.</em></h2>
+    <h2>30 days free for Mother's Day. Cancel in two clicks.</h2>
     <a href="{{ url_for('auth_login') }}?cohort=mothersday" class="cta">Get 30 days free</a>
     {#- "June 9" deleted 2026-07-30: a hardcoded charge date from the May
         Mother's Day campaign that has been wrong on a pricing line ever since.
@@ -1501,7 +1444,7 @@
         the dashboard that POSTs to the Stripe portal. -#}
     <div class="note">Card on file. $0 charged for 30 days. Cancel anytime from your dashboard.</div>
     {% else %}
-    <h2>Try it free for 30 days. <em>Cancel in two clicks.</em></h2>
+    <h2>Try it free for 30 days. Cancel in two clicks.</h2>
     <a href="{{ signup_cta_url }}" class="cta">Start your 30-day free trial</a>
     <div class="note">Read-only Gmail access. Cancel anytime from your dashboard.</div>
     {% endif %}
