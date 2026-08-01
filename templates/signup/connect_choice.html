@@ -19,8 +19,17 @@
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 10px;">
     {{ copy.CONNECT_CHOICE_SUB }}
   </p>
-  <p style="font-family:Nunito,sans-serif;font-weight:800;font-size:17px;color:var(--ink);margin:0 0 22px;word-break:break-word;">
+  {# The address, LABELLED as the destination, with a way back to change it.
+     Unlabelled it reads as "the account" rather than "where your briefings
+     go", and on the direct path nothing else ever proves she can read it. #}
+  <p style="font-family:Nunito,sans-serif;font-size:14px;line-height:1.5;color:var(--text-dim);margin:0 0 2px;">
+    {{ copy.CONNECT_CHOICE_DESTINATION }}
+  </p>
+  <p style="font-family:Nunito,sans-serif;font-weight:800;font-size:17px;color:var(--ink);margin:0 0 6px;word-break:break-word;">
     {{ account_email }}
+  </p>
+  <p style="font-family:Nunito,sans-serif;font-size:14px;line-height:1.5;margin:0 0 22px;">
+    <a href="{{ url_for('signup_start') }}" style="color:var(--blue);">{{ copy.CONNECT_CHOICE_DESTINATION_FIX }}</a>
   </p>
 
   {% if in_app and inapp_reason %}

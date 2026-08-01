@@ -7063,6 +7063,28 @@ def _signup_account_or_none(db):
     return db.get_user(session['user_id'])
 
 
+def _clear_abandoned_connect() -> None:
+    """Drop a connect handoff that never came back from Google.
+
+    signup_connect_now writes connect_account_id BEFORE the hop to Google, and
+    only a completed callback pops it. Tap the button, abandon at the Google
+    screen, come back, and that key is still sitting in the browser aimed at an
+    account nobody has claimed yet. The next OAuth completion in that browser,
+    with ANY Google account, then goes down _handle_connect_callback and
+    attaches that mailbox to her row: no second users row, so nothing looks
+    wrong, and her address starts receiving briefings built from someone else's
+    inbox. The same stale key also diverts a REAL returning customer into that
+    branch, where guard (a) refuses them their own login.
+
+    Every fork route calls this because being ON the fork means she is, by
+    definition, not mid-OAuth. signup_connect_now calls it too and then sets
+    the key again: clear-then-set, so the one route that legitimately writes it
+    still can.
+    """
+    session.pop('connect_account_id', None)
+    session.pop('connect_token', None)
+
+
 @app.route('/signup/connect', methods=['GET'])
 def signup_connect_choice():
     """The fork: connect right here, or have the link mailed.
@@ -7084,6 +7106,8 @@ def signup_connect_choice():
     user = _signup_account_or_none(db)
     if not user:
         return redirect(url_for('signup_start'))
+
+    _clear_abandoned_connect()
 
     detected = inapp_browser.detect(request.headers.get('User-Agent'))
     return render_template(
@@ -7120,11 +7144,12 @@ def signup_connect_now():
     if not user:
         return redirect(url_for('signup_start'))
 
-    session['connect_account_id'] = user['id']
-    # No token exists on this path. Popped rather than left, so a stale one
+    # Clear THEN set. The clear drops any handoff from an earlier tap she
+    # abandoned at Google, and no token exists on this path, so a stale one
     # from an earlier mailed link cannot be consumed by a connect it had
     # nothing to do with.
-    session.pop('connect_token', None)
+    _clear_abandoned_connect()
+    session['connect_account_id'] = user['id']
     if user.get('email'):
         session['oauth_login_hint'] = user['email']
     print(f"[Signup] direct connect from fork for account={user['id']}")
@@ -7144,6 +7169,9 @@ def signup_connect_email():
     if not user:
         return redirect(url_for('signup_start'))
 
+    # She is going to her inbox, not to Google. Anything left from a tap she
+    # abandoned at the Google screen is dead.
+    _clear_abandoned_connect()
     _mail_connect_link(user, (request.remote_addr or '').strip(),
                        reason='chose_email')
     if user.get('email'):
