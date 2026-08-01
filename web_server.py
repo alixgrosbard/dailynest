@@ -2054,6 +2054,21 @@ def _inject_home_v4():
 
 
 @app.context_processor
+def _inject_back_to_school_promo():
+    """Expose back_to_school_promo_on to every template that renders the
+    pricing card, so the DISPLAYED price can never drift from what
+    create_checkout_session actually charges (billing.py is the single
+    source of truth for both). Fail-closed to the regular price on any
+    error — a promo that fails to detect as active just means someone
+    pays full price, not the reverse."""
+    try:
+        from billing import back_to_school_promo_active
+        return {'back_to_school_promo_on': back_to_school_promo_active()}
+    except Exception:
+        return {'back_to_school_promo_on': False}
+
+
+@app.context_processor
 def _inject_card_free():
     """Expose card_free_on to every template so no customer-facing surface can
     claim we require a credit card while CARD_FREE_TRIAL_ENABLED is on.

@@ -83,6 +83,83 @@ def trial_days_for_cohort(cohort) -> int:
     return TRIAL_DAYS
 
 
+# ---------------------------------------------------------------------------
+# BACK TO SCHOOL PROMO (2026-08-01, founder campaign)
+# ---------------------------------------------------------------------------
+# $9.99/mo billed annually ($119/yr, was $240/yr) and $14/mo billed monthly
+# (was $24/mo, $168/yr). Deliberately NOT $12/mo: at $12 the monthly plan
+# saved MORE per year ($144) than annual ($121), which would have pushed
+# people toward the cadence we want them to avoid. At $14, annual still
+# wins ($121 saved vs $120), and choosing annual over monthly during the
+# promo saves $49/yr instead of $25/yr.
+#
+# NEW SIGNUPS ONLY. This does not touch anyone already subscribed — an
+# existing customer keeps the price she signed up at. Repricing live
+# subscriptions is a distinct, much bigger decision (it touches money for
+# people who did nothing to trigger it) and is not part of this campaign
+# unless the founder explicitly asks for it.
+#
+# FOREVER, not one-time: duration='forever' means this is a locked-in rate
+# for as long as she stays subscribed, not a first-invoice-only discount.
+# That is what "back to school pricing" reads as to a customer, and it is
+# the standard shape for this kind of SaaS promo.
+BACK_TO_SCHOOL_PROMO_CUTOFF = '2026-09-15'  # inclusive, end of day ET
+BACK_TO_SCHOOL_COUPON_ANNUAL_ID = 'dailynest-back-to-school-2026-annual'
+BACK_TO_SCHOOL_COUPON_MONTHLY_ID = 'dailynest-back-to-school-2026-monthly'
+# $240 -> $119 = $121 off; $24/mo -> $14/mo = $10 off. amount_off (exact
+# cents), not percent_off — 119/240 isn't a clean percentage, and an exact
+# dollar coupon can never round to a cent different from what the page
+# displays.
+BACK_TO_SCHOOL_ANNUAL_AMOUNT_OFF = 12100
+BACK_TO_SCHOOL_MONTHLY_AMOUNT_OFF = 1000
+
+
+def back_to_school_promo_active(now=None) -> bool:
+    """True through the end (inclusive) of BACK_TO_SCHOOL_PROMO_CUTOFF,
+    America/New_York (matches the rest of the founder's business clock).
+    force=True via the env override lets admin preview/QA regardless of
+    the date; force=False lets it be killed instantly without a code
+    change if the campaign needs to end early."""
+    override = (os.environ.get('BACK_TO_SCHOOL_PROMO_FORCE', '') or '').strip().lower()
+    if override in ('1', 'true', 'yes', 'on'):
+        return True
+    if override in ('0', 'false', 'no', 'off'):
+        return False
+    try:
+        import pytz
+        tz = pytz.timezone('America/New_York')
+        _now = now.astimezone(tz) if now else datetime.now(tz)
+        cutoff = tz.localize(
+            datetime.strptime(BACK_TO_SCHOOL_PROMO_CUTOFF, '%Y-%m-%d')
+        ).replace(hour=23, minute=59, second=59)
+        return _now <= cutoff
+    except Exception as e:                            # noqa: BLE001
+        print(f"[back-to-school] date check failed, defaulting OFF: {e}")
+        return False
+
+
+def ensure_back_to_school_coupon(cadence: str = 'annual') -> str:
+    """Idempotent create-if-absent, same pattern as ensure_retention_coupon.
+    annual  -> $121 off a $240 list price, forever (effective $119/yr)
+    monthly -> $10 off a $24/mo list price, forever (effective $14/mo)"""
+    if cadence == 'monthly':
+        coupon_id = BACK_TO_SCHOOL_COUPON_MONTHLY_ID
+        kwargs = {'amount_off': BACK_TO_SCHOOL_MONTHLY_AMOUNT_OFF,
+                 'currency': 'usd', 'duration': 'forever',
+                 'name': 'Back to school 2026: $14/mo'}
+    else:
+        coupon_id = BACK_TO_SCHOOL_COUPON_ANNUAL_ID
+        kwargs = {'amount_off': BACK_TO_SCHOOL_ANNUAL_AMOUNT_OFF,
+                 'currency': 'usd', 'duration': 'forever',
+                 'name': 'Back to school 2026: $119/yr'}
+    try:
+        stripe.Coupon.create(id=coupon_id, **kwargs)
+    except stripe.error.InvalidRequestError as e:
+        if 'already exists' not in str(e).lower():
+            raise
+    return coupon_id
+
+
 def ensure_retention_coupon(cadence: str = 'annual') -> str:
     """Return the retention coupon id for this billing cadence, creating it in
     Stripe if absent.
@@ -308,6 +385,21 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     # number can never drift between the grant, the column, and the copy.
     trial_days = trial_days_for_cohort(cohort)
 
+    # BACK TO SCHOOL PROMO. Household is retired (single price for
+    # everyone), so this only ever applies to the individual annual/monthly
+    # prices the toggle actually offers. Resolved from the SAME plan/cadence
+    # inputs _resolve_price_id used, so the coupon can never apply to a
+    # price other than the one just resolved.
+    _promo_coupon_id = None
+    if back_to_school_promo_active():
+        _promo_cadence = 'monthly' if (plan == 'monthly' or cadence == 'monthly') else 'annual'
+        try:
+            _promo_coupon_id = ensure_back_to_school_coupon(_promo_cadence)
+        except Exception as e:                        # noqa: BLE001
+            print(f"[back-to-school] coupon ensure failed, checkout proceeds "
+                  f"at list price: {e}")
+            _promo_coupon_id = None
+
     # Pin to the existing clock when there is one, else grant the cohort trial.
     _sub_data = {'metadata': {'signup_cohort': cohort or ''}}
     _pinned = _trial_end_timestamp(existing_trial_ends_at)
@@ -319,14 +411,13 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     else:
         _sub_data['trial_period_days'] = trial_days
 
-    session = stripe.checkout.Session.create(
+    _checkout_kwargs = dict(
         mode='subscription',
         line_items=[{
             'price': price_id,
             'quantity': 1,
         }],
         subscription_data=_sub_data,
-        allow_promotion_codes=True,
         # Card required up front. Stripe still honors the trial period
         # set above, so users aren't charged until the trial ends, but the card has
         # to be on file before the trial starts.
@@ -338,6 +429,18 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
         # setup" page rather than letting them slip into the dashboard.
         cancel_url=f'{base_url}billing/setup-required',
     )
+    if _promo_coupon_id:
+        # Stripe REJECTS a session that sets both `discounts` and
+        # `allow_promotion_codes` (real API constraint, not a style
+        # choice) — so an auto-applied promo and the customer-typed-code
+        # field are mutually exclusive per session. The promo wins: it is
+        # what the page just showed her, so checkout must charge exactly
+        # that, not something a typed code could override.
+        _checkout_kwargs['discounts'] = [{'coupon': _promo_coupon_id}]
+    else:
+        _checkout_kwargs['allow_promotion_codes'] = True
+
+    session = stripe.checkout.Session.create(**_checkout_kwargs)
     return session.url
 
 

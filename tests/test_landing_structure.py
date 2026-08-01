@@ -210,19 +210,25 @@ def test_cadence_toggle_is_present_with_annual_preselected(app):
     assert 'aria-label="Billing cadence"' in html
 
 
-def test_pricing_card_opens_on_the_annual_price(app):
+def test_pricing_card_opens_on_the_annual_price(app, monkeypatch):
+    # Forced OFF: this asserts the REGULAR price, which the back-to-school
+    # promo (2026-08-01) would otherwise override for the real dates this
+    # test happens to run on.
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
     html = _r2_html(app)
     assert 'id="lp-price-amount">$20<' in html
 
 
-def test_server_cadence_copy_matches_the_js_default(app):
+def test_server_cadence_copy_matches_the_js_default(app, monkeypatch):
     """renderPrice() runs on load. If the server string differs, the copy
     visibly rewrites itself a beat after the page paints."""
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
     html = _r2_html(app)
     assert 'id="lp-price-cadence">when billed annually. Save 17% vs. ' \
            'paying monthly.<' in html
-    assert "return {amt: '$20', cad: 'when billed annually. Save 17% vs. " \
-           "paying monthly.'};" in html
+    # priceFor() gained `was`/`save` fields 2026-08-01 for the promo.
+    assert "return {amt: '$20', was: '', cad: 'when billed annually. " \
+           "Save 17% vs. paying monthly.', save: ''};" in html
 
 
 def test_monthly_selection_reaches_every_cta_not_just_the_card(app):
