@@ -413,6 +413,20 @@
         font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.6;
         color: var(--text-dim); margin: 0; font-weight: 500;
     }
+    /* HOW-IT-WORKS FIGURE (2026-08-01). Full-bleed within the reading
+       column, capped so it never dwarfs the steps underneath it. */
+    .lp-how-figure {
+        max-width: 940px;
+        margin: 30px auto 6px;
+    }
+    .lp-how-figure img {
+        width: 100%; height: auto; display: block;
+        border-radius: 16px;
+    }
+    @media (max-width: 640px) {
+        .lp-how-figure { margin: 22px auto 2px; }
+        .lp-how-figure img { border-radius: 12px; }
+    }
     .lp-soon-pill {
         display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
         font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
@@ -861,6 +875,19 @@
     <div class="lp-section-eyebrow">How it works</div>
     <h2 class="lp-section-h2">{% if preview_r2 %}One step for you. Then we do the rest.{% else %}Three steps. Ninety seconds a day.{% endif %}</h2>
 
+    {%- if preview_r2 %}
+    {#- Scattered-inbox -> one-digest graphic (founder 2026-08-01). Shows the
+        whole promise in one glance, above the three steps that explain it.
+        Rendered only when the file is present so a missing asset can never
+        leave a broken-image icon on the homepage. -#}
+    <div class="lp-how-figure">
+        <img src="{{ url_for('static', filename='how-it-works.png') }}"
+             alt="A scatter of school notes (picture day forms, health forms due Friday, library books back Tuesday, early dismissal 12:15) all converging into one DailyNest daily digest on a phone."
+             loading="lazy" width="2000" height="1175"
+             onerror="this.closest('.lp-how-figure').style.display='none'">
+    </div>
+    {%- endif %}
+
     <div class="lp-how-grid">
         <div class="lp-how-step">
             <div class="num">01</div>
@@ -870,12 +897,12 @@
         <div class="lp-how-step">
             <div class="num">02</div>
             <h3>We read &amp; sort</h3>
-            <p>{% if preview_r2 %}Camp deadlines, school forms, the half day nobody told you about. Read for you, ordered by what's urgent.{% else %}Camp deadlines, school forms, schedule changes. Read for you, ordered by what's urgent.{% endif %}</p>
+            <p>{% if preview_r2 %}Early dismissal, soccer practice schedule, school forms. Read for you, sorted in chronological order.{% else %}Camp deadlines, school forms, schedule changes. Read for you, ordered by what's urgent.{% endif %}</p>
         </div>
         <div class="lp-how-step">
             <div class="num">03</div>
             <h3>Read with coffee</h3>
-            <p>One briefing every day at the time you choose. Events, to-dos, calendar buttons. Tap any kid's name to see their year so far.</p>
+            <p>{% if preview_r2 %}One briefing every day at the time you choose. Events, to-dos, add-to-calendar buttons, all in one place.{% else %}One briefing every day at the time you choose. Events, to-dos, calendar buttons. Tap any kid's name to see their year so far.{% endif %}</p>
         </div>
     </div>
 </section>
@@ -1279,13 +1306,19 @@
 {%- endset -%}{#- Sections captured above, emitted per branch below. Non-preview order (v3 and old page) is byte-unchanged; preview_r2 reorders the middle to security -> texting -> share ahead of pricing and drops security's post-pricing slot. #}{%- if preview_r2 -%}
 <hr class="lp-divider">
 
+{#- ORDER (founder 2026-08-01): hero, testimonial, How It Works, TEXTING,
+    security, share-the-load, pricing, final CTA. Texting has moved twice:
+    below pricing on 07-29 ("dessert, not the meal"), above pricing on
+    07-31, and now directly after How It Works. The logic is consistent
+    even if the position wasn't: How It Works ends on "we read and sort",
+    and texting is the answer to "but some of it never reaches my inbox",
+    so the two beats belong adjacent. -#}
+{{ texting_block }}
+<hr class="lp-divider">
+
 {{ security_block }}
 <hr class="lp-divider">
 
-{#- TEXTING MOVED BELOW PRICING 2026-07-29 (founder): "It's a lovely
-    feature but it's dessert, not the meal." It used to sit here, between
-    security and share-the-load, three screens before a visitor had been
-    told the price. -#}
 {{ share_block }}
 <hr class="lp-divider">
 {%- elif landing_v3 -%}
@@ -1298,11 +1331,6 @@
 
 {{ share_block }}
 {%- if not landing_v3 %}{{ faq_block }}{% endif %}
-<hr class="lp-divider">
-{%- endif %}
-
-{%- if preview_r2 %}
-{{ texting_block }}
 <hr class="lp-divider">
 {%- endif %}
 
