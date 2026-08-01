@@ -138,3 +138,37 @@ def test_no_app_claim_appears_once_not_twice(app):
     body dropped it 2026-07-31 so the same claim isn't made twice."""
     html = _r2_html(app)
     assert 'No app to download' not in html
+
+
+def test_founder_section_order_2026_08_01(app):
+    """The founder's explicit running order. Texting has moved three times
+    in four days (below pricing 07-29, above pricing 07-31, after How It
+    Works 08-01), so pin the WHOLE sequence rather than one pairwise
+    relationship that the next move would silently satisfy."""
+    html = _r2_html(app)
+    order = [
+        ('Hero', 'lp-hero-kicker'),
+        ('Testimonial', 'Lauren, mom of 2'),
+        ('How It Works', 'One step for you'),
+        ('Texting', 'We text you first'),
+        ('Security', 'CASA VERIFIED'),
+        ('Share the load', 'Two parents,'),
+        ('Pricing', '<!-- PRICING -->'),
+        ('Final CTA', 'lp-card-cta'),
+    ]
+    pos = [(name, html.find(m)) for name, m in order]
+    for name, i in pos:
+        assert i != -1, f'{name} missing from the homepage'
+    assert [i for _, i in pos] == sorted(i for _, i in pos), \
+        f'sections out of order: {pos}'
+
+
+def test_how_it_works_figure_slot_is_present(app):
+    """The scattered-inbox graphic. Hidden by onerror rather than removed
+    if the file is absent, so a missing asset can never leave a broken
+    image icon on the homepage."""
+    html = _r2_html(app)
+    assert 'lp-how-figure' in html
+    assert 'how-it-works.png' in html
+    assert 'onerror=' in html
+    assert 'alt="A scatter of school notes' in html
