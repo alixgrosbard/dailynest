@@ -24,9 +24,12 @@ including negative cases. Nothing in this module touches Flask.
 `escape_url()` builds the platform-specific escape. Honest status of
 each mechanism:
 
-  iOS      `x-safari-https://...` — widely used, NOT documented by
-           Apple, and it can silently no-op. Never the only affordance:
-           callers must always render `escape_instructions()` too.
+  iOS      None. No button at all. We shipped `x-safari-https://...`; the
+           founder tested it on a real iPhone (iOS 26.5.2, then again with
+           Safari set as her default) and it silently did nothing both
+           times. See escape_url for the full note. iOS gets
+           `escape_instructions()` as the primary affordance instead,
+           because Instagram's own menu is a real control that works.
   Android  `intent://...#Intent;scheme=https;...;end` with the BROWSABLE
            category and NO package pin, so the OS opens the user's own
            default browser (Chrome, Samsung Internet, Firefox) rather
@@ -148,9 +151,29 @@ def escape_url(target_url, platform):
         return None
 
     if platform == 'ios':
-        # Undocumented but long-standing: iOS hands x-safari-<url> to
-        # Safari. The scheme prefix wraps the ENTIRE url, https:// and all.
-        return 'x-safari-' + url
+        # NO BUTTON ON iOS, AND THIS IS NOT AN OVERSIGHT. Do not "restore"
+        # x-safari-, and do not swap in x-web-search:// or googlechrome://
+        # hoping one of them lands.
+        #
+        # We shipped `x-safari-https://…` here. Founder tested it on a real
+        # iPhone, iOS 26.5.2, inside Instagram: the button did NOTHING. She
+        # then set Safari as her default browser and retested: STILL
+        # NOTHING. The URL we generated was correctly formed, so this is
+        # not a construction bug. `x-safari-` is undocumented by Apple and
+        # appears to be closed or blocked on current iOS, at least from
+        # inside Instagram's webview.
+        #
+        # A button that silently does nothing is worse than no button: she
+        # taps it, nothing happens, and she concludes the product is
+        # broken. And we cannot verify any replacement scheme from here, so
+        # guessing another one just ships the same failure with a different
+        # prefix.
+        #
+        # The path that DOES work on iOS is escape_instructions() below,
+        # because it drives Instagram's own menu instead of the OS. With
+        # this returning None the template drops the button entirely and
+        # promotes those instructions to the primary affordance.
+        return None
 
     if platform == 'android':
         parts = urlsplit(url)
@@ -215,15 +238,33 @@ def escape_promise(can_text=False) -> str:
 
 
 def escape_instructions(platform, app_name='') -> str:
-    """Always rendered, never conditional on the button working. The
-    x-safari- scheme can silently do nothing, and a dead button with no
-    second path is a dead end."""
+    """Always rendered. On Android it's the fallback under a button that
+    usually works; on iOS it IS the escape, because escape_url returns None
+    there (see the note in escape_url).
+
+    THE TWO LINES ARE WRITTEN IN DIFFERENT REGISTERS ON PURPOSE. Android
+    opens with "Nothing happened?" because it's catching a button that
+    misfired. iOS can't: there is no button above it to have failed, so the
+    same opener would be answering a question she never asked. It leads
+    with the instruction instead.
+
+    iOS names the control the way INSTAGRAM names it. The menu item reads
+    "Open in external browser", not "Open in Safari", and her default
+    browser may well not be Safari, so saying Safari sends her looking for
+    a row that isn't there.
+
+    Its second sentence pays off escape_reason (her password IS over
+    there), NOT escape_promise. With the phone form down, the promise line
+    sits two lines above this one and already says "one tap"; saying it
+    again here reads as filler.
+    """
     if platform == 'android':
         return ("Nothing happened? Tap the three dots at the top of this "
                 "screen, then Open in browser.")
     if platform == 'ios':
-        return ("Nothing happened? Tap the three dots at the top of this "
-                "screen, then Open in Safari.")
+        return ("Tap the three dots at the top right of this screen, then "
+                "Open in external browser. This page opens in your normal "
+                "browser, where your Google password is already saved.")
     return ("Copy this page's link and paste it into Safari or Chrome, "
             "then sign in there.")
 

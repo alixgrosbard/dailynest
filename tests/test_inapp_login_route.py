@@ -73,33 +73,69 @@ def test_flag_on_real_safari_gets_nothing(client, monkeypatch):
 
 
 def test_flag_on_instagram_ios_gets_the_escape(client, monkeypatch):
+    """iOS: the escape is the INSTRUCTIONS, and there is no button.
+
+    The x-safari- button was tested dead on the founder's own iPhone (iOS
+    26.5.2, Safari set as default, silent no-op). This pins that it is gone
+    from the page, not just unstyled.
+    """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     r = _get(client, INSTAGRAM_IOS)
     body = r.get_data(as_text=True)
     assert r.status_code == 200
     assert MARKER_MARKUP in body
-    assert 'href="x-safari-https://' in body
-    # The LABEL names no browser: x-safari- silently no-ops when Safari
-    # isn't her default, which is the founder's own phone. The
-    # instructions below it still say Safari, and should.
-    assert '>Open in external browser</a>' in body
-    # It says WHY. A bare label with no reason reads as a broken site.
+    # No dead button, by scheme and by element.
+    assert 'x-safari-' not in body
+    assert 'id="inapp-escape-btn"' not in body
+    assert '>Open in external browser</a>' not in body
+    # It says WHY. A bare instruction with no reason reads as a broken site.
     # (Jinja escapes the apostrophes; the browser renders them back.)
     assert "Instagram&#39;s browser can&#39;t see your saved Google password." in body
     # The Google button survives, de-emphasised, never removed.
     assert 'google-btn google-btn-quiet' in body
     assert 'Continue with Google' in body
-    # Instructions render alongside the button, not instead of it.
-    assert 'then Open in Safari.' in body
+    # The instructions carry Instagram's own menu wording, not Safari's.
+    assert 'then Open in external browser.' in body
+    assert 'Open in Safari' not in body
+
+
+def test_ios_instructions_render_as_the_hero_not_muted_helper_text(
+        client, monkeypatch):
+    """The failure this guards: dropping the button but leaving the
+    instructions styled as the 13px grey footnote they were when a button
+    sat above them. They are the only path out of the webview now, so they
+    render in the primary style, and the muted class must NOT be on them.
+    """
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    assert 'id="inapp-escape-do"' in body
+    assert 'class="inapp-escape-do"' in body
+    # The fallback element is not what rendered.
+    assert 'class="inapp-escape-help"' not in body
+    # With no form above it, it is not the demoted second option either.
+    assert 'inapp-escape-do has-form' not in body
+    # The three-dots cue, drawn to look like the control she is hunting for.
+    assert 'inapp-escape-dots' in body
 
 
 def test_flag_on_instagram_android_gets_an_intent(client, monkeypatch):
+    """UNCHANGED by the iOS button removal. intent:// is a real, documented
+    Android feature and nothing suggests it is broken, so Android keeps the
+    button as the primary affordance and the instructions as the quiet
+    fallback under it."""
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     body = _get(client, INSTAGRAM_ANDROID).get_data(as_text=True)
     assert 'href="intent://' in body
-    # Same generic label as iOS. The intent opens whatever her default
-    # browser is, so naming one would be a guess.
+    assert 'id="inapp-escape-btn"' in body
+    # Label names no browser: the intent opens whatever her default is.
     assert 'Open in external browser' in body
+    # Fallback styling, and NOT the hero styling iOS gets. Asserted on the
+    # ELEMENT: both rules live in the stylesheet on every platform.
+    assert 'class="inapp-escape-help"' in body
+    assert 'id="inapp-escape-do"' not in body
+    assert 'class="inapp-escape-do' not in body
+    assert '<span class="inapp-escape-dots"' not in body
     assert 'then Open in browser.' in body
 
 
@@ -109,7 +145,9 @@ def test_preview_override_works_without_the_flag(client, monkeypatch):
     monkeypatch.delenv('INAPP_BROWSER_HANDOFF', raising=False)
     body = _get(client, REAL_SAFARI, '/auth/login?inapp=1').get_data(as_text=True)
     assert MARKER_MARKUP in body
-    assert 'x-safari-' in body
+    # iOS preview: instructions, no button, since the scheme is dead.
+    assert 'x-safari-' not in body
+    assert 'id="inapp-escape-do"' in body
     body = _get(client, REAL_SAFARI,
                 '/auth/login?inapp=android').get_data(as_text=True)
     assert 'intent://' in body
@@ -131,13 +169,14 @@ def test_sms_flag_off_leaves_the_browser_button_primary(client, monkeypatch):
     """TONIGHT'S ACTUAL PROD STATE: INAPP_BROWSER_HANDOFF on,
     INAPP_SMS_HANDOFF_ENABLED off pending a carrier filing.
 
-    With no phone form there is no hero to demote the button in favour of,
-    so it keeps the filled-blue primary styling. The failure this guards is
-    shipping a screen whose only action is a greyed-out fallback.
+    ANDROID, because that is where a button still exists. With no phone
+    form there is no hero to demote it in favour of, so it keeps the
+    filled-blue primary styling. The failure this guards is shipping a
+    screen whose only action is a greyed-out fallback.
     """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
-    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    body = _get(client, INSTAGRAM_ANDROID).get_data(as_text=True)
     assert MARKER_MARKUP in body
     # Primary: the base class, with no is-secondary demotion. (The rule
     # itself is always in the stylesheet, so this asserts on the element.)
@@ -154,18 +193,47 @@ def test_sms_flag_off_leaves_the_browser_button_primary(client, monkeypatch):
     assert 'Continue with Google' in body
 
 
-def test_unknown_platform_with_the_form_up_has_no_orphan_or_line(
+def test_sms_flag_off_on_ios_makes_the_instructions_the_only_action(
         client, monkeypatch):
-    """On an unrecognised platform escape_url is None and no button
-    renders, so "Or open it here yourself." would be pointing at nothing.
-    The form still stands on its own, which is the case for it being the
-    primary affordance."""
+    """Same prod state, the other platform. On iOS there is no button and
+    no form, so the instructions are the entire escape, and they must not
+    render in the muted fallback style."""
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    assert MARKER_MARKUP in body
+    assert 'class="inapp-escape-btn"' not in body
+    assert 'id="inapp-escape-btn"' not in body
+    assert 'class="inapp-escape-do"' in body
+    assert 'class="inapp-escape-help"' not in body
+    assert 'Text me the sign-in link' not in body
+    assert 'Or open it here yourself.' not in body
+    assert 'google-btn google-btn-quiet' in body
+    assert 'Continue with Google' in body
+    # The promise line and the instructions sit two lines apart on this
+    # screen, so they must not both deliver the same payoff. The promise
+    # owns "one tap"; the instructions pay off the REASON instead.
+    assert body.count('one tap') == 1
+
+
+@pytest.mark.parametrize('ua,path', [
+    (None, '/auth/login?inapp=other'),
+    (None, '/auth/login?inapp=ios'),
+])
+def test_no_button_platforms_with_the_form_up_have_no_orphan_or_line(
+        client, monkeypatch, ua, path):
+    """On an unrecognised platform AND on iOS, escape_url is None and no
+    button renders, so "Or open it here yourself." would be pointing at
+    nothing. The form still stands on its own, which is the case for it
+    being the primary affordance."""
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
-    body = _get(client, REAL_SAFARI,
-                '/auth/login?inapp=other').get_data(as_text=True)
+    body = _get(client, ua or REAL_SAFARI, path).get_data(as_text=True)
     assert 'Text me the sign-in link' in body
     assert 'id="inapp-escape-btn"' not in body
     assert 'Or open it here yourself.' not in body
+    # And the instructions step back behind the form rather than shouting
+    # over it, since here they are the second option, not the only one.
+    assert 'class="inapp-escape-do has-form"' in body
 
 
 # ------------------------------------------------------- above the fold
@@ -264,8 +332,11 @@ def test_flag_off_render_is_byte_identical(app, is_returning):
 # --------------------------------------------- session carry-across
 
 def test_escape_url_carries_the_pre_auth_session(app, monkeypatch):
+    # ANDROID from here down in this section: the carry logic is platform
+    # independent, but iOS no longer renders a URL at all (no button), so
+    # asserting on one there would pass vacuously or not at all.
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
-    body, _s, _h = _call_login(app, ua=INSTAGRAM_IOS, seed={
+    body, _s, _h = _call_login(app, ua=INSTAGRAM_ANDROID, seed={
         'signup_cohort': 'demo_funnel',
         'utm_source': 'meta',
         'utm_campaign': 'sept-mom-01',
@@ -282,7 +353,7 @@ def test_escape_url_carries_the_pre_auth_session(app, monkeypatch):
 
 def test_escape_url_never_carries_an_email_address(app, monkeypatch):
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
-    body, _s, _h = _call_login(app, ua=INSTAGRAM_IOS, seed={
+    body, _s, _h = _call_login(app, ua=INSTAGRAM_ANDROID, seed={
         'oauth_login_hint': 'mom@example.com',
         'demo_funnel_email': 'mom@example.com',
         'fb_events': ['Lead'],
@@ -347,7 +418,7 @@ def test_referral_rides_as_a_signed_code_not_a_raw_id(app, monkeypatch):
     referrer_id = 'user-referrer-1234'
     code = referral_codes.referral_code_for(referrer_id)
     with app.test_request_context('/auth/login',
-                                  headers={'User-Agent': INSTAGRAM_IOS,
+                                  headers={'User-Agent': INSTAGRAM_ANDROID,
                                            'Cookie': f'dn_ref={referrer_id}'}):
         rv = auth_login()
         body = rv if isinstance(rv, str) else rv.get_data(as_text=True)
@@ -379,7 +450,7 @@ def test_forged_referral_code_grants_nothing(app, monkeypatch):
 def test_referral_not_carried_while_the_referral_flow_is_dark(app, monkeypatch):
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     monkeypatch.delenv('REFERRAL_FLOW_ENABLED', raising=False)
-    body, _s, _h = _call_login(app, ua=INSTAGRAM_IOS)
+    body, _s, _h = _call_login(app, ua=INSTAGRAM_ANDROID)
     assert 'hk=' not in body
 
 
