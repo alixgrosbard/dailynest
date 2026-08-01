@@ -230,6 +230,36 @@
         font-family: Nunito, sans-serif; font-size: 12px; color: var(--text-mute); font-weight: 600;
     }
 
+    /* PRESS CREDIT + QUOTE (2026-08-01) */
+    .lp-press-credit {
+        display: flex; align-items: baseline; gap: 10px; justify-content: center;
+        margin: 18px auto 0; text-decoration: none; flex-wrap: wrap;
+    }
+    .lp-press-eyebrow {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 1.6px; text-transform: uppercase; color: var(--text-mute);
+    }
+    .lp-press-pub {
+        font-family: 'Fraunces', Georgia, serif; font-size: 20px; font-weight: 700;
+        color: var(--ink); border-bottom: 2px solid var(--coral); padding-bottom: 2px;
+    }
+    .lp-press-quote { text-align: left; }
+    .lp-press-quote p {
+        font-family: 'Fraunces', Georgia, serif; font-size: 24px; line-height: 1.35;
+        color: var(--ink); margin: 0 0 16px;
+    }
+    .lp-press-name { font-family: Nunito, sans-serif; font-weight: 800; font-size: 14px; color: var(--ink); }
+    .lp-press-detail { font-family: Nunito, sans-serif; font-size: 13px; color: var(--text-mute); margin: 2px 0 6px; }
+    .lp-press-attr {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 700;
+        letter-spacing: .3px; color: var(--text-dim); text-decoration: none;
+    }
+    .lp-press-attr strong { color: var(--ink); }
+    .lp-press-attr:hover { text-decoration: underline; }
+    @media (max-width: 640px) {
+        .lp-press-quote p { font-size: 20px; }
+    }
+
     {%- if preview_r2 %}
     /* SINGLE CENTERED TESTIMONIAL (preview) — no left rule */
     .lp-testi-single { max-width: 780px; margin: 0 auto; text-align: center; }
@@ -1508,8 +1538,33 @@
         {%- endif %}
         <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}30 days free. Cancel anytime.{% endif %}</div>
+        {%- if preview_r2 and hero_variant != 'mothers-day' %}
+        {#- PRESS (2026-08-01, founder mockup "dailynest-nypost-placements",
+            Placement D "The Share Card"). Two references, both pointing at
+            the same piece: a short "as featured in" credit, and Jordan K.'s
+            quote from the article. No fabricated avatar photo — Becky's and
+            Laura's testimonials above have never used one either, and a
+            stock/placeholder face on a real customer's real quote is
+            exactly the kind of thing that reads as deceptive once noticed. -#}
+        <a class="lp-press-credit" href="https://nypost.com/2026/05/15/lifestyle/working-mom-vibe-codes-app-with-claude-for-maycember-madness/" target="_blank" rel="noopener">
+            <span class="lp-press-eyebrow">As featured in</span>
+            <span class="lp-press-pub">The New York Post <span aria-hidden="true">&rarr;</span></span>
+        </a>
+        {%- endif %}
     </div>
 </section>
+{%- if preview_r2 and hero_variant != 'mothers-day' %}
+<div class="lp-block" style="padding-top: 0;">
+    <blockquote class="lp-pullquote lp-press-quote" style="max-width: 620px; margin: 0 auto;">
+        <p>&ldquo;It has already saved me from missing picture day, a field trip lunch, and a teacher gift.&rdquo;</p>
+        <footer>
+            <div class="lp-press-name">Jordan K.</div>
+            <div class="lp-press-detail">Manhattan, three kids under 10, two schools</div>
+            <a class="lp-press-attr" href="https://nypost.com/2026/05/15/lifestyle/working-mom-vibe-codes-app-with-claude-for-maycember-madness/" target="_blank" rel="noopener">As told to <strong>The New York Post</strong></a>
+        </footer>
+    </blockquote>
+</div>
+{%- endif %}
 {%- if preview_r2 %}
 {#- texting_block moved ABOVE pricing 2026-07-31 (founder: "Suggest moving
     this section up to prioritize it"). It was the last thing before the
