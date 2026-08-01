@@ -150,8 +150,8 @@ class TestLandingV3Flag:
         # Round-2 section reorder: capture ("However it arrives") lands BEFORE
         # the share-the-load beat ("Two parents, one briefing"), and the demoted
         # timeline eyebrow ("Remember the moments") lands AFTER pricing.
-        assert body.index('However it arrives') < body.index('Two parents,')
-        assert body.index('Two parents,') < body.index('One membership.')
+        assert body.index('However it arrives') < body.index('Share the load')
+        assert body.index('Share the load') < body.index('One membership.')
         assert body.index('One membership.') < body.rindex('Remember the moments')
 
     def test_remember_route_kill_switch_redirects_home(self, client, app, monkeypatch):

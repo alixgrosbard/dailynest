@@ -17,7 +17,7 @@ R2_STRINGS = [
     # (founder, 2026-08-01).
     'Every school email, one daily summary.',
     'No new app. No manual event entry. Never forward another email.',
-    'One step for you',
+    'Do nothing. <em>Miss nothing.</em>',
     'sorted in chronological order',   # step 02 copy (founder 2026-08-01)
     # 'However it arrives' removed 2026-07-29 (section cut by the founder).
     # 'Text on the go' removed: the second texting mockup was cut to one.
@@ -48,13 +48,13 @@ R2_STRINGS = [
 # cut entirely, and texting moved BELOW pricing: "it's dessert, not the meal."
 R2_SECTION_ORDER = [
     'Lauren, mom of 2',      # testimonial band
-    'One step for you',      # How it works
+    'How it works',          # section eyebrow: stable across copy edits
     # Texting sits directly after How It Works as of 2026-08-01
     # (founder's explicit section order). How It Works ends on "we read
     # and sort"; texting answers "but some of it never reaches my inbox".
     'We text you first.',    # Texting demo
     'CASA VERIFIED',         # Security block
-    'Two parents,',          # Share the load
+    'Share the load',        # section eyebrow: stable across copy edits
     'One membership.',       # Pricing
     # FAQ section removed from the homepage 2026-07-29 (founder: "Remove the
     # question section"). The full FAQ lives at /faq, linked from the footer.
@@ -170,7 +170,7 @@ class TestHomepageKillSwitch:
         # Pre-R2 order: share-the-load above pricing, security below pricing.
         monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/').get_data(as_text=True)
-        p_share = body.find('Two parents,')
+        p_share = body.find('Share the load')
         p_price = body.find('One membership.')
         p_sec = body.find('CASA VERIFIED')
         assert -1 < p_share < p_price < p_sec
@@ -292,8 +292,8 @@ class TestRememberR2Layout:
         # 2026-07-29: capture section cut. 2026-07-31: texting PROMOTED
         # back above pricing (founder) so the differentiator lands before
         # the buy decision, not after it.
-        order = ['One step for you', 'We text you first.',
-                 'CASA VERIFIED', 'Two parents,', 'One membership.']
+        order = ['How it works', 'We text you first.',
+                 'CASA VERIFIED', 'Share the load', 'One membership.']
         positions = [body.find(s) for s in order]
         assert -1 not in positions and positions == sorted(positions)
 

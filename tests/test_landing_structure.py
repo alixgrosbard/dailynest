@@ -149,10 +149,10 @@ def test_founder_section_order_2026_08_01(app):
     order = [
         ('Hero', 'lp-hero-kicker'),
         ('Testimonial', 'Lauren, mom of 2'),
-        ('How It Works', 'One step for you'),
+        ('How It Works', 'How it works'),
         ('Texting', 'We text you first'),
         ('Security', 'CASA VERIFIED'),
-        ('Share the load', 'Two parents,'),
+        ('Share the load', 'Share the load'),
         ('Pricing', '<!-- PRICING -->'),
         ('Final CTA', 'lp-card-cta'),
     ]
