@@ -120,8 +120,18 @@ def test_texting_copy_has_no_em_dashes(app):
 
 def test_hero_works_with_row_renders(app):
     html = _r2_html(app)
-    assert 'Works with Gmail, text, and more' in html
+    assert 'Works with Gmail, text, WhatsApp, and more' in html
     assert html.count('lp-works-ico') >= 3
+
+
+def test_whatsapp_mark_is_the_real_logo_inline(app):
+    """Founder 2026-08-01: use the real mark, the integration is coming.
+    Still inline (CSP-safe, can't 404) and in WhatsApp's own green so it
+    reads as the brand rather than a generic bubble."""
+    html = _r2_html(app)
+    assert 'lp-works-wa' in html
+    assert '#25D366' in html
+    assert 'M17.472 14.382' in html      # the official glyph path
 
 
 def test_works_with_icons_are_inline_and_load_nothing(app):
@@ -137,8 +147,8 @@ def test_works_with_icons_are_inline_and_load_nothing(app):
 
 def test_works_with_row_is_described_for_screen_readers(app):
     html = _r2_html(app)
-    assert 'aria-label="Works with Gmail, text messages, WhatsApp ' \
-           'screenshots, and more"' in html
+    assert 'aria-label="Works with Gmail, text messages, WhatsApp, ' \
+           'and more"' in html
 
 
 def test_hero_kicker_is_the_three_promises(app):
