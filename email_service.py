@@ -1109,6 +1109,24 @@ def next_digest_phrase(digest_time: str = None, digest_frequency: str = None,
             'next_at': next_at}
 
 
+def arrival_cadence_phrase(cadence: str, time_label: str) -> str:
+    """Turn next_digest_phrase()'s `cadence` into the phrase the arrival
+    sentence uses, and say "every morning" only when it IS every morning.
+
+    The founder-approved line is "it arrives every morning at {her time}". That
+    sentence is true for the 7 AM default and false for the 7 PM customers we
+    still have (and for weekdays-only, and for twice-daily). Rather than write
+    two copies of the email, the phrase degrades to the accurate cadence
+    next_digest_phrase already computed: "every weekday", "twice a day",
+    "every Monday".
+    """
+    c = (cadence or '').strip()
+    t = (time_label or '').upper()
+    if c == 'every day' and 'PM' not in t and '12 AM' not in t:
+        return 'every morning'
+    return c or 'on your schedule'
+
+
 def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
                                     time_label: str) -> dict:
     """Return {'subject', 'html_body', 'text_body'} for the post-payment
@@ -1118,39 +1136,195 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
     `when` / `cadence` / `time_label` come from next_digest_phrase(). This
     function refuses to invent a time, for the same reason the trial-ending
     builder refuses to invent a charge amount: a wrong time in a here-is-when-
-    it-arrives email is worse than not sending one.
+    it-arrives email is worse than not sending one. (`when` is kept in the
+    signature because the caller computes it and the admin preview reports it,
+    even though the founder-approved copy names only the recurring time.)
+
+    Founder-approved copy, 2026-08-01. Two things in it are load-bearing:
+      - the second line says "nothing that already landed gets missed", NOT
+        "it'll be fuller than a normal day". The fullness claim becomes a
+        broken promise the moment the 30-day catch-up comes back thin, which
+        is exactly what happened to the founder in July.
+      - "your dashboard" is a real link, not a noun. She is being told where
+        to change the time; a sentence that names a place with no way to reach
+        it is the same as no sentence.
     """
-    paragraphs = [
-        "You're set up. Your inbox is connected and there's nothing else you "
-        "need to do.",
-        "Your first digest is being built right now and should land shortly. "
-        "That one's a catch-up. It's pulled from the last 30 days of your "
-        "inbox rather than from today, so it can run long, or come up short "
-        "if things are quiet at school this week. It isn't what the regular "
-        "one looks like.",
-        f"Your regular digest starts {when}. After that, {cadence} at "
-        f"{time_label}.",
-        "If you want a different time, or you want to add your kids' details "
-        "or send the digest to someone else too, that all lives in your "
-        "dashboard.",
+    arrival = arrival_cadence_phrase(cadence, time_label)
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else ''
+    dash = SIGNUP_CONFIRMATION_DASHBOARD_URL
+    fine_print = ("$0 today. $20/month, billed annually, after your 30 days. "
+                  "Cancel anytime from your dashboard.")
+
+    lines = [
+        (f"Your first briefing lands in your inbox within the hour. After "
+         f"that it arrives {arrival} at {time_label}."),
+        ("It looks back over the last 30 days, so nothing that already "
+         "landed gets missed."),
     ]
+    closing_html = (
+        'Want it at a different time, or someone else on it too? Both live '
+        f'on <a href="{dash}" style="color:#4A7AE5;font-weight:600;'
+        'text-decoration:none;">your dashboard</a>.')
+    closing_text = ("Want it at a different time, or someone else on it too? "
+                    f"Both live on your dashboard: {dash}")
+
     return {
-        'subject': "You're all set. Here's when your digest arrives.",
-        'html_body': _build_trial_ending_html(
-            first_name,
+        'subject': "You're set. First briefing on its way.",
+        'html_body': _connect_email_shell(
             eyebrow="You're in",
-            headline_lead="You're all set.",
-            headline_em="Here's what happens next.",
-            paragraphs=paragraphs,
+            headline_lead=("That's everything," if safe_first
+                           else "That's everything."),
+            headline_em=(f"{safe_first}." if safe_first else ''),
+            paragraphs=lines + [closing_html],
             cta_label='Open your dashboard',
-            cta_url=SIGNUP_CONFIRMATION_DASHBOARD_URL,
-            fine_print='Questions about any of it? Just reply to this email.',
+            cta_url=dash,
+            footnote=fine_print,
         ),
-        'text_body': _build_trial_ending_text(
-            first_name, paragraphs, 'Open your dashboard',
-            SIGNUP_CONFIRMATION_DASHBOARD_URL,
-            'Questions about any of it? Just reply to this email.'),
+        'text_body': (
+            (f"That's everything, {safe_first}.\n\n" if safe_first
+             else "That's everything.\n\n")
+            + '\n\n'.join(lines) + '\n\n'
+            + closing_text + '\n\n'
+            + fine_print + '\n\n'
+            "--\n"
+            "DailyNest\n"
+            "https://dailynest.io  ·  Manage preferences: "
+            "https://dailynest.io/settings"
+        ),
     }
+
+
+def schedule_phrase_for_user(user: dict, db=None, now=None) -> dict:
+    """next_digest_phrase() for a user row, reading the schedule the cron will
+    ACTUALLY fire on.
+
+    Prefers the households row, because that (not the users row) is what
+    scheduler._schedule_household_digest reads. They're synced at onboarding by
+    sync_household_schedule_from_primary, but if they ever disagree the
+    household row is the one that's true, and naming a time the cron won't
+    honor is the single worst thing a "here's when it arrives" line can do.
+
+    The timezone always comes off the USER: the household row carries a
+    placeholder NY default for solo households that never re-synced.
+
+    One implementation on purpose. Three surfaces now name her digest time (the
+    signup confirmation, the first-briefing banner, the quiet-start email) and
+    they must not be able to disagree with each other.
+    """
+    src = user or {}
+    hh_id = src.get('household_id')
+    if hh_id and db is not None:
+        try:
+            hh = db.fetch_household(hh_id)
+            if hh and hh.get('digest_time'):
+                src = hh
+        except Exception as e:
+            print(f"[schedule-phrase] household schedule read failed: {e!r}")
+    return next_digest_phrase(
+        digest_time=src.get('digest_time'),
+        digest_frequency=src.get('digest_frequency'),
+        digest_days=src.get('digest_days'),
+        timezone_str=(user or {}).get('timezone'),
+        # `now` lets a caller that already has an anchored clock (the digest
+        # render, which freezes "now" in her timezone for the whole email)
+        # use the SAME instant here. None keeps the live-clock behavior the
+        # signup path has always had.
+        now=now,
+    )
+
+
+# ===========================================================================
+# QUIET-START EMAIL (2026-08-01)
+#
+# The first briefing with nothing in it. It happened to the founder in July:
+# summer is quiet, the 30-day catch-up came back empty, and a blank digest as
+# a first impression reads as a product that doesn't work rather than a school
+# calendar that hasn't started yet.
+#
+# Deliberately FIRST-BRIEFING ONLY. "There wasn't much in the last 30 days" is
+# a first-run sentence; on a random empty Tuesday in October it would be wrong,
+# and the routine quiet digest already has its own voice (see
+# digest_sender.QUIET_SUMMARY_LINE). This does not touch that path.
+#
+# Voice deliberately echoes FALL_CHECK_INTRO above, which the founder approved:
+# same avalanche list, same "we'll catch every one of them" close, so the two
+# read as one product.
+# ===========================================================================
+
+QUIET_START_SUBJECT = "Quiet so far. That won't last."
+
+# The avalanche sentence. Shared with nothing today, but kept as a constant so
+# a future edit can't drift the HTML and text parts apart.
+_QUIET_START_AVALANCHE = (
+    "That changes fast. Supply lists, forms, picture day, early dismissals, "
+    "all at once, and we'll catch every one of them.")
+
+
+def build_quiet_start_email(first_name: str, time_label: str,
+                            cadence: str = 'every day',
+                            is_summer: bool = True) -> dict:
+    """Return {'subject', 'html_body', 'text_body'} for the empty first
+    briefing. Pure, like every other builder here.
+
+    `is_summer` exists because the approved first clause names the season.
+    "Summer's quiet, so there wasn't much in the last 30 days" is the reason
+    this email was written, and it is false for a November signup, so the
+    caller passes the real answer from HER local month and the clause drops.
+    Everything after it is season-neutral and never changes.
+    """
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else ''
+    arrival = arrival_cadence_phrase(cadence, time_label)
+
+    opener = ("Summer's quiet, so there wasn't much in the last 30 days."
+              if is_summer else "There wasn't much in the last 30 days.")
+    if arrival == 'every morning':
+        when_line = (f"Your briefing arrives at {time_label} each morning "
+                     f"from here.")
+    else:
+        when_line = f"From here, your briefing arrives {arrival} at {time_label}."
+
+    paragraphs = [f"{opener} {_QUIET_START_AVALANCHE}", when_line]
+    return {
+        'subject': QUIET_START_SUBJECT,
+        'html_body': _connect_email_shell(
+            eyebrow='Your first briefing',
+            headline_lead=("Nothing needs you yet," if safe_first
+                           else "Nothing needs you yet."),
+            headline_em=(f"{safe_first}." if safe_first else ''),
+            paragraphs=paragraphs,
+        ),
+        'text_body': (
+            (f"Nothing needs you yet, {safe_first}.\n\n" if safe_first
+             else "Nothing needs you yet.\n\n")
+            + '\n\n'.join(paragraphs) + '\n\n'
+            "--\n"
+            "DailyNest\n"
+            "https://dailynest.io  ·  Manage preferences: "
+            "https://dailynest.io/settings"
+        ),
+    }
+
+
+def send_quiet_start_email(to_email: str, first_name: str, time_label: str,
+                           cadence: str = 'every day',
+                           is_summer: bool = True,
+                           unsubscribe_url: str = 'https://dailynest.io/unsubscribe'):
+    """Mail the quiet-start email. Carries the same List-Unsubscribe headers
+    the digest itself does, because it is standing in for a digest send."""
+    email = build_quiet_start_email(first_name, time_label, cadence, is_summer)
+    send_email(
+        to=to_email,
+        subject=email['subject'],
+        html_body=email['html_body'],
+        text_body=email['text_body'],
+        extra_headers={
+            'List-Unsubscribe': f'<{unsubscribe_url}>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+    )
+    print(f"[QuietStart] empty first briefing replaced for {to_email}")
 
 
 def send_signup_confirmation_email(to_email: str, user_name: str, when: str,
@@ -2735,6 +2909,16 @@ def _connect_email_shell(eyebrow: str, headline_lead: str, headline_em: str,
             f'<p style="font-family:Nunito,sans-serif;font-size:13px;'
             f'line-height:1.5;color:#8a8a94;margin:0 0 8px 0;">{footnote}</p>'
         )
+    # A one-clause headline ("You're almost set.") has no second half to set in
+    # blue italic. Emitting an empty <em> would leave a trailing space inside
+    # the h1; omit the element entirely. Byte-identical whenever headline_em is
+    # non-empty, which is every pre-existing caller.
+    headline_html = headline_lead
+    if headline_em:
+        headline_html = (
+            f'{headline_lead} <em style="font-style:italic;font-weight:400;'
+            f'color:#4A7AE5;">{headline_em}</em>'
+        )
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2768,7 +2952,7 @@ def _connect_email_shell(eyebrow: str, headline_lead: str, headline_em: str,
         </div>
 
         <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
-          {headline_lead} <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{headline_em}</em>
+          {headline_html}
         </h1>
 
         {body_html}
@@ -2796,6 +2980,13 @@ def _connect_email_shell(eyebrow: str, headline_lead: str, headline_em: str,
 # kid's name is wrong for every parent with two.
 CONNECT_LINK_SUBJECT = "One tap and your briefings start"
 
+# The fine print under the button. Two jobs: the link is single-use and short-
+# lived (so a forwarded copy is not a standing key to her mailbox), and someone
+# who did not sign up needs a way out that costs her nothing.
+CONNECT_LINK_FINE_PRINT = (
+    "This link is just for you and works for the next 7 days. Didn't mean to "
+    "sign up? Ignore this and nothing happens.")
+
 
 def build_connect_link_email(first_name: str, connect_url: str):
     """Returns (subject, html, text) for the connect-link email.
@@ -2812,29 +3003,24 @@ def build_connect_link_email(first_name: str, connect_url: str):
     attach happens; every email after it may use the real name.
     """
     paragraphs = [
-        "You're almost set.",
-        ("Tap the button below and Google will sign you in, right here from "
-         "your mail app. Then your first briefing is on its way."),
-        ("Read only. DailyNest never sends anything as you, and you can "
-         "disconnect whenever you want."),
+        ("Tap below to connect Gmail. It opens in your normal browser, so "
+         "it's usually one tap."),
     ]
     html = _connect_email_shell(
         eyebrow='Connect Gmail',
-        headline_lead="One tap and you're set.",
-        headline_em="Your digest starts tomorrow.",
+        headline_lead="You're almost set.",
+        headline_em='',
         paragraphs=paragraphs,
         cta_label='Connect Gmail',
         cta_url=connect_url,
-        footnote="This link works for the next 7 days, and only for your account.",
+        footnote=CONNECT_LINK_FINE_PRINT,
     )
     text = (
         "You're almost set.\n\n"
-        "Open the link below and Google will sign you in. Then your first "
-        "briefing is on its way.\n\n"
+        "Tap the link below to connect Gmail. It opens in your normal "
+        "browser, so it's usually one tap.\n\n"
         f"{connect_url}\n\n"
-        "Read only. DailyNest never sends anything as you, and you can "
-        "disconnect whenever you want.\n\n"
-        "This link works for the next 7 days, and only for your account.\n\n"
+        f"{CONNECT_LINK_FINE_PRINT}\n\n"
         "--\n"
         "DailyNest\n"
         "https://dailynest.io  ·  Manage preferences: https://dailynest.io/settings"

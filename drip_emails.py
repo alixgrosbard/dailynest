@@ -27,11 +27,15 @@ DRIP_SCHEDULE = {
     # (drip 10) that's NOT on the schedule and gets queued manually
     # via /admin/refresher/queue.
     #
-    # Drip 1 — 2h after first digest. Was the welcome; reframed 2026-07-31
-    # when the real welcome moved to the moment of payment. Now it explains
-    # why the arrived first digest reads like a backlog, and points to
-    # settings. Offset unchanged: it has to land after she's seen it.
-    1: {'day_offset': 0, 'hour_offset': 2, 'trigger': 'after_first_digest'},
+    # Drip 1 — RETIRED 2026-08-01. It was the welcome until 2026-07-31, when
+    # the real welcome moved to the moment of payment; it was then reframed to
+    # do one job, explaining why the first digest reads like a backlog. That
+    # job now happens INSIDE the first digest itself (the first-briefing
+    # banner, digest_sender._first_briefing_banner_text), where she is already
+    # looking at the thing being explained, two hours earlier, and where it
+    # cannot arrive for someone whose first digest never came. Nothing was
+    # left for a separate email to do. Restore from git history if the banner
+    # is ever pulled.
     # Drip 8 — Day 2. How to use your digest: three affordances (Edit,
     # Who's got it?, + Calendar) + settings education with hyperlinks.
     8: {'day_offset': 2, 'hour_offset': 0},
@@ -63,7 +67,9 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
     flag selects between the conversion ask (4) and the alt reflection
     email (4_alt) per Luckie's runtime branch. Drip 2 also reads
     `has_recipients` and `digest_time` to render conditional bullets
-    (shift-to-morning, add-recipients) only when relevant.
+    (shift-to-morning, add-recipients) only when relevant. `digest_time` is
+    accepted but currently unused: drip 2 is retired and drip 1, its last
+    reader, was retired 2026-08-01. The callers still pass it.
 
     user_stats keys used by the templates:
         - emails_processed: int (drips 1, 3)
@@ -75,9 +81,11 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
     stats = user_stats or {}
 
     if drip_number == 1:
-        # Day 0 + 2h welcome. Uses digest_time to render the user's
-        # scheduled delivery time in the body.
-        return _drip_1(digest_time=digest_time)
+        # Retired 2026-08-01 (see DRIP_SCHEDULE). Its one remaining job, the
+        # 30-day catch-up explanation, now rides at the top of the first
+        # digest itself. Any straggler user_drips row resolves to None here
+        # and the scheduler skips it, same as drips 5 and 6.
+        return None
 
     if drip_number == 4:
         # Day 14 receipt of value. Uses real user_stats — digests_sent,
@@ -385,70 +393,8 @@ def _stat_grid(stats: list, cols: int = 3) -> str:
 # ============ DRIP TEMPLATES ============
 
 
-def _drip_1(digest_time: str = None) -> dict:
-    """Day 0 + 2h. NOT the welcome any more (2026-07-31).
-
-    The welcome moved to the moment of payment, where it belongs: see
-    email_service.build_signup_confirmation_email, which confirms the purchase
-    and names the exact time the daily digest starts. Two emails both opening
-    "Welcome to DailyNest" two hours apart is the redundancy that change would
-    have created.
-
-    So this one keeps only the job the confirmation CANNOT do, which is the job
-    that needs the digest to have actually ARRIVED: it explains why that first
-    one looked like a backlog rather than a day, and points at settings as the
-    place to fix anything it got wrong. Two hours is still the right offset for
-    that, because it's the first moment we can talk about an email she's seen.
-
-    Still gated behind CRM_EMAILS_PAUSED, unchanged. No size claims, no
-    temporal assumptions about the next digest beyond 'at your scheduled time.'
-    """
-    time_label = _format_time_label(digest_time) if digest_time else '7 AM'
-    time_phrase = f"{time_label} if you haven't changed it" if digest_time else "your scheduled time"
-
-    text_body = (
-        "About that first digest.\n\n"
-        "It should be in your inbox by now. It covered the last 30 days of "
-        "your inbox, not just today, so it reads more like a backlog than a "
-        "normal morning.\n\n"
-        f"From here you'll get one a day at your scheduled time "
-        f"({time_phrase}), and it'll be a lot shorter.\n\n"
-        "If anything in there landed under the wrong kid or shouldn't have "
-        "been there at all, settings is where you fix it. You can change the "
-        "delivery time and add your kids' names, school or grade there too: "
-        "https://dailynest.io/settings\n\n"
-        "Alix\n\n"
-        "--\n"
-        "DailyNest · dailynest.io\n"
-        "Unsubscribe: https://dailynest.io/unsubscribe"
-    )
-
-    content = (
-        _brand_headline("About that first digest.")
-        + _body_para("It should be in your inbox by now. It covered the last "
-                     "30 days of your inbox, not just today, so it reads more "
-                     "like a backlog than a normal morning.")
-        + _body_para(
-            f"From here you'll get one a day at your scheduled time "
-            f"(<strong>{time_phrase}</strong>), and it'll be a lot shorter."
-        )
-        + _body_para(
-            'If anything in there landed under the wrong kid or shouldn\'t '
-            'have been there at all, '
-            '<a href="https://dailynest.io/settings" '
-            'style="color:#4A7AE5;font-weight:600;text-decoration:none;">settings</a> '
-            'is where you fix it. You can change the delivery time and add '
-            'your kids\' names, school or grade there too.',
-            margin='24px',
-        )
-        + _signoff_alix()
-    )
-
-    return {
-        'subject': 'About that first digest',
-        'text_body': text_body,
-        'html_body': _branded_shell(content),
-    }
+# _drip_1 was deleted 2026-08-01 when the drip was retired; see the note in
+# DRIP_SCHEDULE above. git history (b/f this commit) has the copy verbatim.
 
 
 # Day-14 receipt-of-value threshold (founder rule, Notion "Email drips" row 3).

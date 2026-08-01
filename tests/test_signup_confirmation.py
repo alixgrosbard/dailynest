@@ -151,10 +151,13 @@ def test_copy_carries_no_em_dash():
 
 
 def test_copy_names_the_computed_time_not_a_hardcoded_seven():
+    """The approved copy names the RECURRING time, not the next-fire day, so
+    `when` no longer appears in the body. What must never appear is a time she
+    did not choose."""
     email = build_signup_confirmation_email('Alix', 'today at 6:15 PM',
                                             'every weekday', '6:15 PM')
     body = _all_copy(email)
-    assert 'today at 6:15 PM' in body
+    assert '6:15 PM' in body
     assert 'every weekday' in body
     assert '7 AM' not in body
 
@@ -170,7 +173,9 @@ def test_copy_sets_expectations_about_the_catch_up_first_digest():
 def test_copy_survives_a_missing_first_name():
     email = build_signup_confirmation_email('', 'tomorrow at 7 AM',
                                             'every day', '7 AM')
-    assert 'Hi there,' in email['text_body']
+    assert "That's everything." in email['text_body']
+    assert "That's everything, ." not in email['text_body']
+    assert "That's everything, ." not in email['html_body']
 
 
 def test_html_uses_the_shared_branded_shell():
@@ -333,23 +338,35 @@ def test_unknown_user_is_a_no_op(sender, monkeypatch):
     assert sender == []
 
 
-# ============ drip 1 is no longer a second welcome ==========================
+# ============ drip 1 is retired =============================================
+# It was the welcome until 2026-07-31, then briefly the "about that first
+# digest" explainer. That explainer now rides at the top of the first digest
+# itself, so there is nothing left for a separate email two hours later to do.
 
-def test_drip_1_no_longer_opens_with_welcome():
-    from drip_emails import get_drip_email
-    d1 = get_drip_email(1, digest_time='07:00')
-    assert 'welcome' not in d1['subject'].lower()
-    assert 'Welcome to DailyNest' not in d1['text_body']
-    assert 'Welcome to DailyNest' not in d1['html_body']
+def test_drip_1_is_retired():
+    from drip_emails import get_drip_email, DRIP_SCHEDULE
+    assert get_drip_email(1, digest_time='07:00') is None
+    assert 1 not in DRIP_SCHEDULE
 
 
-def test_drip_1_still_frames_the_catch_up_scan_and_points_at_settings():
-    from drip_emails import get_drip_email
-    d1 = get_drip_email(1, digest_time='07:00')
-    assert '30 days' in d1['text_body']
-    assert 'https://dailynest.io/settings' in d1['text_body']
-    assert '7 AM' in d1['text_body']
-    assert '—' not in d1['text_body'] + d1['html_body'] + d1['subject']
+def test_a_straggler_drip_1_row_is_skipped_not_crashed(monkeypatch):
+    """Existing user_drips rows still point at drip 1. The scheduler must
+    treat a None template as a skip, exactly as it does for retired 5 and 6,
+    and must not send anything."""
+    import drip_scheduler
+    monkeypatch.setenv('CRM_EMAILS_PAUSED', '0')
+    sent = []
+    monkeypatch.setattr('email_service.send_email',
+                        lambda **kw: sent.append(kw))
+
+    from database import Database
+    db = Database()
+    uid = db.create_user('straggler@example.com', 'g-straggler',
+                         display_name='Straggler')
+    db.update_user(uid, onboarding_complete=1, is_active=1)
+
+    assert drip_scheduler.send_drip(uid, 1, db=db) is False
+    assert sent == []
 
 
 # ============ the flag is registered so /admin/flags can report it ==========

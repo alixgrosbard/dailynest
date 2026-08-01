@@ -2245,7 +2245,10 @@ def test_fetch_household_recipients_dedupes_by_email(db):
 
 def test_schedule_and_get_pending_drips(db):
     user_id = _make_user(db)
-    signup = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    # Far enough back to be due whatever the earliest drip's day_offset is.
+    # Was 1 day, which stopped being enough when drip 1 (day 0 + 2h) was
+    # retired 2026-08-01 and day 2 became the front of the sequence.
+    signup = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30)
     db.schedule_user_drips(user_id, signup_date=signup)
 
     pending = db.get_pending_drips(current_time=datetime.now())

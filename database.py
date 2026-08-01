@@ -1047,6 +1047,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # QUIET START (2026-08-01). One-shot stamp for the email that
+            # REPLACES an empty first briefing. Claimed atomically (see
+            # claim_quiet_start_email) because the digest pipeline can be
+            # re-driven by catch-up, a manual admin send, and the scheduler
+            # within the same first day, and every one of those would look
+            # like "still no digest history" and re-send this.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN quiet_start_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # RE-AUTH RESCUE (2026-07-06, jsedlis revoked-token incident). When
             # a user's Google tokens are revoked/expired, the digest pipeline
             # PAUSES that user (stamps reauth_required_at) instead of failing +
@@ -3947,6 +3958,31 @@ class Database:
             cursor.execute(
                 "UPDATE users SET signup_confirmation_email_sent_at = CURRENT_TIMESTAMP "
                 "WHERE id = ? AND signup_confirmation_email_sent_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount == 1
+
+    def claim_quiet_start_email(self, user_id: str) -> bool:
+        """Atomically claim the one-time quiet-start email (the one that
+        replaces an EMPTY first briefing).
+
+        Same mechanism as claim_signup_confirmation_email. This one matters
+        more than most: the quiet-start path deliberately writes no
+        digest_history row, so "has she had a digest yet" stays False until a
+        real one ships. Without this claim, every empty run for the next
+        several days would re-send it.
+
+        Claim-before-send: a second copy of "nothing needs you yet" is worse
+        than none, and the fallback when the claim is already taken is the
+        ordinary quiet digest, which is a perfectly good email.
+        """
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET quiet_start_email_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND quiet_start_email_sent_at IS NULL",
                 (user_id,),
             )
             return cursor.rowcount == 1

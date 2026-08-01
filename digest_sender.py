@@ -1938,6 +1938,22 @@ QUIET_SUMMARY_LINE = ("All quiet today. We're watching the inbox. You'll "
                       "know the moment something needs you.")
 
 
+def _quiet_start_email_enabled() -> bool:
+    """QUIET_START_EMAIL — the kill switch for replacing an EMPTY first
+    briefing with the quiet-start email (email_service.build_quiet_start_email).
+
+    DEFAULT ON, which is the deliberate exception to the house default-OFF
+    rule and the one thing to know here. The behavior it guards only ever
+    fires on a first-ever digest that rendered ZERO rows, i.e. in place of a
+    blank email; shipping it dark would mean the next new customer with a
+    quiet summer inbox still gets the blank one, which is the whole defect.
+    Set QUIET_START_EMAIL=0 in the Render web-service env to go straight back
+    to sending that empty digest. Read at call time, no redeploy needed.
+    """
+    return (os.environ.get('QUIET_START_EMAIL', '') or '').strip().lower() \
+        not in ('0', 'false', 'no', 'off')
+
+
 def _digest_is_empty(parsed_data) -> bool:
     """True when the post-filter digest carries no renderable items (the four
     lists the 'found N things' counter uses). Fail-closed to False so an
@@ -2815,6 +2831,169 @@ class DigestSender:
         except Exception:
             return True
 
+    # ---- FIRST BRIEFING (2026-08-01) -----------------------------------
+    # Two surfaces that exist only on the very first briefing a household
+    # ever receives: a one-line banner at the top explaining why it looks
+    # backwards, and (when it has nothing in it at all) a replacement email
+    # instead of a blank one. Both key off "no digest_history row yet",
+    # which is written AFTER a successful send, so it is True exactly once.
+
+    def _is_first_ever_digest(self) -> bool:
+        """True when this user has never had a digest land. Fail-CLOSED: any
+        error answers False, so a DB hiccup shows a normal digest rather than
+        telling a two-year customer this is her first one."""
+        cached = getattr(self, '_first_ever_digest_cache', None)
+        if cached is not None:
+            return cached
+        result = False
+        try:
+            if self.db and self.user_id:
+                result = not self.db.get_user_digest_history(self.user_id,
+                                                             limit=1)
+        except Exception as e:
+            print(f"[first-briefing] history check failed (non-fatal): {e}")
+            result = False
+        self._first_ever_digest_cache = result
+        return result
+
+    def _first_briefing_schedule(self) -> Dict[str, str]:
+        """Her real digest schedule, resolved the same way the signup
+        confirmation resolves it (household row wins, user timezone). Returns
+        {} on any failure, and every caller treats {} as "say nothing about
+        the time" rather than guessing 7 AM."""
+        try:
+            if not (self.db and self.user_id):
+                return {}
+            user = self.db.get_user(self.user_id) or {}
+            if not user:
+                return {}
+            from email_service import schedule_phrase_for_user
+            # Same instant the rest of the render is anchored to, in her
+            # timezone, so the banner can't say "tomorrow" while the body
+            # says today.
+            try:
+                _now = self._v2_now_local()
+            except Exception:
+                _now = None
+            return schedule_phrase_for_user(user, self.db, now=_now) or {}
+        except Exception as e:
+            print(f"[first-briefing] schedule read failed (non-fatal): {e}")
+            return {}
+
+    def _first_briefing_banner_text(self) -> str:
+        """The banner sentence, or '' when this isn't the first briefing.
+
+        "From tomorrow" is the approved wording and is true for almost every
+        signup, but next_digest_phrase knows the real answer: a 3 AM signup's
+        next scheduled digest is TODAY, and a Friday signup on a weekdays-only
+        schedule is Monday. Name the day we actually computed.
+        """
+        if not self._is_first_ever_digest():
+            return ''
+        sched = self._first_briefing_schedule()
+        time_label = (sched.get('time_label') or '').strip()
+        if not time_label:
+            # No trustworthy time. Still worth explaining the backward look.
+            return "Your first one. It looks back over the last 30 days."
+        when = (sched.get('when') or '').strip().lower()
+        if when.startswith('today'):
+            day_word = 'later today'
+        elif when.startswith('tomorrow') or not when:
+            day_word = 'tomorrow'
+        else:
+            # 'Monday at 7 AM' -> 'Monday'
+            day_word = (sched.get('when') or '').split(' at ')[0].strip()
+        return (f"Your first one. It looks back over the last 30 days. "
+                f"From {day_word} this arrives at {time_label}.")
+
+    def _first_briefing_banner_html(self) -> str:
+        """The banner as a muted card above the greeting. Empty string on any
+        failure or on any digest that isn't the first."""
+        try:
+            line = self._first_briefing_banner_text()
+        except Exception as e:
+            print(f"[first-briefing] banner skipped (non-fatal): {e}")
+            return ''
+        if not line:
+            return ''
+        return (
+            '<div style="border-left:3px solid #E8726A;padding:2px 0 2px 16px;'
+            'margin:0 0 24px 0;">'
+            '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
+            'line-height:1.55;color:#3A3A44;margin:0;font-weight:400;">'
+            f'{_esc(line)}</p></div>\n'
+        )
+
+    def _maybe_send_quiet_start(self, to_emails) -> bool:
+        """Send the quiet-start email INSTEAD of an empty first briefing.
+
+        Returns True when it took over the send (the caller returns without
+        rendering a digest), False for every ordinary digest. Every gate below
+        is a reason to fall through to the normal send, so any doubt ships the
+        digest we would have shipped anyway.
+
+        Emptiness is read from the BODY (_v2_rendered_op_row_count), not from
+        parsed_data: a first digest whose parse found nothing can still render
+        a full Coming Up section out of the 30-day backfill that
+        run_initial_scan_for_user already wrote to pending_events. Using
+        _digest_is_empty here would replace digests that had plenty in them.
+
+        Account holder only. A co-parent added on day one is not the audience
+        for "nothing needs you yet, Sarah", and nothing is being withheld from
+        them: the digest this replaces had zero rows in it.
+        """
+        if not _quiet_start_email_enabled():
+            return False
+        if not (self.db and self.user_id):
+            return False
+        if not self._is_first_ever_digest():
+            return False
+        if not getattr(self, '_v2_rendered_count_available', False):
+            return False        # v1 fallback / unknown -> send the digest
+        if getattr(self, '_v2_rendered_op_row_count', 0) != 0:
+            return False
+
+        user = self.db.get_user(self.user_id) or {}
+        holder = (user.get('email') or '').strip().lower()
+        recips = [(e or '').strip().lower() for e in (to_emails or [])]
+        if not holder or holder not in recips:
+            # An admin test send aimed somewhere else. Not her first
+            # impression; don't hijack it.
+            return False
+
+        # Claim LAST, so none of the fall-through cases above burn it.
+        if not self.db.claim_quiet_start_email(self.user_id):
+            return False
+
+        sched = self._first_briefing_schedule()
+        time_label = (sched.get('time_label') or '').strip()
+        if not time_label:
+            # The email's second line is "your briefing arrives at X". With no
+            # trustworthy X there is nothing better to say than the digest.
+            print(f"[quiet-start] no readable schedule for user "
+                  f"{self.user_id}; sending the ordinary digest")
+            return False
+        try:
+            is_summer = self._v2_now_local().month in (6, 7, 8)
+        except Exception:
+            is_summer = False
+
+        from email_service import send_quiet_start_email
+        send_quiet_start_email(
+            to_email=holder,
+            first_name=self._v2_first_name(),
+            time_label=time_label,
+            cadence=(sched.get('cadence') or 'every day'),
+            is_summer=is_summer,
+            unsubscribe_url=f'{self.base_url}/unsubscribe',
+        )
+        skipped = [e for e in recips if e and e != holder]
+        print(f"[quiet-start] empty first briefing for user {self.user_id} "
+              f"replaced (summer={is_summer}, time={time_label}"
+              + (f", co-recipients skipped={len(skipped)}" if skipped else '')
+              + ")")
+        return True
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -2907,6 +3086,19 @@ class DigestSender:
         if dry_run:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
+
+        # EMPTY FIRST BRIEFING (2026-08-01). A first digest with nothing in it
+        # reads as a product that doesn't work, not as a school calendar that
+        # hasn't started. It happened to the founder in July. When this is the
+        # first briefing this household will ever get AND the body rendered
+        # zero rows, send the quiet-start email in its place and stop here.
+        # Kill switch QUIET_START_EMAIL=0. Fully fail-open: any error here
+        # falls through and the ordinary digest goes out.
+        try:
+            if self._maybe_send_quiet_start(to_emails):
+                return True
+        except Exception as _qs_err:
+            print(f"[quiet-start] skipped (non-fatal): {_qs_err}")
 
         # PRE-SEND SUBJECT + HEADLINE REVIEW (radar_critic, 2026-06-13).
         # Founder directive: "ensure review of subject line and headline for
@@ -4058,9 +4250,20 @@ class DigestSender:
             "DAILYNEST",
             today,
             "",
+        ]
+        # FIRST-BRIEFING banner, text part. Same sentence the HTML shows, in
+        # the same position, so a phone preview or a screen reader gets the
+        # explanation too. '' for every digest that isn't the first.
+        try:
+            _fb_line = self._first_briefing_banner_text()
+            if _fb_line:
+                lines.extend([_fb_line, ""])
+        except Exception as _fb_e:
+            print(f"[first-briefing] text banner skipped (non-fatal): {_fb_e}")
+        lines.extend([
             _text_intro,
             "",
-        ]
+        ])
 
         # Item ordering mirrors the HTML body: schedule changes lead (the
         # alert block), then events, then action items, then bring items.
@@ -21044,6 +21247,12 @@ class DigestSender:
         sat_first_banner_html = ''
         sat_closing_html = ''
 
+        # FIRST-BRIEFING banner (2026-08-01): one line, only on the very first
+        # digest this household ever receives, explaining why it reads
+        # backwards and naming when the regular one starts. Empty string for
+        # everyone else and on any error.
+        first_briefing_banner_html = self._first_briefing_banner_html()
+
         # Preheader: prefer the schedule change or first today-action;
         # fall back to the narrative summary. Saturday recap uses the
         # closing paragraph (or a calm default) since there's no schedule
@@ -21273,6 +21482,7 @@ class DigestSender:
             f'{apology_html_v2}\n'
             f'{survey_card_html}\n'
             f'{sat_first_banner_html}\n'
+            f'{first_briefing_banner_html}'
             f'{top_block_html}\n'
             f'{greeting_html}\n'
             f'{narrative_html}\n'
