@@ -877,7 +877,7 @@
 <!-- HOW IT WORKS -->
 <section class="lp-block center">
     <div class="lp-section-eyebrow">How it works</div>
-    <h2 class="lp-section-h2">{% if preview_r2 %}One step for you. Then we do the rest.{% else %}Three steps. Ninety seconds a day.{% endif %}</h2>
+    <h2 class="lp-section-h2">{% if preview_r2 %}Do nothing. <em>Miss nothing.</em>{% else %}Three steps. Ninety seconds a day.{% endif %}</h2>
 
     {%- if preview_r2 %}
     {#- Scattered-inbox -> one-digest graphic (founder 2026-08-01). Shows the
@@ -987,9 +987,9 @@
         styled like the capture section's header so it centers identically. #}
     <div style="text-align:center; max-width: 720px; margin: 0 auto;">
         <div class="lp-section-eyebrow">Share the load</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">Two parents, one briefing.</h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">You stopped being <em>the one who remembers.</em></h2>
         <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">{% if preview_r2 %}Your partner never has to sign up, install anything, or remember a login. The briefing just arrives in their inbox, and they finally know things without being told.{% else %}DailyNest scans both inboxes, so the field trip from her email and the dentist from yours land in the same briefing. Everyone who runs your week reads the same thing at 7 a.m., so nothing depends on one person remembering to forward it.{% endif %}</p>
-        <p style="font-family: 'Fraunces', Georgia, serif; font-style: italic; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
+        <p style="font-family: 'Fraunces', Georgia, serif; font-size: 17px; color: var(--coral); margin: 20px 0 0;">A quiet end to "I thought you had it."</p>
     </div>
     {%- else %}
     <div class="lp-feature-split">
@@ -1485,9 +1485,12 @@
         the dashboard that POSTs to the Stripe portal. -#}
     <div class="note">Card on file. $0 charged for 30 days. Cancel anytime from your dashboard.</div>
     {% else %}
-    <h2>Try it free for 30 days. Cancel in two clicks.</h2>
+    <h2>Never forward another email.</h2>
     <a href="{{ signup_cta_url }}" class="cta">Start your 30-day free trial</a>
-    <div class="note">Read-only Gmail access. Cancel anytime from your dashboard.</div>
+    {#- The old h2 carried "free for 30 days" and "cancel in two clicks".
+        Both are conversion facts at the decision point, so they move down
+        here rather than being dropped for the sharper headline. -#}
+    <div class="note">30 days free, cancel in two clicks. Read-only Gmail access.</div>
     {% endif %}
 </div>
 
