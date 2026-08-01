@@ -305,6 +305,231 @@ class TestNothingIsErrorColoredAtAParentWhoHasDoneNothingWrong:
         assert '+ Add another kid' in html
 
 
+# ---------------- 2026-07-31: prominence + the guard's real holes ----------
+
+class TestAddAnotherKidIsProminent:
+    """Founder: "Add Another Kid button needs to be more prominent." It was
+    .btn-secondary (white fill, 1px warm hairline) sitting beside a filled
+    blue pill in a space-between row, so on a phone it was the smaller,
+    paler half of a pair. Presence assertions passed on that version, so
+    these assert the treatment and the ORDER."""
+
+    def _html(self, app, temp_db, monkeypatch, uid):
+        _on(monkeypatch)
+        return _get(app, uid)
+
+    def test_it_is_no_longer_the_invisible_secondary(self, app, temp_db, monkeypatch):
+        uid = temp_db.create_user('k40@x.com', 'k40', 'P')
+        html = self._html(app, temp_db, monkeypatch, uid)
+        assert 'class="btn btn-add-kid"' in html
+        assert 'class="btn btn-secondary">+ Add another kid' not in html
+
+    def test_it_carries_a_coral_outline_and_full_width(self, app, temp_db, monkeypatch):
+        uid = temp_db.create_user('k41@x.com', 'k41', 'P')
+        html = self._html(app, temp_db, monkeypatch, uid)
+        assert '.btn-add-kid {' in html
+        assert 'border: 2px solid var(--coral' in html
+        assert '.kid-actions .btn {' in html
+        assert 'width: 100%' in html
+
+    def test_it_comes_before_the_primary_button(self, app, temp_db, monkeypatch):
+        """Order is the hierarchy now that both are full width, and DOM order
+        also decides which button an Enter keypress fires."""
+        uid = temp_db.create_user('k42@x.com', 'k42', 'P')
+        html = self._html(app, temp_db, monkeypatch, uid)
+        assert html.index('+ Add another kid') < html.index("That's everyone")
+
+    def test_the_row_is_stacked_not_side_by_side(self, app, temp_db, monkeypatch):
+        uid = temp_db.create_user('k43@x.com', 'k43', 'P')
+        html = self._html(app, temp_db, monkeypatch, uid)
+        block = html[html.index('.kid-actions {'):]
+        block = block[:block.index('}')]
+        assert 'flex-direction: column' in block
+        assert 'space-between' not in block
+
+    def test_a_line_tells_her_kids_go_in_one_at_a_time(self, app, temp_db, monkeypatch):
+        uid = temp_db.create_user('k44@x.com', 'k44', 'P')
+        html = self._html(app, temp_db, monkeypatch, uid)
+        assert 'More than one kid? Add them one at a time.' in html
+
+    def test_the_primary_keeps_primacy(self, app, temp_db, monkeypatch):
+        """More prominent must not mean promoted. The filled blue pill is
+        still the only btn-primary on the screen."""
+        uid = temp_db.create_user('k45@x.com', 'k45', 'P')
+        html = self._html(app, temp_db, monkeypatch, uid)
+        actions = html[html.index('<div class="kid-actions">'):]
+        actions = actions[:actions.index('</div>')]
+        assert actions.count('btn-primary') == 1
+        assert 'btn btn-primary btn-done' in actions
+        assert 'btn-primary' not in actions[:actions.index('+ Add another kid')]
+
+
+class TestTheDeadEndAfterTheLastAddAnotherKid:
+    """THE hole. name/school/grade are `required` and BOTH buttons submit the
+    same form, so with an empty form the browser refused "That's everyone"
+    outright. A mother who tapped "+ Add another kid" for her LAST kid was
+    left with her kids saved, a form demanding one more, and no way forward
+    but the small grey skip link (which stamps nothing). Making the add
+    button more prominent sends MORE parents down that path, so it had to be
+    fixed in the same change."""
+
+    def test_done_skips_client_validation_once_a_kid_is_saved(
+            self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k46@x.com', 'k46', 'P')
+        temp_db.add_child(uid, 'Emma', school='PS 234', grade=2)
+        html = _get(app, uid)
+        assert 'value="done"' in html
+        done = html[html.index('value="done"'):]
+        assert 'formnovalidate' in done[:done.index('</button>')]
+
+    def test_required_still_bites_when_she_has_no_kids_yet(
+            self, app, temp_db, monkeypatch):
+        """With nothing saved, the required attributes are the guard. No
+        escape hatch on the button, so the fields are the only way past."""
+        _on(monkeypatch)
+        uid = temp_db.create_user('k47@x.com', 'k47', 'P')
+        html = _get(app, uid)
+        assert 'formnovalidate' not in html
+        assert 'id="name" name="name" required' in html
+        assert 'name="school"' in html and 'required' in html
+        assert '<select id="grade" name="grade" required>' in html
+
+    def test_finishing_with_an_empty_form_keeps_the_saved_kids(
+            self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k48@x.com', 'k48', 'P')
+        temp_db.add_child(uid, 'Emma', school='PS 234', grade=2)
+        resp = _post(app, uid, {'action': 'done'})
+        assert resp.status_code == 302
+        assert '/onboard/schedule' in resp.headers['Location']
+        assert len(temp_db.get_user_children(uid)) == 1
+        assert temp_db.get_user(uid).get('roster_confirmed_at')
+
+
+class TestTheNamelessKidIsNoLongerSilentlyDropped:
+    """Second hole, and the one the bypass above makes reachable: `if name:`
+    guarded the commit, so a form with a school and a grade but no name saved
+    nothing and said nothing. The screen just re-drew."""
+
+    def test_school_and_grade_without_a_name_is_refused_not_dropped(
+            self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k49@x.com', 'k49', 'P')
+        html = _post(app, uid, {'school': 'PS 234', 'grade': '2',
+                                'action': 'add'})
+        assert isinstance(html, str)  # re-rendered, not a silent redirect
+        assert 'Add a first name for this kid' in html
+        assert temp_db.get_user_children(uid) == []
+
+    def test_it_does_not_let_her_leave_the_screen_either(
+            self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k50@x.com', 'k50', 'P')
+        temp_db.add_child(uid, 'Emma', school='PS 234', grade=2)
+        html = _post(app, uid, {'school': 'PS 11', 'grade': '4',
+                                'action': 'done'})
+        assert isinstance(html, str)
+        assert len(temp_db.get_user_children(uid)) == 1
+        assert not temp_db.get_user(uid).get('roster_confirmed_at')
+
+    def test_a_nickname_alone_counts_as_a_kid_in_progress(
+            self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k51@x.com', 'k51', 'P')
+        html = _post(app, uid, {'nicknames': 'Emmy', 'action': 'done'})
+        assert isinstance(html, str)
+        assert 'Add a first name for this kid' in html
+
+    def test_a_camp_alone_counts_too(self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: True)
+        uid = temp_db.create_user('k52@x.com', 'k52', 'P')
+        html = _post(app, uid, {'program_name_0': 'Camp Vega',
+                                'program_type_0': 'day_camp', 'action': 'done'})
+        assert isinstance(html, str)
+        assert 'Add a first name for this kid' in html
+
+    def test_a_truly_empty_form_is_not_an_error(self, app, temp_db, monkeypatch):
+        """She typed nothing because she's done. Never scold that."""
+        _on(monkeypatch)
+        uid = temp_db.create_user('k53@x.com', 'k53', 'P')
+        temp_db.add_child(uid, 'Emma', school='PS 234', grade=2)
+        resp = _post(app, uid, {'name': '', 'school': '', 'grade': '',
+                                'nicknames': '', 'action': 'done'})
+        assert resp.status_code == 302
+
+
+class TestWhatSheTypedSurvivesEveryFailure:
+    """The old bug class: validation failure redirected and re-drew an empty
+    form. Pinned on every guard branch, not just the one it was found on."""
+
+    def test_the_nameless_case_hands_back_school_grade_and_nickname(
+            self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k54@x.com', 'k54', 'P')
+        html = _post(app, uid, {'school': 'PS 234', 'grade': '5',
+                                'nicknames': 'Emmy', 'action': 'add'})
+        assert 'PS 234' in html
+        assert 'Emmy' in html
+        assert 'value="5" selected' in html
+
+    def test_no_guard_branch_redirects(self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k55@x.com', 'k55', 'P')
+        for data in (
+            {'name': 'Emma', 'action': 'add'},                      # no school, no grade
+            {'name': 'Emma', 'school': 'PS 234', 'action': 'done'},  # no grade
+            {'name': 'Emma', 'grade': '2', 'action': 'done'},        # no school
+            {'school': 'PS 234', 'grade': '2', 'action': 'done'},    # no name
+        ):
+            out = _post(app, uid, data)
+            assert isinstance(out, str), data
+            assert 'value="{}"'.format(data.get('name', '')) in out or not data.get('name')
+        assert temp_db.get_user_children(uid) == []
+
+
+class TestGradeKeepsItsHonestEscape:
+    """Grade is required, so the parent of a 4-year-old needs a true answer
+    in the list rather than a reason to lie or bail."""
+
+    def test_the_pre_school_sentinels_are_offered(self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k56@x.com', 'k56', 'P')
+        html = _get(app, uid)
+        assert 'Not in school yet' in html
+        assert 'Daycare or preschool' in html
+        assert 'Pre-K' in html
+
+    def test_a_sentinel_satisfies_the_guard(self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k57@x.com', 'k57', 'P')
+        resp = _post(app, uid, {'name': 'Emma', 'school': 'Bright Horizons',
+                                'grade': '-2', 'action': 'done'})
+        assert resp.status_code == 302
+        kids = temp_db.get_user_children(uid)
+        assert len(kids) == 1 and kids[0]['grade'] == -2
+
+
+class TestFlagOffIsUntouchedByBothFixes:
+    def test_no_prominence_markup_when_off(self, app, temp_db, monkeypatch):
+        _off(monkeypatch)
+        uid = temp_db.create_user('k58@x.com', 'k58', 'P')
+        html = _get(app, uid)
+        assert 'btn-add-kid' not in html
+        assert 'formnovalidate' not in html
+        assert 'More than one kid?' not in html
+
+    def test_the_nameless_form_is_still_a_silent_no_op_when_off(
+            self, app, temp_db, monkeypatch):
+        """Flag-off must stay byte-identical, including its own holes."""
+        _off(monkeypatch)
+        uid = temp_db.create_user('k59@x.com', 'k59', 'P')
+        resp = _post(app, uid, {'school': 'PS 234', 'grade': '2'})
+        assert resp.status_code == 302
+        assert temp_db.get_user_children(uid) == []
+
+
 # ---------------- progress bar ----------------
 
 class TestProgressBar:

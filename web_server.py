@@ -3232,23 +3232,36 @@ def onboard_children():
             allergies = _csv_to_list(request.form.get('allergies', ''))
             activities = _csv_to_list(request.form.get('activities', ''))
 
-        # School + grade are required per kid on the new-signup path.
-        # Server-side enforcement so the rule holds even if the client-side
+        # Name + school + grade are required per kid on the new-signup path.
+        # Server-side enforcement so the rule holds when the client-side
         # `required` attributes are bypassed. Flag-off skips this entirely.
-        if name and redesign:
+        #
+        # Two guards, because there are two ways to lose a kid on this screen:
+        #   1. name typed, school or grade blank — the kid gets saved
+        #      unattributable, which is the disaster the flag exists to stop;
+        #   2. school / grade / nickname / camp typed but the NAME blank — the
+        #      `if name:` commit below is then a silent no-op. Nothing is
+        #      saved, nothing is said, the screen just re-draws. That path is
+        #      reachable whenever client validation is skipped, which is
+        #      exactly what "That's everyone" now does once a kid is saved.
+        if redesign:
+            typed_a_kid = bool(school or nicknames or programs or grade is not None)
             missing = []
-            if not school:
-                missing.append('school')
-            if grade is None:
-                missing.append('grade')
+            if name:
+                if not school:
+                    missing.append('school')
+                if grade is None:
+                    missing.append('grade')
+            elif typed_a_kid:
+                missing.append('a first name')
             if missing:
-                # Name only what's actually missing. The old text asked for
-                # both every time, so a parent who supplied a school and
-                # forgot the grade was told to add the thing already on
-                # screen, which reads as the form being broken.
+                # Name only what's actually missing, and say WHOSE. The old
+                # text asked for both every time, so a parent who supplied a
+                # school and forgot the grade was told to add the thing
+                # already on screen, which reads as the form being broken.
                 flash(
-                    f"Add {' and '.join(missing)} for {name} so we can send "
-                    "their emails to the right place.",
+                    f"Add {' and '.join(missing)} for {name or 'this kid'} so "
+                    "we can send their emails to the right place.",
                     'error',
                 )
                 return render_template(

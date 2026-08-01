@@ -108,9 +108,27 @@
         </div>
         {% endif %}
 
+        {#- Add-another-kid sits on its own full-width row ABOVE the primary,
+            as a coral outline rather than the near-invisible white-on-cream
+            .btn-secondary. Loud enough that a mother with three kids on a
+            phone can't scroll past it, still an outline so the filled blue
+            pill below keeps primacy. It is also FIRST in the DOM on purpose:
+            the browser's implicit submit (Enter in a text field) fires the
+            first submit button, so a stray Enter saves the kid instead of
+            leaping to the next screen.
+
+            formnovalidate once she has a kid saved: name/school/grade are
+            `required`, so with an empty form the browser blocked "That's
+            everyone" outright — a mother who tapped "+ Add another kid" for
+            her LAST kid was left with two kids saved, a form demanding a
+            third, and no way forward but the skip link. With no kids saved
+            the attributes stay live, so the required fields are still the
+            only way past this screen. -#}
         <div class="kid-actions">
-            <button type="submit" name="action" value="add" class="btn btn-secondary">+ Add another kid</button>
-            <button type="submit" name="action" value="done" class="btn btn-primary">That's everyone &rarr;</button>
+            <p class="kid-actions-hint">More than one kid? Add them one at a time.</p>
+            <button type="submit" name="action" value="add" class="btn btn-add-kid">+ Add another kid</button>
+            <button type="submit" name="action" value="done" class="btn btn-primary btn-done"
+                    {% if children %}formnovalidate{% endif %}>That's everyone &rarr;</button>
         </div>
     </form>
 </div>
@@ -173,20 +191,48 @@
     margin-left: 6px;
 }
 
+/* Stacked, not side by side. Side by side on a 375px screen shrank the
+   secondary to a white sliver next to a blue pill; both are full width now
+   and the order carries the hierarchy instead of the sizing. */
 .kid-actions {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-top: 4px;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 6px;
+}
+.kid-actions-hint {
+    font-family: Nunito, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-mute, #8A8A94);
+    margin: 0;
+}
+.kid-actions .btn {
+    width: 100%;
+    text-align: center;
+    min-height: 46px;
+    font-size: 15px;
+}
+.btn-add-kid {
+    background: var(--paper, #FFFFFF);
+    color: var(--coral-deep, #C25750);
+    border: 2px solid var(--coral, #E8726A);
+    font-family: Nunito, sans-serif;
+    font-weight: 800;
+}
+.btn-add-kid:hover {
+    background: var(--coral-soft, #FDEDEB);
+}
+.btn-done {
+    font-family: Nunito, sans-serif;
+    font-weight: 700;
 }
 
 /* Skip link, deliberately de-emphasized. No native browser dialog on the
    way out: a "dailynest.io says" modal on a phone reads as a browser
    error, not as our product. */
 .skip-link-row {
-    margin-top: 14px;
+    margin-top: 22px;
     text-align: right;
 }
 .skip-link {
