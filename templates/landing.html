@@ -1156,12 +1156,12 @@
 </section>
 {%- endset -%}
 {%- set texting_block -%}
-<!-- TEXT WITH DAILYNEST (preview) — promoted above pricing per founder -->
+<!-- TEXT WITH DAILYNEST (preview): promoted above pricing per founder -->
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
-        <div class="lp-section-eyebrow" style="color: var(--blue);">Text with DailyNest</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. <em>You text us on the go.</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">We'll text you the most important reminders, the night before they matter. And when something comes up while you're out, text it to us and it lands in your digest. No app to download, it's just a text.</p>
+        <div class="lp-section-eyebrow" style="color: var(--blue);">It comes at you from everywhere</div>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. <em>You send us the rest.</em></h2>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, we text you. And school news comes at you sideways: the class WhatsApp, another parent's text, a flyer taped to the door. Send it over and it lands in tomorrow's digest. No app to download, nothing new to keep up with.</p>
     </div>
     <div class="dnx-stage">
 
@@ -1186,10 +1186,34 @@
             </div>
         </div>
 
-        {#- Second mockup ("Text on the go") cut 2026-07-29 (founder):
-           "One screenshot of the night-before reminder makes the point;
-           the text-us-on-the-go example can be a line of copy." That
-           line is the second sentence of the section body above. -#}
+        {#- Second mockup RESTORED 2026-07-31 (founder). It was cut on
+           2026-07-29 when the section only had to prove the night-before
+           nudge. The section now sells BOTH directions, and the headline
+           promises two of them ("We text you first. You send us the
+           rest."), so a single mockup would show only half of what the
+           copy claims. The reply bubble is the REAL shape produced by
+           sms_inbound._added_reply — homepage must never show a reply the
+           product doesn't send. -#}
+        <div class="dnx-col">
+            <div class="dnx-cap">Any time, from anywhere</div>
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>4:12</span><span class="dnx-status-r">64%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>4:12 PM</b></div>
+                        <div class="dnx-bub dnx-out">Remind me Ethan's library books are due Friday</div>
+                        <div class="dnx-bub dnx-in">Got it. Added: Return Ethan's library books Fri Aug 7.</div>
+                        <div class="dnx-read">Delivered</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                </div>
+            </div>
+        </div>
 
     </div>
 </section>
@@ -1274,6 +1298,11 @@
 
 {{ share_block }}
 {%- if not landing_v3 %}{{ faq_block }}{% endif %}
+<hr class="lp-divider">
+{%- endif %}
+
+{%- if preview_r2 %}
+{{ texting_block }}
 <hr class="lp-divider">
 {%- endif %}
 
@@ -1383,9 +1412,10 @@
     </div>
 </section>
 {%- if preview_r2 %}
-<hr class="lp-divider">
-
-{{ texting_block }}
+{#- texting_block moved ABOVE pricing 2026-07-31 (founder: "Suggest moving
+    this section up to prioritize it"). It was the last thing before the
+    footer, i.e. after the buy decision — the differentiator was arriving
+    too late to influence it. -#}
 {#- FAQ SECTION removed from the live homepage 2026-07-29 (founder: "Remove
     the question section"). The full FAQ still lives at /faq, linked from the
     footer, and the three claims that mattered are in the Security block. -#}
