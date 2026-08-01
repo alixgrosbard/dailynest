@@ -35339,6 +35339,47 @@ def admin_sms_moment_preview():
     return ev
 
 
+@app.route('/admin/back-to-school/preview-checkout')
+def admin_back_to_school_preview_checkout():
+    """Open the REAL Stripe Checkout page for the promo, bypassing the
+    entire signup flow (kids, schedule, the mailed connect link).
+
+    create_checkout_session never looks anything up in OUR database -- it
+    only needs a string to hand Stripe as client_reference_id and an
+    email for customer_email -- so this uses an obviously-fake identifier
+    rather than a real account. Nothing here touches users.* or
+    signup_link.py's connect-token flow at all.
+
+      /admin/back-to-school/preview-checkout?key=...              -> annual
+      /admin/back-to-school/preview-checkout?key=...&cadence=monthly
+
+    LOOK, DON'T BUY: loading this page and reading the price costs
+    nothing and is the whole point. Actually completing checkout with a
+    real card starts a REAL recurring subscription in Stripe (30-day $0
+    trial, then billed) against this fake identifier -- it will not
+    become a DailyNest account, and nothing will ever collect on it
+    automatically, so cancel it in the Stripe dashboard if you go that
+    far by accident."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import uuid
+    from billing import create_checkout_session
+    cadence = (request.args.get('cadence') or 'annual').strip().lower()
+    if cadence not in ('annual', 'monthly'):
+        cadence = 'annual'
+    preview_id = f'admin-preview-{uuid.uuid4()}'
+    try:
+        url = create_checkout_session(
+            preview_id, 'admin-preview@dailynest.io', request.host_url,
+            plan=('monthly' if cadence == 'monthly' else None),
+            cadence=cadence)
+    except Exception as e:                            # noqa: BLE001
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+    return redirect(url)
+
+
 @app.route('/admin/back-to-school/verify-coupon')
 def admin_back_to_school_verify_coupon():
     """One-shot proof that the promo coupons are real, live objects in

@@ -291,3 +291,52 @@ def test_js_promo_flag_is_false_when_inactive(app, monkeypatch):
     monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'PROMO_ACTIVE = false' in body
+
+
+# ---------------------------------------------------------------------------
+# Admin checkout preview — reaches real Stripe without the signup flow
+# ---------------------------------------------------------------------------
+
+def test_preview_checkout_redirects_to_stripe(app, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-key')
+    import billing
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: type('S', (), {'url': 'https://checkout.stripe.com/xyz'})())
+    r = app.test_client().get(
+        '/admin/back-to-school/preview-checkout?key=test-key')
+    assert r.status_code == 302
+    assert r.location == 'https://checkout.stripe.com/xyz'
+
+
+def test_preview_checkout_uses_a_fake_identifier_never_a_real_user(app, monkeypatch):
+    """Must never touch the users table -- no db.get_user, no real
+    account, so it can never be confused with an actual signup."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-key')
+    import billing
+    captured = {}
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: captured.update(kw) or
+                        type('S', (), {'url': 'x'})())
+    app.test_client().get('/admin/back-to-school/preview-checkout?key=test-key')
+    assert captured['client_reference_id'].startswith('admin-preview-')
+    assert captured['customer_email'] == 'admin-preview@dailynest.io'
+
+
+def test_preview_checkout_monthly_cadence(app, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-key')
+    import billing
+    captured = {}
+    monkeypatch.setattr(billing, '_resolve_price_id',
+                        lambda plan=None, cadence=None: f'price-{cadence}')
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: captured.update(kw) or
+                        type('S', (), {'url': 'x'})())
+    app.test_client().get(
+        '/admin/back-to-school/preview-checkout?key=test-key&cadence=monthly')
+    assert captured['line_items'][0]['price'] == 'price-monthly'
+
+
+def test_preview_checkout_fails_closed_without_the_key(app, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-key')
+    r = app.test_client().get('/admin/back-to-school/preview-checkout')
+    assert r.status_code == 404
