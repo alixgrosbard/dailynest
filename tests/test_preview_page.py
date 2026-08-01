@@ -16,7 +16,7 @@ R2_STRINGS = [
     # Instagram ad already has a name for.
     'Never miss another',
     'school deadline',
-    'No new app. No forwarding. Nothing to type in. Ever.',
+    'No new app. No manual event entry. Never forward another email.',
     'One step for you',
     'the half day nobody told you about',
     # 'However it arrives' removed 2026-07-29 (section cut by the founder).
@@ -39,7 +39,7 @@ R2_STRINGS = [
     # conditional guard so it must be the REAL reply if it ever returns.
     'We text you first.',
     'You send us the rest.',
-    'It comes at you from everywhere',   # texting eyebrow (2026-07-31)
+    'Capture from anywhere',   # texting eyebrow (founder, 2026-07-31)
 ]
 
 # R2 reorders the middle: hero band -> How it works -> Capture -> SECURITY ->
@@ -126,7 +126,10 @@ class TestHomepageR2:
         assert 'Snap the flyer' not in body
         assert 'We text you first.' in body
         assert 'You send us the rest.' in body
-        assert 'No app to download' in body
+        # 'No app to download' moved OUT of the section body 2026-07-31:
+        # the hero kicker now carries that promise ("No new app..."), so
+        # repeating it here was the same claim twice on one page.
+        assert 'lands in tomorrow' in body
         assert '8:00 PM, the night before' in body   # we text her
         assert 'Any time, from anywhere' in body     # she texts us
 
