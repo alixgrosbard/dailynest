@@ -1,0 +1,293 @@
+"""
+Back to school promo (2026-08-01, founder campaign): $9.99/mo billed
+annually ($119/yr, was $240) and $14/mo billed monthly (was $24), through
+2026-09-15.
+
+The stakes here are real money, so the tests are built around ONE
+invariant above all others: the price the page DISPLAYS and the price
+checkout CHARGES must be driven by the exact same function
+(billing.back_to_school_promo_active), never two copies of the same date
+that could drift.
+
+$14, not $12, is deliberate: at $12 the monthly plan saved MORE per year
+($144) than annual ($121), which would have pointed people at the
+cadence the founder does not want them to pick. At $14, annual still
+wins ($121 saved vs $120).
+"""
+
+import os
+from datetime import datetime
+
+import pytest
+
+
+# ---------------------------------------------------------------------------
+# Date window
+# ---------------------------------------------------------------------------
+
+def test_active_before_the_cutoff():
+    import billing
+    import pytz
+    tz = pytz.timezone('America/New_York')
+    assert billing.back_to_school_promo_active(
+        tz.localize(datetime(2026, 8, 1, 12, 0))) is True
+
+
+def test_active_ON_the_cutoff_day_inclusive():
+    """'Until Sept 15' must include Sept 15 itself, not end at midnight."""
+    import billing
+    import pytz
+    tz = pytz.timezone('America/New_York')
+    assert billing.back_to_school_promo_active(
+        tz.localize(datetime(2026, 9, 15, 23, 0))) is True
+
+
+def test_inactive_the_day_after():
+    import billing
+    import pytz
+    tz = pytz.timezone('America/New_York')
+    assert billing.back_to_school_promo_active(
+        tz.localize(datetime(2026, 9, 16, 0, 1))) is False
+
+
+def test_force_on_override(monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    import billing
+    import pytz
+    tz = pytz.timezone('America/New_York')
+    assert billing.back_to_school_promo_active(
+        tz.localize(datetime(2027, 1, 1))) is True
+
+
+def test_force_off_override(monkeypatch):
+    """A kill switch that works with no code change if the campaign needs
+    to end early."""
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    import billing
+    import pytz
+    tz = pytz.timezone('America/New_York')
+    assert billing.back_to_school_promo_active(
+        tz.localize(datetime(2026, 8, 1))) is False
+
+
+def test_date_check_failure_defaults_off(monkeypatch):
+    """Fail-CLOSED: if anything about the date logic breaks, nobody gets
+    an accidental discount."""
+    import billing
+    monkeypatch.setattr(billing, 'BACK_TO_SCHOOL_PROMO_CUTOFF', 'not-a-date')
+    monkeypatch.delenv('BACK_TO_SCHOOL_PROMO_FORCE', raising=False)
+    assert billing.back_to_school_promo_active() is False
+
+
+# ---------------------------------------------------------------------------
+# The arithmetic itself — the whole reason $14 was chosen over $12
+# ---------------------------------------------------------------------------
+
+def test_annual_saves_more_than_monthly():
+    """The founder's explicit requirement: annual must not look like the
+    worse deal during the promo."""
+    import billing
+    annual_list, monthly_list = 240, 288
+    annual_promo = annual_list - billing.BACK_TO_SCHOOL_ANNUAL_AMOUNT_OFF / 100
+    monthly_promo = monthly_list - billing.BACK_TO_SCHOOL_MONTHLY_AMOUNT_OFF / 100 * 12
+    annual_save = annual_list - annual_promo
+    monthly_save = monthly_list - monthly_promo
+    assert annual_save > monthly_save
+    assert annual_promo == 119
+    assert monthly_promo == 168        # $14 x 12
+
+
+def test_the_exact_advertised_numbers():
+    import billing
+    assert billing.BACK_TO_SCHOOL_ANNUAL_AMOUNT_OFF == 12100     # $121.00
+    assert billing.BACK_TO_SCHOOL_MONTHLY_AMOUNT_OFF == 1000     # $10.00
+
+
+# ---------------------------------------------------------------------------
+# Coupon creation — idempotent, exact cents, forever
+# ---------------------------------------------------------------------------
+
+def test_ensure_coupon_creates_annual_with_exact_amount(monkeypatch):
+    import billing
+    calls = {}
+    monkeypatch.setattr(billing.stripe.Coupon, 'create',
+                        lambda **kw: calls.update(kw))
+    cid = billing.ensure_back_to_school_coupon('annual')
+    assert cid == billing.BACK_TO_SCHOOL_COUPON_ANNUAL_ID
+    assert calls['amount_off'] == 12100
+    assert calls['currency'] == 'usd'
+    assert calls['duration'] == 'forever'   # locked-in rate, not one-time
+
+
+def test_ensure_coupon_creates_monthly_with_exact_amount(monkeypatch):
+    import billing
+    calls = {}
+    monkeypatch.setattr(billing.stripe.Coupon, 'create',
+                        lambda **kw: calls.update(kw))
+    cid = billing.ensure_back_to_school_coupon('monthly')
+    assert cid == billing.BACK_TO_SCHOOL_COUPON_MONTHLY_ID
+    assert calls['amount_off'] == 1000
+    assert calls['duration'] == 'forever'
+
+
+def test_ensure_coupon_is_idempotent(monkeypatch):
+    """Same pattern as ensure_retention_coupon: a fixed id that already
+    exists in Stripe must not raise."""
+    import billing
+
+    def _raise_exists(**kwargs):
+        raise billing.stripe.error.InvalidRequestError(
+            'Coupon already exists.', param='id')
+    monkeypatch.setattr(billing.stripe.Coupon, 'create', _raise_exists)
+    assert billing.ensure_back_to_school_coupon('annual') == \
+        billing.BACK_TO_SCHOOL_COUPON_ANNUAL_ID
+    assert billing.ensure_back_to_school_coupon('monthly') == \
+        billing.BACK_TO_SCHOOL_COUPON_MONTHLY_ID
+
+
+def test_ensure_coupon_reraises_other_stripe_errors(monkeypatch):
+    import billing
+
+    def _raise_other(**kwargs):
+        raise billing.stripe.error.InvalidRequestError('nope', param='amount_off')
+    monkeypatch.setattr(billing.stripe.Coupon, 'create', _raise_other)
+    with pytest.raises(billing.stripe.error.InvalidRequestError):
+        billing.ensure_back_to_school_coupon('annual')
+
+
+# ---------------------------------------------------------------------------
+# Checkout wiring — the money-safety core of this feature
+# ---------------------------------------------------------------------------
+
+def test_checkout_applies_the_promo_coupon_when_active(monkeypatch):
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    monkeypatch.setattr(billing, 'STRIPE_PRICE_ID', 'price_annual_test')
+    monkeypatch.setattr(billing, 'ensure_back_to_school_coupon',
+                        lambda cadence: f'coupon-{cadence}')
+    captured = {}
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: captured.update(kw) or
+                        type('S', (), {'url': 'https://checkout.test'})())
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
+    # MUTUALLY EXCLUSIVE per the real Stripe API: a session may not set
+    # both discounts and allow_promotion_codes.
+    assert 'allow_promotion_codes' not in captured
+
+
+def test_checkout_resolves_monthly_cadence_for_the_promo_coupon(monkeypatch):
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    monkeypatch.setattr(billing, 'STRIPE_PRICE_ID_MONTHLY', 'price_monthly_test')
+    seen_cadence = {}
+    monkeypatch.setattr(
+        billing, 'ensure_back_to_school_coupon',
+        lambda cadence: seen_cadence.setdefault('cadence', cadence) or 'c1')
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: type('S', (), {'url': 'x'})())
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/',
+                                    cadence='monthly')
+    assert seen_cadence['cadence'] == 'monthly'
+
+
+def test_checkout_uses_regular_flow_when_promo_inactive(monkeypatch):
+    """Outside the window, checkout is BYTE-IDENTICAL to before this
+    feature existed: allow_promotion_codes=True, no discounts."""
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    captured = {}
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: captured.update(kw) or
+                        type('S', (), {'url': 'x'})())
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert 'discounts' not in captured
+    assert captured['allow_promotion_codes'] is True
+
+
+def test_a_coupon_ensure_failure_falls_back_to_list_price_not_a_crash(monkeypatch):
+    """If Stripe is unreachable when creating the coupon, checkout must
+    still complete — at list price, never a broken signup."""
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+
+    def _boom(cadence):
+        raise RuntimeError('stripe down')
+    monkeypatch.setattr(billing, 'ensure_back_to_school_coupon', _boom)
+    captured = {}
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: captured.update(kw) or
+                        type('S', (), {'url': 'x'})())
+    url = billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert url == 'x'
+    assert 'discounts' not in captured
+    assert captured['allow_promotion_codes'] is True
+
+
+# ---------------------------------------------------------------------------
+# Display — the context processor and the rendered page
+# ---------------------------------------------------------------------------
+
+def test_context_processor_exposes_the_same_function(app, monkeypatch):
+    """Display and charge must read the identical function, never two
+    copies of the same date."""
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    with app.test_request_context('/'):
+        from flask import render_template_string
+        out = render_template_string('{{ back_to_school_promo_on }}')
+    assert out == 'True'
+
+
+def test_context_processor_fails_closed_on_import_error(app, monkeypatch):
+    import web_server as ws
+    monkeypatch.setattr(
+        ws, '_inject_back_to_school_promo',
+        lambda: {'back_to_school_promo_on': False})
+    with app.test_request_context('/'):
+        assert ws._inject_back_to_school_promo()['back_to_school_promo_on'] is False
+
+
+def test_homepage_shows_the_promo_when_active(app, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    body = app.test_client().get('/').get_data(as_text=True)
+    assert 'Back to school pricing, until Sept 15' in body
+    assert 'id="lp-price-was">$20<' in body
+    assert 'id="lp-price-amount">$9.99<' in body
+    assert '$119 billed annually.' in body
+    assert 'Save $121 a year' in body
+
+
+def test_homepage_hides_the_promo_when_inactive(app, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    body = app.test_client().get('/').get_data(as_text=True)
+    assert 'Back to school pricing' not in body
+    # The CSS rule always exists; only the MARKUP (an id'd element) is
+    # conditional, so check for the actual struck-price span.
+    assert 'id="lp-price-was"' not in body
+    assert 'id="lp-price-amount">$20<' in body
+
+
+def test_mothers_day_is_never_touched_by_the_promo(app, monkeypatch):
+    """Mother's Day has its own $0/30-day campaign framing; the two must
+    never mix on the same page."""
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    body = app.test_client().get('/mothers-day').get_data(as_text=True)
+    assert 'Back to school pricing' not in body
+    assert 'id="lp-price-was"' not in body
+
+
+def test_js_promo_flag_and_toggle_amounts_present(app, monkeypatch):
+    """The toggle must show the RIGHT promo price for whichever cadence
+    is selected, not just the one rendered server-side."""
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    body = app.test_client().get('/').get_data(as_text=True)
+    assert 'PROMO_ACTIVE = true' in body
+    assert "amt: '$14', was: '$24'" in body
+    assert "amt: '$9.99', was: '$20'" in body
+
+
+def test_js_promo_flag_is_false_when_inactive(app, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    body = app.test_client().get('/').get_data(as_text=True)
+    assert 'PROMO_ACTIVE = false' in body

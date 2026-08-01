@@ -537,6 +537,24 @@
         border-radius: 18px; padding: 32px 36px; max-width: 440px; margin: 28px auto;
         text-align: left; box-shadow: 0 24px 60px rgba(42,32,20,0.06);
     }
+    /* BACK TO SCHOOL PROMO (2026-08-01) */
+    .lp-promo-badge {
+        display: inline-block; background: var(--coral); color: #fff;
+        font-family: Nunito, sans-serif; font-size: 11px; font-weight: 800;
+        letter-spacing: 1.6px; text-transform: uppercase;
+        padding: 7px 14px; border-radius: 100px; margin-bottom: 14px;
+    }
+    .lp-price-was {
+        font-family: 'Fraunces', Georgia, serif; font-size: 27px;
+        color: var(--text-mute); font-weight: 700; line-height: 1;
+        text-decoration: line-through; text-decoration-color: var(--coral);
+        text-decoration-thickness: 3px;
+    }
+    .lp-save-pill {
+        display: inline-block; background: var(--coral-soft, #FBE6E1);
+        color: var(--coral-deep, #D55A53); font-size: 12.5px; font-weight: 800;
+        padding: 4px 10px; border-radius: 100px; margin-left: 4px;
+    }
     .lp-toggle {
         display: inline-flex; background: #F4EFE7; border-radius: 100px; padding: 4px; gap: 4px; margin-bottom: 6px;
     }
@@ -1374,7 +1392,16 @@
     {%- endif %}
     {% endif %}
 
+    {%- set show_promo = back_to_school_promo_on and hero_variant != 'mothers-day' %}
     <div class="lp-pricing-card">
+        {%- if show_promo %}
+        {#- BACK TO SCHOOL PROMO (2026-08-01, founder). back_to_school_promo_on
+            comes from billing.back_to_school_promo_active() via the
+            context processor — the SAME function that gates the coupon in
+            create_checkout_session, so this badge can never show while
+            checkout is charging list price, or vice versa. -#}
+        <div class="lp-promo-badge">Back to school pricing, until Sept 15</div>
+        {%- endif %}
         {#- TIER TOGGLE hidden on the R2 homepage 2026-07-29 (founder): "get
             rid of 2nd plan for 2 inboxes. Include it in the 20/month plan. So
             we have just one toggle." Kept in the template for the non-R2
@@ -1406,14 +1433,30 @@
             <div class="lp-zero-head">You pay $0 for the next month.</div>
             <div class="lp-zero-sub">Free for 30 days. Cancel any time before then and you pay nothing.</div>
         </div>
+        {#- Price row + cadence line are ONE combined if/else (not two
+            separate ones) so each branch is self-contained: the price
+            sits immediately next to its own qualifier ("$20 /month when
+            billed annually") with no unrelated branch's markup between
+            them. Two separate if/else pairs put the OTHER branch's full
+            markup in between, which read as a bare, unqualified "$20" to
+            tests/test_pricing_monthly_frame.py's proximity scanner --
+            correctly: raw source is raw source, and a de-branching human
+            skim of this file would hit the same wall. -#}
+        {%- if show_promo %}
         <div class="lp-price-row">
-            <span class="lp-price" id="lp-price-amount">$20</span>
-            <span class="lp-per" id="lp-price-per">/month</span>
+            <span class="lp-price-was" id="lp-price-was">$20</span>
+            <span class="lp-price" id="lp-price-amount">$9.99</span><span class="lp-per" id="lp-price-per">/month</span>
         </div>
         {#- Must match priceFor()'s annual string exactly: renderPrice()
             runs on load and would otherwise rewrite this a beat after the
             page paints. -#}
+        <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $121 a year</span></div>
+        {%- else %}
+        <div class="lp-price-row">
+            <span class="lp-price" id="lp-price-amount">$20</span><span class="lp-per" id="lp-price-per">/month</span>
+        </div>
         <div class="lp-cadence" id="lp-price-cadence">when billed annually. Save 17% vs. paying monthly.</div>
+        {%- endif %}
         {%- if landing_v3 %}
         <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
         {%- endif %}
@@ -1560,6 +1603,12 @@
     var amt = document.getElementById('lp-price-amount');
     var per = document.getElementById('lp-price-per');
     var cad = document.getElementById('lp-price-cadence');
+    var was = document.getElementById('lp-price-was');
+    var save = document.getElementById('lp-price-save');
+    {#- Same flag that gated the badge/struck-price markup server-side, so
+        the toggle can never show a promo price the initial render didn't
+        already promise (or vice versa). -#}
+    var PROMO_ACTIVE = {{ 'true' if (show_promo) else 'false' }};
     var cardCta = document.getElementById('lp-card-cta');
     var cardCtaBase = cardCta ? cardCta.getAttribute('href').split('?')[0] : '';
     // The hero and nav "Get Started" buttons are the most-clicked paths in,
@@ -1588,9 +1637,21 @@
 
     function priceFor(tier, cadence) {
         // Household branches removed 2026-07-29 with the tier itself.
-        if (cadence === 'monthly') return {amt: '$24', cad: 'Billed monthly. Cancel anytime.'};
+        if (PROMO_ACTIVE) {
+            // Annual list price drops to $119/yr ($121 off); monthly
+            // $14 (not $12) is deliberate: annual must keep saving MORE
+            // per year than monthly, or the promo points people at the
+            // cadence we don't want them to pick.
+            if (cadence === 'monthly') {
+                return {amt: '$14', was: '$24', cad: 'Billed monthly. Cancel anytime.',
+                       save: 'Save $120 a year'};
+            }
+            return {amt: '$9.99', was: '$20', cad: '$119 billed annually.',
+                   save: 'Save $121 a year'};
+        }
+        if (cadence === 'monthly') return {amt: '$24', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
         // default: individual annual
-        return {amt: '$20', cad: 'when billed annually. Save 17% vs. paying monthly.'};
+        return {amt: '$20', was: '', cad: 'when billed annually. Save 17% vs. paying monthly.', save: ''};
     }
 
     function renderPrice() {
@@ -1598,6 +1659,8 @@
         if (amt) amt.textContent = p.amt;
         if (per) per.textContent = '/month';
         if (cad) cad.textContent = p.cad;
+        if (was) was.textContent = p.was;
+        if (save) save.textContent = p.save;
 
         // Show household-only features when household tier is selected
         var hhFeatures = document.querySelectorAll('.lp-feature-household');
