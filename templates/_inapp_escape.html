@@ -206,7 +206,10 @@
 </style>
 <div class="inapp-escape">
     <p class="inapp-escape-reason">{{ inapp.reason }}</p>
-    <p class="inapp-escape-promise">{{ inapp.promise }}</p>
+    {# Guarded: escape_promise returns '' when the phone form is down, and an
+       empty <p> still carries its bottom margin, leaving a gap that reads as
+       a rendering bug. #}
+    {% if inapp.promise %}<p class="inapp-escape-promise">{{ inapp.promise }}</p>{% endif %}
     {% if inapp.send_link %}
     {# onsubmit="return false" so a no-JS submit can't navigate to raw
        JSON. The handler below is what actually sends. #}

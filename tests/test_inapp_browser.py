@@ -212,13 +212,25 @@ def test_instructions_always_available_for_every_platform():
 
 def test_ios_instructions_read_as_the_instruction_not_a_fallback():
     """They are the only escape on iOS now, so they cannot open by
-    answering a question about a button that isn't there."""
+    answering a question about a button that isn't there.
+
+    ASSERTS THE ABSENCE OF THE FALLBACK FRAMING, not the presence of a
+    sentence. This line has been rewritten twice already (the three dots
+    moved out of the string and into a styled glyph in the template on
+    2026-08-01), and the rule that survived both rewrites is that it never
+    presumes a failed tap above it. What the line has to NAME, Instagram's
+    own menu row, is pinned by the test below.
+    """
     txt = ib.escape_instructions('ios', 'Instagram')
-    assert not txt.startswith('Nothing happened?')
-    assert 'Nothing happened' not in txt
-    # Concrete about where the control is and what it says.
-    assert 'three dots' in txt
-    assert 'top right' in txt
+    low = txt.lower()
+    for framing in ('nothing happened', "didn't work", 'did not work',
+                    'still stuck', 'if that'):
+        assert framing not in low, framing
+    # A question presumes she already tried something. Android's line is
+    # entitled to ask one because a button really did sit above it; this
+    # one is not.
+    assert '?' not in txt
+    assert txt.strip()
 
 
 def test_ios_instructions_use_instagrams_own_menu_wording():
@@ -252,8 +264,19 @@ def test_copy_has_no_em_dashes_and_names_the_app():
     for s in strings:
         assert '—' not in s, f"em dash in customer copy: {s}"
         assert '&mdash;' not in s
-    assert "Instagram's browser" in ib.escape_reason('Instagram')
-    assert ib.escape_reason('') .startswith('This browser')
+    # NAMES THE APP SHE IS ACTUALLY IN, which is the rule the old
+    # exact-sentence assertion was standing in for. A Facebook or TikTok
+    # user reading the word "Instagram" is the failure.
+    for app in ('Instagram', 'Facebook', 'TikTok'):
+        assert app in ib.escape_reason(app), app
+    assert 'Instagram' not in ib.escape_reason('Facebook')
+    # With nothing to name it still has to read as a finished sentence,
+    # and must not fall back to naming an app we didn't detect.
+    generic = ib.escape_reason('')
+    assert generic.strip()
+    assert generic.rstrip().endswith('.')
+    for app in ('Instagram', 'Facebook', 'TikTok'):
+        assert app not in generic
 
 
 @pytest.mark.parametrize('platform', ['ios', 'android', '', 'weird'])
@@ -278,18 +301,22 @@ def test_the_promise_points_at_whichever_escape_is_the_hero():
     """2026-07-31: escape_promise took `platform` and ignored it. It now
     takes `can_text`, which is the thing the line actually has to track.
 
-    With the phone form up, the reliable escape is the one to point at.
-    With it down, the form isn't on the screen, so the line has to fall
-    back to the browser button or it points at nothing.
+    THE RULE, NOT THE WORDING. With the phone form up, the promise points
+    at the text, because that is the escape that reliably works. With the
+    form down it must NOT point at it, because it isn't on the screen. As
+    of 2026-08-01 the form-down promise is empty by design (the instruction
+    line below already says where to tap, and saying it twice in different
+    words is most of what made this screen read as an apology), so "does
+    not promise a text" is the assertion that holds across both shapes.
     """
     texting = ib.escape_promise(True)
     assert 'text' in texting.lower()
-    assert 'one tap' in texting
 
-    button = ib.escape_promise(False)
-    assert 'text' not in button.lower()
-    assert 'regular browser' in button
-    assert ib.escape_promise() == button
+    no_form = ib.escape_promise(False)
+    assert 'text' not in no_form.lower()
+    # The default is the form-down state: a caller that forgets the
+    # argument must not promise a text that isn't on the screen.
+    assert ib.escape_promise() == no_form
 
 
 # ------------------------------------- sms compose escape (NOT RENDERED)

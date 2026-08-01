@@ -128,7 +128,10 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
     body = client.get('/auth/login',
                       headers={'User-Agent': INSTAGRAM_ANDROID}).get_data(as_text=True)
 
-    reason = 'can&#39;t see your saved Google password'
+    # The reason is located by its ELEMENT, not by its sentence: the copy
+    # was rewritten on 2026-08-01 and this test is about the ORDER things
+    # appear in, which survives any rewrite of the line itself.
+    reason = 'class="inapp-escape-reason"'
     form = 'Text me the sign-in link'
     or_line = 'Or open it here yourself.'
     button = '>Open in external browser</a>'
@@ -159,7 +162,8 @@ def test_ios_with_the_form_up_is_the_form_then_the_instructions(
     body = client.get('/auth/login',
                       headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
 
-    reason = 'can&#39;t see your saved Google password'
+    # Located by element, same reasoning as the Android order test above.
+    reason = 'class="inapp-escape-reason"'
     form = 'Text me the sign-in link'
     steps = 'then Open in external browser.'
     google = 'Continue with Google'
