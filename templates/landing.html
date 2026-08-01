@@ -1372,18 +1372,17 @@
             no page may offer a choice we cannot charge for — including the
             HOMEPAGE_R2=0 rollback page, which would otherwise display $25 for
             a plan that bills $20. -#}
-        {#- CADENCE TOGGLE hidden on the R2 homepage 2026-07-29 (founder: "I
-            dont like the toggle"). A toggle asks a cold visitor to make a
-            billing decision before she has decided she wants the product at
-            all. One price is stated instead, and the monthly option still
-            exists on the onboarding schedule step, which is where the choice
-            actually belongs. Kept in the template for the rollback page. -#}
-        {% if not preview_r2 %}
+        {#- CADENCE TOGGLE. Hidden 2026-07-29 ("I dont like the toggle"),
+            RESTORED 2026-08-01 at the founder's request. Annual is
+            preselected and stays the default, so the cheaper price is what
+            a visitor sees first and monthly is a deliberate opt-in.
+            The JS below propagates the choice to EVERY signup CTA on the
+            page (hero and nav included, not just this card), because the
+            failure that matters here is showing $24 and charging $20. -#}
         <div class="lp-toggle" role="tablist" aria-label="Billing cadence">
             <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
             <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
         </div>
-        {% endif %}
         {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
             month", at the top of anywhere we list pricing. Sits above the
             price, because the price is otherwise the first number a visitor
@@ -1396,7 +1395,10 @@
             <span class="lp-price" id="lp-price-amount">$20</span>
             <span class="lp-per" id="lp-price-per">/month</span>
         </div>
-        <div class="lp-cadence" id="lp-price-cadence">{% if preview_r2 %}when billed annually. Monthly billing available at checkout.{% else %}when billed annually. Save 17% vs. paying monthly.{% endif %}</div>
+        {#- Must match priceFor()'s annual string exactly: renderPrice()
+            runs on load and would otherwise rewrite this a beat after the
+            page paints. -#}
+        <div class="lp-cadence" id="lp-price-cadence">when billed annually. Save 17% vs. paying monthly.</div>
         {%- if landing_v3 %}
         <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
         {%- endif %}
