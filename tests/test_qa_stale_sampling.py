@@ -171,7 +171,13 @@ class TestStaleSampling:
             db, None, lambda s, b: sent.update(subject=s, body=b),
             today_iso="2026-06-11", now_utc=NOW)
         assert summary["sent"] is True
-        assert "no recent digest" in sent["subject"].lower()
+        # 2026-07-31: subject wording changed from "N accounts with no recent
+        # digest" to the needs-you split. heather has a real last_sent date
+        # (STALE, not never-sent), so this stays routine - "nothing needs
+        # you" - and heather still surfaces in the Details stale-accounts
+        # list, which is what this test actually pins: the send still
+        # happens on stale-alone with zero content findings.
+        assert "nothing needs you" in sent["subject"].lower()
         assert "heather" in sent["body"]
 
     def test_no_stale_section_when_everyone_is_recent(self):

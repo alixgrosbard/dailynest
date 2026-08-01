@@ -35,14 +35,24 @@ def _repair_stats(open_count, oldest_days):
 
 class TestPlainEnglishHeadline:
     def test_all_clear_headline_says_everything_in_one_sentence(self):
+        # 2026-07-31 rewrite (founder: "me getting an email of problems is
+        # not helpful"): a clean night's verdict is now two lines - the
+        # explicit "Nothing needs you today." line, then one reassurance
+        # sentence with the real numbers.
         _, body = build_qa_report(
             "2026-06-06", reviewed=[_rev("a@e.com", 5, []), _rev("b@e.com", 3, [])],
             coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
-        first_content_line = [ln for ln in body.splitlines() if ln][1]
-        assert "checked 2 digest" in first_content_line
-        assert "Everything looked right" in first_content_line
+        non_empty = [ln for ln in body.splitlines() if ln]
+        assert non_empty[1] == "Nothing needs you today."
+        assert "checked 2 digest" in non_empty[2]
+        assert "Everything looked right" in non_empty[2]
 
     def test_findings_day_headline_leads_before_technical_lines(self):
+        # A single high-severity (non-catastrophic) finding is routine under
+        # the 2026-07-31 needs-you split - it does NOT need Alix personally,
+        # so the verdict still reads "Nothing needs you today." The finding
+        # itself still renders in full under Details, before any technical
+        # topline text disappears from the reader's view.
         reviewed = [_rev("becky@e.com", 9, [
             _f("Wednesday row is blank", "high", bucket="novel"),
         ])]
@@ -50,30 +60,31 @@ class TestPlainEnglishHeadline:
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE,
             gate_stats={"sent": 5, "alerted": 2, "held": 2, "released": 1})
+        assert "Nothing needs you today." in body
         headline_idx = body.index("We checked")
         topline_idx = body.index("Quality pass rate")
         assert headline_idx < topline_idx
-        assert "1 new problem" in body
+        assert "Wednesday row is blank" in body
 
-    def test_headline_names_stale_accounts_in_plain_words(self):
+    def test_headline_omits_routine_stale_accounts_with_a_real_last_sent(self):
+        # 2026-07-31 rewrite: a stale account that HAS a last_sent date is
+        # routine (an account that stopped, not one that never started) and
+        # no longer belongs in the founder's verdict - only in Details. (A
+        # never-sent account, last_sent=None, DOES belong in the verdict -
+        # see tests/test_qa_needs_you_split.py.)
         reviewed = [_rev("a@e.com", 5, [])]
         stale = [{"user": "heather@e.com", "last_sent": "May 29"},
                  {"user": "jsedlis@e.com", "last_sent": "Jul 5"}]
-        _, body = build_qa_report(
+        subject, body = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, stale_users=stale)
-        headline = body.splitlines()[2]
-        assert "2 accounts haven't gotten a digest recently" in headline
-
-    def test_headline_singular_stale_account_uses_hasnt(self):
-        # Grammar regression: "1 account haven't" is wrong; must read "hasn't".
-        reviewed = [_rev("a@e.com", 5, [])]
-        stale = [{"user": "jsedlis@e.com", "last_sent": "Jul 5"}]
-        _, body = build_qa_report(
-            "2026-06-06", reviewed, coverage_findings=[],
-            kids_without_camp_count=0, token_usage=USAGE, stale_users=stale)
-        assert "1 account hasn't gotten a digest recently" in body
-        assert "1 account haven't" not in body
+        assert "nothing needs you" in subject.lower()
+        verdict = body.split("DETAILS", 1)[0]
+        assert "heather" not in verdict.lower()
+        assert "jsedlis" not in verdict.lower()
+        details = body.split("DETAILS", 1)[1]
+        assert "heather" in details.lower()
+        assert "jsedlis" in details.lower()
 
     def test_headline_mentions_open_repairs(self):
         reviewed = [_rev("a@e.com", 5, [_f("x", bucket="novel")])]
@@ -92,23 +103,35 @@ class TestPlainEnglishHeadline:
         assert "repair" not in body.lower()
 
     def test_all_clear_still_short(self):
-        # ELI5 rewrite must not turn a clean day into a wall of text.
+        # 2026-07-31 rewrite: subject changed from "all clear" to the
+        # need-you/nothing-needs-you split. The VERDICT itself (everything
+        # before the DETAILS header) must still be short even though the
+        # full email now always carries a Details section underneath.
         subject, body = build_qa_report(
             "2026-06-06", reviewed=[_rev("a@e.com", 5, [])],
             coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE)
-        assert "all clear" in subject.lower()
-        assert len(body.splitlines()) <= 6
+        assert "nothing needs you" in subject.lower()
+        verdict = body.split("DETAILS", 1)[0]
+        assert len(verdict.splitlines()) <= 5
 
 
 class TestOverdueRepairEscalation:
-    def test_old_repair_promotes_into_subject(self):
+    """2026-07-31: the old '[N repairs overdue, Dd]' subject-bracket prefix
+    is retired, superseded by the founder-action-item split (a stalled
+    repair queue is now ONE of the four things that can make the subject say
+    "N things need you", only once it clears OVERDUE_REPAIR_DAYS * 3 days -
+    see tests/test_qa_needs_you_split.py for the full needs-you matrix).
+    These confirm the old bracket mechanism is gone."""
+
+    def test_bracket_prefix_no_longer_used(self):
         reviewed = [_rev("a@e.com", 5, [])]
         stats = _repair_stats(open_count=4, oldest_days=OVERDUE_REPAIR_DAYS)
         subject, _ = build_qa_report(
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert subject.startswith("[4 repairs overdue")
-        assert f"{OVERDUE_REPAIR_DAYS}d]" in subject
+        assert not subject.startswith("[")
+        assert "overdue" not in subject.lower()
+        assert "nothing needs you" in subject.lower()
 
     def test_young_repair_does_not_escalate_subject(self):
         reviewed = [_rev("a@e.com", 5, [])]
@@ -117,6 +140,23 @@ class TestOverdueRepairEscalation:
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
         assert "overdue" not in subject.lower()
+        assert "nothing needs you" in subject.lower()
+
+    def test_repair_under_new_threshold_stays_routine(self):
+        reviewed = [_rev("a@e.com", 5, [_f("x", bucket="novel")])]
+        stats = _repair_stats(open_count=1, oldest_days=OVERDUE_REPAIR_DAYS * 3 - 1)
+        subject, _ = build_qa_report(
+            "2026-06-06", reviewed, coverage_findings=[],
+            kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
+        assert "nothing needs you" in subject.lower()
+
+    def test_repair_at_new_threshold_needs_you(self):
+        reviewed = [_rev("a@e.com", 5, [])]
+        stats = _repair_stats(open_count=1, oldest_days=OVERDUE_REPAIR_DAYS * 3)
+        subject, _ = build_qa_report(
+            "2026-06-06", reviewed, coverage_findings=[],
+            kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
+        assert "need" in subject.lower() and "nothing needs you" not in subject.lower()
 
     def test_empty_queue_never_escalates(self):
         reviewed = [_rev("a@e.com", 5, [])]
@@ -125,15 +165,6 @@ class TestOverdueRepairEscalation:
             "2026-06-06", reviewed, coverage_findings=[],
             kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
         assert "overdue" not in subject.lower()
-
-    def test_overdue_prefix_preserves_original_subject_content(self):
-        reviewed = [_rev("a@e.com", 5, [_f("x", bucket="novel")])]
-        stats = _repair_stats(open_count=1, oldest_days=30)
-        subject, _ = build_qa_report(
-            "2026-06-06", reviewed, coverage_findings=[],
-            kids_without_camp_count=0, token_usage=USAGE, repair_stats=stats)
-        assert "overdue" in subject.lower()
-        assert "new to look at" in subject
 
     def test_none_repair_stats_never_escalates(self):
         reviewed = [_rev("a@e.com", 5, [])]

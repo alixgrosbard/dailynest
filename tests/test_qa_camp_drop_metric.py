@@ -66,8 +66,11 @@ def test_hidden_senders_line_omitted_when_sender_list_empty():
 
 
 def test_clean_day_with_no_hidden_camp_items_stays_short():
-    # No hidden camp items = no drop-layer alert = the 'all clear' short-circuit
-    # still wins (the metric doesn't force noise onto a genuinely clean day).
+    # No hidden camp items = no drop-layer alert = the minimal-Details
+    # short-circuit still wins (the metric doesn't force noise onto a
+    # genuinely clean day). Subject wording changed 2026-07-31 from
+    # "all clear" to "nothing needs you"; the "stays short" behavior this
+    # test actually pins is unchanged.
     dcs = {
         "detected": 2, "gaps": 0, "names_by_user": {},
         "dated_reached": 8, "dated_hidden_marketing": 0,
@@ -77,5 +80,5 @@ def test_clean_day_with_no_hidden_camp_items_stays_short():
         "2026-07-08", reviewed=[_rev("a@e.com", 4, [])],
         coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE,
         detected_camps_summary=dcs)
-    assert "all clear" in subject.lower()
+    assert "nothing needs you" in subject.lower()
     assert "reached a digest" not in body

@@ -397,6 +397,93 @@ def digest_health_section(db, today_iso=None):
     return '\n'.join(lines)
 
 
+def _founder_action_items(reg_failing, novel, known, cov, stale_users,
+                          repair_stats):
+    """The narrow set of things that need ALIX'S OWN judgment tonight, as
+    opposed to the routine findings/coverage/staleness/repairs an engineering
+    session reads this email and triages without her.
+
+    Founder, 2026-07-31: "the spot check email still flags problems with no
+    solution, causing me anxiety" ... "me getting an email of problems is not
+    helpful." Nearly everything this report tracks (digest-quality findings,
+    camp coverage gaps, repair queue counts) gets fixed by a session reading
+    the email, not by Alix clicking anything. This function is the one place
+    that draws the line. A founder action item is ONLY:
+
+      (a) reg_failing > 0 -- a system self-check (Recurrence check) is
+          itself broken, i.e. something is actually down.
+      (b) any finding (novel, known, or coverage) with
+          severity == 'catastrophic'.
+      (c) a stale user whose last_sent is None -- never received a single
+          digest (broken onboarding), as distinct from a normal account that
+          used to get digests and stopped (that stays routine, Details-only).
+      (d) the repair queue's oldest open item has sat OVERDUE_REPAIR_DAYS * 3
+          days or more -- the fix habit itself has stalled for weeks, not
+          just "some repairs are older than others" (repeat_count alone is
+          NOT enough on its own to count here).
+
+    Everything else -- ordinary novel/known findings at any severity below
+    catastrophic, camp coverage gaps, recall-missed counts, digest health
+    deltas, an ordinary chronic stale account with a real last_sent date, a
+    repair queue younger than the 3x threshold -- is real and tracked but is
+    NOT a founder action item; it renders under DETAILS only.
+
+    Returns a list of {'kind', 'text'} dicts, in the order above ((a)-(d)).
+    'text' is a plain-English line, no jargon, no IDs. Fail-soft: a bad input
+    degrades to fewer items, never raises."""
+    items = []
+
+    try:
+        if int(reg_failing or 0) > 0:
+            n = int(reg_failing)
+            items.append({
+                'kind': 'reg_failing',
+                'text': (f"{n} system check{'s are' if n != 1 else ' is'} "
+                         "actually broken. Something's down."),
+            })
+    except Exception:                                    # noqa: BLE001
+        pass
+
+    try:
+        for f in (list(novel or []) + list(known or []) + list(cov or [])):
+            if getattr(f, 'severity', None) == 'catastrophic':
+                items.append({
+                    'kind': 'catastrophic',
+                    'text': (f"{_short_user(getattr(f, 'user', ''))}'s "
+                             "digest had a serious problem: "
+                             f"{getattr(f, 'message', '')}"),
+                })
+    except Exception:                                    # noqa: BLE001
+        pass
+
+    try:
+        for s in (stale_users or []):
+            if not s.get('last_sent'):
+                items.append({
+                    'kind': 'never_onboarded',
+                    'text': (f"{_short_user(s.get('user'))} has never "
+                             "gotten a digest. Worth checking why."),
+                })
+    except Exception:                                    # noqa: BLE001
+        pass
+
+    try:
+        if (repair_stats and repair_stats.get('open_count')
+                and repair_stats.get('oldest_days') is not None):
+            if repair_stats['oldest_days'] >= OVERDUE_REPAIR_DAYS * 3:
+                weeks = (OVERDUE_REPAIR_DAYS * 3) // 7
+                items.append({
+                    'kind': 'repair_stalled',
+                    'text': (f"The repair queue hasn't moved in {weeks}+ "
+                             "weeks. The overnight fix habit may have "
+                             "stopped."),
+                })
+    except Exception:                                    # noqa: BLE001
+        pass
+
+    return items
+
+
 def build_qa_report(date_str, reviewed, coverage_findings,
                     kids_without_camp_count, token_usage, regression_summary=None,
                     stale_users=None, gate_stats=None,
@@ -419,20 +506,32 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                  ({sent, alerted, held, released} from db.gate_day_stats),
                  rendered as the "Quality pass rate" topline in the detail
                  section. None (fake DBs, stats read failed) -> no topline.
-    repair_stats: dict from repair_queue_stats(), or None. Drives BOTH the
-                 plain-English headline's repair sentence and the subject-
-                 line overdue escalation (OVERDUE_REPAIR_DAYS) — single
-                 source so the two never disagree.
+    repair_stats: dict from repair_queue_stats(), or None. Feeds the plain-
+                 English repair sentence in Details AND (via
+                 _founder_action_items) the founder-action escalation once
+                 the oldest open item hits OVERDUE_REPAIR_DAYS * 3 days.
 
-    ELI5 REWRITE (2026-07-29): the founder asked whether this email is as
-    clear as the digest itself claims to be for parents. It wasn't — it led
-    with engineer vocabulary ("Quality pass rate", "held (strict)") and a
-    bare admin URL. Every email now OPENS with a 2-5 sentence plain-English
-    paragraph a non-technical reader gets in one skim: what we checked, what
-    we found, what's still waiting. Everything else (topline, repair detail
-    line, health section, severity-ordered finding lists, camp coverage) is
-    unchanged and follows below as the "for whoever's fixing this" detail —
-    same content, same order, just no longer first.
+    NEEDS-YOU REWRITE (2026-07-31): a prior pass (2026-07-29) made the body
+    OPEN with plain English instead of engineer vocabulary, but the founder's
+    complaint kept recurring: "the spot check email still flags problems with
+    no solution, causing me anxiety" / "me getting an email of problems is
+    not helpful." The plain-English paragraph still just restated the same
+    raw problem counts in nicer prose — it never distinguished "you
+    personally need to look at this" from "this is routine, already being
+    worked through automatically." Nearly everything this report tracks gets
+    triaged and fixed by an engineering session reading the email, not by
+    Alix clicking anything herself.
+
+    The email now leads with a VERDICT: either "Nothing needs you today"
+    (plus one reassurance sentence with real numbers) or a short numbered
+    list of the few things that genuinely need her own judgment (see
+    _founder_action_items — system checks actually down, a catastrophic
+    finding, an account that NEVER got a digest, or a repair queue stalled
+    for 3+ weeks). Everything else — every finding, every coverage gap, every
+    repair-queue count, the digest health section, the stale-accounts list —
+    still renders in full, unchanged in substance and order, under a
+    "DETAILS (nothing below needs a reply)" header. Nothing is deleted; it's
+    just no longer presented as her problem to solve.
     """
     n_read = len(reviewed or [])
     stale = list(stale_users or [])
@@ -478,34 +577,24 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     dated_hidden_marketing = int(dcs.get("dated_hidden_marketing", 0) or 0)
     detected_alert = bool(detected_gaps) or dated_hidden_marketing > 0
 
+    # --- Founder action items: the narrow "needs Alix's own judgment" set.
+    # Drives BOTH the subject and the top-of-body verdict — a single source
+    # so the two never disagree about whether tonight needs her. ---
+    founder_items = _founder_action_items(reg_failing, novel, known, cov,
+                                          stale, repair_stats)
+    n_action = len(founder_items)
+
     # --- Subject ---
-    if (not has_findings and not reg_failing and not stale
-            and not recall_alert and not detected_alert):
-        subject = f"Digest spot-check: all clear ({n_read} read)"
-    elif novel:
-        subject = f"Digest spot-check: {len(novel)} new to look at ({n_read} read)"
-    elif has_findings or reg_failing:
-        n_issues = len(known) + len(cov) + reg_failing
-        subject = f"Digest spot-check: {n_issues} to review ({n_read} read)"
-    elif stale:
-        subject = (f"Digest spot-check: {len(stale)} accounts with no recent "
-                   f"digest ({n_read} read)")
-    elif recall_alert:
-        subject = (f"Digest spot-check: recall flagged {recall_missed} "
-                   f"likely-missed email{'s' if recall_missed != 1 else ''} "
+    # Supersedes every prior subject variant ("N new to look at", "N to
+    # review", "recall flagged...", the OVERDUE_REPAIR_DAYS bracket prefix) —
+    # the founder needs one plain signal: does tonight need her, or not.
+    if n_action:
+        verb = "needs" if n_action == 1 else "need"
+        subject = (f"Digest spot-check: {n_action} thing"
+                   f"{'s' if n_action != 1 else ''} {verb} you "
                    f"({n_read} read)")
     else:
-        subject = f"Digest spot-check: needs a look ({n_read} read)"
-
-    # A repair sitting open OVERDUE_REPAIR_DAYS+ escalates into the subject
-    # ITSELF, leading (not trailing, since clients truncate the end) — a
-    # lapsed repair habit must be visible even to someone who only skims
-    # subject lines. Applies to both body branches below.
-    if (repair_stats and repair_stats.get('open_count')
-            and repair_stats.get('oldest_days') is not None
-            and repair_stats['oldest_days'] >= OVERDUE_REPAIR_DAYS):
-        subject = (f"[{repair_stats['open_count']} repairs overdue, "
-                   f"{repair_stats['oldest_days']}d] " + subject)
+        subject = f"Digest spot-check: nothing needs you ({n_read} read)"
 
     # --- Body ---
     cost = _estimate_cost(token_usage)
@@ -514,21 +603,50 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     topline = quality_topline(gate_stats)
     repair_line = _format_repair_technical_line(repair_stats)
 
+    # --- Verdict: the ONLY part of this email a busy founder needs to read.
+    lines = [f"Digest spot-check - {date_str}", ""]
+    if founder_items:
+        verb = "needs" if n_action == 1 else "need"
+        lines.append(f"{n_action} thing{'s' if n_action != 1 else ''} "
+                     f"{verb} you:")
+        for item in founder_items:
+            lines.append(f"  - {item['text']}")
+    else:
+        lines.append("Nothing needs you today.")
+        total_findings = len(novel) + len(known) + len(cov)
+        if total_findings:
+            it_or_them = ("it is" if total_findings == 1 else "they're")
+            lines.append(
+                f"We checked {n_read} digest{'s' if n_read != 1 else ''} "
+                f"and found {total_findings} small thing"
+                f"{'s' if total_findings != 1 else ''} last night - "
+                f"{it_or_them} already queued to get fixed, no action "
+                "needed from you.")
+        else:
+            lines.append(
+                f"We checked {n_read} digest{'s' if n_read != 1 else ''} "
+                "last night. Everything looked right. No action needed "
+                "from you.")
+    lines.append("")
+    lines.append("DETAILS (nothing below needs a reply)")
+    lines.append("")
+
     if (not has_findings and not reg_failing and not stale
             and not recall_alert and not detected_alert):
-        plain = (f"We checked {n_read} digest{'s' if n_read != 1 else ''} "
-                 "last night. Everything looked right.")
+        # Nothing notable beyond the verdict above — keep the detail section
+        # itself minimal (the pre-rewrite "all clear" email's content), not
+        # padded with sampling mechanics nobody needs to read.
+        if topline:
+            lines += [topline, ""]
+        if repair_line:
+            lines += [repair_line, ""]
         repair_sentence = _plain_repair_sentence(repair_stats)
         if repair_sentence and repair_sentence != "No repairs waiting.":
-            plain += " " + repair_sentence
-        body = "\n".join(
-            [f"Digest spot-check - {date_str}", ""]
-            + [plain, ""]
-            + ([topline, ""] if topline else [])
-            + ([repair_line, ""] if repair_line else [])
-            + ([health_section, ""] if health_section else [])
-            + [footer])
-        return subject, body
+            lines += [repair_sentence, ""]
+        if health_section:
+            lines += [health_section, ""]
+        lines.append(footer)
+        return subject, "\n".join(lines)
 
     # Build the recall line once; rendered near the top so a busy reader sees it.
     recall_line = None
@@ -542,36 +660,13 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                         "with no mail")
         recall_line = "Recall: " + ", ".join(bits) + "."
 
-    # --- Plain-English headline: 2-5 short sentences, the whole picture in
-    # one skim, before ANY technical vocabulary. ---
-    plain = [f"We checked {n_read} digest{'s' if n_read != 1 else ''} last "
-             "night."]
-    if n_with:
-        plain.append(f"{max(n_read - n_with, 0)} looked right, {n_with} had "
-                     "something worth a look.")
-    else:
-        plain.append("Everything looked right.")
-    if novel:
-        plain.append(f"We found {len(novel)} new problem"
-                     f"{'s' if len(novel) != 1 else ''}.")
-    if stale:
-        stale_verb = "hasn't" if len(stale) == 1 else "haven't"
-        plain.append(f"{len(stale)} account{'s' if len(stale) != 1 else ''} "
-                     f"{stale_verb} gotten a digest recently.")
-    if reg_failing:
-        verb = "is" if reg_failing == 1 else "are"
-        plain.append(f"{reg_failing} system check"
-                     f"{'s' if reg_failing != 1 else ''} {verb} failing.")
-    repair_sentence = _plain_repair_sentence(repair_stats)
-    if repair_sentence:
-        plain.append(repair_sentence)
-
-    lines = [f"Digest spot-check - {date_str}", ""]
-    lines += [" ".join(plain), ""]
     if topline:
         lines += [topline, ""]
     if repair_line:
         lines += [repair_line, ""]
+    repair_sentence = _plain_repair_sentence(repair_stats)
+    if repair_sentence:
+        lines += [repair_sentence, ""]
     if health_section:
         lines += [health_section, ""]
     lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''} - all sent "
