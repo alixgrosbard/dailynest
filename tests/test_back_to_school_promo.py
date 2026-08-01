@@ -340,3 +340,4 @@ def test_preview_checkout_fails_closed_without_the_key(app, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-key')
     r = app.test_client().get('/admin/back-to-school/preview-checkout')
     assert r.status_code == 404
+
