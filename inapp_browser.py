@@ -209,8 +209,12 @@ def escape_label(platform) -> str:
 def escape_reason(app_name) -> str:
     """One line, and it has to say WHY. A bare 'Open in external browser'
     with no reason reads as a broken site."""
-    who = f"{app_name}'s browser" if app_name else 'This browser'
-    return f"{who} can't see your saved Google password."
+    # 2026-08-01: was "{app}'s browser can't see your saved Google
+    # password." True, but it led with our limitation and made the screen
+    # read as an apology. Lead with what she gets instead; the instruction
+    # line below carries the how.
+    who = app_name or 'this app'
+    return f"Sign in faster outside {who}."
 
 
 def escape_promise(can_text=False) -> str:
@@ -231,10 +235,12 @@ def escape_promise(can_text=False) -> str:
     it's down, pointing at it would be pointing at nothing.
     """
     if can_text:
-        return ("We'll text you a link, and finishing takes one tap in "
-                "your normal browser.")
-    return ("Open this in your regular browser and signing in is usually "
-            "one tap.")
+        return "We'll text you a link that opens in your normal browser."
+    # 2026-08-01: was "Open this in your regular browser and signing in is
+    # usually one tap." Cut because the instruction line below it already
+    # says where to tap, and saying it twice in different words was most of
+    # what made this screen read as an apology rather than a direction.
+    return ''
 
 
 def escape_instructions(platform, app_name='') -> str:
@@ -262,9 +268,13 @@ def escape_instructions(platform, app_name='') -> str:
         return ("Nothing happened? Tap the three dots at the top of this "
                 "screen, then Open in browser.")
     if platform == 'ios':
-        return ("Tap the three dots at the top right of this screen, then "
-                "Open in external browser. This page opens in your normal "
-                "browser, where your Google password is already saved.")
+        # 2026-08-01: was three sentences that re-explained the reason line
+        # and the promise line. Founder on seeing it live: "this is
+        # embarrassing." It read as the product apologizing for itself and
+        # then assigning homework. One instruction, no apology.
+        # No literal dots here: the template renders a styled ••• glyph
+        # immediately before this string, so repeating them reads twice.
+        return "at the top right, then Open in external browser."
     return ("Copy this page's link and paste it into Safari or Chrome, "
             "then sign in there.")
 

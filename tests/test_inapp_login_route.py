@@ -6,6 +6,7 @@ render drifting from what shipped before, and the session state silently
 not surviving the jump into Safari.
 """
 import os
+import re
 import sys
 
 import pytest
@@ -29,6 +30,21 @@ REAL_SAFARI = (
 )
 
 MARKER_MARKUP = 'class="inapp-escape"'
+
+
+def _card_text(body, cls):
+    """Inner text of the escape card's `cls` paragraph, or '' when that
+    paragraph did not render at all.
+
+    Tests below assert on the ELEMENT and on what it does or doesn't
+    reference, not on a sentence. Every line on this screen has been
+    rewritten at least twice (the founder saw the live version on
+    2026-08-01: "this is embarrassing"), so pinning exact copy here buys a
+    failing suite on the next edit and protects nothing.
+    """
+    m = re.search(r'<p class="%s[^"]*"[^>]*>(.*?)</p>' % re.escape(cls),
+                  body, re.S)
+    return m.group(1).strip() if m else ''
 
 
 def _get(client, ua=REAL_SAFARI, path='/auth/login'):
@@ -88,9 +104,13 @@ def test_flag_on_instagram_ios_gets_the_escape(client, monkeypatch):
     assert 'x-safari-' not in body
     assert 'id="inapp-escape-btn"' not in body
     assert '>Open in external browser</a>' not in body
-    # It says WHY. A bare instruction with no reason reads as a broken site.
-    # (Jinja escapes the apostrophes; the browser renders them back.)
-    assert "Instagram&#39;s browser can&#39;t see your saved Google password." in body
+    # It says WHY, and it names the app she is actually looking at. A bare
+    # instruction with no reason reads as a broken site; a reason naming
+    # the wrong app reads worse. Asserted on the element and on the app
+    # name, so a copy edit to the sentence doesn't fail here.
+    reason = _card_text(body, 'inapp-escape-reason')
+    assert reason
+    assert 'Instagram' in reason
     # The Google button survives, de-emphasised, never removed.
     assert 'google-btn google-btn-quiet' in body
     assert 'Continue with Google' in body
@@ -186,8 +206,10 @@ def test_sms_flag_off_leaves_the_browser_button_primary(client, monkeypatch):
     # nothing for it to be an alternative to.
     assert 'Text me the sign-in link' not in body
     assert 'Or open it here yourself.' not in body
-    # The promise points at the button, since that is what is on screen.
-    assert 'Open this in your regular browser' in body
+    # Nothing on this screen may promise her a text, because there is no
+    # form here to send one. (Whether the promise line renders at all is
+    # the separate guard below; this is about what it can't point at.)
+    assert 'text' not in _card_text(body, 'inapp-escape-promise').lower()
     # Google still there, still quiet.
     assert 'google-btn google-btn-quiet' in body
     assert 'Continue with Google' in body
@@ -210,10 +232,40 @@ def test_sms_flag_off_on_ios_makes_the_instructions_the_only_action(
     assert 'Or open it here yourself.' not in body
     assert 'google-btn google-btn-quiet' in body
     assert 'Continue with Google' in body
-    # The promise line and the instructions sit two lines apart on this
-    # screen, so they must not both deliver the same payoff. The promise
-    # owns "one tap"; the instructions pay off the REASON instead.
-    assert body.count('one tap') == 1
+    # ONE DIRECTIVE ON THE CARD, which is what the old `count('one tap')
+    # == 1` assertion was reaching for. The screen the founder called
+    # embarrassing had a reason line, a promise line and a three-sentence
+    # instruction all re-explaining each other. With no button and no form,
+    # the instructions are the only thing here that tells her what to do,
+    # and nothing sits above them saying it a second time.
+    assert _card_text(body, 'inapp-escape-do')
+    assert _card_text(body, 'inapp-escape-promise') == ''
+
+
+def test_the_promise_paragraph_is_absent_rather_than_empty(client, monkeypatch):
+    """escape_promise returns '' when the phone form is down, and an empty
+    <p> still carries its 16px bottom margin. Rendering it anyway leaves a
+    gap between the reason and the instructions that reads as a rendering
+    bug on a screen the founder already called embarrassing.
+
+    ASSERTED ON THE ELEMENT, not on the stylesheet: the .inapp-escape-promise
+    rule is in the <style> block on every platform whether or not the
+    paragraph renders, so a substring check for the class name alone would
+    pass on the broken version.
+    """
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.delenv('INAPP_SMS_HANDOFF_ENABLED', raising=False)
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    assert MARKER_MARKUP in body
+    assert '<p class="inapp-escape-promise"' not in body
+
+    # Control, so this can't pass by the promise having been deleted
+    # outright: with the form up there IS something to promise, and the
+    # paragraph comes back carrying it.
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    body = _get(client, INSTAGRAM_IOS).get_data(as_text=True)
+    assert '<p class="inapp-escape-promise"' in body
+    assert _card_text(body, 'inapp-escape-promise')
 
 
 @pytest.mark.parametrize('ua,path', [
