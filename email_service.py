@@ -2040,56 +2040,93 @@ FALL_CHECK_SUBJECT = "The school email avalanche is coming. One quick check firs
 FALL_CHECK_INTRO = (
     "Believe it or not, summer is almost over, and the back-to-school email "
     "avalanche is about to start. Supply lists, forms, picture day, early "
-    "dismissals, all at once. We will read every one of them for you. First, "
-    "confirm we have your kids right so nothing lands under the wrong name:")
+    "dismissals, all at once. We will read every one of them for you, as "
+    "long as we have your kids right. Thirty seconds now saves a season of "
+    "things landing under the wrong name:")
 
 
-# Two things customers own but rarely use. Named in the fall-check email.
-# Both verified live 2026-07-30: /texting -> 200, /upload -> ungated for every
-# signed-in customer. Forwarding is intentionally absent, see the note in
-# build_fall_check_email.
+# Surfaces named in the fall-check email. Every URL here was verified live
+# before being written, 2026-07-30 / 2026-08-01: /texting -> 200,
+# /upload -> ungated for every signed-in customer, /settings/children has a
+# real #add-child card, /settings/account has a real #sms-optin card.
+# Forwarding is deliberately absent. forward_in.forward_in_enabled() is
+# False, so a forwarded email would land nowhere; add it once that flag is
+# on and tested end to end.
+FALL_CHECK_EDIT_URL = 'https://dailynest.io/settings/children'
+FALL_CHECK_SMS_URL = 'https://dailynest.io/settings/account#sms-optin'
 FALL_CHECK_TEXTING_URL = 'https://dailynest.io/texting'
 FALL_CHECK_UPLOAD_URL = 'https://dailynest.io/upload'
+FALL_CHECK_ADD_CHILD_URL = 'https://dailynest.io/settings/children#add-child'
+
+FALL_CHECK_EDIT_LINE_TEXT = (
+    "Adding a school, fixing a name, or adding another kid takes thirty "
+    "seconds: " + FALL_CHECK_EDIT_URL)
 
 FALL_CHECK_EXTRAS_TEXT = (
-    "Two things worth setting up before the flood starts:\n\n"
-    "  Get a text the night before. When something needs you tomorrow, a "
-    "form, an early dismissal, a spirit day, we text you the evening "
+    "New: get a text the night before. When something needs you tomorrow, "
+    "a form, an early dismissal, a spirit day, we text you the evening "
     "before instead of hoping you scroll back. You can text us things "
-    "too. Set it up: " + FALL_CHECK_TEXTING_URL + "\n\n"
-    "  Upload the calendar they never emailed you. The paper year-at-a-"
+    "too. Set it up on your dashboard: " + FALL_CHECK_SMS_URL + "\n\n"
+    "Upload the calendar they never emailed you. The paper year-at-a-"
     "glance from the folder, the class list PDF, the sports schedule. "
     "Send us the file and every date in it lands in your digest: "
     + FALL_CHECK_UPLOAD_URL
 )
 
 
+def _fall_check_card_html(title, body, href, cta, badge=''):
+    """One capability card. Coral rule, matching the brand pullquote
+    pattern. Inline styles only, no em-dashes. Optional small blue 'New'
+    badge next to the title for a feature customers have not seen before."""
+    badge_html = (
+        ' <span style="display:inline-block;background:#EAF0FC;color:#4A7AE5;'
+        'font-family:Nunito,sans-serif;font-size:10.5px;font-weight:800;'
+        'letter-spacing:0.4px;text-transform:uppercase;padding:2px 7px;'
+        'border-radius:100px;vertical-align:middle;">' + badge + '</span>'
+    ) if badge else ''
+    return (
+        '<div style="border-left:3px solid #E8726A;padding:2px 0 2px 16px;'
+        'margin:0 0 20px 0;">'
+        '<p style="font-family:Nunito,sans-serif;font-size:15px;'
+        'font-weight:800;color:#1a1a1f;margin:0 0 5px 0;">' + title
+        + badge_html + '</p>'
+        '<p style="font-family:Nunito,sans-serif;font-size:14.5px;'
+        'line-height:1.55;color:#3A3A44;margin:0 0 8px 0;">' + body + '</p>'
+        '<a href="' + href + '" style="font-family:Nunito,sans-serif;'
+        'font-size:13.5px;font-weight:700;color:#4A7AE5;'
+        'text-decoration:none;">' + cta + ' &rarr;</a>'
+        '</div>')
+
+
+def _fall_check_edit_line_html() -> str:
+    """Small text link under the kid list for whole-account edits (add a
+    school, fix a name, add another kid) that the per-kid one-tap confirm
+    links do not cover. Deliberately understated, plain text link rather
+    than a button, so it does not compete with the per-kid confirm/update
+    links above it."""
+    return (
+        '<p style="font-family:Nunito,sans-serif;font-size:13.5px;'
+        'line-height:1.5;margin:2px 0 8px 0;">'
+        '<a href="' + FALL_CHECK_EDIT_URL + '" style="color:#4A7AE5;'
+        'font-weight:700;text-decoration:none;">Adding a school, fixing a '
+        'name, or adding another kid? Edit everything at once &rarr;</a>'
+        '</p>')
+
+
 def _fall_check_extras_html() -> str:
-    """The two-capability block. Card per item, coral rule, matching the
-    brand pullquote pattern. Inline styles only, no em-dashes."""
-    def _card(title, body, href, cta):
-        return (
-            '<div style="border-left:3px solid #E8726A;padding:2px 0 2px 16px;'
-            'margin:0 0 20px 0;">'
-            '<p style="font-family:Nunito,sans-serif;font-size:15px;'
-            'font-weight:800;color:#1a1a1f;margin:0 0 5px 0;">' + title + '</p>'
-            '<p style="font-family:Nunito,sans-serif;font-size:14.5px;'
-            'line-height:1.55;color:#3A3A44;margin:0 0 8px 0;">' + body + '</p>'
-            '<a href="' + href + '" style="font-family:Nunito,sans-serif;'
-            'font-size:13.5px;font-weight:700;color:#4A7AE5;'
-            'text-decoration:none;">' + cta + ' &rarr;</a>'
-            '</div>')
+    """SMS card first (the thing being highlighted this send), upload
+    second. Inline styles only, no em-dashes."""
     return (
         '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
         'line-height:1.6;color:#1a1a1f;margin:26px 0 16px 0;font-weight:400;">'
         'Two things worth setting up before the flood starts.</p>'
-        + _card(
+        + _fall_check_card_html(
             'Get a text the night before',
             "When something needs you tomorrow, a form, an early dismissal, "
             "a spirit day, we text you the evening before instead of hoping "
             "you scroll back. You can text us things too.",
-            FALL_CHECK_TEXTING_URL, 'Set up texts')
-        + _card(
+            FALL_CHECK_SMS_URL, 'Set up on your dashboard', badge='New')
+        + _fall_check_card_html(
             'Upload the calendar they never emailed you',
             "The paper year-at-a-glance from the folder. The class list PDF. "
             "The sports schedule. Send us the file and every date in it "
@@ -2098,6 +2135,7 @@ def _fall_check_extras_html() -> str:
 
 
 FALL_CHECK_EXTRAS_HTML = _fall_check_extras_html()
+FALL_CHECK_EDIT_LINE_HTML = _fall_check_edit_line_html()
 
 
 def build_fall_check_email(first_name: str, kid_lines,
@@ -2138,15 +2176,98 @@ def build_fall_check_email(first_name: str, kid_lines,
         closing_line=closing,
         cta_label='Open your dashboard &rarr;',
         cta_url=dash_url,
-        extras_html=FALL_CHECK_EXTRAS_HTML,
+        extras_html=FALL_CHECK_EDIT_LINE_HTML + FALL_CHECK_EXTRAS_HTML,
     )
     text = _build_grade_advance_text(
         safe_first, surfaces['text_lines'], surfaces['unknown_para_text'],
         settings_url, intro=FALL_CHECK_INTRO,
-        closing_line=closing, extras_text=FALL_CHECK_EXTRAS_TEXT,
+        closing_line=closing,
+        extras_text=FALL_CHECK_EDIT_LINE_TEXT + "\n\n" + FALL_CHECK_EXTRAS_TEXT,
         cta_label_text='Open your dashboard',
         cta_url=dash_url)
     return subject, html, text
+
+
+FALL_CHECK_NO_KIDS_SUBJECT = "Add your kids before the school email avalanche hits"
+
+FALL_CHECK_NO_KIDS_INTRO = (
+    "Believe it or not, summer is almost over, and the back-to-school email "
+    "avalanche is about to start. Right now there is nobody on your account "
+    "for us to watch for, so nothing is landing in your digest. Add your "
+    "kids and we will start reading their school email for you.")
+
+FALL_CHECK_NO_KIDS_CLOSING = (
+    "Takes about a minute per kid: name, school, grade. Reply to this "
+    "email if you would rather we help you set it up.")
+
+
+def build_fall_check_no_kids_email(first_name: str) -> tuple:
+    """Render the fall-check email for a family with ZERO children on the
+    account. These users were previously skipped by admin_fall_check_email
+    entirely (silently, via `if not children: continue`), so they never
+    heard from us before school started. This is the founder-requested fix
+    (2026-08-01): a distinct email, not the confirm-your-kids copy with an
+    empty kid block, because there is nothing to confirm and the ask is
+    different (add, not verify).
+
+    Leads with adding a child rather than the SMS feature, because a family
+    with no kids registered gets zero value from every other part of the
+    product until this is done. SMS is still named, since it applies
+    regardless of whether kids are added yet. No upload-calendar card: with
+    no kid to attribute a calendar to, that card would be confusing here.
+
+    Returns (subject, html, text), matching build_fall_check_email's
+    contract so the admin endpoint can preview or send either variant
+    through the same code path."""
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else 'there'
+    sms_card_html = _fall_check_card_html(
+        'Get a text the night before',
+        "Once your kids are added, we will text you the evening before "
+        "something needs you: a form, an early dismissal, a spirit day. "
+        "You can text us things too.",
+        FALL_CHECK_SMS_URL, 'Set up on your dashboard', badge='New')
+    sms_card_text = (
+        "New: get a text the night before. Once your kids are added, we "
+        "will text you the evening before something needs you: a form, an "
+        "early dismissal, a spirit day. You can text us things too. Set it "
+        "up on your dashboard: " + FALL_CHECK_SMS_URL)
+    html = _build_grade_advance_html(
+        safe_first, '', '',
+        GRADE_ADVANCE_SETTINGS_URL,
+        headline_lead="Summer's almost over.",
+        headline_em="Add your kids before the emails start.",
+        intro_line=FALL_CHECK_NO_KIDS_INTRO,
+        closing_line=FALL_CHECK_NO_KIDS_CLOSING,
+        cta_label='Add your kids &rarr;',
+        cta_url=FALL_CHECK_ADD_CHILD_URL,
+        extras_html=sms_card_html,
+    )
+    text = _build_grade_advance_text(
+        safe_first, [], '',
+        GRADE_ADVANCE_SETTINGS_URL, intro=FALL_CHECK_NO_KIDS_INTRO,
+        closing_line=FALL_CHECK_NO_KIDS_CLOSING,
+        extras_text=sms_card_text,
+        cta_label_text='Add your kids',
+        cta_url=FALL_CHECK_ADD_CHILD_URL)
+    return FALL_CHECK_NO_KIDS_SUBJECT, html, text
+
+
+def send_fall_check_no_kids_email(to_email: str, first_name: str):
+    """Send the zero-kids fall-check variant. Same transport as
+    send_fall_check_email; only the rendered copy differs."""
+    subject, html, text = build_fall_check_no_kids_email(first_name)
+    send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html,
+        text_body=text,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[FallCheck] No-kids fall-check email sent to {to_email}")
 
 
 def send_fall_check_email(to_email: str, first_name: str, kid_lines,

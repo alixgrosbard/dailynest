@@ -24115,11 +24115,19 @@ def admin_fall_check_email():
     ('Jack is starting 2nd grade at ECFS.'); parent-confirmed kids show their
     current grade; unknown-grade / not-in-school-yet kids get the fill-in-the-
     gap nudge; kids missing a school get the add-it hook inside their line.
+    Every variant links directly to /settings/children for whole-account
+    edits, and highlights the SMS opt-in at /settings/account#sms-optin.
+
+    Families with ZERO children get a DIFFERENT email (build_fall_check_
+    no_kids_email), not this one with an empty kid block (founder call
+    2026-08-01, fixing a prior silent `continue` that skipped these families
+    entirely, so they never heard from us before school started). See
+    n_no_kids_families in the response.
 
     MUTATES NOTHING, EVER. No grade writes, no grade_confirmed_at / _advanced_at
-    stamps. Parents confirm by replying (lands at hi@) or via Settings (which
-    now stamps grade_confirmed_at, so the later batch skips them). This is the
-    key difference from /admin/grade-advance-batch, which writes.
+    stamps. Parents confirm by replying (lands at hi@) or via the dashboard
+    (which now stamps grade_confirmed_at, so the later batch skips them).
+    This is the key difference from /admin/grade-advance-batch, which writes.
 
     Usage (same contract as the batch endpoint):
       ?key=...&dry=1                    -> preview every family's rendered
@@ -24152,12 +24160,15 @@ def admin_fall_check_email():
     user_scope = (request.args.get('user') or '').strip()
 
     db = Database()
-    from email_service import build_fall_check_email, send_fall_check_email
+    from email_service import (build_fall_check_email, send_fall_check_email,
+                              build_fall_check_no_kids_email,
+                              send_fall_check_no_kids_email)
 
     users = db.get_active_users() or []
 
     families = []
     n_families = 0
+    n_no_kids_families = 0
     n_kids_previewed = 0
     n_emails = 0
     n_email_errors = 0
@@ -24172,6 +24183,32 @@ def admin_fall_check_email():
         uid = u.get('id')
         children = db.get_user_children(uid) or []
         if not children:
+            # Founder call 2026-08-01: these families used to be silently
+            # skipped here (`continue`, no email, ever). A zero-kid account
+            # gets zero value from the confirm-your-kids copy, so it is a
+            # distinct email that asks them to add a kid instead of
+            # confirming one, not the same template with an empty kid block.
+            n_no_kids_families += 1
+            subject, _html, text = build_fall_check_no_kids_email(disp_name)
+            fam = {
+                'user_id': uid,
+                'email': email,
+                'first_name': disp_name.split()[0] if disp_name else '',
+                'variant': 'no_kids',
+                'email_subject': subject,
+                'email_text': text,
+                'email_sent': False,
+            }
+            if execute and send_email_flag and email:
+                try:
+                    send_fall_check_no_kids_email(email, disp_name)
+                    fam['email_sent'] = True
+                    n_emails += 1
+                except Exception as e:
+                    n_email_errors += 1
+                    print(f"[fall-check-email] no-kids email failed "
+                          f"to={email}: {type(e).__name__} {e!r}")
+            families.append(fam)
             continue
 
         # READ-ONLY plan for each kid. plan_grade_advance_for_child is a pure
@@ -24233,6 +24270,7 @@ def admin_fall_check_email():
             'email_subject': subject,
             'email_text': text,
             'email_sent': False,
+            'variant': 'has_kids',
         }
 
         # No mutation branch: execute alone changes nothing (read-only endpoint).
@@ -24254,6 +24292,7 @@ def admin_fall_check_email():
             'execute + send' if send_email_flag else 'execute (no sends; endpoint mutates nothing)'),
         'mutates': 'nothing (read-only preview; grade writes happen only in /admin/grade-advance-batch)',
         'families': n_families,
+        'no_kids_families': n_no_kids_families,
         'kids_previewed': n_kids_previewed,
         'emails_sent': n_emails,
         'email_errors': n_email_errors,

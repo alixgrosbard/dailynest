@@ -20,6 +20,8 @@ os.environ.setdefault('SECRET_KEY', 'test')
 
 from email_service import (
     build_fall_check_email, FALL_CHECK_SUBJECT, FALL_CHECK_INTRO,
+    build_fall_check_no_kids_email, FALL_CHECK_NO_KIDS_SUBJECT,
+    FALL_CHECK_EDIT_URL, FALL_CHECK_SMS_URL, FALL_CHECK_ADD_CHILD_URL,
 )
 
 
@@ -97,11 +99,11 @@ class TestBuilder:
         assert "summer is almost over" in text
 
     def test_stakes_sentence_present_in_text_and_html(self):
-        # Hub rewording 2026-07-19: stakes merged into the intro so the colon
-        # still leads into the kid list.
-        stakes = ("We will read every one of them for you. First, "
-                  "confirm we have your kids right so nothing lands under "
-                  "the wrong name:")
+        # Founder rewording 2026-08-01: the stakes sentence now foregrounds
+        # confirming as the ask ("thirty seconds now saves a season..."),
+        # per the "optimize for people confirming their info" direction.
+        stakes = ("as long as we have your kids right. Thirty seconds now "
+                  "saves a season of things landing under the wrong name:")
         _s, html, text = build_fall_check_email('Sarah', [_advancing()])
         assert stakes in text
         assert stakes in html
@@ -282,3 +284,196 @@ class TestEndpoint:
         fam = r.get_json()['families_detail'][0]
         assert 'Lily is starting 3rd grade at Maple Street School.' in fam['email_text']
         assert any(c['name'] == 'Lily' for c in fam['confirmed'])
+
+
+class TestEditLinkAndSmsHighlight:
+    """2026-08-01 founder additions: a direct edit-everything link, and the
+    SMS card promoted first with a 'New' badge, linking to the dashboard's
+    real opt-in surface rather than the public marketing page."""
+
+    def test_edit_link_present_and_correct(self):
+        kids = [_advancing()]
+        _s, html, text = build_fall_check_email('Rae', kids)
+        assert FALL_CHECK_EDIT_URL in html
+        assert FALL_CHECK_EDIT_URL in text
+        assert FALL_CHECK_EDIT_URL == 'https://dailynest.io/settings/children'
+
+    def test_edit_link_appears_after_kid_lines_not_before(self):
+        # The per-kid one-tap links stay the primary path; the edit-everything
+        # link is a secondary text link underneath, not competing above it.
+        kids = [_advancing(name='Jack')]
+        _s, _h, text = build_fall_check_email('Rae', kids)
+        kid_pos = text.index('Jack is starting')
+        edit_pos = text.index(FALL_CHECK_EDIT_URL)
+        assert kid_pos < edit_pos
+
+    def test_sms_card_links_to_dashboard_not_public_texting_page(self):
+        kids = [_advancing()]
+        _s, html, text = build_fall_check_email('Rae', kids)
+        assert FALL_CHECK_SMS_URL in html
+        assert FALL_CHECK_SMS_URL in text
+        assert FALL_CHECK_SMS_URL == 'https://dailynest.io/settings/account#sms-optin'
+
+    def test_sms_card_appears_before_upload_card(self):
+        kids = [_advancing()]
+        _s, _h, text = build_fall_check_email('Rae', kids)
+        sms_pos = text.index('get a text the night before')
+        upload_pos = text.index('Upload the calendar')
+        assert sms_pos < upload_pos
+
+    def test_sms_card_carries_new_badge_in_html(self):
+        kids = [_advancing()]
+        _s, html, _t = build_fall_check_email('Rae', kids)
+        # The badge sits between the SMS card's opening and the upload card.
+        sms_idx = html.index('Get a text the night before')
+        upload_idx = html.index('Upload the calendar')
+        badge_idx = html.index('>New<')
+        assert sms_idx < badge_idx < upload_idx
+
+    def test_no_emdashes_no_settings_word(self):
+        kids = [_advancing()]
+        _s, html, text = build_fall_check_email('Rae', kids)
+        for blob in (html, text):
+            assert '—' not in blob
+            assert '&mdash;' not in blob
+            assert 'in Settings' not in blob
+
+
+class TestNoKidsVariant:
+    """Founder call 2026-08-01: a family with zero kids registered gets a
+    different email entirely, not the confirm-your-kids copy with an empty
+    kid block. Previously these families were silently skipped (never
+    emailed at all)."""
+
+    def test_subject_and_headline_differ_from_has_kids(self):
+        subject, html, _t = build_fall_check_no_kids_email('Priya')
+        assert subject == FALL_CHECK_NO_KIDS_SUBJECT
+        assert subject != FALL_CHECK_SUBJECT
+        assert 'Add your kids' in html
+
+    def test_no_confirm_grade_language(self):
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        for blob in (html, text):
+            assert 'is starting' not in blob
+            assert "confirm we have your kids right" not in blob
+
+    def test_primary_cta_is_add_a_child(self):
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert FALL_CHECK_ADD_CHILD_URL in html
+        assert FALL_CHECK_ADD_CHILD_URL in text
+        assert 'Add your kids' in text
+
+    def test_sms_card_present_upload_card_absent(self):
+        # Uploading a calendar has no kid to attribute it to yet.
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert FALL_CHECK_SMS_URL in html
+        assert 'Upload the calendar they never emailed you' not in html
+        assert 'Upload the calendar they never emailed you' not in text
+
+    def test_greets_by_first_name(self):
+        _s, _h, text = build_fall_check_no_kids_email('Priya Patel')
+        assert text.startswith('Hi Priya,')
+
+    def test_blank_name_falls_back_to_there(self):
+        _s, _h, text = build_fall_check_no_kids_email('')
+        assert text.startswith('Hi there,')
+
+    def test_no_emdashes(self):
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        for blob in (html, text):
+            assert '—' not in blob
+            assert '&mdash;' not in blob
+
+
+class TestEndpointNoKidsBranch:
+    def test_zero_kid_family_now_gets_an_email_not_skipped(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('nokids@x.com', 'gnokids', 'Priya')
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        # No add_child call: this account has zero registered children.
+        client = app.test_client()
+        r = client.get('/admin/fall-check-email?key=secret&dry=1')
+        assert r.status_code == 200
+        body = r.get_json()
+        emails = {f['email']: f for f in body['families_detail']}
+        assert 'nokids@x.com' in emails
+        fam = emails['nokids@x.com']
+        assert fam['variant'] == 'no_kids'
+        assert fam['email_subject'] == FALL_CHECK_NO_KIDS_SUBJECT
+        assert body['no_kids_families'] == 1
+
+    def test_zero_kid_family_counted_separately_from_families(
+            self, app, temp_db, monkeypatch):
+        # no_kids_families must not double-count into `families`, so the
+        # existing has-kids accuracy metrics stay meaningful.
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid1 = temp_db.create_user('nokids2@x.com', 'gnokids2', 'Priya')
+        temp_db.update_user(uid1, onboarding_complete=1, grandfathered=1)
+        uid2 = temp_db.create_user('haskids2@x.com', 'ghaskids2', 'Sarah')
+        temp_db.update_user(uid2, onboarding_complete=1, grandfathered=1)
+        temp_db.add_child(uid2, 'Jack', school='Maple Street School', grade=1)
+        client = app.test_client()
+        r = client.get('/admin/fall-check-email?key=secret&dry=1')
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body['no_kids_families'] == 1
+        assert body['families'] == 1
+
+    def test_zero_kid_family_execute_mutates_nothing(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('nokids3@x.com', 'gnokids3', 'Priya')
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        before = dict(temp_db.get_user(uid))
+        client = app.test_client()
+        r = client.get('/admin/fall-check-email?key=secret&execute=1')
+        assert r.status_code == 200
+        after = dict(temp_db.get_user(uid))
+        assert before == after
+
+    def test_zero_kid_family_send_calls_the_no_kids_sender(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        temp_db.create_user('nokids4@x.com', 'gnokids4', 'Priya')
+        temp_db.update_user(
+            temp_db.get_user_by_email('nokids4@x.com')['id'],
+            onboarding_complete=1, grandfathered=1)
+        import email_service
+        calls = []
+        monkeypatch.setattr(
+            email_service, 'send_fall_check_no_kids_email',
+            lambda *a, **k: calls.append((a, k)))
+        # Also assert the HAS-kids sender is never called for this family.
+        haskids_calls = []
+        monkeypatch.setattr(
+            email_service, 'send_fall_check_email',
+            lambda *a, **k: haskids_calls.append((a, k)))
+        client = app.test_client()
+        r = client.get(
+            '/admin/fall-check-email?key=secret&execute=1&send_email=1'
+            '&user=nokids4@x.com')
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body['emails_sent'] == 1
+        assert len(calls) == 1
+        assert calls[0][0][0] == 'nokids4@x.com'
+        assert len(haskids_calls) == 0
+
+    def test_user_scope_still_works_for_no_kids_family(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        temp_db.create_user('nokids5@x.com', 'gnokids5', 'Priya')
+        temp_db.update_user(
+            temp_db.get_user_by_email('nokids5@x.com')['id'],
+            onboarding_complete=1, grandfathered=1)
+        uid2 = temp_db.create_user('haskids5@x.com', 'ghaskids5', 'Sarah')
+        temp_db.update_user(uid2, onboarding_complete=1, grandfathered=1)
+        temp_db.add_child(uid2, 'Jack', school='Maple Street School', grade=1)
+        client = app.test_client()
+        r = client.get(
+            '/admin/fall-check-email?key=secret&dry=1&user=nokids5@x.com')
+        assert r.status_code == 200
+        body = r.get_json()
+        assert len(body['families_detail']) == 1
+        assert body['families_detail'][0]['email'] == 'nokids5@x.com'
