@@ -7,9 +7,16 @@
   included, so with INAPP_BROWSER_HANDOFF off the rendered page is
   byte-identical to what it was before this shipped.
 
-  The instructions render whether or not there is a button, because the
-  iOS x-safari- scheme is undocumented and can silently do nothing. A
-  button that does nothing, with no second path, is a dead end.
+  ON iOS THERE IS NO BUTTON AT ALL, as of 2026-07-31. escape_url returns
+  None for that platform: the founder tested the x-safari- button on a real
+  iPhone (iOS 26.5.2), it did nothing, she set Safari as her default and it
+  still did nothing. A button that silently no-ops is worse than no button,
+  because she concludes the product is broken. So on iOS the instructions
+  ARE the escape, and they get the weight the button would have had. See
+  inapp_browser.escape_url before "restoring" anything here.
+
+  The instructions render on every platform. On Android they sit under a
+  button that works, so they stay the quiet fallback.
 
   THREE THINGS ON THIS SCREEN, and that is the spec (founder, 2026-07-31):
   the "text me the sign-in link" form, the open-in-external-browser button,
@@ -21,10 +28,10 @@
 
   WHICH ONE IS THE HERO (founder, 2026-07-31, later the same day). The
   texted link is the only escape that RELIABLY works: a link tapped in
-  Messages opens whatever her default browser is. The x-safari- button
-  silently no-ops when Safari isn't her default, which is the founder's
-  own phone. So the form is first and loud, the browser button drops to an
-  outline "or open it here yourself", and Google stays quietest of all.
+  Messages opens whatever her default browser is. So where the form is up
+  it is first and loud, the browser button drops to an outline "or open it
+  here yourself", and Google stays quietest of all. On iOS there is no
+  browser button to demote, so the instructions take that slot instead.
 
   BUT THE FORM IS SEPARATELY FLAGGED (INAPP_SMS_HANDOFF_ENABLED, off in
   prod as of this writing pending a carrier filing). With it off there is
@@ -90,11 +97,52 @@
         line-height: 1.5;
         color: var(--text-dim, #4A4A52);
     }
+    /* The fallback voice: a button worked, this is here in case it didn't.
+       Android only, now that iOS has no button. */
     .inapp-escape-help {
         font-size: 13px;
         line-height: 1.5;
         color: var(--text-mute, #8A8A94);
         margin: 0;
+    }
+    /* The other voice, for platforms where escape_url is None: these
+       instructions are the ONLY way out of the webview, so they carry the
+       weight the button would have had. Muted 13px grey is right for a
+       footnote and wrong for the single thing on the screen she has to
+       do. */
+    .inapp-escape-do {
+        font-size: 17px;
+        font-weight: 600;
+        line-height: 1.5;
+        color: var(--ink, #1A1A1F);
+        margin: 0;
+    }
+    /* With the phone form above it, the instructions are the second
+       option rather than the only one, so they take the same separating
+       rule the demoted button used to and step back one size. */
+    .inapp-escape-do.has-form {
+        border-top: 1px solid var(--line, #E4DCD0);
+        margin-top: 18px;
+        padding-top: 14px;
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--text-dim, #4A4A52);
+    }
+    /* Drawn to look like the control she is hunting for: the "..." in
+       Instagram's top right. Plain text in a rounded box, no image. */
+    .inapp-escape-dots {
+        display: inline-block;
+        margin-right: 7px;
+        padding: 2px 8px 5px;
+        border-radius: 8px;
+        border: 1px solid var(--line, #E4DCD0);
+        background: var(--paper, #fff);
+        color: var(--ink, #1A1A1F);
+        font-size: 15px;
+        font-weight: 800;
+        letter-spacing: 1.5px;
+        line-height: 1;
+        vertical-align: 1px;
     }
     /* The reliable escape: we send the text ourselves. It sits FIRST and
        reads as the primary action, which is why it gets the white card
@@ -175,8 +223,11 @@
     </form>
     {% endif %}
     {% if inapp.send_link and inapp.escape_url %}<p class="inapp-escape-or">Or open it here yourself.</p>{% endif %}
-    {% if inapp.escape_url %}<a class="inapp-escape-btn{% if inapp.send_link %} is-secondary{% endif %}" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
+    {% if inapp.escape_url %}<a class="inapp-escape-btn{% if inapp.send_link %} is-secondary{% endif %}" id="inapp-escape-btn" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>
     <p class="inapp-escape-help">{{ inapp.instructions }}</p>
+    {% else %}
+    <p class="inapp-escape-do{% if inapp.send_link %} has-form{% endif %}" id="inapp-escape-do">{% if inapp.platform == 'ios' %}<span class="inapp-escape-dots" aria-hidden="true">&bull;&bull;&bull;</span>{% endif %}{{ inapp.instructions }}</p>
+    {% endif %}
 </div>
 <script>
 (function () {

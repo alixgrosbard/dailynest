@@ -18,6 +18,11 @@ INSTAGRAM_IOS = (
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
     "Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5_1; en_US)"
 )
+INSTAGRAM_ANDROID = (
+    "Mozilla/5.0 (Linux; Android 13; SM-S918B; wv) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Version/4.0 Chrome/119.0.6045.163 Mobile "
+    "Safari/537.36 Instagram 309.1.0.41.113 Android"
+)
 REAL_SAFARI = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 "
@@ -113,11 +118,15 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
     Reading down the screen: why she's stuck, the phone form, "or open it
     here yourself" plus the browser button, then the Google button (which
     lives in login.html, below this partial, deliberately de-emphasised).
+
+    ANDROID, because 2026-07-31 (later still) removed the browser button on
+    iOS entirely: the founder proved the x-safari- scheme dead on her own
+    handset. The iOS shape is pinned separately below.
     """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
     body = client.get('/auth/login',
-                      headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
+                      headers={'User-Agent': INSTAGRAM_ANDROID}).get_data(as_text=True)
 
     reason = 'can&#39;t see your saved Google password'
     form = 'Text me the sign-in link'
@@ -134,15 +143,49 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
     assert 'Text myself the link instead' not in body
 
 
-def test_with_the_form_up_the_form_is_the_hero_and_the_button_is_not(
+def test_ios_with_the_form_up_is_the_form_then_the_instructions(
         client, monkeypatch):
-    """Emphasis, not just order. The phone form's send button keeps the
-    filled-blue primary treatment; the browser link drops to the outline
-    `is-secondary` variant."""
+    """The iOS shape of the same screen. There is no browser button on iOS
+    (escape_url returns None; the scheme was tested dead on the founder's
+    iPhone), so the order is: why she's stuck, the phone form, the
+    instructions that drive Instagram's own menu, then Google.
+
+    The connective "Or open it here yourself." must NOT render: it only
+    makes sense when a button follows it, and pointing at nothing is the
+    exact failure the removal was meant to end.
+    """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
     body = client.get('/auth/login',
                       headers={'User-Agent': INSTAGRAM_IOS}).get_data(as_text=True)
+
+    reason = 'can&#39;t see your saved Google password'
+    form = 'Text me the sign-in link'
+    steps = 'then Open in external browser.'
+    google = 'Continue with Google'
+    for marker in (reason, form, steps, google):
+        assert marker in body, marker
+    assert body.index(reason) < body.index(form) < body.index(steps) \
+        < body.index(google)
+
+    assert 'Or open it here yourself.' not in body
+    assert 'id="inapp-escape-btn"' not in body
+    assert 'x-safari-' not in body
+    # Form is the hero, so the instructions take the demoted slot rather
+    # than shouting over it. Still not the 13px muted footnote class.
+    assert 'class="inapp-escape-do has-form"' in body
+    assert 'class="inapp-escape-help"' not in body
+
+
+def test_with_the_form_up_the_form_is_the_hero_and_the_button_is_not(
+        client, monkeypatch):
+    """Emphasis, not just order. The phone form's send button keeps the
+    filled-blue primary treatment; the browser link drops to the outline
+    `is-secondary` variant. Android, since that is where a button exists."""
+    monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+    monkeypatch.setenv('INAPP_SMS_HANDOFF_ENABLED', '1')
+    body = client.get('/auth/login',
+                      headers={'User-Agent': INSTAGRAM_ANDROID}).get_data(as_text=True)
     assert 'class="inapp-escape-btn is-secondary"' in body
     assert 'class="inapp-escape-btn"' not in body
     # The promise line points at the text, because the text is the path.
@@ -349,14 +392,19 @@ def test_no_carried_key_can_reach_the_body_by_any_route(
     assert f'{param}=' not in sends[-1]['body']
 
 
-def test_the_safari_button_still_carries_everything(app, monkeypatch):
+def test_the_browser_button_still_carries_everything(app, monkeypatch):
     """The token treatment is SMS-only. Nobody reads the button's href as
-    prose, and stripping its attribution would be a real cost for nothing."""
+    prose, and stripping its attribution would be a real cost for nothing.
+
+    ANDROID: the only platform that still renders a button. iOS lost its
+    x-safari- one on 2026-07-31 after the founder proved it dead, so there
+    is no href there to carry anything.
+    """
     monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
     from flask import session
     from web_server import auth_login
     with app.test_request_context('/auth/login',
-                                  headers={'User-Agent': INSTAGRAM_IOS}):
+                                  headers={'User-Agent': INSTAGRAM_ANDROID}):
         session['referer_url'] = 'https://school.example.org/newsletter'
         session['utm_campaign'] = 'sept-mom-01'
         rv = auth_login()

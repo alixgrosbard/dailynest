@@ -151,9 +151,30 @@ def test_flag_falsy_values(monkeypatch, v):
 
 # ------------------------------------------------------------ escape
 
-def test_ios_escape_is_x_safari_prefix():
-    u = ib.escape_url('https://dailynest.io/auth/login?dnh=1', 'ios')
-    assert u == 'x-safari-https://dailynest.io/auth/login?dnh=1'
+def test_ios_gets_no_button_because_the_scheme_is_dead():
+    """Founder on a real iPhone, iOS 26.5.2, inside Instagram: the
+    x-safari- button did NOTHING. She set Safari as her default browser and
+    retested: still nothing. The URL we generated was well formed, so this
+    was never a construction bug; the scheme is undocumented by Apple and
+    appears to be closed.
+
+    A button that silently no-ops is worse than no button, because she
+    concludes the product is broken. iOS gets the instructions instead, and
+    they work because they drive Instagram's own menu.
+    """
+    assert ib.escape_url('https://dailynest.io/auth/login?dnh=1', 'ios') is None
+
+
+def test_no_ios_scheme_guess_replaced_it():
+    """The temptation after the above is to try the next undocumented
+    scheme. We cannot verify any of them on her device from here, and
+    shipping a second silent no-op is the same failure with a new prefix.
+    """
+    for p in ('ios', 'android', '', 'weird'):
+        u = ib.escape_url('https://dailynest.io/auth/login?dnh=1', p) or ''
+        for scheme in ('x-safari-', 'x-web-search:', 'googlechrome:',
+                       'firefox:', 'ftp:'):
+            assert scheme not in u
 
 
 def test_android_escape_is_browsable_intent_with_fallback():
@@ -187,6 +208,37 @@ def test_instructions_always_available_for_every_platform():
     for p in ('ios', 'android', '', 'weird'):
         txt = ib.escape_instructions(p, 'Instagram')
         assert txt and len(txt) > 20
+
+
+def test_ios_instructions_read_as_the_instruction_not_a_fallback():
+    """They are the only escape on iOS now, so they cannot open by
+    answering a question about a button that isn't there."""
+    txt = ib.escape_instructions('ios', 'Instagram')
+    assert not txt.startswith('Nothing happened?')
+    assert 'Nothing happened' not in txt
+    # Concrete about where the control is and what it says.
+    assert 'three dots' in txt
+    assert 'top right' in txt
+
+
+def test_ios_instructions_use_instagrams_own_menu_wording():
+    """The row in Instagram's menu says "Open in external browser". It does
+    NOT say Safari, and her default browser may not be Safari either, so
+    naming Safari sends her hunting for a row that isn't there. That was
+    the old copy."""
+    txt = ib.escape_instructions('ios', 'Instagram')
+    assert 'Open in external browser' in txt
+    assert 'Safari' not in txt
+    assert 'Open in Safari' not in txt
+
+
+def test_android_instructions_are_unchanged():
+    """Android's intent:// escape is a real, documented OS feature with no
+    evidence of breakage, so its button stays primary and this line stays
+    the fallback under it, opener and all."""
+    assert ib.escape_instructions('android', 'Instagram') == (
+        'Nothing happened? Tap the three dots at the top of this screen, '
+        'then Open in browser.')
 
 
 def test_copy_has_no_em_dashes_and_names_the_app():
