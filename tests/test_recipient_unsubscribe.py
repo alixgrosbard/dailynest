@@ -256,6 +256,11 @@ class TestRenderedDigestFooter:
         uid = temp_db.create_user('holder@example.com', 'g-h', 'Holder Parent')
         rid = temp_db.add_recipient(temp_db.get_user(uid)['id'],
                                     'coparent@example.com', 'Ricky Coparent')
+        # An ordinary customer, not a brand-new one. Without a prior digest
+        # the FIRST render here would carry the first-briefing banner (2026-
+        # 08-01) and the second would not, so the byte-for-byte comparison
+        # below would be comparing a first digest against a normal one.
+        temp_db.log_digest(1, 1, 'prior digest', user_id=uid)
         return uid, rid
 
     def test_flag_off_is_byte_identical_to_today(self, temp_db, monkeypatch):

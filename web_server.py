@@ -2906,30 +2906,14 @@ def _signup_confirmation_schedule(user: dict, db: 'Database') -> dict:
     """Read the schedule the digest cron will ACTUALLY fire on, and turn it
     into the phrases the confirmation email needs.
 
-    Prefers the households row, because that (not the users row) is what
-    scheduler._schedule_household_digest reads. They're synced at onboarding
-    by sync_household_schedule_from_primary, but if they ever disagree the
-    household row is the one that's true, and naming a time the cron won't
-    honor is the single worst thing this email could do.
+    The household-preferring resolution moved to
+    email_service.schedule_phrase_for_user (2026-08-01) so the first-briefing
+    banner and the quiet-start email, which also name her digest time, can't
+    drift from what this email promised. This stays as the named seam the
+    signup path and its tests already call.
     """
-    from email_service import next_digest_phrase
-    src = user or {}
-    hh_id = src.get('household_id')
-    if hh_id:
-        try:
-            hh = db.fetch_household(hh_id)
-            if hh and hh.get('digest_time'):
-                src = hh
-        except Exception as e:
-            print(f"[SignupConfirmation] household schedule read failed: {e!r}")
-    return next_digest_phrase(
-        digest_time=src.get('digest_time'),
-        digest_frequency=src.get('digest_frequency'),
-        digest_days=src.get('digest_days'),
-        # Timezone always comes off the USER: the household row carries a
-        # placeholder NY default for solo households that never re-synced.
-        timezone_str=(user or {}).get('timezone'),
-    )
+    from email_service import schedule_phrase_for_user
+    return schedule_phrase_for_user(user, db)
 
 
 def _send_signup_confirmation_async(user_id: str, source: str = 'billing_success') -> None:
@@ -33732,6 +33716,11 @@ _KNOWN_FLAGS = (
     ('CAMP_DETECTION_ENABLED', 'killsw', None),
     ('SUBJECT_LEAD_ENABLED', 'killsw', None),
     ('LUP_FILTERING_ENABLED', 'killsw', None),
+    # Replaces an EMPTY first briefing with the quiet-start email instead of
+    # mailing a blank one (digest_sender._quiet_start_email_enabled). Default
+    # ON deliberately: the thing it guards only fires in place of an empty
+    # email, so dark would mean the next new customer still gets the blank.
+    ('QUIET_START_EMAIL', 'killsw', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
     ('TODO_SURFACE', 'killsw', None),
     # surface kill switches (fleet-wide since 2026-07-15; =0 restores old UI).
