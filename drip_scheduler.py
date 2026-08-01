@@ -26,6 +26,9 @@ from gmail_client import GmailClient
 # WHAT THIS PAUSES: the 5-email nurture sequence (drips 1/8/9/7/4) and the
 # seasonal summer-camp blast.
 # WHAT IT DELIBERATELY DOES NOT PAUSE: the daily digest (the product itself),
+# the post-payment signup confirmation (added 2026-07-31 — transactional, and
+# squarely inside the "outside of onboarding" carve-out in the directive; it
+# has its own default-OFF SIGNUP_CONFIRMATION_EMAIL flag as its control),
 # the two onboarding rescue emails (abandoned-billing, incomplete-onboarding),
 # the reauth/reconnect notice (the customer's inbox is genuinely broken and
 # staying silent leaves the product dead), forward-in confirmations and

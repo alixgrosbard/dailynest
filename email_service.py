@@ -962,6 +962,214 @@ def send_trial_ending_email(to_email: str, user_name: str, variant: str,
 
 
 # ===========================================================================
+# SIGNUP CONFIRMATION (2026-07-31)
+#
+# The founder paid, landed on the dashboard, and got nothing. The only
+# "welcome" we had was drip 1, scheduled two hours AFTER the first digest, so
+# the sequence read: pay, silence, digest, welcome. Backwards. Nothing closed
+# the loop on the purchase or said when the regular digest starts.
+#
+# This is the transactional confirmation that fires at payment. It answers
+# exactly two questions: am I set up, and when does the next one come. The
+# time it names is computed from the customer's real digest_time /
+# digest_frequency / digest_days / timezone, never a hardcoded 7 AM.
+# ===========================================================================
+
+SIGNUP_CONFIRMATION_DASHBOARD_URL = 'https://dailynest.io/dashboard'
+
+
+def signup_confirmation_enabled() -> bool:
+    """SIGNUP_CONFIRMATION_EMAIL — default OFF, read at call time so a Render
+    env flip takes effect on the next signup with no redeploy. Rollback =
+    unset the env var; the send site then no-ops and nothing else changes."""
+    return (os.environ.get('SIGNUP_CONFIRMATION_EMAIL') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+_WEEKDAY_KEYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+
+
+def _clock_label(hour: int, minute: int) -> str:
+    """'7 AM', '7:30 AM', '12 PM'. Minutes only appear when they're nonzero,
+    which is how a person says it out loud."""
+    suffix = 'AM' if hour < 12 else 'PM'
+    h12 = hour % 12
+    if h12 == 0:
+        h12 = 12
+    return f"{h12}:{minute:02d} {suffix}" if minute else f"{h12} {suffix}"
+
+
+def _parse_digest_times(digest_time: str, digest_frequency: str):
+    """Parse users.digest_time into [(hour, minute), ...] the same way
+    scheduler.py does, including the twice-daily +8h fallback. Kept in lockstep
+    with the scheduler on purpose: a confirmation email that names a different
+    time than the cron actually fires at is worse than no email."""
+    times = [t.strip() for t in (digest_time or '').split(',') if t.strip()]
+    parsed = []
+    for t in times:
+        try:
+            h, m = map(int, t.split(':')[:2])
+        except (ValueError, TypeError):
+            continue
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            parsed.append((h, m))
+    if not parsed:
+        parsed = [(7, 0)]
+    if digest_frequency == 'twice_daily' and len(parsed) == 1:
+        h, m = parsed[0]
+        parsed.append(((h + 8) % 24, m))
+    return parsed
+
+
+def next_digest_phrase(digest_time: str = None, digest_frequency: str = None,
+                       digest_days: str = None, timezone_str: str = None,
+                       now=None) -> dict:
+    """Work out when this customer's next SCHEDULED digest fires and describe
+    it in her own words and her own timezone.
+
+    Returns {'when', 'cadence', 'time_label', 'next_at'}:
+      when       'tomorrow at 7 AM' / 'today at 7 PM' / 'Monday at 7 AM'
+      cadence    'every day' / 'every weekday' / 'every Monday' / 'twice a day'
+      time_label '7 AM' or '7 AM and 3 PM' for twice-daily
+      next_at    the tz-aware datetime we picked, for tests and logging
+
+    `now` is naive UTC (what the server has) unless it's tz-aware. Everything
+    downstream is computed in the customer's timezone, so a 9 PM Pacific signup
+    is told "tomorrow", not the UTC-date answer of "today".
+    """
+    import pytz
+    from datetime import datetime as _dt, timedelta as _td
+
+    freq = (digest_frequency or 'daily').strip() or 'daily'
+    days = (digest_days or 'everyday').strip() or 'everyday'
+    parsed = _parse_digest_times(digest_time, freq)
+
+    tz_name = (timezone_str or '').strip() or 'America/New_York'
+    try:
+        tz = pytz.timezone(tz_name)
+    except Exception:
+        tz = pytz.timezone('America/New_York')
+
+    if now is None:
+        now = _dt.now(pytz.utc)
+    if now.tzinfo is None:
+        now = pytz.utc.localize(now)
+    local_now = now.astimezone(tz)
+
+    # Which weekdays fire, mirroring scheduler._schedule_household_digest.
+    if freq == 'weekly':
+        wanted = {days if days in _WEEKDAY_KEYS else 'mon'}
+    elif days == 'weekdays':
+        wanted = set(_WEEKDAY_KEYS[:5])
+    else:
+        wanted = set(_WEEKDAY_KEYS)
+
+    next_at = None
+    for day_delta in range(0, 9):
+        cand_date = (local_now + _td(days=day_delta)).date()
+        if _WEEKDAY_KEYS[cand_date.weekday()] not in wanted:
+            continue
+        for h, m in sorted(parsed):
+            cand = tz.localize(_dt(cand_date.year, cand_date.month,
+                                   cand_date.day, h, m))
+            if cand > local_now:
+                next_at = cand
+                break
+        if next_at:
+            break
+
+    time_label = ' and '.join(_clock_label(h, m) for h, m in sorted(parsed))
+
+    if next_at is None:
+        # Unreachable with a sane schedule, but never let a scheduling edge
+        # case produce a confident wrong day. Degrade to the vaguer true thing.
+        return {'when': f"at {time_label}", 'cadence': 'on your schedule',
+                'time_label': time_label, 'next_at': None}
+
+    at_label = _clock_label(next_at.hour, next_at.minute)
+    days_out = (next_at.date() - local_now.date()).days
+    if days_out == 0:
+        when = f"today at {at_label}"
+    elif days_out == 1:
+        when = f"tomorrow at {at_label}"
+    else:
+        when = f"{next_at.strftime('%A')} at {at_label}"
+
+    if freq == 'weekly':
+        weekday = list(wanted)[0]
+        cadence = f"every {_dt.strptime(weekday, '%a').strftime('%A')}"
+    elif freq == 'twice_daily':
+        cadence = 'twice a day'
+    elif days == 'weekdays':
+        cadence = 'every weekday'
+    else:
+        cadence = 'every day'
+
+    return {'when': when, 'cadence': cadence, 'time_label': time_label,
+            'next_at': next_at}
+
+
+def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
+                                    time_label: str) -> dict:
+    """Return {'subject', 'html_body', 'text_body'} for the post-payment
+    confirmation. Pure — no DB, no clock, no network — so the copy is testable
+    and the admin preview renders byte-identical to what a customer receives.
+
+    `when` / `cadence` / `time_label` come from next_digest_phrase(). This
+    function refuses to invent a time, for the same reason the trial-ending
+    builder refuses to invent a charge amount: a wrong time in a here-is-when-
+    it-arrives email is worse than not sending one.
+    """
+    paragraphs = [
+        "You're set up. Your inbox is connected and there's nothing else you "
+        "need to do.",
+        "Your first digest is being built right now and should land shortly. "
+        "That one's a catch-up. It's pulled from the last 30 days of your "
+        "inbox rather than from today, so it can run long, or come up short "
+        "if things are quiet at school this week. It isn't what the regular "
+        "one looks like.",
+        f"Your regular digest starts {when}. After that, {cadence} at "
+        f"{time_label}.",
+        "If you want a different time, or you want to add your kids' details "
+        "or send the digest to someone else too, that all lives in your "
+        "dashboard.",
+    ]
+    return {
+        'subject': "You're all set. Here's when your digest arrives.",
+        'html_body': _build_trial_ending_html(
+            first_name,
+            eyebrow="You're in",
+            headline_lead="You're all set.",
+            headline_em="Here's what happens next.",
+            paragraphs=paragraphs,
+            cta_label='Open your dashboard',
+            cta_url=SIGNUP_CONFIRMATION_DASHBOARD_URL,
+            fine_print='Questions about any of it? Just reply to this email.',
+        ),
+        'text_body': _build_trial_ending_text(
+            first_name, paragraphs, 'Open your dashboard',
+            SIGNUP_CONFIRMATION_DASHBOARD_URL,
+            'Questions about any of it? Just reply to this email.'),
+    }
+
+
+def send_signup_confirmation_email(to_email: str, user_name: str, when: str,
+                                   cadence: str, time_label: str):
+    """Send the post-payment confirmation. Caller owns the flag check and the
+    send-once claim (see web_server._send_signup_confirmation_async)."""
+    first_name = (user_name or '').split()[0] if user_name else ''
+    email = build_signup_confirmation_email(first_name, when, cadence,
+                                            time_label)
+    send_email(
+        to=to_email,
+        subject=email['subject'],
+        html_body=email['html_body'],
+        text_body=email['text_body'],
+    )
+    print(f"[SignupConfirmation] sent to {to_email} (next digest {when})")
+
+
+# ===========================================================================
 # RE-AUTH RESCUE reconnect email (2026-07-06, jsedlis revoked-token incident)
 # ===========================================================================
 
