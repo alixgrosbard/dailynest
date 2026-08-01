@@ -99,7 +99,11 @@ class TestLandingV3Flag:
         assert resp.status_code == 200
         # New headline present, old headline absent
         assert 'Everything for your kids.' in body
-        assert 'Every kid email. <em>One daily briefing.</em>' not in body
+        # Scoped to the H1: the page <title> legitimately contains this
+        # phrase, and once italics were removed (2026-08-01) a bare
+        # substring check started matching the title instead of the
+        # headline it was written to guard.
+        assert '<h1>Every kid email. One daily briefing.</h1>' not in body
         # Capture section present
         # Capture section cut 2026-07-29; /remember shares the R2 template.
         assert 'The inbox, read for you' in body
@@ -269,8 +273,8 @@ class TestRememberHeadlineVariant:
     as /: 302 to / when v3 is off, E-headline page when on. Own canonical +
     title so it's ad-landing ready."""
 
-    D_HEADLINE = 'Everything for your kids. <em>Finally in one place.</em>'
-    E_HEADLINE = "You don't have to be <em>the family's memory.</em>"
+    D_HEADLINE = 'Everything for your kids. Finally in one place.'
+    E_HEADLINE = "You don't have to be the family's memory."
 
     def test_remember_kill_switch_redirects_home(self, client, app, monkeypatch):
         monkeypatch.setenv('LANDING_V3_ENABLED', '0')
