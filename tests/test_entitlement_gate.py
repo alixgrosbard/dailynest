@@ -70,6 +70,11 @@ def _mk_user(db, email=None, **overrides):
     overrides so we can reproduce exact production states."""
     email = email or f'u{uuid.uuid4().hex[:8]}@example.com'
     uid = db.create_user(email, 'g-' + uuid.uuid4().hex[:8], 'Test Parent')
+    # Connected inbox: every real account has one, and household_is_onboarded
+    # requires it alongside onboarding_complete since 2026-07-31 (email-first
+    # signup). Without it these households read as never-connected and the
+    # scheduler/watchdog skip them before the entitlement gate is ever reached.
+    db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     if overrides:
         conn = sqlite3.connect(str(db.db_path))
         sets = ', '.join(f"{k} = ?" for k in overrides)

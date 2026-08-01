@@ -2205,6 +2205,10 @@ def test_household_is_onboarded_via_onboarding_complete(db):
     hh_id = db.get_user(user_id)['household_id']
     assert db.household_is_onboarded(hh_id) is False
     db.update_user(user_id, onboarding_complete=1)
+    # Onboarded but no connected inbox: not schedulable (2026-07-31,
+    # email-first signup). Every user who exists today has tokens.
+    assert db.household_is_onboarded(hh_id) is False
+    db.upsert_user_tokens(user_id, "access-tok", "refresh-tok")
     assert db.household_is_onboarded(hh_id) is True
 
 

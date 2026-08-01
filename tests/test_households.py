@@ -355,6 +355,9 @@ class TestSchedulerPerHousehold:
     def test_solo_household_schedules_one_household_job(self, temp_db, monkeypatch):
         uid = temp_db.create_user("primary@example.com", "g-p", "Primary")
         temp_db.update_user(uid, onboarding_complete=1)
+        # A connected inbox, required alongside the flag by
+        # household_is_onboarded since 2026-07-31 (email-first signup).
+        temp_db.upsert_user_tokens(uid, "access-tok", "refresh-tok")
         temp_db.backfill_households()
         hh_id = temp_db.get_user(uid)['household_id']
 
@@ -380,6 +383,7 @@ class TestSchedulerPerHousehold:
         """The legacy entry point (called from web routes) resolves to household."""
         uid = temp_db.create_user("primary@example.com", "g-p", "Primary")
         temp_db.update_user(uid, onboarding_complete=1)
+        temp_db.upsert_user_tokens(uid, "access-tok", "refresh-tok")
         temp_db.backfill_households()
         hh_id = temp_db.get_user(uid)['household_id']
 

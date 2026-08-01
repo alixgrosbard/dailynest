@@ -327,6 +327,11 @@ def _mk_household(db, email, digest_time='07:00', tz='America/New_York'):
     entitlement gate can't skip it (same fixture rationale as
     test_missed_digest_watchdog)."""
     uid = db.create_user(email, 'g-' + email, 'Test Parent')
+    # A connected inbox, which household_is_onboarded now requires alongside
+    # the flag (2026-07-31, email-first signup). Without it the watchdog skips
+    # these households as not_onboarded and every assertion below reads the
+    # wrong skip reason.
+    db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     conn = sqlite3.connect(str(db.db_path))
     conn.execute("UPDATE users SET trial_ends_at = ?, onboarding_complete = 1 "
                  "WHERE id = ?",

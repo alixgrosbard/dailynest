@@ -37,6 +37,10 @@ def _freq_options(html):
 def _seed(temp_db, email, **fields):
     uid = temp_db.create_user(email, 'g-' + email, 'P')
     temp_db.update_user(uid, onboarding_complete=1, grandfathered=1, **fields)
+    # household_is_onboarded requires a connected inbox alongside the flag
+    # since 2026-07-31 (email-first signup); the scheduler tests below don't
+    # register a job without one.
+    temp_db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     return uid
 
 
@@ -234,6 +238,7 @@ def test_scheduler_still_fires_both_sends_for_an_existing_row(temp_db,
     uid = temp_db.create_user('legacy@example.com', 'g-legacy', 'P')
     temp_db.update_user(uid, onboarding_complete=1, digest_time='07:00,19:00',
                         digest_frequency='twice_daily', digest_days='everyday')
+    temp_db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     temp_db.backfill_households()
     temp_db.sync_household_schedule_from_primary(uid)
 
@@ -248,6 +253,7 @@ def test_scheduler_still_fires_one_send_for_a_daily_row(temp_db, monkeypatch):
     uid = temp_db.create_user('normal@example.com', 'g-normal', 'P')
     temp_db.update_user(uid, onboarding_complete=1, digest_time='07:00',
                         digest_frequency='daily', digest_days='everyday')
+    temp_db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     temp_db.backfill_households()
     temp_db.sync_household_schedule_from_primary(uid)
 
