@@ -259,4 +259,8 @@ def test_the_remembering_line_is_not_said_twice(app):
     page shouldn't make the same point in two places."""
     html = _r2_html(app)
     assert html.count('one who remembers') == 1
-    assert 'Two parents,' in html          # share-the-load headline restored
+    # Share the Load now headlines with the pull-quote that used to sit
+    # under it (founder 2026-08-01); the standalone line was deleted so
+    # the page doesn't say it twice.
+    assert 'An end to' in html
+    assert html.count('I thought you had it') == 1
