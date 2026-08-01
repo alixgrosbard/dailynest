@@ -27,8 +27,10 @@ DRIP_SCHEDULE = {
     # (drip 10) that's NOT on the schedule and gets queued manually
     # via /admin/refresher/queue.
     #
-    # Drip 1 — Welcome, 2h after first digest. Frames the 30-day catch-up
-    # scan and points to settings.
+    # Drip 1 — 2h after first digest. Was the welcome; reframed 2026-07-31
+    # when the real welcome moved to the moment of payment. Now it explains
+    # why the arrived first digest reads like a backlog, and points to
+    # settings. Offset unchanged: it has to land after she's seen it.
     1: {'day_offset': 0, 'hour_offset': 2, 'trigger': 'after_first_digest'},
     # Drip 8 — Day 2. How to use your digest: three affordances (Edit,
     # Who's got it?, + Calendar) + settings education with hyperlinks.
@@ -384,21 +386,37 @@ def _stat_grid(stats: list, cols: int = 3) -> str:
 
 
 def _drip_1(digest_time: str = None) -> dict:
-    """Day 0 + 2h. Welcome email. Frames the 30-day initial scan and
-    points to settings. No size claims, no temporal assumptions about
-    the next digest beyond 'at your scheduled time.'"""
+    """Day 0 + 2h. NOT the welcome any more (2026-07-31).
+
+    The welcome moved to the moment of payment, where it belongs: see
+    email_service.build_signup_confirmation_email, which confirms the purchase
+    and names the exact time the daily digest starts. Two emails both opening
+    "Welcome to DailyNest" two hours apart is the redundancy that change would
+    have created.
+
+    So this one keeps only the job the confirmation CANNOT do, which is the job
+    that needs the digest to have actually ARRIVED: it explains why that first
+    one looked like a backlog rather than a day, and points at settings as the
+    place to fix anything it got wrong. Two hours is still the right offset for
+    that, because it's the first moment we can talk about an email she's seen.
+
+    Still gated behind CRM_EMAILS_PAUSED, unchanged. No size claims, no
+    temporal assumptions about the next digest beyond 'at your scheduled time.'
+    """
     time_label = _format_time_label(digest_time) if digest_time else '7 AM'
-    fallback = '7 AM if you haven\'t changed it' if digest_time else 'your scheduled time'
     time_phrase = f"{time_label} if you haven't changed it" if digest_time else "your scheduled time"
 
     text_body = (
-        "Welcome to DailyNest.\n\n"
-        "We just sent your first digest. Your first scan covered the last 30 "
-        "days of your inbox.\n\n"
-        f"After this, you'll get a new digest each day at your scheduled time "
-        f"({time_phrase}).\n\n"
-        "You can change the delivery time, add your kids' names, school or "
-        "grade, or anything else in settings: https://dailynest.io/settings\n\n"
+        "About that first digest.\n\n"
+        "It should be in your inbox by now. It covered the last 30 days of "
+        "your inbox, not just today, so it reads more like a backlog than a "
+        "normal morning.\n\n"
+        f"From here you'll get one a day at your scheduled time "
+        f"({time_phrase}), and it'll be a lot shorter.\n\n"
+        "If anything in there landed under the wrong kid or shouldn't have "
+        "been there at all, settings is where you fix it. You can change the "
+        "delivery time and add your kids' names, school or grade there too: "
+        "https://dailynest.io/settings\n\n"
         "Alix\n\n"
         "--\n"
         "DailyNest · dailynest.io\n"
@@ -406,25 +424,28 @@ def _drip_1(digest_time: str = None) -> dict:
     )
 
     content = (
-        _brand_headline("Welcome to DailyNest.")
-        + _body_para("We just sent your first digest. Your first scan covered "
-                     "the last 30 days of your inbox.")
+        _brand_headline("About that first digest.")
+        + _body_para("It should be in your inbox by now. It covered the last "
+                     "30 days of your inbox, not just today, so it reads more "
+                     "like a backlog than a normal morning.")
         + _body_para(
-            f"After this, you'll get a new digest each day at your scheduled "
-            f"time (<strong>{time_phrase}</strong>)."
+            f"From here you'll get one a day at your scheduled time "
+            f"(<strong>{time_phrase}</strong>), and it'll be a lot shorter."
         )
         + _body_para(
-            'You can change the delivery time, add your kids\' names, school '
-            'or grade, or anything else in '
+            'If anything in there landed under the wrong kid or shouldn\'t '
+            'have been there at all, '
             '<a href="https://dailynest.io/settings" '
-            'style="color:#4A7AE5;font-weight:600;text-decoration:none;">settings</a>.',
+            'style="color:#4A7AE5;font-weight:600;text-decoration:none;">settings</a> '
+            'is where you fix it. You can change the delivery time and add '
+            'your kids\' names, school or grade there too.',
             margin='24px',
         )
         + _signoff_alix()
     )
 
     return {
-        'subject': 'Welcome to DailyNest',
+        'subject': 'About that first digest',
         'text_body': text_body,
         'html_body': _branded_shell(content),
     }

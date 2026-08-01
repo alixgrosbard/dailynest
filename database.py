@@ -1036,6 +1036,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # SIGNUP CONFIRMATION (2026-07-31). One-shot stamp for the
+            # post-payment "you're all set, here's when your digest arrives"
+            # email. Same idiom as the columns above, but claimed with an
+            # atomic UPDATE ... WHERE IS NULL (see claim_signup_confirmation_
+            # email) because its trigger is a page load the customer can
+            # refresh, not a once-nightly sweep.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN signup_confirmation_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # RE-AUTH RESCUE (2026-07-06, jsedlis revoked-token incident). When
             # a user's Google tokens are revoked/expired, the digest pipeline
             # PAUSES that user (stamps reauth_required_at) instead of failing +
@@ -3916,6 +3927,29 @@ class Database:
                 (user_id,),
             )
             return cursor.rowcount > 0
+
+    def claim_signup_confirmation_email(self, user_id: str) -> bool:
+        """Atomically claim the one-time post-payment confirmation email.
+
+        Returns True for exactly ONE caller per user, same mechanism as
+        claim_first_digest: the UPDATE only matches a row whose
+        signup_confirmation_email_sent_at is still NULL. A read-then-write
+        check would not be enough here, because the trigger is a page the
+        customer can refresh and a Stripe webhook can re-drive.
+
+        Claim-before-send, deliberately: a duplicate purchase confirmation is
+        worse than a missed one, and every send path is best-effort anyway.
+        """
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET signup_confirmation_email_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND signup_confirmation_email_sent_at IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount == 1
 
     def mark_roster_confirmed(self, user_id: str) -> bool:
         """Stamp users.roster_confirmed_at to NOW when the parent

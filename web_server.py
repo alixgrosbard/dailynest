@@ -2850,6 +2850,91 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     ).start()
 
 
+def _signup_confirmation_schedule(user: dict, db: 'Database') -> dict:
+    """Read the schedule the digest cron will ACTUALLY fire on, and turn it
+    into the phrases the confirmation email needs.
+
+    Prefers the households row, because that (not the users row) is what
+    scheduler._schedule_household_digest reads. They're synced at onboarding
+    by sync_household_schedule_from_primary, but if they ever disagree the
+    household row is the one that's true, and naming a time the cron won't
+    honor is the single worst thing this email could do.
+    """
+    from email_service import next_digest_phrase
+    src = user or {}
+    hh_id = src.get('household_id')
+    if hh_id:
+        try:
+            hh = db.fetch_household(hh_id)
+            if hh and hh.get('digest_time'):
+                src = hh
+        except Exception as e:
+            print(f"[SignupConfirmation] household schedule read failed: {e!r}")
+    return next_digest_phrase(
+        digest_time=src.get('digest_time'),
+        digest_frequency=src.get('digest_frequency'),
+        digest_days=src.get('digest_days'),
+        # Timezone always comes off the USER: the household row carries a
+        # placeholder NY default for solo households that never re-synced.
+        timezone_str=(user or {}).get('timezone'),
+    )
+
+
+def _send_signup_confirmation_async(user_id: str, source: str = 'billing_success') -> None:
+    """Send the post-payment confirmation exactly once, in the background.
+
+    Gated on SIGNUP_CONFIRMATION_EMAIL (default OFF, read here at call time).
+
+    NOT gated on CRM_EMAILS_PAUSED. This is transactional, not nurture: she
+    just paid, and the founder's pause directive was "pause all customer
+    emails OUTSIDE of onboarding". The existing carve-outs in
+    drip_scheduler.crm_emails_paused's docstring already exempt the two
+    onboarding rescue emails, the reconnect notice, and the household invite
+    on exactly that reasoning; this is the same class. Its own default-OFF
+    flag is the control.
+
+    Send-once is enforced by db.claim_signup_confirmation_email, an atomic
+    UPDATE ... WHERE IS NULL, so no combination of a refreshed
+    /billing/success, a re-driven Stripe webhook, or the no-card branch firing
+    alongside it can double-send. Fully swallowed: a mail failure can never
+    break a signup.
+    """
+    if not user_id:
+        return
+    try:
+        from email_service import (signup_confirmation_enabled,
+                                   send_signup_confirmation_email)
+        if not signup_confirmation_enabled():
+            return
+        db = Database()
+        user = db.get_user(user_id)
+        if not user or not user.get('email'):
+            return
+        if not db.claim_signup_confirmation_email(user_id):
+            return
+        sched = _signup_confirmation_schedule(user, db)
+    except Exception as e:
+        print(f"[SignupConfirmation] setup failed for user={user_id}: {e!r}")
+        return
+
+    def _run(app_context, to_email, name, sched_d):
+        with app_context:
+            try:
+                send_signup_confirmation_email(
+                    to_email, name, sched_d['when'], sched_d['cadence'],
+                    sched_d['time_label'])
+            except Exception as exc:
+                print(f"[SignupConfirmation] send failed for {to_email} "
+                      f"(source={source}): {exc!r}")
+
+    threading.Thread(
+        target=_run,
+        args=(app.app_context(), user['email'], user.get('display_name') or '',
+              sched),
+        daemon=True,
+    ).start()
+
+
 @app.route('/auth/callback')
 def auth_callback():
     """Handle Google OAuth callback."""
@@ -3663,6 +3748,13 @@ def onboard_schedule():
                 except Exception as _se:
                     print(f"[Onboarding] no-card scheduler registration failed "
                           f"for {user_id}: {_se}")
+                # Signup ENDS here on the card-free path — there is no
+                # /billing/success to land on. Wiring only that route would
+                # mean no-card customers never get a confirmation at all, so
+                # the same send fires from both ends of signup. The atomic
+                # claim makes the pair safe.
+                _send_signup_confirmation_async(
+                    user_id, source='onboarding_no_card')
                 flash('You\'re in. Your first digest is on its way.', 'success')
                 return redirect(url_for('dashboard', first_digest='1'))
 
@@ -7702,6 +7794,12 @@ def billing_success():
             app._scheduler.update_user_schedule(user_id)
     except Exception as e:
         print(f"[Billing] Failed to register scheduler for {user_id}: {e}")
+
+    # Confirm the purchase and say when the digest actually starts. Fires
+    # AFTER the scheduler registration above so the schedule the email quotes
+    # is the one that's now live. Send-once via an atomic claim, so a refresh
+    # of this page cannot produce a second one.
+    _send_signup_confirmation_async(user_id, source='billing_success')
 
     # Meta Pixel: paid-flow users land here after Stripe checkout. Both
     # events fire on the next render — they finished setup AND started
@@ -15952,6 +16050,56 @@ def admin_preview_trial_ending():
 
     return {'target': email_target, 'trial_end_label': ends_label,
             'charge_label': charge_label, 'results': results}
+
+
+@app.route('/admin/preview-signup-confirmation')
+def admin_preview_signup_confirmation():
+    """Send the post-payment confirmation to one address for review.
+
+    Usage: /admin/preview-signup-confirmation?key=...&email=you@example.com
+           optional: &when=tomorrow at 7 AM   (override the computed phrase)
+
+    When the address matches a real account, the digest-time line is computed
+    from THAT account's live schedule and timezone, so the founder is reading
+    the exact sentence her own signup would have produced. Otherwise it falls
+    back to the 7 AM daily default.
+
+    Deliberately bypasses everything the real send honors: the CRM pause,
+    SIGNUP_CONFIRMATION_EMAIL, and the once-ever claim. It renders copy,
+    nothing else. Subject is prefixed [PREVIEW]; the claim is untouched, so a
+    preview never burns a real customer's confirmation.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    email_target = (request.args.get('email') or '').strip()
+    if not email_target:
+        return {'error': "missing 'email' query parameter"}, 400
+
+    from email_service import build_signup_confirmation_email, send_email
+
+    db = Database()
+    user = db.get_user_by_email(email_target)
+    first_name = ((user or {}).get('display_name') or '').split()[0] if user else ''
+    sched = _signup_confirmation_schedule(user or {}, db)
+    when = (request.args.get('when') or '').strip() or sched['when']
+
+    try:
+        email = build_signup_confirmation_email(
+            first_name, when, sched['cadence'], sched['time_label'])
+        send_email(to=email_target,
+                   subject=f"[PREVIEW] {email['subject']}",
+                   html_body=email['html_body'],
+                   text_body=email['text_body'])
+        status = 'sent'
+    except Exception as e:
+        status = f'error: {e}'
+
+    return {'target': email_target, 'when': when,
+            'cadence': sched['cadence'], 'time_label': sched['time_label'],
+            'matched_account': bool(user), 'status': status}
 
 
 @app.route('/admin/set-child-camp', methods=['GET', 'POST'])
@@ -33068,6 +33216,11 @@ _KNOWN_FLAGS = (
     # window closes (target: after the September class audit is green,
     # realistically October) and never without Checkpoint 3 sign-off.
     ('DUAL_WRITE_ENABLED', 'bool', None),
+    # Post-payment confirmation email (2026-07-31). Default OFF. Transactional,
+    # so it deliberately does NOT honor CRM_EMAILS_PAUSED and is not chained to
+    # it -- chaining would report 'effective: false' for a send that still
+    # fires. Preview it first at /admin/preview-signup-confirmation.
+    ('SIGNUP_CONFIRMATION_EMAIL', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
