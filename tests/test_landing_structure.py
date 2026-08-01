@@ -70,3 +70,47 @@ def test_landing_hero_closes_before_the_next_section():
     assert nxt == -1 or close < nxt, (
         'a new <section> opens before the hero closes, so every following '
         'section renders inside .lp-hero (display:grid, two columns)')
+
+
+# ---- texting section: promoted + both directions shown (2026-07-31) -------
+
+def _r2_html(app):
+    from flask import render_template
+    with app.test_request_context('/?r2=1'):
+        return render_template('landing.html', preview_r2=True,
+                               landing_v3=True, hero_variant='default',
+                               signup_cta_url='/signup')
+
+
+def test_texting_section_is_above_pricing(app):
+    """Founder 2026-07-31: move it up. It was the last section before the
+    footer, i.e. AFTER the buy decision, so the differentiator arrived too
+    late to influence it."""
+    html = _r2_html(app)
+    i_text = html.find('We text you first')
+    i_price = html.find('<!-- PRICING -->')
+    assert i_text > 0 and i_price > 0
+    assert i_text < i_price, 'texting must come before the price'
+
+
+def test_texting_section_shows_both_directions(app):
+    """The headline promises two things ("We text you first. You send us
+    the rest."), so one mockup would prove only half of it."""
+    html = _r2_html(app)
+    assert '8:00 PM, the night before' in html      # we text her
+    assert 'Any time, from anywhere' in html        # she texts us
+    assert html.count('class="dnx-col"') == 2
+
+
+def test_texting_mockup_reply_matches_what_we_actually_send(app):
+    """A homepage must never show a reply the product doesn't produce.
+    This is the real shape from sms_inbound._added_reply."""
+    html = _r2_html(app)
+    assert 'Got it. Added: Return Ethan&#39;s library books Fri Aug 7.' in html \
+        or "Got it. Added: Return Ethan's library books Fri Aug 7." in html
+
+
+def test_texting_copy_has_no_em_dashes(app):
+    html = _r2_html(app)
+    i = html.find('We text you first')
+    assert '—' not in html[i - 200:i + 900]

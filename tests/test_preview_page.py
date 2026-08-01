@@ -38,8 +38,8 @@ R2_STRINGS = [
     # mockup, which the founder cut. test_no_false_capability_claims keeps a
     # conditional guard so it must be the REAL reply if it ever returns.
     'We text you first.',
-    'You text us on the go.',
-    'Text with DailyNest',
+    'You send us the rest.',
+    'It comes at you from everywhere',   # texting eyebrow (2026-07-31)
 ]
 
 # R2 reorders the middle: hero band -> How it works -> Capture -> SECURITY ->
@@ -51,8 +51,11 @@ R2_SECTION_ORDER = [
     'One step for you',      # How it works
     'CASA VERIFIED',         # Security block
     'Two parents,',          # Share the load
+    # Texting PROMOTED above pricing 2026-07-31 (founder: "moving this
+    # section up to prioritize it"). It was arriving after the buy
+    # decision, so the differentiator couldn't influence it.
+    'We text you first.',    # Texting demo
     'One membership.',       # Pricing
-    'We text you first.',    # Texting demo, now after pricing
     # FAQ section removed from the homepage 2026-07-29 (founder: "Remove the
     # question section"). The full FAQ lives at /faq, linked from the footer.
 ]
@@ -86,11 +89,13 @@ class TestHomepageR2:
             f"homepage sections out of order: {list(zip(R2_SECTION_ORDER, positions))}"
         )
 
-    def test_homepage_texting_sits_below_pricing(self, client, app):
-        """Founder 2026-07-29: texting is dessert, not the meal. It must not
-        push the price further down the page."""
+    def test_homepage_texting_sits_above_pricing(self, client, app):
+        """SUPERSEDES the 2026-07-29 "texting is dessert" placement.
+        Founder 2026-07-31: prioritize it. Capture-from-anywhere is the
+        differentiator, and it was landing after the price, i.e. after the
+        buy decision had already been made."""
         body = client.get('/').get_data(as_text=True)
-        assert body.find('One membership.') < body.find('We text you first.')
+        assert body.find('We text you first.') < body.find('One membership.')
 
     def test_homepage_is_not_noindex(self, client, app):
         # The live homepage must stay indexable; noindex is /preview-only.
@@ -116,13 +121,14 @@ class TestHomepageR2:
         # Cut to one mockup 2026-07-29, so no reply bubble is shown. If one
         # returns it must match sms_inbound.REPLY_ADDED; the conditional
         # binding lives in test_no_false_capability_claims.py.
-        # Cut to ONE mockup 2026-07-29; the "Text on the go" phone is gone
-        # and its point is carried by the section body copy.
-        assert 'Text on the go' not in body
+        # RESTORED to TWO mockups 2026-07-31 (founder). The headline
+        # promises both directions, so one phone proved only half of it.
         assert 'Snap the flyer' not in body
         assert 'We text you first.' in body
-        assert 'You text us on the go.' in body
+        assert 'You send us the rest.' in body
         assert 'No app to download' in body
+        assert '8:00 PM, the night before' in body   # we text her
+        assert 'Any time, from anywhere' in body     # she texts us
 
     def test_homepage_pricing_wedge(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -269,9 +275,11 @@ class TestRememberR2Layout:
         assert 'Reminder: early pick up tomorrow for Ethan' in body
         assert 'Claude, built by Anthropic' in body
         assert '<h3>Text it to us' not in body
-        # 2026-07-29: capture section cut, texting moved below pricing.
+        # 2026-07-29: capture section cut. 2026-07-31: texting PROMOTED
+        # back above pricing (founder) so the differentiator lands before
+        # the buy decision, not after it.
         order = ['One step for you', 'CASA VERIFIED',
-                 'Two parents,', 'One membership.', 'We text you first.']
+                 'Two parents,', 'We text you first.', 'One membership.']
         positions = [body.find(s) for s in order]
         assert -1 not in positions and positions == sorted(positions)
 
