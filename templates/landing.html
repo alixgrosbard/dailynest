@@ -413,6 +413,28 @@
         font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.6;
         color: var(--text-dim); margin: 0; font-weight: 500;
     }
+    /* WORKS-WITH ROW (hero, 2026-07-31 founder). A single quiet line of
+       glyphs answering "will this fit how info already reaches me?" before
+       she scrolls. Deliberately monochrome and small: these are capability
+       hints, not partner badges, and DailyNest has no API integration with
+       WhatsApp — she screenshots or forwards, same as any other source.
+       Inline SVG so nothing loads off-host (CSP) and nothing 404s. */
+    .lp-works {
+        display: flex; align-items: center; justify-content: center;
+        gap: 18px; margin: 18px 0 4px; flex-wrap: wrap;
+    }
+    .lp-works svg { width: 22px; height: 22px; display: block; }
+    .lp-works .lp-works-ico {
+        color: var(--text-mute, #6e6e78); opacity: .78;
+    }
+    .lp-works-cap {
+        font-family: Nunito, sans-serif; font-size: 13px; font-weight: 600;
+        color: var(--text-mute, #6e6e78); letter-spacing: .2px;
+    }
+    @media (max-width: 520px) {
+        .lp-works { gap: 14px; }
+        .lp-works-cap { width: 100%; text-align: center; margin-top: 2px; }
+    }
     .lp-soon-pill {
         display: inline-block; background: var(--coral-soft); color: var(--coral-deep);
         font-family: Nunito, sans-serif; font-size: 10px; font-weight: 800;
@@ -713,7 +735,29 @@
         <p class="lede">School, sports, summer camps, doctors, dance, daycare. DailyNest reads your email, sends you one briefing each day, helps you share the mental load, and remembers the moments you don't want to forget.</p>
         {% endif %}
         {%- if landing_v3 %}
-        <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No forwarding. Nothing to type in. Ever.{% else %}No new app. No new device. No extra work.{% endif %}</div>
+        <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No manual event entry. Never forward another email.{% else %}No new app. No new device. No extra work.{% endif %}</div>
+        {%- endif %}
+        {%- if preview_r2 %}
+        {#- Works-with row (founder 2026-07-31). Answers "does this fit how
+            information already reaches me?" in the hero, before she has to
+            scroll to the texting section to find out. Monochrome glyphs, not
+            partner logos: we have no WhatsApp integration, she just sends us
+            a screenshot, and a full-color third-party logo would imply one. -#}
+        <div class="lp-works" role="img" aria-label="Works with Gmail, text messages, WhatsApp screenshots, and more">
+            <span class="lp-works-ico" aria-hidden="true">
+                {#- envelope -#}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4.5" width="20" height="15" rx="2.5"/><path d="M2.8 6.2 12 13l9.2-6.8"/></svg>
+            </span>
+            <span class="lp-works-ico" aria-hidden="true">
+                {#- speech bubble -#}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.5 9.5 0 0 1-2.9-.4L3 21l1.6-4.6A8.2 8.2 0 0 1 3 11.5a8.4 8.4 0 0 1 9-8.4 8.4 8.4 0 0 1 9 8.4z"/></svg>
+            </span>
+            <span class="lp-works-ico" aria-hidden="true">
+                {#- camera (a photo of the flyer) -#}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A2 2 0 0 1 5 6.5h2.2l1.3-2h7l1.3 2H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.4"/></svg>
+            </span>
+            <span class="lp-works-cap">Works with Gmail, text, and more</span>
+        </div>
         {%- endif %}
         {#- Secondary CTA added 2026-07-29 (founder). Every path off this page
             used to end at the Google consent screen, so a visitor who was not
@@ -1159,9 +1203,9 @@
 <!-- TEXT WITH DAILYNEST (preview): promoted above pricing per founder -->
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
-        <div class="lp-section-eyebrow" style="color: var(--blue);">It comes at you from everywhere</div>
+        <div class="lp-section-eyebrow" style="color: var(--blue);">Capture from anywhere</div>
         <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. <em>You send us the rest.</em></h2>
-        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, we text you. And school news comes at you sideways: the class WhatsApp, another parent's text, a flyer taped to the door. Send it over and it lands in tomorrow's digest. No app to download, nothing new to keep up with.</p>
+        <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, we text you. And we know information comes at you from everywhere: the class WhatsApp, another parent's text, a flyer taped to the door. Text it over and it lands in tomorrow's digest.</p>
     </div>
     <div class="dnx-stage">
 
