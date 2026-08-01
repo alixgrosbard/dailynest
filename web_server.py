@@ -3778,16 +3778,16 @@ def onboard_schedule():
 
         # EMAIL-FIRST SIGNUP ends here, not at Stripe. She typed an address,
         # her kids and her time are saved, and the only thing missing is the
-        # mailbox — so this is the moment to mail the connect link and send
-        # her to her inbox. Card comes after she connects, because asking for
-        # a card before we can show her anything is the wrong order and
-        # because the Stripe redirect would strand her in the in-app browser
-        # this whole flow exists to get her out of.
+        # mailbox. Card comes after she connects, because asking for a card
+        # before we can show her anything is the wrong order and because the
+        # Stripe redirect would strand her in the in-app browser this whole
+        # flow exists to get her out of.
+        #
+        # It used to mail the link here and park her on check-your-email. That
+        # forced the inbox detour on everyone, including the people who could
+        # have connected in one tap. Now she picks; see signup_connect_choice.
         if _signup_session_active():
-            _mail_connect_link(db.get_user(user_id),
-                               (request.remote_addr or '').strip(),
-                               reason='onboarding_complete')
-            return redirect(url_for('signup_check_email'))
+            return redirect(url_for('signup_connect_choice'))
 
         # Grandfathered users (internal testing, OAuth reviewers, pre-Apr-28
         # signups) skip Stripe checkout entirely — they never get charged.
@@ -6679,9 +6679,10 @@ def connect_landing(token):
         return render_template('connect_invalid.html',
                                reason='invalid', token=None), 200
 
+    # No first_name passed: this screen is BEFORE the Google attach, so the
+    # only name we have is whatever /start derived from the typed address.
     return render_template('connect.html',
                            account_email=user.get('email') or '',
-                           first_name=(user.get('display_name') or '').split(' ')[0],
                            token=token)
 
 
@@ -6776,6 +6777,10 @@ SIGNUP_PENDING_EMAIL_KEY = 'signup_pending_email'
 _SIGNUP_ALLOWED_ENDPOINTS = frozenset({
     'static',
     'signup_start', 'signup_check_email', 'signup_resend',
+    # The fork after the schedule step and its two POSTs. Both are reachable
+    # only from a signup session, which is exactly the session this guard is
+    # about, so leaving them out would make the screen unreachable.
+    'signup_connect_choice', 'signup_connect_now', 'signup_connect_email',
     # The two screens she is here to fill in. Reused unchanged: the only thing
     # this feature changes about them is what comes before and after.
     'onboard_children', 'onboard_children_continue', 'onboard_schedule',
@@ -7044,6 +7049,106 @@ def signup_start():
           f"utm_source={session.get('utm_source') or 'organic'})")
     _begin_signup_session(user_id, email)
     return redirect(url_for('onboard_children'))
+
+
+def _signup_account_or_none(db):
+    """The account behind the current SIGNUP session, or None.
+
+    Every route on the fork resolves the account this way and only this way.
+    Nothing on those screens accepts an account reference from the request, so
+    there is no input a caller could bend toward someone else's row.
+    """
+    if not _signup_session_active() or not session.get('user_id'):
+        return None
+    return db.get_user(session['user_id'])
+
+
+@app.route('/signup/connect', methods=['GET'])
+def signup_connect_choice():
+    """The fork: connect right here, or have the link mailed.
+
+    THIS SCREEN REPLACED A FORCED DETOUR. Until now the schedule step always
+    mailed a link and parked her on check-your-email. That is correct inside
+    Instagram, where the Google button cannot see her saved password and the
+    mailed link is the only way through. It is wrong on a laptop or in real
+    Safari, where connecting is one tap and a trip to her inbox is friction we
+    invented for her.
+
+    So both options render in both device states, and the device changes only
+    which one leads. DEVICE-AWARE, NOT DEVICE-RESTRICTED, and the asymmetry of
+    the two failure modes is why: inapp_browser.detect names apps only and
+    deliberately misses generic webviews, so a restricted screen would strand
+    every miss inside the browser this whole flow exists to escape.
+    """
+    db = Database()
+    user = _signup_account_or_none(db)
+    if not user:
+        return redirect(url_for('signup_start'))
+
+    detected = inapp_browser.detect(request.headers.get('User-Agent'))
+    return render_template(
+        'signup/connect_choice.html',
+        copy=signup_link,
+        account_email=user.get('email') or '',
+        in_app=bool(detected.is_inapp),
+        app_name=detected.app_name,
+        # One source for the sentence, shared with the escape screen, so the
+        # two can never drift into different explanations of the same thing.
+        inapp_reason=(inapp_browser.escape_reason(detected.app_name)
+                      if detected.is_inapp else ''),
+    )
+
+
+@app.route('/signup/connect/google', methods=['POST'])
+def signup_connect_now():
+    """Connect right here, from the fork.
+
+    THE ONE THING THIS ROUTE HAS TO GET RIGHT: it must attach the mailbox to
+    the account /start already created, not make a second one. So it goes
+    through the SAME door the mailed link uses. It sets
+    session['connect_account_id'] and hands off to Google, which sends
+    auth.handle_oauth_callback into _handle_connect_callback and its three
+    guards, instead of the ordinary create-a-new-user branch. Take that session
+    key away and this becomes a fresh OAuth signup that collides with her own
+    half-finished row on the users.email UNIQUE constraint.
+
+    The account id comes from the signup session, which was written server-side
+    by _begin_signup_session. Nothing is read from the request.
+    """
+    db = Database()
+    user = _signup_account_or_none(db)
+    if not user:
+        return redirect(url_for('signup_start'))
+
+    session['connect_account_id'] = user['id']
+    # No token exists on this path. Popped rather than left, so a stale one
+    # from an earlier mailed link cannot be consumed by a connect it had
+    # nothing to do with.
+    session.pop('connect_token', None)
+    if user.get('email'):
+        session['oauth_login_hint'] = user['email']
+    print(f"[Signup] direct connect from fork for account={user['id']}")
+    return redirect(url_for('auth_google'))
+
+
+@app.route('/signup/connect/email', methods=['POST'])
+def signup_connect_email():
+    """Mail the link instead, from the fork.
+
+    The same _mail_connect_link every other send point uses: rate limited in
+    one place, and addressed from the ACCOUNT rather than from anything on this
+    form.
+    """
+    db = Database()
+    user = _signup_account_or_none(db)
+    if not user:
+        return redirect(url_for('signup_start'))
+
+    _mail_connect_link(user, (request.remote_addr or '').strip(),
+                       reason='chose_email')
+    if user.get('email'):
+        session[SIGNUP_PENDING_EMAIL_KEY] = user['email']
+    return redirect(url_for('signup_check_email'))
 
 
 @app.route('/signup/check-email')

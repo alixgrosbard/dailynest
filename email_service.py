@@ -2792,25 +2792,31 @@ def _connect_email_shell(eyebrow: str, headline_lead: str, headline_em: str,
 </body></html>"""
 
 
-CONNECT_LINK_SUBJECT = "One tap to connect your Gmail"
+# Founder, 2026-08-01. Names no child on purpose: a subject built around one
+# kid's name is wrong for every parent with two.
+CONNECT_LINK_SUBJECT = "One tap and your briefings start"
 
 
 def build_connect_link_email(first_name: str, connect_url: str):
     """Returns (subject, html, text) for the connect-link email.
 
     Written for someone who signed up thirty seconds ago on her phone and is
-    now looking at her inbox. It says what the link does, what we read, and
+    now looking at her inbox. It says what the link does, what she gets, and
     how long she has. No em dashes.
+
+    NO FIRST-NAME GREETING, and `first_name` is accepted only so the two
+    senders don't have to change shape. This email goes out BEFORE Google, and
+    display_name is set from Google (auth.py) or, on the email-first path, from
+    the local part of the typed address. So "Hi" here would either be blank or
+    address her as "sarah.k.jones". Name-free is the honest version until the
+    attach happens; every email after it may use the real name.
     """
-    safe_first = (first_name or '').strip().split()[0] \
-        if (first_name or '').strip() else 'there'
     paragraphs = [
-        f"Hi {safe_first},",
-        ("You're one step from your first digest. Tap the button below and "
-         "Google will sign you in, right here from your mail app."),
-        ("DailyNest reads your inbox for kid email. School, activities, "
-         "appointments, permission slips. It never sends anything as you, and "
-         "you can disconnect whenever you want."),
+        "You're almost set.",
+        ("Tap the button below and Google will sign you in, right here from "
+         "your mail app. Then your first briefing is on its way."),
+        ("Read only. DailyNest never sends anything as you, and you can "
+         "disconnect whenever you want."),
     ]
     html = _connect_email_shell(
         eyebrow='Connect Gmail',
@@ -2822,13 +2828,12 @@ def build_connect_link_email(first_name: str, connect_url: str):
         footnote="This link works for the next 7 days, and only for your account.",
     )
     text = (
-        f"Hi {safe_first},\n\n"
-        "You're one step from your first digest. Open the link below and "
-        "Google will sign you in.\n\n"
+        "You're almost set.\n\n"
+        "Open the link below and Google will sign you in. Then your first "
+        "briefing is on its way.\n\n"
         f"{connect_url}\n\n"
-        "DailyNest reads your inbox for kid email. School, activities, "
-        "appointments, permission slips. It never sends anything as you, and "
-        "you can disconnect whenever you want.\n\n"
+        "Read only. DailyNest never sends anything as you, and you can "
+        "disconnect whenever you want.\n\n"
         "This link works for the next 7 days, and only for your account.\n\n"
         "--\n"
         "DailyNest\n"
@@ -2860,8 +2865,7 @@ def build_gmail_connected_email(first_name: str, connected_email: str):
     paragraphs = [
         f"Hi {safe_first},",
         f"<strong>{connected_email}</strong> is now connected to your DailyNest "
-        "account. We'll start watching for kid email and your first digest is "
-        "on its way.",
+        "account. Your first briefing is on its way.",
         ("If that wasn't you, disconnect it from your settings and email "
          "support@dailynest.io. We'll sort it out."),
     ]
@@ -2875,8 +2879,8 @@ def build_gmail_connected_email(first_name: str, connected_email: str):
     )
     text = (
         f"Hi {safe_first},\n\n"
-        f"{connected_email} is now connected to your DailyNest account. We'll "
-        "start watching for kid email and your first digest is on its way.\n\n"
+        f"{connected_email} is now connected to your DailyNest account. Your "
+        "first briefing is on its way.\n\n"
         "If that wasn't you, disconnect it from your settings and email "
         "support@dailynest.io. We'll sort it out.\n\n"
         "https://dailynest.io/dashboard\n\n"

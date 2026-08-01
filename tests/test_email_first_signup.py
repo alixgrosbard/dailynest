@@ -501,8 +501,12 @@ class TestNoDigestWithoutAMailbox:
         web_server._fire_first_digest_async(uid, source='test')
         assert len(fired) == 1
 
-    def test_completing_the_schedule_step_mails_a_link_instead(
+    def test_completing_the_schedule_step_offers_the_choice(
             self, client, no_mail, monkeypatch):
+        """It used to mail the link here and park her on check-your-email,
+        which forced the inbox detour on everyone including the people who
+        could connect in one tap. Now it offers both and mails nothing until
+        she asks."""
         import web_server
         fired = []
         monkeypatch.setattr(web_server, '_fire_first_digest_async',
@@ -513,9 +517,8 @@ class TestNoDigestWithoutAMailbox:
         resp = client.post('/onboard/schedule', data={
             'timezone': 'America/New_York', 'digest_frequency': 'daily',
             'digest_time': '07:00'})
-        assert '/signup/check-email' in resp.headers['Location']
-        assert len(no_mail) == 1
-        assert no_mail[0]['to'] == 'her@example.com'
+        assert '/signup/connect' in resp.headers['Location']
+        assert no_mail == []
 
 
 class _NullThread:
