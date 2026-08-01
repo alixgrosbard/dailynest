@@ -1811,6 +1811,36 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             _dn_gate.record_pause_skip(db, user_id, user_email)
             return None
 
+        # NEVER-CONNECTED GUARD (2026-07-31, email-first signup). An account
+        # can now exist before Gmail is attached. household_is_onboarded keeps
+        # those accounts off the scheduler, but an admin "Send Digest Now"
+        # still reaches this function directly, and without this the run falls
+        # through to get_user_credentials, raises "No OAuth tokens found",
+        # matches _is_reauth_error, and fires a founder alert plus a
+        # "reconnect your Gmail" email to someone who never connected one.
+        #
+        # Placed BEFORE anything that can raise into that path. Prior digest
+        # history is an override for the same reason it is in
+        # household_is_onboarded: a real customer whose tokens were deleted is
+        # a re-auth case and must keep reaching the rescue, not be reclassified
+        # as never-connected. Fail-open: an error here falls through to the
+        # normal path rather than skipping a digest.
+        if _preloaded_emails is None:
+            try:
+                has_tokens = db.get_user_tokens(user_id) is not None
+                has_history = bool(db.get_user_digest_history(user_id, limit=1))
+                if not has_tokens and not has_history:
+                    print(f"[never-connected] skipping digest for "
+                          f"{user_email or user_id} (job {job_id}) — no Gmail "
+                          f"has ever been connected to this account")
+                    db.complete_digest_job(
+                        job_id, status='skipped_never_connected',
+                        error='skipped: no Gmail connected to this account')
+                    return None
+            except Exception as _nc_err:
+                print(f"[never-connected] check failed (non-fatal), "
+                      f"continuing: {_nc_err}")
+
         # Defensive pre-binding (2026-06-12): gmail_client and emails are
         # read far below by the radar-preview hook (and gmail_client by
         # DigestSender). Both scan-stage branches assign them today, but a

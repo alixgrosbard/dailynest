@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}New link sent{% endblock %}
+{% block content %}
+<div class="container" style="max-width:520px;margin:64px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:28px;line-height:1.25;color:var(--ink);margin:0 0 14px;">
+    Check your inbox. <em style="font-style:italic;color:var(--blue);">A new link is on its way.</em>
+  </h1>
+  <p style="font-size:16px;line-height:1.55;color:var(--text);margin:0 0 8px;">
+    We sent it to {{ account_email }}. It usually lands within a minute.
+  </p>
+  <p style="font-size:13px;color:var(--text-mute);margin:18px 0 0;">
+    Tap it from your Mail app and Google will sign you in.
+  </p>
+</div>
+{% endblock %}

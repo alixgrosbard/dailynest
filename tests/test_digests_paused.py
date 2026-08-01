@@ -52,7 +52,13 @@ def env(tmp_path, monkeypatch):
 
 
 def _user(db, email='customer@example.com'):
-    return db.create_user(email, 'google-%s' % email, 'Test Parent')
+    uid = db.create_user(email, 'google-%s' % email, 'Test Parent')
+    # A connected inbox. Since 2026-07-31 run_digest_for_user skips an account
+    # that has never connected Gmail (status 'skipped_never_connected') before
+    # it reaches the credential load, so without this the tests below that
+    # assert a run gets PAST the pause gate would never reach their sentinel.
+    db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
+    return uid
 
 
 def _paused_alerts(alerts):

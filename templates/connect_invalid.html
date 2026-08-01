@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}This link is no longer active{% endblock %}
+{% block content %}
+{# The resend form carries the TOKEN and nothing else. It never accepts a typed
+   email address: the new link always goes to the address already on the
+   account, or this page would be an open mail relay on our sending domain. #}
+<div class="container" style="max-width:520px;margin:64px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:28px;line-height:1.25;color:var(--ink);margin:0 0 14px;">
+    {% if reason == 'expired' %}
+      This link has expired.
+    {% elif reason == 'send_failed' %}
+      That didn't send.
+    {% else %}
+      This link is no longer active.
+    {% endif %}
+  </h1>
+  <p style="font-size:16px;line-height:1.55;color:var(--text);margin:0 0 24px;">
+    {% if reason == 'expired' %}
+      Connect links last a week, and a new one replaces the last. We'll send you a fresh one.
+    {% elif reason == 'send_failed' %}
+      Something went wrong on our end. Try once more, and if it keeps happening, email support@dailynest.io.
+    {% else %}
+      It may have already been used, or replaced by a newer link. Check your inbox for the most recent one.
+    {% endif %}
+  </p>
+  {% if token %}
+  <form action="{{ url_for('connect_resend', token=token) }}" method="post" style="margin:0;">
+    <button type="submit" class="cta" style="background:var(--blue);color:#fff;border:none;
+            font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+            padding:14px 28px;border-radius:999px;cursor:pointer;">
+      Send me a new link
+    </button>
+  </form>
+  <p style="font-size:13px;color:var(--text-mute);margin:22px 0 0;">
+    It goes to the email address on your account.
+  </p>
+  {% else %}
+  <p style="font-size:13px;color:var(--text-mute);margin:0;">
+    Need a hand? Email support@dailynest.io.
+  </p>
+  {% endif %}
+</div>
+{% endblock %}

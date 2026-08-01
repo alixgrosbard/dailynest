@@ -2483,3 +2483,207 @@ def send_forward_in_confirmation(to_email: str, kind: str, detail: dict = None):
         from_email=save_addr,
         from_name='DailyNest',
     )
+
+
+# ===========================================================================
+# Mailed connect link (2026-07-31, email-first signup)
+# ===========================================================================
+# Two emails, both transactional, both to the address ON THE ACCOUNT.
+#
+#   send_connect_link_email      the link itself. She taps it from her Mail
+#                                app, which opens her real default browser,
+#                                where Google can see her saved password.
+#   send_gmail_connected_email   "your Gmail was connected". Not decoration:
+#                                if a forwarded link ever attaches the wrong
+#                                mailbox, this is how the account holder finds
+#                                out within seconds instead of never.
+
+def _connect_email_shell(eyebrow: str, headline_lead: str, headline_em: str,
+                         paragraphs, cta_label: str = None,
+                         cta_url: str = None, footnote: str = None) -> str:
+    """The standard branded shell (cream bg, Fraunces two-tone headline, blue
+    pill CTA, footer), same structure as _build_reauth_rescue_html. Shared by
+    both connect emails so they can't drift apart."""
+    base_url = 'https://dailynest.io'
+    body_html = ''.join(
+        f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+        f'line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">'
+        f'{p}</p>'
+        for p in paragraphs
+    )
+    cta_html = ''
+    if cta_label and cta_url:
+        cta_html = (
+            f'<div style="margin:8px 0 30px 0;">'
+            f'<a href="{cta_url}" style="display:inline-block;background:#4A7AE5;'
+            f'color:white;font-family:Nunito,sans-serif;font-size:14px;'
+            f'font-weight:700;padding:13px 28px;border-radius:100px;'
+            f'text-decoration:none;letter-spacing:0.2px;">{cta_label} &rarr;</a>'
+            f'</div>'
+        )
+    foot_html = ''
+    if footnote:
+        foot_html = (
+            f'<p style="font-family:Nunito,sans-serif;font-size:13px;'
+            f'line-height:1.5;color:#8a8a94;margin:0 0 8px 0;">{footnote}</p>'
+        )
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<title>DailyNest</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .dn-container {{ width: 100% !important; }}
+    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
+    .dn-headline {{ font-size: 26px !important; }}
+  }}
+</style></head>
+<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
+  <tr><td align="center" style="padding:40px 16px;">
+    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
+      <tr><td class="dn-pad" style="padding:0 28px;">
+
+        <div style="margin:0 0 32px 0;line-height:0;">
+          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+               width="168" height="44"
+               style="display:block;width:168px;height:auto;max-width:168px;" />
+        </div>
+
+        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
+          {eyebrow}
+        </div>
+
+        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
+          {headline_lead} <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{headline_em}</em>
+        </h1>
+
+        {body_html}
+        {cta_html}
+        {foot_html}
+
+        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
+          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
+            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
+            &nbsp; &middot; &nbsp;
+            <a href="{base_url}/settings" style="color:#8a8a94;text-decoration:none;">Manage preferences</a>
+          </td></tr>
+        </table>
+
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>"""
+
+
+CONNECT_LINK_SUBJECT = "One tap to connect your Gmail"
+
+
+def build_connect_link_email(first_name: str, connect_url: str):
+    """Returns (subject, html, text) for the connect-link email.
+
+    Written for someone who signed up thirty seconds ago on her phone and is
+    now looking at her inbox. It says what the link does, what we read, and
+    how long she has. No em dashes.
+    """
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else 'there'
+    paragraphs = [
+        f"Hi {safe_first},",
+        ("You're one step from your first digest. Tap the button below and "
+         "Google will sign you in, right here from your mail app."),
+        ("DailyNest reads your inbox for kid email. School, activities, "
+         "appointments, permission slips. It never sends anything as you, and "
+         "you can disconnect whenever you want."),
+    ]
+    html = _connect_email_shell(
+        eyebrow='Connect Gmail',
+        headline_lead="One tap and you're set.",
+        headline_em="Your digest starts tomorrow.",
+        paragraphs=paragraphs,
+        cta_label='Connect Gmail',
+        cta_url=connect_url,
+        footnote="This link works for the next 7 days, and only for your account.",
+    )
+    text = (
+        f"Hi {safe_first},\n\n"
+        "You're one step from your first digest. Open the link below and "
+        "Google will sign you in.\n\n"
+        f"{connect_url}\n\n"
+        "DailyNest reads your inbox for kid email. School, activities, "
+        "appointments, permission slips. It never sends anything as you, and "
+        "you can disconnect whenever you want.\n\n"
+        "This link works for the next 7 days, and only for your account.\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io  ·  Manage preferences: https://dailynest.io/settings"
+    )
+    return CONNECT_LINK_SUBJECT, html, text
+
+
+def send_connect_link_email(to_email: str, user_name: str, connect_url: str):
+    """Mail the connect link. Always to the address on the ACCOUNT — callers
+    must never pass an address taken from a form."""
+    subject, html, text = build_connect_link_email(user_name, connect_url)
+    send_email(to=to_email, subject=subject, html_body=html, text_body=text)
+    print(f"[Connect] connect link emailed to {to_email}")
+
+
+GMAIL_CONNECTED_SUBJECT = "Your Gmail is connected to DailyNest"
+
+
+def build_gmail_connected_email(first_name: str, connected_email: str):
+    """Returns (subject, html, text) for the post-attach confirmation.
+
+    It names the mailbox that was connected, because the one thing this email
+    exists to catch is the wrong mailbox being attached from a forwarded link.
+    Someone who did not do this needs to recognise that in one glance.
+    """
+    safe_first = (first_name or '').strip().split()[0] \
+        if (first_name or '').strip() else 'there'
+    paragraphs = [
+        f"Hi {safe_first},",
+        f"<strong>{connected_email}</strong> is now connected to your DailyNest "
+        "account. We'll start watching for kid email and your first digest is "
+        "on its way.",
+        ("If that wasn't you, disconnect it from your settings and email "
+         "support@dailynest.io. We'll sort it out."),
+    ]
+    html = _connect_email_shell(
+        eyebrow='Connected',
+        headline_lead="Your Gmail is connected.",
+        headline_em="Nothing else to do.",
+        paragraphs=paragraphs,
+        cta_label='Open DailyNest',
+        cta_url='https://dailynest.io/dashboard',
+    )
+    text = (
+        f"Hi {safe_first},\n\n"
+        f"{connected_email} is now connected to your DailyNest account. We'll "
+        "start watching for kid email and your first digest is on its way.\n\n"
+        "If that wasn't you, disconnect it from your settings and email "
+        "support@dailynest.io. We'll sort it out.\n\n"
+        "https://dailynest.io/dashboard\n\n"
+        "--\n"
+        "DailyNest\n"
+        "https://dailynest.io  ·  Manage preferences: https://dailynest.io/settings"
+    )
+    return GMAIL_CONNECTED_SUBJECT, html, text
+
+
+def send_gmail_connected_email(to_email: str, user_name: str,
+                               connected_email: str):
+    """Send the "your Gmail was connected" confirmation to the ACCOUNT address
+    (which is not necessarily the mailbox that was just connected — that
+    difference is the entire point)."""
+    subject, html, text = build_gmail_connected_email(user_name, connected_email)
+    send_email(to=to_email, subject=subject, html_body=html, text_body=text)
+    print(f"[Connect] connected-confirmation emailed to {to_email}")

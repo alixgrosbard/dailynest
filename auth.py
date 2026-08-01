@@ -357,6 +357,19 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     if pair_token:
         return _handle_pair_callback(pair_token, user_info, credentials)
 
+    # Mailed-link connect branch: this OAuth flow is a parent attaching Gmail to
+    # an account that already exists, reached from the link we emailed her. The
+    # ONLY thing that sets connect_account_id is /connect/<token>, so today's
+    # traffic — 100% of it — never enters this branch and behaves byte for byte
+    # as it did before. Deliberately NOT gated on SIGNUP_LINK_CONNECT: the flag
+    # controls where CTAs point, and a link already sitting in someone's inbox
+    # has to keep working if the flag is turned off mid-flow.
+    connect_account_id = session.pop('connect_account_id', None)
+    if connect_account_id:
+        connect_token = session.pop('connect_token', None)
+        return _handle_connect_callback(
+            connect_account_id, connect_token, user_info, credentials)
+
     # Store or update user in database
     db = Database()
     token_manager = TokenManager(db)
@@ -578,8 +591,18 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
     if db.get_user_by_email(partner_email):
         raise ValueError("This email already has a DailyNest account. Contact support@dailynest.io to merge.")
 
-    # Create the partner user
     google_id = user_info.get('id')
+    # Same guard on the OTHER identity Google hands us. Until now this path
+    # checked the email alone, which was sufficient only while every account's
+    # email WAS its Google email. Once an account can be created from a typed
+    # email address and connected to a different Google account later, the two
+    # can diverge, and an email-only check would let an already-connected
+    # Google account be pulled into a second household — taking its mailbox
+    # with it. Checked before create_user so nothing is written on refusal.
+    if google_id and db.get_user_by_google_id(google_id):
+        raise ValueError("That Google account is already connected to a DailyNest account.")
+
+    # Create the partner user
     display_name = user_info.get('name') or invite.get('partner_first_name') or partner_email.split('@')[0]
     partner_uid = db.create_user(
         email=partner_email,
@@ -646,4 +669,167 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
         'is_new_user': True,
         'onboarding_complete': True,
         'is_partner_pair': True,  # signal to the callback route that it should redirect to /pair/youre-in
+    }
+
+
+class ConnectRefused(ValueError):
+    """A mailed-link connect we refused on purpose, carrying a message meant to
+    be read by the parent. Distinct from the generic OAuth failures so the
+    route can show what actually happened instead of "Login failed."""
+
+
+def user_is_claimed(user) -> bool:
+    """True if this account already has a real Google account attached.
+
+    An account created from a typed email address (Phase 2's email-first
+    signup) has no Google identity yet. `users.google_id` is TEXT UNIQUE NOT
+    NULL on both backends, so such an account cannot literally store NULL
+    today; whichever way Phase 2 resolves that — relaxing the column, or
+    parking a `pending:` placeholder — this predicate is the single place that
+    decides what "claimed" means, and it accepts both shapes so the guards
+    below can't be quietly wrong either way.
+    """
+    if not user:
+        return False
+    gid = (user.get('google_id') or '').strip()
+    return bool(gid) and not gid.startswith('pending:')
+
+
+def _handle_connect_callback(account_id: str, connect_token: str,
+                             user_info: dict, credentials) -> dict:
+    """OAuth-callback branch for the mailed connect link.
+
+    Reached only when session['connect_account_id'] is set, which only
+    /connect/<token> does. `account_id` comes from the token, never from
+    anything the caller supplied, so a link cannot be aimed at another account.
+
+    Three guards, in order, then the attach:
+
+      (a) the Google account already belongs to a DIFFERENT DailyNest account
+      (b) the Google email already belongs to a DIFFERENT CLAIMED account
+      (c) otherwise attach: tokens, google_id, consume the link
+
+    (a) is the anti-hijack rule and the reason the pair path grew the same
+    check in this commit.
+
+    After the tokens are stored she is a working connected account, so every
+    step past that point is wrapped: a failure in drips, email, or session
+    bookkeeping must never show her an error page for a connection that
+    actually succeeded.
+    """
+    db = Database()
+    account = db.get_user(account_id)
+    if not account:
+        # The account vanished between the click and the callback (deleted, or
+        # a stale session). Nothing to attach to.
+        raise ConnectRefused(
+            "We couldn't find that DailyNest account. Try signing up again.")
+
+    google_id = (user_info.get('id') or '').strip()
+    google_email = (user_info.get('email') or '').strip().lower()
+    if not google_id or not google_email:
+        raise ConnectRefused("Google didn't return an account to connect.")
+
+    # --- Guard (a): this Google account is spoken for -----------------------
+    existing_by_google = db.get_user_by_google_id(google_id)
+    if existing_by_google and existing_by_google.get('id') != account_id:
+        print(f"[Connect] REFUSED (google_id taken): link account={account_id} "
+              f"google account={existing_by_google.get('id')}")
+        raise ConnectRefused(
+            "That Google account is already connected to a DailyNest account.")
+
+    # --- Guard (b): this Google email is a different, claimed account -------
+    existing_by_email = db.get_user_by_email(google_email)
+    if (existing_by_email and existing_by_email.get('id') != account_id
+            and user_is_claimed(existing_by_email)):
+        print(f"[Connect] REFUSED (email claimed): link account={account_id} "
+              f"email account={existing_by_email.get('id')}")
+        raise ConnectRefused(
+            "That Google account is already connected to a DailyNest account.")
+
+    # --- (c) Attach ---------------------------------------------------------
+    # Identity FIRST, tokens second. attach_google_identity refuses to
+    # overwrite a real, different google_id and surfaces the UNIQUE-constraint
+    # race as a False, so this is the last point at which a refusal is still
+    # clean: nothing has been written and she has granted us nothing.
+    if not db.attach_google_identity(account_id, google_id):
+        print(f"[Connect] REFUSED (identity write refused): "
+              f"account={account_id}")
+        raise ConnectRefused(
+            "That Google account is already connected to a DailyNest account.")
+
+    token_manager = TokenManager(db)
+    token_manager.store_tokens(account_id, credentials)
+    print(f"[Connect] tokens stored for account={account_id}")
+
+    # PAST THIS LINE SHE IS CONNECTED. Nothing below may raise.
+    display_name = account.get('display_name') or user_info.get('name') \
+        or google_email.split('@')[0]
+    try:
+        if not account.get('display_name') and user_info.get('name'):
+            db.update_user(account_id, display_name=user_info['name'])
+    except Exception as e:
+        print(f"[Connect] display_name update failed (non-fatal): {e}")
+
+    try:
+        if not db.consume_connect_token(connect_token):
+            # Already consumed or revoked — she is still connected, and the
+            # link dying twice is not a problem worth showing her.
+            print(f"[Connect] token already consumed for account={account_id}")
+    except Exception as e:
+        print(f"[Connect] consume_connect_token failed (non-fatal): {e}")
+
+    # Trial nurture starts HERE, not at account creation. In the email-first
+    # flow the account row exists from the moment she types her address, and
+    # drips that start then would nurture a trial for someone with no inbox.
+    # INSERT OR IGNORE, so a second connect can't double-schedule.
+    try:
+        db.schedule_user_drips(account_id, signup_date=datetime.now())
+    except Exception as e:
+        print(f"[Connect] schedule_user_drips failed (non-fatal): {e}")
+
+    # A reconnect after a re-auth pause counts as resolved.
+    try:
+        db.clear_reauth(account_id)
+    except Exception as e:
+        print(f"[Connect] clear_reauth failed (non-fatal): {e}")
+
+    # "Your Gmail was connected" to the ACCOUNT's address. This is the real
+    # mitigation for a forwarded link: if the wrong mailbox ever gets attached,
+    # the account holder learns about it within seconds instead of never.
+    try:
+        from email_service import send_gmail_connected_email
+        send_gmail_connected_email(
+            to_email=account.get('email') or google_email,
+            user_name=display_name,
+            connected_email=google_email,
+        )
+    except Exception as e:
+        print(f"[Connect] confirmation email failed (non-fatal): {e}")
+
+    try:
+        session.permanent = True
+        session['user_id'] = account_id
+        session['email'] = account.get('email') or google_email
+        session['display_name'] = display_name
+    except Exception as e:
+        print(f"[Connect] session set failed (non-fatal): {e}")
+
+    onboarding_complete = False
+    try:
+        refreshed = db.get_user(account_id) or {}
+        onboarding_complete = bool(refreshed.get('onboarding_complete'))
+    except Exception as e:
+        print(f"[Connect] post-attach user read failed (non-fatal): {e}")
+
+    return {
+        'user_id': account_id,
+        'email': account.get('email') or google_email,
+        'display_name': display_name,
+        # Not a new user: the account existed before this OAuth flow. Keeps her
+        # off the new-signup landing and on the normal onboarding/dashboard
+        # routing the callback route already does.
+        'is_new_user': False,
+        'onboarding_complete': onboarding_complete,
+        'is_connect_attach': True,
     }

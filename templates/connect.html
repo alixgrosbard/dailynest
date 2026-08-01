@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Connect Gmail to DailyNest{% endblock %}
+{% block content %}
+{# Confirmation page for a mailed connect link. It names the account on
+   purpose: this is the last screen before we ask Google for a mailbox, and a
+   forwarded email should be obvious to whoever opened it. No auto-redirect. #}
+<div class="container" style="max-width:560px;margin:48px auto;padding:24px;text-align:center;">
+  <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:32px;line-height:1.2;color:var(--ink);margin:0 0 18px;">
+    {% if first_name %}Hi {{ first_name }}. {% endif %}Let's connect <em style="font-style:italic;color:var(--blue);">your Gmail.</em>
+  </h1>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 10px;">
+    You're connecting Gmail to the DailyNest account for
+  </p>
+  <p style="font-family:Nunito,sans-serif;font-weight:800;font-size:17px;color:var(--ink);margin:0 0 22px;word-break:break-word;">
+    {{ account_email }}
+  </p>
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 28px;">
+    DailyNest scans your inbox for kid-related email. School, activities, appointments, picture days, permission slips. It only reads, never sends. You can disconnect anytime.
+  </p>
+  <form action="{{ url_for('connect_start', token=token) }}" method="post" style="margin:0;">
+    <button type="submit" class="cta" style="background:var(--blue);color:#fff;border:none;
+            font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+            padding:14px 28px;border-radius:999px;cursor:pointer;">
+      Continue with Google
+    </button>
+  </form>
+  <p style="font-size:13px;color:var(--text-mute);margin:22px 0 0;">
+    Not {{ account_email }}? Close this page. Nothing is connected until you tap the button.
+  </p>
+</div>
+{% endblock %}

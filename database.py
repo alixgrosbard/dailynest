@@ -3841,6 +3841,43 @@ class Database:
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
             return cursor.rowcount > 0
 
+    def attach_google_identity(self, user_id: str, google_id: str) -> bool:
+        """Bind a Google account to a DailyNest account that doesn't have one.
+
+        Deliberately NOT part of update_user's allowed_fields: identity is not
+        an ordinary editable column, and a general-purpose setter would let any
+        future caller repoint an account at a different Google account by
+        accident. This is the one door, and it is guarded twice.
+
+        The WHERE clause refuses to overwrite a real, DIFFERENT google_id, so
+        even a caller that skipped the callback's guards cannot move an
+        account's identity. Re-attaching the SAME google_id succeeds (a
+        reconnect is idempotent). The column's UNIQUE constraint is the second
+        guard: attaching a google_id that already belongs to another account
+        raises, and is reported here as a refusal rather than a crash.
+
+        Returns True only if the account now carries this google_id.
+        """
+        if not user_id or not google_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users "
+                    "   SET google_id = ?, last_login = CURRENT_TIMESTAMP "
+                    " WHERE id = ? "
+                    "   AND (google_id IS NULL OR google_id = '' "
+                    "        OR google_id LIKE 'pending:%' OR google_id = ?)",
+                    (google_id, user_id, google_id),
+                )
+                return cursor.rowcount > 0
+        except sqlite3.IntegrityError as e:
+            # UNIQUE(google_id): another account claimed it between the
+            # callback's guard and this write.
+            print(f"[DB] attach_google_identity refused for {user_id}: {e}")
+            return False
+
     def claim_first_digest(self, user_id: str) -> bool:
         """Atomically claim the one-time post-onboarding first digest.
 
