@@ -323,6 +323,228 @@ def test_single_kid_on_the_email_is_inherited():
 
 
 # ---------------------------------------------------------------------------
+# 2b. 2026-08 fleet audit fixes — real July mail scored `first_session` at
+#     11% (7/66). The two corpus cases above are prose ("the season starts
+#     X"); these nine are the CONFIRMATION/REGISTRATION-ANNOUNCEMENT style
+#     that made up the rest of the misses: "Registration open", "Sign up
+#     for", "Reserved for", "Enrollment approved", welcome/confirmation
+#     emails for a new enrollment, and program-name-as-subject with the
+#     date in the body. Subjects are the REAL failing subject lines from
+#     the audit; bodies are synthetic (no DB/API access from this
+#     worktree) but built in the same register: confirmation/registration
+#     language plus a clearly stated start date, matching what the
+#     audit's own AI demand-pass independently read out of the real mail.
+#
+#     NOT covered here on purpose: "ForeTees - Tennis/Golf Event
+#     Registration Notification" (2026-08-11). A bare "scheduled
+#     for"/"confirmed for" cue with no program noun and no admin-resolved
+#     marker would also match one-off, non-recurring notices ("Your
+#     parent-teacher conference is scheduled for August 11") that are not
+#     a first session of anything. Left abstaining — wrong info is worse
+#     than missing info.
+# ---------------------------------------------------------------------------
+
+def _mint(email):
+    results = {"events": [], "action_items": []}
+    added = mark_first_sessions(results, [email])
+    assert len(added) == 1, f"expected exactly one mint, got {added}"
+    return added[0]
+
+
+def test_registration_open_admin_resolved_clause_syla_lacrosse():
+    """'SYLA - Registration open for fall lacrosse clinics - early bird
+    registration' -- season starts 2026-09-13. The admin clause
+    ('registration is open') and the program clause ('clinics ...
+    beginning') are comma-joined into ONE sentence, exactly the shape a
+    plain all-or-nothing veto would have blocked."""
+    email = {
+        "id": "gmail-syla-1",
+        "subject": ("SYLA - Registration open for fall lacrosse clinics - "
+                    "early bird registration"),
+        "sender": "SYLA Lacrosse <info@syla.org>",
+        "date": "Mon, 03 Aug 2026 09:00:00 -0400",
+        "body": ("Early bird pricing ends August 15. Registration is open "
+                 "for our Fall Lacrosse Clinics, beginning Sunday, "
+                 "September 13, 2026."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-09-13"
+    assert "First" in ev["title"]
+
+
+def test_camp_noun_southampton_soccer_camp():
+    """'Southampton Soccer Camp 2026 - Preseason Camp coming up!' -- starts
+    2026-08-17. 'camp'/'camps' were missing from the PROGRAM noun set."""
+    email = {
+        "id": "gmail-southampton-1",
+        "subject": "Southampton Soccer Camp 2026 - Preseason Camp coming up!",
+        "sender": "Southampton Soccer Camp <info@southamptonsoccer.com>",
+        "date": "Mon, 03 Aug 2026 09:00:00 -0400",
+        "body": ("Get ready for another great summer! Our Preseason Camp "
+                 "begins Monday, August 17, 2026, at the Southampton "
+                 "fields."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-08-17"
+    assert ev["title"] == "First day of soccer"
+
+
+def test_sign_up_admin_resolved_august_camps():
+    """'Sign up for one of our August Camps!' -- starts 2026-08-17. Exercises
+    both the camp noun AND the admin-resolved sign-up exception together."""
+    email = {
+        "id": "gmail-augustcamps-1",
+        "subject": "Sign up for one of our August Camps!",
+        "sender": "Camp Wildwood <info@campwildwood.com>",
+        "date": "Mon, 03 Aug 2026 09:00:00 -0400",
+        "body": ("Sign-up is now open for our August Camps, which begin "
+                 "Monday, August 17, 2026."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-08-17"
+    assert "First" in ev["title"]
+
+
+def test_welcome_confirmation_rocket_club_math():
+    """'Welcome to Rocket Club Math!' -- starts 2026-09-06. Enrollment
+    confirmation language ('enrollment is confirmed') chained with the
+    real class noun in one comma-joined sentence."""
+    email = {
+        "id": "gmail-rocket-1",
+        "subject": "Welcome to Rocket Club Math!",
+        "sender": "Rocket Club Math <hello@rocketclubmath.com>",
+        "date": "Mon, 24 Aug 2026 09:00:00 -0400",
+        "body": ("Welcome to Rocket Club Math! Your enrollment is "
+                 "confirmed, and classes begin Sunday, September 6, "
+                 "2026."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-09-06"
+    assert "First" in ev["title"]
+
+
+def test_back_to_school_open_house_marks_first_day_not_the_open_house():
+    """'Back To School Open House!' -- starts 2026-09-14. The open house
+    ITSELF must never be marked (existing safety, _OPENING_RE excludes
+    'open house' on purpose) -- only the separate 'first day of school'
+    sentence in the body should produce a hit."""
+    email = {
+        "id": "gmail-openhouse-1",
+        "subject": "Back To School Open House!",
+        "sender": "PS 101 <office@ps101.org>",
+        "date": "Mon, 07 Sep 2026 09:00:00 -0400",
+        "body": ("Please join us for our Back to School Open House this "
+                 "Thursday. The first day of school for all students is "
+                 "Monday, September 14, 2026."),
+    }
+    hits = fs.find_first_sessions(f"{email['subject']}\n{email['body']}")
+    assert len(hits) == 1, hits  # not two -- the open house itself abstains
+    assert hits[0]["date"][:10] == "2026-09-14"
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-09-14"
+
+
+def test_camp_noun_oakwood_kinder_camp():
+    """'A message from Oakwood School about Kinder Camp on Mon 8/3' --
+    starts 2026-08-03."""
+    email = {
+        "id": "gmail-oakwood-1",
+        "subject": "A message from Oakwood School about Kinder Camp on Mon 8/3",
+        "sender": "Oakwood School <office@oakwoodschool.org>",
+        "date": "Mon, 20 Jul 2026 09:00:00 -0400",
+        "body": ("We're excited to welcome your child to Kinder Camp! "
+                 "Kinder Camp begins Monday, August 3, 2026 at 9:00 am."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-08-03"
+
+
+def test_active_enrollment_approved_admin_resolved():
+    """'Active Enrollment Approved' -- starts 2026-09-05. 'approved' is a
+    different resolved-marker word than 'confirmed'/'open', proving the
+    exception isn't overfit to one literal string."""
+    email = {
+        "id": "gmail-enroll-1",
+        "subject": "Active Enrollment Approved",
+        "sender": "Fall Robotics League <info@fallrobotics.org>",
+        "date": "Mon, 24 Aug 2026 09:00:00 -0400",
+        "body": ("Great news! Your child's enrollment for Fall Robotics "
+                 "is approved, and classes begin Saturday, September 5, "
+                 "2026."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-09-05"
+
+
+def test_reserved_for_name_learn_to_read_hebrew():
+    """'Set of services Learn to Read Hebrew have been reserved for Devon'
+    -- starts 2026-10-18. No generic program noun anywhere in the text --
+    only the new 'reserved for <Name>' frame can find this one."""
+    email = {
+        "id": "gmail-hebrew-1",
+        "subject": ("Set of services Learn to Read Hebrew have been "
+                    "reserved for Devon"),
+        "sender": "Torah Tots Hebrew Learning <info@torahtots.org>",
+        "date": "Mon, 05 Oct 2026 09:00:00 -0400",
+        "body": ("A set of services for Learn to Read Hebrew have been "
+                 "reserved for Devon, beginning Sunday, October 18, "
+                 "2026."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-10-18"
+
+
+def test_camp_noun_karl_anthony_towns_basketball_camp():
+    """Real subject has emoji on both ends -- '(basketball camp emoji)KARL-
+    ANTHONY TOWNS YOUTH BASKETBALL CAMP INFORMATION(emoji)' -- starts
+    2026-08-02. Confirms the emoji-laden subject doesn't break sentence
+    scoping or the camp noun match."""
+    email = {
+        "id": "gmail-kat-1",
+        "subject": ("\U0001F3C0KARL-ANTHONY TOWNS YOUTH BASKETBALL CAMP "
+                    "INFORMATION\U0001F3C0"),
+        "sender": "KAT Youth Basketball Camp <info@katcamp.com>",
+        "date": "Mon, 20 Jul 2026 09:00:00 -0400",
+        "body": ("We can't wait to see your camper this summer! Camp "
+                 "begins Sunday, August 2, 2026 at 9:00 am."),
+    }
+    ev = _mint(email)
+    assert ev["date"][:10] == "2026-08-02"
+    assert ev["title"] == "First day of basketball"
+
+
+# ---------------------------------------------------------------------------
+# 2c. Precision regression guards for the 2026-08 widening — the resolved-
+#     admin-cue exception and the wider noun set must not leak on cases
+#     that were correctly vetoed before.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    # Real veto convention preserved: no resolved marker before the
+    # program noun -> still reads as a registration date.
+    "Registration for fall classes begins October 1.",
+    "Enrollment for the after-school program begins October 1.",
+    # A resolved admin cue mixed with an UNRESOLVED one in the same lead
+    # must still veto -- one clean clause doesn't excuse another.
+    "Tuition is due, but registration is open for camp beginning October 1.",
+    # 'reserved for' generic/administrative usage, not a person's name --
+    # the Title-Case requirement on the captured word is doing real work.
+    "Your spot on the waitlist is reserved for 48 hours.",
+    "This discount is reserved for early registrants until August 1.",
+    # Open house stays excluded even with the wider noun/verb set.
+    "Open house for the fall program on October 4.",
+])
+def test_widened_patterns_do_not_leak_on_admin_dates(text):
+    assert fs.find_first_sessions(text, anchor=ANCHOR) == []
+
+
+def test_camp_widening_does_not_reach_generic_camp_mentions_without_a_date():
+    # No date at all -- never guessed, regardless of noun/verb coverage.
+    assert fs.find_first_sessions(
+        "Camp begins soon -- more details to follow!", anchor=ANCHOR) == []
+
+
+# ---------------------------------------------------------------------------
 # 3. Camp is PINNED — the mechanism this generalises must not change
 # ---------------------------------------------------------------------------
 

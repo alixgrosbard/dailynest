@@ -32,18 +32,44 @@ WRONG-DATE SAFETY. The parked camp milestone multi-mint
 label->date binding across a whole document cannot be made safe. So binding
 here is SENTENCE-SCOPED and directional, the same shape as the rules that did
 ship:
-  1. the start cue must name a PROGRAM noun (classes/practice/season/...), so
-     "Registration begins Oct 1" never matches;
+  1. the start cue must name a PROGRAM noun (classes/practice/season/camp/
+     clinic/workshop/tryout/...) or a "reserved for <Name>" confirmation
+     phrase, so "Registration begins Oct 1" never matches;
   2. a negative cue (registration / deadline / payment / first-come / ...)
      BEFORE the cue in the same sentence vetoes it, so "Registration for fall
-     classes begins Oct 1" abstains (that date is the registration date);
+     classes begins Oct 1" abstains (that date is the registration date) --
+     UNLESS every negative cue found is already RESOLVED with its own state
+     word ("registration is open", "enrollment approved"), which signals a
+     grammatically separate clause: "Registration is open for our Fall
+     Lacrosse Clinics, beginning September 13" is the clinics' start, not a
+     registration date. See _ADMIN_RESOLVED_RE's docstring for exactly what
+     counts as resolved (deliberately narrow: success/state words only,
+     never "due"/"closes");
   3. a negative cue BETWEEN the cue and the date vetoes it;
   4. the date must sit at or after the cue in the SAME sentence;
   5. nothing is ever guessed — no resolvable date means no signal.
 
+2026-08 widening (September class audit measured `first_session` at 11% on
+real July mail, all misses in DETECTION not rendering): the module's
+sentence-scoping and directional binding were already sound, but the
+PROGRAM noun vocabulary was too narrow (no camp/clinic/workshop/tryout) and
+rule 2's veto was all-or-nothing, so the single most common real shape --
+a registration-confirmation platform naming the program only by its own
+word ("Clinics begin...", "Camp begins...") or chaining an admin clause and
+the program's start clause into one comma-joined sentence ("Registration is
+open for X, beginning Y") -- fell through. Both additions are new PATTERN
+surface on the same directional/veto architecture, not a loosening of it:
+every existing "does not over-mark" case in tests/test_first_session_marking.py
+stays vetoed. Left deliberately un-widened: a bare "confirmed for
+DATE"/"scheduled for DATE" frame (would also match one-off non-recurring
+things like a parent-teacher conference) and a bare "ProperName + begins"
+frame with no recognised noun at all (unbounded false-positive surface with
+no regex-safe way to know "ProperName" is a program and not, say, a city or
+a person) -- both left abstaining per "wrong info worse than missing info."
+
 Pure functions only: no I/O, no DB, no network. Wired into the parser by
 claude_parser.mark_first_sessions and gated by FIRST_SESSION_MARKING
-(default OFF).
+(default OFF in code; confirmed ON in Render as of the 2026-08 audit).
 """
 import re
 
@@ -56,18 +82,37 @@ _SESSION_NOUNS = (
 _NOUN_ALT = '|'.join(sorted(_SESSION_NOUNS, key=len, reverse=True))
 
 # Plural/singular program subjects that can legitimately "begin".
+#
+# 2026-08 widening (September class audit, `first_session` scored 11% on
+# real July mail): 'clinic'/'clinics' was already recognised by the "first
+# clinic" TITLE pattern (_SESSION_NOUNS below) but missing HERE, so
+# "Clinics begin September 13" never matched at all -- a parity gap, not a
+# new risk. 'camp'/'camps', 'workshop'/'workshops', 'tryout'/'tryouts' are
+# genuinely new coverage: registration-platform confirmation emails
+# (ForeTees-style clinics, camp signups, tryout notices) name the program
+# by ONE of these words directly before begins/starts far more often than
+# by 'class'/'season'. Deliberately NOT adding 'event' or 'activity' --
+# both are used for one-off, non-recurring things (a single fundraiser,
+# a single conference) that are not a "first session" of anything, and
+# _PROGRAM_BEGINS_RE would happily mis-mark "The fundraiser event begins
+# at 6pm" as a first-session cue with those words in the list.
 _PROGRAM_NOUNS = (
     'class', 'classes', 'practice', 'practices', 'lesson', 'lessons',
     'rehearsal', 'rehearsals', 'session', 'sessions', 'program', 'programs',
     'season', 'training', 'club', 'league', 'team', 'course', 'courses',
     'instruction', 'lessons', 'games', 'meets', 'rehearsals',
+    'camp', 'camps', 'clinic', 'clinics', 'workshop', 'workshops',
+    'tryout', 'tryouts',
 )
 _PROGRAM_ALT = '|'.join(sorted(set(_PROGRAM_NOUNS), key=len, reverse=True))
 
 # Deliberately PRESENT/FUTURE only ("started" is usually a clock time, "began"
 # is a recap) and deliberately WITHOUT bare "open" — "doors open at 9 for the
-# class" and "open house" are not program starts.
-_BEGIN_ALT = (r'begins?|start(?:s|ing)\b|resumes?|kicks?[\s-]?off|'
+# class" and "open house" are not program starts. 'beginning' (the gerund)
+# added 2026-08 alongside 'starting' -- confirmation copy uses it constantly
+# ("classes beginning September 6") and it was an oversight, not a decision,
+# that only 'start' had its -ing form covered.
+_BEGIN_ALT = (r'begin(?:s|ning)?|start(?:s|ing)\b|resumes?|kicks?[\s-]?off|'
               r'kick[\s-]?off|commences?')
 
 # (1) An explicit "first <session noun>" label: "our first class", "the first
@@ -99,6 +144,19 @@ _OPENING_RE = re.compile(
     r'\b(season\s+opener|opening\s+(?:day|night|class|practice|session))\b',
     re.I)
 
+# (5) "Reserved for <Name>" — registration-confirmation copy that names a
+#     PERSON directly ("Learn to Read Hebrew has been reserved for Devon,
+#     beginning October 18") instead of a generic program noun, so neither
+#     _PROGRAM_BEGINS_RE nor _BEGINS_PROGRAM_RE has anything to anchor on.
+#     The captured word is required to be Title-Case (case-sensitive even
+#     though the rest of the phrase is not) so this reads as a NAME, not
+#     "reserved for members" / "reserved for the season" -- generic nouns
+#     stay unmatched, keeping this to the kid's-name construction the real
+#     examples actually use. Still directional + still needs a resolvable
+#     date, like every other cue here.
+_RESERVED_RE = re.compile(
+    r'\breserved\s+for\s+(?-i:[A-Z][a-zA-Z]*)\b', re.I)
+
 # Cues that mean the nearby date is ADMIN, not a session: money, paperwork,
 # sign-ups, marketing urgency. Mirrors claude_parser._CAMP_MILESTONE_NEG_RES
 # vocabulary, plus the "first ..." phrases that are not sessions at all.
@@ -109,6 +167,25 @@ _NEG_CUE_RE = re.compile(
     r'first[\s-]come|first[\s-]served|first\s+grade|first\s+graders?|'
     r'first\s+aid|first\s+name|first\s+floor|first\s+choice|'
     r'last\s+chance|order|invoice|rsvp)\b', re.I)
+
+# An admin cue (register/enroll/sign-up) that has ALREADY been given its
+# OWN state verb ("registration is open", "enrollment approved") rather
+# than stealing the begin-verb below. Real confirmation copy chains these
+# in one comma-joined sentence -- "Early bird registration is open for our
+# Fall Lacrosse Clinics, beginning September 13" -- where the admin clause
+# and the program-start clause are grammatically separate even though
+# there's no period between them. Deliberately narrow: only success/state
+# words. Never 'due'/'closes'/'closed' -- "Enrollment closes September 5"
+# keeps its veto, because that date IS the admin deadline, not a program
+# start. See find_first_sessions VETO 1 for how this is used: it only
+# lifts the veto when EVERY admin cue found is resolved this way, so a
+# sentence mixing a resolved and an unresolved admin cue ("registration is
+# open, but tuition is due October 1") still vetoes.
+_ADMIN_RESOLVED_RE = re.compile(
+    r'\b(?:register|registration|registering|sign[\s-]?ups?|signups?|'
+    r'enroll(?:ment|ing|s)?)\b[^.!?;\n]{0,60}?\b'
+    r'(?:is\s+|are\s+|was\s+|has\s+been\s+|have\s+been\s+)?(?:now\s+)?'
+    r'(?:opens?|opened|available|confirmed|approved)\b', re.I)
 
 # A title that ALREADY reads as a first session — nothing to add. Kept
 # deliberately loose on the positive side and vetoed by the same
@@ -205,7 +282,7 @@ def _cue_match(sentence):
     regex match so callers can use its span for directional checks."""
     best = None
     for rx in (_FIRST_LABEL_RE, _OPENING_RE, _PROGRAM_BEGINS_RE,
-               _BEGINS_PROGRAM_RE):
+               _BEGINS_PROGRAM_RE, _RESERVED_RE):
         m = rx.search(sentence)
         if m and (best is None or m.start() < best.start()):
             best = m
@@ -310,9 +387,23 @@ def find_first_sessions(text, anchor=None):
         if not cue:
             continue
         # VETO 1 — an admin cue BEFORE the program cue owns the date:
-        # "Registration for fall classes begins Oct 1" is a registration date.
-        if _NEG_CUE_RE.search(sentence[:cue.start()]):
-            continue
+        # "Registration for fall classes begins Oct 1" is a registration
+        # date. EXCEPT when every admin cue found is already RESOLVED with
+        # its own state word ("registration is open", "enrollment
+        # approved") -- that signals a grammatically separate clause, so
+        # the begin-verb still belongs to the program noun that follows
+        # it: "Registration is open for our Fall Lacrosse Clinics,
+        # beginning September 13" is the clinics' start, not a
+        # registration date. A sentence mixing a resolved cue with an
+        # unresolved one ("registration is open, but tuition is due
+        # October 1") still vetoes -- see _ADMIN_RESOLVED_RE's docstring.
+        lead = sentence[:cue.start()]
+        neg_hits = list(_NEG_CUE_RE.finditer(lead))
+        if neg_hits:
+            resolved_starts = {m.start() for m in
+                                _ADMIN_RESOLVED_RE.finditer(lead)}
+            if any(h.start() not in resolved_starts for h in neg_hits):
+                continue
         hits = [h for h in _dr.find_dates(sentence, anchor=anchor)
                 if h.get('start', 0) >= cue.start()]
         iso = ''
