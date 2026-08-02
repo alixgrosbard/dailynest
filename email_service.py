@@ -2063,10 +2063,14 @@ FALL_CHECK_EDIT_LINE_TEXT = (
     "seconds: " + FALL_CHECK_EDIT_URL)
 
 FALL_CHECK_EXTRAS_TEXT = (
-    "New: get a text the night before. When something needs you tomorrow, "
-    "a form, an early dismissal, a spirit day, we text you the evening "
-    "before instead of hoping you scroll back. You can text us things "
-    "too. Set it up on your dashboard: " + FALL_CHECK_SMS_URL + "\n\n"
+    "We spent the summer making the digest itself sharper, and building a "
+    "way to capture things that never show up as an email at all.\n\n"
+    "New: text us anything you want to remember. A flyer photo from the "
+    "pickup line. A screenshot of the parent WhatsApp thread. Whatever "
+    "you don't want to forget, snapped on the go. Text it to your "
+    "DailyNest number and it lands in your digest. We'll also text you "
+    "the evening before something needs you. Opt in on your dashboard: "
+    + FALL_CHECK_SMS_URL + "\n\n"
     "Upload the calendar they never emailed you. The paper year-at-a-"
     "glance from the folder, the class list PDF, the sports schedule. "
     "Send us the file and every date in it lands in your digest: "
@@ -2113,19 +2117,28 @@ def _fall_check_edit_line_html() -> str:
         '</p>')
 
 
+FALL_CHECK_SUMMER_LINE = (
+    "We spent the summer making the digest itself sharper, and building a "
+    "way to capture things that never show up as an email at all.")
+
+FALL_CHECK_SMS_CARD_TITLE = 'Text us anything you want to remember'
+FALL_CHECK_SMS_CARD_BODY = (
+    "A flyer photo from the pickup line. A screenshot of the parent "
+    "WhatsApp thread. Whatever you don't want to forget, snapped on the "
+    "go. Text it to your DailyNest number and it lands in your digest. "
+    "We'll also text you the evening before something needs you.")
+
+
 def _fall_check_extras_html() -> str:
     """SMS card first (the thing being highlighted this send), upload
     second. Inline styles only, no em-dashes."""
     return (
         '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
         'line-height:1.6;color:#1a1a1f;margin:26px 0 16px 0;font-weight:400;">'
-        'Two things worth setting up before the flood starts.</p>'
+        + FALL_CHECK_SUMMER_LINE + '</p>'
         + _fall_check_card_html(
-            'Get a text the night before',
-            "When something needs you tomorrow, a form, an early dismissal, "
-            "a spirit day, we text you the evening before instead of hoping "
-            "you scroll back. You can text us things too.",
-            FALL_CHECK_SMS_URL, 'Set up on your dashboard', badge='New')
+            FALL_CHECK_SMS_CARD_TITLE, FALL_CHECK_SMS_CARD_BODY,
+            FALL_CHECK_SMS_URL, 'Opt in on your dashboard', badge='New')
         + _fall_check_card_html(
             'Upload the calendar they never emailed you',
             "The paper year-at-a-glance from the folder. The class list PDF. "

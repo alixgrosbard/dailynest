@@ -317,7 +317,7 @@ class TestEditLinkAndSmsHighlight:
     def test_sms_card_appears_before_upload_card(self):
         kids = [_advancing()]
         _s, _h, text = build_fall_check_email('Rae', kids)
-        sms_pos = text.index('get a text the night before')
+        sms_pos = text.index('text us anything you want to remember')
         upload_pos = text.index('Upload the calendar')
         assert sms_pos < upload_pos
 
@@ -325,10 +325,41 @@ class TestEditLinkAndSmsHighlight:
         kids = [_advancing()]
         _s, html, _t = build_fall_check_email('Rae', kids)
         # The badge sits between the SMS card's opening and the upload card.
-        sms_idx = html.index('Get a text the night before')
+        sms_idx = html.index('Text us anything you want to remember')
         upload_idx = html.index('Upload the calendar')
         badge_idx = html.index('>New<')
         assert sms_idx < badge_idx < upload_idx
+
+    def test_summer_work_line_present(self):
+        # Founder call 2026-08-02: lead the extras block with what changed
+        # this summer (digest quality/layout) before pitching capture.
+        kids = [_advancing()]
+        _s, html, text = build_fall_check_email('Rae', kids)
+        summer_line = ("We spent the summer making the digest itself "
+                       "sharper, and building a way to capture things that "
+                       "never show up as an email at all.")
+        assert summer_line in html
+        assert summer_line in text
+
+    def test_capture_pitch_names_flyer_and_whatsapp_screenshot(self):
+        # Verified against real code before writing: ingest_synthetic_email
+        # -> db.add_pending_event writes to the same table the digest reads,
+        # and sms_media.ocr_image has no flyer-specific gating, so a WhatsApp
+        # screenshot goes through the identical path as a flyer photo.
+        kids = [_advancing()]
+        _s, html, text = build_fall_check_email('Rae', kids)
+        for blob in (html, text):
+            assert 'flyer photo' in blob
+            assert 'WhatsApp' in blob
+            assert 'lands in your digest' in blob
+
+    def test_night_before_nudge_still_mentioned(self):
+        # The capture pitch is new emphasis, not a replacement for the
+        # existing outbound night-before nudge.
+        kids = [_advancing()]
+        _s, html, text = build_fall_check_email('Rae', kids)
+        for blob in (html, text):
+            assert 'the evening before something needs you' in blob
 
     def test_no_emdashes_no_settings_word(self):
         kids = [_advancing()]
