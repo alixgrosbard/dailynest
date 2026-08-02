@@ -9718,22 +9718,37 @@ class Database:
                                         user_id: str = None) -> list:
         """READ-ONLY: currently-hidden rows hidden with reason EXACTLY
         'judge_relevance' (NOT the ':topic_rematch' children, NOT family_noise /
-        marketing_*) within the last `days`. Powers the fulfill-floor shadow
-        validation endpoint (replays the extended detector over real drops).
-        Returns a flat list of dicts with kind/id/title/child/sender. Fail-safe
-        -> []."""
+        marketing_*) within the last `days`. Powers the fulfill-floor shadow +
+        the participant-floor shadow/remediation endpoints (each replays its own
+        deterministic detector over real drops).
+
+        Returns a flat list of dicts with kind/id/title/child/sender/subject/
+        description/date/user_id. `description` mirrors judge_consumer._entity_in
+        (an action carries its task text, which is all it has). `date` is
+        start_time for an event, deadline for an action — the past-date guard the
+        recovery routes apply reads it.
+
+        The two SELECTs are independently try/excepted: action_items has NO
+        source_sender column (2026-08-02 — the earlier version selected it, so
+        the action query raised and this helper silently returned EVENTS ONLY,
+        which is why judge_relevance action rows never showed up in any shadow).
+        Fail-safe -> whatever was collected."""
         out = []
         try:
             since = (datetime.now() - timedelta(days=max(1, int(days)))
                      ).strftime('%Y-%m-%d %H:%M:%S')
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_rows window failed: {e}")
+            return out
+        _uf = " AND user_id = ?" if user_id else ""
+        _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
+        try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
-                _uf = " AND user_id = ?" if user_id else ""
-                _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
                 cursor.execute(
                     f"""SELECT event_id AS id, title, child_name, source_sender,
-                              source_subject, description, user_id
+                              source_subject, description, start_time, user_id
                        FROM pending_events
                        WHERE hidden_reason = 'judge_relevance'
                          AND hidden_at IS NOT NULL AND hidden_at >= ?
@@ -9744,10 +9759,17 @@ class Database:
                     out.append({'kind': 'event', 'id': r['id'], 'title': r['title'],
                                 'child': r['child_name'], 'sender': r['source_sender'],
                                 'subject': r['source_subject'],
-                                'description': r['description'], 'user_id': r['user_id']})
+                                'description': r['description'],
+                                'date': r['start_time'], 'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_rows (events) failed: {e}")
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT item_id AS id, task AS title, child_name, source_sender,
-                              source_subject, user_id
+                    f"""SELECT item_id AS id, task AS title, child_name,
+                              source_subject, deadline, user_id
                        FROM action_items
                        WHERE hidden_reason = 'judge_relevance'
                          AND hidden_at IS NOT NULL AND hidden_at >= ?
@@ -9756,12 +9778,110 @@ class Database:
                     _args_e)
                 for r in cursor.fetchall():
                     out.append({'kind': 'action', 'id': r['id'], 'title': r['title'],
-                                'child': r['child_name'], 'sender': r['source_sender'],
+                                'child': r['child_name'], 'sender': '',
                                 'subject': r['source_subject'],
-                                'description': '', 'user_id': r['user_id']})
+                                'description': r['title'],
+                                'date': r['deadline'], 'user_id': r['user_id']})
         except Exception as e:
-            print(f"[DB] get_hidden_judge_relevance_rows failed: {e}")
+            print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
+
+    # Kind -> (table, id column) for the guarded judge-relevance un-hide below.
+    # A table/column identifier cannot be a bound parameter, so it MUST come
+    # from this hard whitelist. Never widen it to a table without hidden_reason
+    # / dismissed_at / user_unhidden_at columns.
+    _JUDGE_UNHIDE_TABLES = {'event': ('pending_events', 'event_id'),
+                            'action': ('action_items', 'item_id')}
+
+    def unhide_judge_relevance_rows(self, targets: list, chunk: int = 200) -> dict:
+        """REMEDIATION WRITE for the judge over-drop incident (2026-08-02): clear
+        the machine hide on an EXPLICIT list of rows the caller has already
+        proven carry a participation signal. Un-hide only — never deletes, never
+        hides, never widens beyond the ids passed in.
+
+        Per-row guards, all of them re-checked at write time INSIDE the UPDATE's
+        own WHERE (so a concurrent send that re-hid the row for a different
+        reason, or a parent who dismissed it between the dry run and the execute,
+        wins the race):
+          * hidden_reason must still be EXACTLY 'judge_relevance' — never
+            marketing_sender, never family_noise, never a ':topic_rematch' child,
+            never NULL,
+          * dismissed_at must still be NULL — a parent dismissal is absolute and
+            is never resurrected.
+        A row failing either guard is counted and skipped, not written.
+
+        Clears hidden_at + hidden_reason and stamps user_unhidden_at, exactly
+        like unhide_event/unhide_action, so the born-hide pass's recovered-veto
+        treats the row as pulled back and cannot re-bury it.
+
+        `targets` = [{'kind': 'event'|'action', 'id': ..., 'user_id': ...,
+                      'title': ...(log only), 'reason': ...(log only)}].
+        Written in chunks of `chunk` (one transaction each) so the lone gunicorn
+        worker never holds the SQLite write lock for a long single transaction.
+        Fail-open per chunk: an error is recorded and the remaining chunks still
+        run. Every un-hide is logged."""
+        res = {'requested': len(targets or []), 'unhidden': 0,
+               'skipped_not_found': 0, 'skipped_wrong_reason': 0,
+               'skipped_dismissed': 0, 'skipped_already_clear': 0,
+               'errors': 0, 'wrong_reason_breakdown': {}, 'rows': []}
+        targets = list(targets or [])
+        step = max(1, int(chunk or 200))
+        for start in range(0, len(targets), step):
+            batch = targets[start:start + step]
+            try:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cur = conn.cursor()
+                    for t in batch:
+                        kind = (t.get('kind') or '').strip()
+                        rid = t.get('id')
+                        uid = t.get('user_id')
+                        spec = self._JUDGE_UNHIDE_TABLES.get(kind)
+                        if not spec or not rid or not uid:
+                            res['skipped_not_found'] += 1
+                            continue
+                        table, idcol = spec
+                        row = cur.execute(
+                            f"SELECT hidden_at, hidden_reason, dismissed_at "
+                            f"FROM {table} WHERE {idcol} = ? AND user_id = ?",
+                            (rid, uid)).fetchone()
+                        if row is None:
+                            res['skipped_not_found'] += 1
+                            continue
+                        if row['dismissed_at'] is not None:
+                            res['skipped_dismissed'] += 1
+                            continue
+                        if row['hidden_reason'] is None and row['hidden_at'] is None:
+                            res['skipped_already_clear'] += 1   # idempotent re-run
+                            continue
+                        if row['hidden_reason'] != 'judge_relevance':
+                            res['skipped_wrong_reason'] += 1
+                            _k = row['hidden_reason'] or 'NULL'
+                            res['wrong_reason_breakdown'][_k] = \
+                                res['wrong_reason_breakdown'].get(_k, 0) + 1
+                            continue
+                        cur.execute(
+                            f"UPDATE {table} SET hidden_at = NULL, "
+                            f"hidden_reason = NULL, user_unhidden_at = ? "
+                            f"WHERE {idcol} = ? AND user_id = ? "
+                            f"  AND hidden_reason = 'judge_relevance' "
+                            f"  AND dismissed_at IS NULL",
+                            (datetime.now(), rid, uid))
+                        if cur.rowcount > 0:
+                            res['unhidden'] += 1
+                            res['rows'].append(
+                                {'kind': kind, 'id': rid, 'user_id': uid,
+                                 'title': t.get('title'),
+                                 'signal': t.get('reason')})
+                            print(f"[participant-unhide] un-hid {kind}:{rid} "
+                                  f"user={uid} signal={t.get('reason')} "
+                                  f"{(t.get('title') or '')[:70]}")
+                        else:
+                            res['skipped_wrong_reason'] += 1
+            except Exception as e:    # noqa: BLE001 — one chunk must not abort
+                res['errors'] += 1
+                print(f"[participant-unhide] chunk failed (rows unchanged): {e}")
+        return res
 
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
         """The user's recently-hidden JUDGE topics — the seed set for the

@@ -13574,6 +13574,304 @@ def admin_unhide_judge_fulfill():
     return jsonify(resp), 200
 
 
+# ---------------------------------------------------------------------------
+# PARTICIPANT-FLOOR REMEDIATION (judge over-drop incident, 2026-08-02)
+#
+# The merged JUDGE_PARTICIPANT_FLOOR only protects FUTURE sends. 1,740 rows are
+# already sitting hidden with reason 'judge_relevance' across 49 users. These
+# two endpoints measure and then reverse the subset the floor would now keep:
+#
+#   /admin/judge-participant/shadow   READ-ONLY blast-radius measurement
+#   /admin/unhide-judge-participant   dry-run by default, &execute=1 to un-hide
+#
+# ONE selector (_participant_floor_candidates) feeds both, so the shadow measures
+# exactly the set the un-hide would write — a shadow that used a different
+# selector would be measuring a mirror of the remediation, not the remediation.
+# ---------------------------------------------------------------------------
+
+# Same best-effort in-memory job store idiom as _JUDGE_SWEEP_JOBS: the un-hide
+# runs in a daemon thread and the founder polls with &job=<token>.
+_PARTICIPANT_UNHIDE_JOBS = {}
+
+
+def _participant_floor_candidates(db, days=30, limit=500, scope_uid=None,
+                                  include_past=False):
+    """Replay judge_consumer.participation_reason over the rows CURRENTLY hidden
+    with reason exactly 'judge_relevance' and report which ones the merged
+    participant floor would now KEEP, with the signal name that saves each.
+
+    Reads its candidate set from db.get_hidden_judge_relevance_rows, whose SQL
+    already enforces two of the three per-row guards (hidden_reason EXACTLY
+    'judge_relevance' — so never marketing_sender / family_noise / a
+    ':topic_rematch' child — and dismissed_at IS NULL). The third (re-check at
+    write time) lives in db.unhide_judge_relevance_rows.
+
+    Per-user context is built with judge_consumer.build_kids_context +
+    family_org_names, the IDENTICAL inputs judge_sweep feeds the live floor, and
+    cached per user so a 1,700-row scan is ~50 roster reads, not 1,700.
+
+    Past-date guard (mirrors /admin/unhide-judge-fulfill, founder directive
+    2026-06-29): a row dated before today in the USER'S timezone is reported
+    separately and not recovered unless include_past=True — recovering a stale
+    deadline resurfaces it as overdue.
+
+    Pure reads + regex. Never raises: a per-row detector error is counted as
+    'no signal' (fail-open = the row stays hidden, never a surprise un-hide)."""
+    import judge_consumer as _jc
+    rows = db.get_hidden_judge_relevance_rows(days=days, limit=limit,
+                                              user_id=scope_uid)
+    ctx_cache = {}
+
+    def _ctx(uid):
+        if uid not in ctx_cache:
+            kid_first, org_names = [], []
+            try:
+                kids = _jc.build_kids_context(db, uid) or []
+                for k in kids:
+                    nm = (k.get('name') or '').strip()
+                    if nm:
+                        kid_first.append(nm.split()[0])
+                org_names = _jc.family_org_names(kids)
+            except Exception as _ce:      # noqa: BLE001 — thinner context only
+                print(f"[participant-shadow] context load skipped {uid}: {_ce}")
+            try:
+                _tz = (db.get_user(uid) or {}).get('timezone') \
+                    or 'America/New_York'
+            except Exception:             # noqa: BLE001
+                _tz = 'America/New_York'
+            try:
+                import pytz as _pytz
+                today = datetime.now(_pytz.timezone(_tz)).strftime('%Y-%m-%d')
+            except Exception:             # noqa: BLE001
+                today = datetime.utcnow().strftime('%Y-%m-%d')
+            ctx_cache[uid] = (kid_first, org_names, today)
+        return ctx_cache[uid]
+
+    out = {'scanned': len(rows), 'would_keep': [], 'no_signal': 0,
+           'skipped_past': 0, 'by_signal': {}, 'by_kind': {'event': 0, 'action': 0}}
+    for r in rows:
+        uid = r.get('user_id')
+        kid_first, org_names, today = _ctx(uid)
+        try:
+            signal = _jc.participation_reason(
+                r.get('title') or '', description=r.get('description') or '',
+                sender=r.get('sender') or '', kid_names=kid_first,
+                child_name=r.get('child') or '', org_names=org_names)
+        except Exception:                 # noqa: BLE001 — fail-open: stays hidden
+            signal = ''
+        if not signal:
+            out['no_signal'] += 1
+            continue
+        _d = str(r.get('date') or '')[:10]
+        if _d and _d < today and not include_past:
+            out['skipped_past'] += 1
+            continue
+        out['by_signal'][signal] = out['by_signal'].get(signal, 0) + 1
+        _k = r.get('kind') or 'event'
+        out['by_kind'][_k] = out['by_kind'].get(_k, 0) + 1
+        out['would_keep'].append({
+            'kind': _k, 'id': r.get('id'), 'user_id': uid,
+            'title': r.get('title'), 'kid': r.get('child'),
+            'sender': r.get('sender'), 'subject': r.get('subject'),
+            'date': r.get('date'), 'reason': signal})
+    out['would_keep_count'] = len(out['would_keep'])
+    return out
+
+
+@app.route('/admin/judge-participant/shadow')
+def admin_judge_participant_shadow():
+    """READ-ONLY shadow for the judge over-drop incident (2026-08-02): replay the
+    merged participant floor over the rows ALREADY hidden with reason
+    'judge_relevance' and report which ones it WOULD now keep, and on which
+    signal. This is how we measure the blast radius BEFORE touching anything.
+
+    Changes NOTHING — no writes of any kind. Same shape as
+    /admin/fulfill-floor/shadow, and it is deliberately synchronous like that
+    one: the work is a bounded SELECT plus a pure-regex detector per row (no
+    model call, no Gmail), with the roster read cached per user.
+
+    Usage:
+      /admin/judge-participant/shadow?key=...&days=45&limit=2000
+      /admin/judge-participant/shadow?key=...&email=<addr>   -> scope to one user
+
+    &days DEFAULTS TO 30 (parity with /admin/fulfill-floor/shadow), and the
+    incident window opened 2026-06-28 — pass a &days wider than the age of the
+    incident or the oldest casualties are simply not in the scan. &limit applies
+    PER TABLE, so it caps events and actions independently.
+      &include_past=1  -> also report rows dated before today (default: counted
+                          under skipped_past and NOT listed)
+    Fail-closed on a missing/wrong ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        days = int(request.args.get('days') or 30)
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 365))
+    try:
+        limit = int(request.args.get('limit') or 500)
+    except (TypeError, ValueError):
+        limit = 500
+    # Capped tighter than the fulfill-floor shadow's 5000: this runs in the lone
+    # gunicorn worker, so the ceiling is what bounds the request.
+    limit = max(1, min(limit, 2000))
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    email = (request.args.get('email') or '').strip().lower()
+
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+
+    res = _participant_floor_candidates(db, days=days, limit=limit,
+                                        scope_uid=scope_uid,
+                                        include_past=include_past)
+    return jsonify({
+        'scanned': res['scanned'], 'days': days, 'limit': limit,
+        'email': email or 'ALL', 'include_past': include_past,
+        'would_keep_count': res['would_keep_count'],
+        'no_signal': res['no_signal'], 'skipped_past': res['skipped_past'],
+        'by_signal': res['by_signal'], 'by_kind': res['by_kind'],
+        'would_keep': res['would_keep'][:200],
+    }), 200
+
+
+@app.route('/admin/unhide-judge-participant')
+def admin_unhide_judge_participant():
+    """RECOVER the judge over-drop casualties (PART 2 of the participant floor).
+
+    JUDGE_PARTICIPANT_FLOOR only stops FUTURE wrong hides. This reverses rows
+    ALREADY hidden under reason 'judge_relevance' whose title/attribution/sender
+    carries a family-PARTICIPATION signal — exactly what the floor would now
+    refuse. NEVER a blanket un-hide of every judge_relevance row: a row with no
+    signal is the genuine junk (the mayoral candidate, the rooftop bar, the news
+    digest) and stays hidden.
+
+    Guards, per row: hidden_reason must be EXACTLY 'judge_relevance' (never
+    marketing_sender, never family_noise, never a parent dismissal), the row must
+    not be dismissed, and both are re-checked inside the UPDATE's own WHERE at
+    write time. Un-hide only — nothing is ever deleted. Every un-hide is logged.
+
+    Runs in a DAEMON THREAD and returns a job token to poll (the same idiom as
+    /admin/judge-sweep/preview): a fleet-wide execute is up to ~1,700 guarded
+    UPDATEs, and a blocking admin route on the lone gunicorn worker has taken
+    this service down before. The writes are chunked (200 rows / transaction) so
+    the SQLite write lock is never held long against a live digest send.
+
+    Usage:
+      /admin/unhide-judge-participant?key=...                    -> dry run
+      /admin/unhide-judge-participant?key=...&execute=1          -> un-hide
+      /admin/unhide-judge-participant?key=...&job=<token>        -> poll
+      &email=<addr>     -> scope to one user (omit = all users)
+      &days=45 &limit=2000                                       -> window / cap
+      &include_past=1   -> also recover rows dated before today (default: skip)
+      &force=1          -> execute even while JUDGE_PARTICIPANT_FLOOR is off
+
+    Executing while the floor is OFF is refused by default: the rows would be
+    re-judged on the next send and re-hidden within hours, spending the
+    user_unhidden_at stamp for nothing. Fail-closed on a missing/wrong ADMIN_KEY.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _PARTICIPANT_UNHIDE_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    force = (request.args.get('force') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        days = int(request.args.get('days') or 30)
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 365))
+    try:
+        limit = int(request.args.get('limit') or 500)
+    except (TypeError, ValueError):
+        limit = 500
+    limit = max(1, min(limit, 5000))
+    email = (request.args.get('email') or '').strip().lower()
+
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+
+    if execute and not force:
+        import judge_consumer as _jc_gate
+        if not _jc_gate._judge_participant_floor_enabled():
+            return {'error': 'JUDGE_PARTICIPANT_FLOOR is off — these rows would '
+                             'be re-judged and re-hidden on the next send. Flip '
+                             'the flag first, or pass &force=1 to override.'}, 409
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _PARTICIPANT_UNHIDE_JOBS[token] = {
+        'status': 'running', 'email': email or 'ALL', 'execute': execute,
+        'dry_run': not execute, 'days': days, 'limit': limit,
+        'include_past': include_past}
+
+    def _run(app_context):
+        with app_context:
+            try:
+                _db = Database()
+                res = _participant_floor_candidates(
+                    _db, days=days, limit=limit, scope_uid=scope_uid,
+                    include_past=include_past)
+                rec = {
+                    'status': 'done', 'email': email or 'ALL',
+                    'execute': execute, 'dry_run': not execute,
+                    'days': days, 'limit': limit, 'include_past': include_past,
+                    'scanned': res['scanned'],
+                    'no_signal_left_hidden': res['no_signal'],
+                    'skipped_past': res['skipped_past'],
+                    'by_signal': res['by_signal'], 'by_kind': res['by_kind'],
+                    'candidates': res['would_keep_count'],
+                    'rows': res['would_keep'][:500],
+                }
+                if execute:
+                    rec['result'] = _db.unhide_judge_relevance_rows(
+                        res['would_keep'])
+                    rec['unhidden'] = rec['result'].get('unhidden', 0)
+                else:
+                    rec['will_unhide'] = res['would_keep_count']
+                print(f"[participant-unhide] {'EXECUTE' if execute else 'DRY'} "
+                      f"user={email or 'ALL'} scanned={res['scanned']} "
+                      f"candidates={res['would_keep_count']} "
+                      f"unhidden={rec.get('unhidden', 0)}")
+                _PARTICIPANT_UNHIDE_JOBS[token] = rec
+            except Exception as e:        # noqa: BLE001 — never kill the thread
+                _PARTICIPANT_UNHIDE_JOBS[token] = {
+                    'status': 'error', 'email': email or 'ALL',
+                    'execute': execute, 'error': str(e)}
+
+    threading.Thread(target=_run, args=(app.app_context(),),
+                     daemon=True).start()
+    return jsonify({'status': 'running', 'job': token,
+                    'email': email or 'ALL', 'execute': execute,
+                    'dry_run': not execute,
+                    'poll': f'/admin/unhide-judge-participant?key=...'
+                            f'&job={token}'}), 202
+
+
 @app.route('/admin/reattribute-named-kid')
 def admin_reattribute_named_kid():
     """RETROACTIVE named-kid attribution correction (the medical fix).

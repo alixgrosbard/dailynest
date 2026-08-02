@@ -4713,14 +4713,12 @@ def _hidden_ts():
 
 
 def test_get_hidden_judge_relevance_rows(db):
-    """Pre-existing cross-backend bug, mirrored faithfully (not fixed):
-    the method's action_items query selects a source_sender column that
-    table has never had (only pending_events does) — confirmed via
-    PRAGMA table_info/schema on both backends. That query always raises,
-    is caught by the method's own fail-safe try/except, and silently
-    means action-item judge-relevance hides never surface here. Only the
-    events half is exercised below; see the plan doc for the full
-    writeup of this finding."""
+    """The cross-backend bug this test used to PIN is fixed on both backends
+    (2026-08-02): the action_items query selected a source_sender column that
+    table has never had, so it raised, the shared try/except swallowed it, and
+    action-item judge-relevance hides never surfaced here. The judge over-drop
+    remediation has to see those rows, so both halves now run in their own
+    connection and BOTH kinds come back."""
     user_id = _make_user(db)
     _insert_event(db, user_id, title="Hidden Event",
                    hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
@@ -4730,8 +4728,13 @@ def test_get_hidden_judge_relevance_rows(db):
                    hidden_at=_hidden_ts(), hidden_reason='judge_relevance')
 
     rows = db.get_hidden_judge_relevance_rows(days=30)
-    assert [r['kind'] for r in rows] == ['event']
+    assert [r['kind'] for r in rows] == ['event', 'action']
     assert rows[0]['title'] == "Hidden Event"
+    assert rows[1]['title'] == "Hidden Action"
+    # An action has no sender column; its description mirrors _entity_in's
+    # fallback (the task text) so the replayed detectors see the same input.
+    assert rows[1]['sender'] == ''
+    assert rows[1]['description'] == "Hidden Action"
 
 
 def test_get_hidden_judge_relevance_rows_scoped_to_user(db):

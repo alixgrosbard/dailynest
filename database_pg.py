@@ -9695,17 +9695,29 @@ class PostgresDatabase:
 
     def get_hidden_judge_relevance_rows(self, days: int = 30, limit: int = 500,
                                         user_id: str = None) -> list:
+        """Mirrors database.py. The action_items half used to select a
+        source_sender column that table has never had on EITHER backend, so it
+        raised, and the shared try/except meant this method silently returned
+        EVENTS ONLY — the reason judge_relevance ACTION hides were invisible to
+        every shadow. Fixed on both backends 2026-08-02 (the judge over-drop
+        remediation needs the action rows). The two SELECTs now sit in separate
+        connections, which on Postgres also stops one failing statement from
+        poisoning the other with 'current transaction is aborted'."""
         out = []
         try:
             since = (datetime.now() - timedelta(days=max(1, int(days)))
                      ).strftime('%Y-%m-%d %H:%M:%S')
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_rows window failed: {e}")
+            return out
+        _uf = " AND user_id = %s" if user_id else ""
+        _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
+        try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
-                _uf = " AND user_id = %s" if user_id else ""
-                _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
                 cursor.execute(
                     f"""SELECT event_id AS id, title, child_name, source_sender,
-                              source_subject, description, user_id
+                              source_subject, description, start_time, user_id
                        FROM pending_events
                        WHERE hidden_reason = 'judge_relevance'
                          AND hidden_at IS NOT NULL AND hidden_at >= %s
@@ -9716,10 +9728,16 @@ class PostgresDatabase:
                     out.append({'kind': 'event', 'id': r['id'], 'title': r['title'],
                                 'child': r['child_name'], 'sender': r['source_sender'],
                                 'subject': r['source_subject'],
-                                'description': r['description'], 'user_id': r['user_id']})
+                                'description': r['description'],
+                                'date': r['start_time'], 'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_rows (events) failed: {e}")
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    f"""SELECT item_id AS id, task AS title, child_name, source_sender,
-                              source_subject, user_id
+                    f"""SELECT item_id AS id, task AS title, child_name,
+                              source_subject, deadline, user_id
                        FROM action_items
                        WHERE hidden_reason = 'judge_relevance'
                          AND hidden_at IS NOT NULL AND hidden_at >= %s
@@ -9728,11 +9746,12 @@ class PostgresDatabase:
                     _args_e)
                 for r in cursor.fetchall():
                     out.append({'kind': 'action', 'id': r['id'], 'title': r['title'],
-                                'child': r['child_name'], 'sender': r['source_sender'],
+                                'child': r['child_name'], 'sender': '',
                                 'subject': r['source_subject'],
-                                'description': '', 'user_id': r['user_id']})
+                                'description': r['title'],
+                                'date': r['deadline'], 'user_id': r['user_id']})
         except Exception as e:
-            print(f"[DB] get_hidden_judge_relevance_rows failed: {e}")
+            print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
 
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
@@ -10152,7 +10171,9 @@ class PostgresDatabase:
 #
 # Full gotcha catalog: §2.1 through §2.24 in the plan doc, plus the two
 # named findings above (`get_hidden_judge_relevance_rows`'s broken
-# action_items query, mirrored not fixed) and the `delete_user` finding.
+# action_items query — mirrored not fixed at the time, then FIXED on both
+# backends 2026-08-02 when the judge over-drop remediation needed the
+# action rows it was swallowing) and the `delete_user` finding.
 # Migrations `0001` through `0008` cover every table/column this
 # translation touched, applied and verified against local dev, local
 # test, and the real Render dev Postgres instances (18.4).
