@@ -9796,7 +9796,8 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         attributions). This one PROMOTES generic-attribution items to a
         specific kid when the source haystack mentions that kid's
         registered school. Single-kid match only — multi-kid same-school
-        leaves the item generic.
+        leaves the item generic UNLESS a grade token in the item's own
+        text breaks the tie (see below).
 
         Example caught by this validator:
           parser output: child='Family', title='Brownstone School Art Show'
@@ -9806,6 +9807,15 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         Reuses the school-token logic from `_enforce_school_routing` so
         token coverage (acronyms, NYC PS-N numerics, etc.) stays
         consistent.
+
+        Multi-kid same-school tie (flag PROFILE_SIGNAL_GRADE_SCOPE_ENABLED,
+        default OFF): when the school match narrows to 2+ registered
+        siblings, a single unambiguous grade token in the item's own
+        title/description/subject may break the tie — the same detector
+        attribution_rules.resolve_profile_signal_kid's step 4 uses for the
+        durable sender->kid binding, wired here as a second call site for
+        the per-item decision made during one parse. See the inline
+        comment at the call site for the anchor.
         """
         if not self.known_children or not items:
             return items
@@ -9865,7 +9875,50 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             if len(matches) == 1:
                 it['child'] = matches[0]
                 it['_routing_source'] = 'school_promotion'
-            # 0 or >1 → leave unchanged (multi-kid same-school is ambiguous)
+            elif len(matches) > 1:
+                # SAME-SCHOOL SIBLING TIE (flag PROFILE_SIGNAL_GRADE_SCOPE_
+                # ENABLED, default OFF, already live for the profile-signal
+                # resolver's step 4). Anchor: heather.n.soffer, two ECFS
+                # kids (Luca=K, Charles=2nd) -- the sender/school match
+                # correctly narrows to "this household's ECFS kids" but
+                # can't say WHICH one, so every field lands 'Unknown' even
+                # though the item's own title ("Kindergarten 2026
+                # Transition Schedule") names the grade. This is the SAME
+                # tie the profile-signal resolver breaks (step 4,
+                # attribution_rules._grade_scope_token_rank /
+                # _grade_scope_pick) wired into a SECOND call site: a
+                # per-item decision during a single parse, working off the
+                # item's own title/description/subject rather than a
+                # durable sender->kid binding. Reuses the identical
+                # detector (range/span rejection, staleness guard,
+                # rising-grade guard) -- no new grade-token logic. Fill-
+                # only: only ever turns THIS tie into a fill; never
+                # touches an item that already has a specific kid.
+                try:
+                    from attribution_rules import (
+                        profile_signal_grade_scope_enabled as _psgs_enabled,
+                        _grade_scope_token_rank, _grade_scope_pick,
+                    )
+                    if _psgs_enabled():
+                        gs_text = ' '.join([
+                            str(it.get('title', '') or ''),
+                            str(it.get('description', '') or ''),
+                            str(it.get('source_subject', '') or ''),
+                            str(it.get('source_subject_full', '') or ''),
+                        ])
+                        gs_rank = _grade_scope_token_rank(None, gs_text)
+                        if gs_rank is not None:
+                            gs_pick = _grade_scope_pick(
+                                matches, self.known_children, gs_rank)
+                            if gs_pick:
+                                it['child'] = gs_pick
+                                it['_routing_source'] = 'school_promotion_grade_scope'
+                except Exception as _gs_e:
+                    print(f"[parser] school-promotion grade scope failed "
+                          f"open: {_gs_e}")
+                # Still tied (no unambiguous grade token, or flag off) →
+                # leave unchanged.
+            # 0 matches → leave unchanged (nothing to route on)
         return items
 
     def _enforce_sender_history_routing(self, items: List[Dict]) -> List[Dict]:
