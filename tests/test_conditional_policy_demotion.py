@@ -11,20 +11,34 @@ class multiplies in the founder's most important month.
 The ten real titles are the corpus for this file (REAL_TITLES below). They are
 also the evidence for WHY the fix is a generalization rather than a new rule:
 the incumbent `is_conditional_fineprint_task` already polices this class, but
-through an ad-hoc list of OPENERS, and it catches four of the ten. The five it
+through an ad-hoc list of OPENERS, and it catches four of the ten. The six it
 misses are missed for no statable reason — "if you need" is on the list, "if you
 have" is not; "if enrolling" is on it, "if enrolled" is not. See
 `test_incumbent_opener_list_is_the_gap`, which PINS that split so nobody
 re-derives it.
 
+THE PASS HIDES NOTHING, and the tests below enforce that as an invariant rather
+than as a behavior of one branch. The first cut had a second destination: hide
+the conditionals whose apodosis was declarative, on the theory that a
+consequence with no instruction is reference material. It was removed for two
+reasons, both recorded in `test_hide_branch_stays_dead`:
+
+  1. The founder pulled the bus row's full text out of prod and its apodosis is
+     "fill out and submit the Transportation Release Permission Form" — an
+     instruction, and a child-safety one. That left the branch with zero real
+     specimens out of ten, and an unexercised suppression path going into
+     September is how you get a surprise.
+  2. Worse, the shapes it WOULD have fired on are ones a parent needs: "If it
+     rains, the Field Day rain date is June 12." The grammar signal conflates
+     "nothing to DO" with "nothing to KNOW", and this product's job includes the
+     second.
+
+We spent the same week fixing an over-suppression incident in the judge. This
+must not become its mirror image, so the only thing a row can lose here is a
+date the source email does not support.
+
 Flag: CONDITIONAL_POLICY_DEMOTION (default OFF, read at call time).
 OFF must be byte-identical.
-
-Both directions are tested. The suppression direction is deliberately narrow:
-we only HIDE when the apodosis is a declarative consequence (nothing to do).
-Every other conditional keeps its content as an undated to-do, because we spent
-the same week fixing an over-suppression incident in the judge and this must not
-become its mirror image.
 """
 import os
 import sys
@@ -36,9 +50,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from family_filters import (
     apply_conditional_fineprint_guard,
     apply_conditional_policy_demotion,
-    conditional_policy_destination,
     conditional_policy_split,
     is_conditional_fineprint_task,
+    is_conditional_policy_clause,
 )
 
 FLAG = 'CONDITIONAL_POLICY_DEMOTION'
@@ -48,10 +62,14 @@ FLAG = 'CONDITIONAL_POLICY_DEMOTION'
 # truncation point is marked in the comment so a later reader knows which half
 # of the sentence is quoted evidence and which is reconstruction.
 REAL_TITLES = [
-    # truncated at "...your child wi|"
+    # The founder pulled this one's FULL text out of prod after the first cut
+    # of the fix classified its (unseen) apodosis as declarative. It is not:
+    # "fill out and submit the Transportation Release Permission Form". That
+    # correction is what removed the hide branch. Verbatim, not reconstructed.
     ('bus', 'If no adult will be meeting the bus in the afternoon and your '
-            'child will be walking home, your child will be released at the '
-            'bus stop'),
+            'child will be received by a doorman, appointed guardian, or '
+            'allowed home unsupervised, fill out and submit the '
+            'Transportation Release Permission Form at ramaquois.com/parent'),
     # truncated at "...submit a writte|"
     ('medication', 'If your child needs medication administered at school, '
                    'submit a written authorization from the prescribing '
@@ -127,12 +145,12 @@ def test_incumbent_opener_list_is_the_gap():
 def test_grammar_covers_every_real_title():
     """The protasis test catches all ten, including the six the list missed."""
     for name, title in REAL_TITLES:
-        assert conditional_policy_destination(title) is not None, name
+        assert is_conditional_policy_clause(title), name
 
 
 def test_genuine_events_are_never_conditionals():
     for title in GENUINE_TITLES:
-        assert conditional_policy_destination(title) is None, title
+        assert not is_conditional_policy_clause(title), title
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +174,7 @@ def test_no_comma_is_not_a_protasis():
     abstain rather than guess where the condition ends."""
     assert conditional_policy_split('If it rains field day moves inside') \
         == (None, None)
-    assert conditional_policy_destination('If it rains field day moves inside') is None
+    assert not is_conditional_policy_clause('If it rains field day moves inside')
 
 
 def test_sentence_ends_before_the_comma():
@@ -172,32 +190,73 @@ def test_protasis_length_ceiling():
 
 
 # ---------------------------------------------------------------------------
-# Destination: instruction -> to-do, consequence -> hide.
+# One destination, and the removed one stays removed.
 # ---------------------------------------------------------------------------
 
-def test_instruction_apodosis_becomes_a_todo():
+# Plausible school mail that the DELETED apodosis-is-declarative hide branch
+# would have suppressed. Every one is dated, real, and something a parent wants.
+WOULD_HAVE_BEEN_HIDDEN = [
+    'If it rains, the Field Day rain date is June 12',
+    'If school is closed Monday, the make-up day is January 15',
+    'If the bus is delayed more than 20 minutes, the office will call you',
+    'If we cancel, your deposit rolls to the spring session',
+]
+
+
+def test_hide_branch_stays_dead():
+    """The invariant, not a branch's behavior: this pass NEVER hides.
+
+    The removed branch fired on a declarative apodosis. Two of these four are
+    dated schedule information a parent needs, which is why "no instruction" was
+    the wrong proxy for "no value". Each still gets its content kept, as a to-do.
+    """
+    for title in WOULD_HAVE_BEEN_HIDDEN:
+        pd = {'events': [{'title': title, 'date': '2026-09-15',
+                          'gmail_id': 'g1'}]}
+        demoted, stripped = apply_conditional_policy_demotion(pd, [_email()])
+        assert demoted == 1, title
+        assert not pd.get('_hidden_events'), title
+        assert pd['action_items'][0]['task'] == title
+
+
+def test_no_real_specimen_ever_carries_a_filter_reason():
+    """Across all ten prod titles, nothing is marked for hiding anywhere."""
     for name, title in REAL_TITLES:
-        if name == 'bus':
-            continue
-        assert conditional_policy_destination(title) == 'todo', name
+        pd = {'events': [{'title': title, 'date': '2027-05-01',
+                          'gmail_id': 'g1'}]}
+        apply_conditional_policy_demotion(pd, [_email()])
+        assert not pd.get('_hidden_events'), name
+        assert all('_filter_reason' not in a for a in pd['action_items']), name
 
 
-def test_declarative_apodosis_is_the_only_hide():
-    """The bus row is the founder's own example of reference information with
-    no action ('...your child will be released at the bus stop'). Its apodosis
-    opens with a closed-class subject word, which is the whole discriminator."""
+def test_the_bus_row_apodosis_is_an_instruction():
+    """Correction one that killed the hide branch. The founder's prod pull shows
+    the real apodosis is 'fill out and submit the Transportation Release
+    Permission Form' — a child-safety task, not reference material. The branch
+    had assumed it was a declarative consequence."""
     bus = dict(REAL_TITLES)['bus']
-    assert conditional_policy_destination(bus) == 'hide'
-    assert conditional_policy_destination(
-        'If a bus is delayed, the office will call you') == 'hide'
+    assert 'fill out and submit the Transportation Release Permission Form' in bus
 
 
-def test_bare_noun_subject_errs_toward_keeping():
-    """No domain vocabulary lives in the subject-head set on purpose. A bare
-    plural noun subject therefore reads as an instruction and is KEPT as a
-    to-do — the safe direction to be wrong in."""
-    assert conditional_policy_destination(
-        'If school is closed, students report to the gym') == 'todo'
+def test_the_split_point_is_not_a_reliable_apodosis_boundary():
+    """Correction two, found while writing correction one, and the reason the
+    hide branch was unsound even on its own terms.
+
+    The bus row contains a three-item list, so the FIRST comma lands mid-list.
+    The removed branch read the head word after that comma to decide declarative
+    vs imperative, which on the founder's own anchor row meant classifying the
+    word 'appointed' — a fragment of the protasis, not the apodosis at all. It
+    happened to land on 'to-do', by luck rather than by working.
+
+    Nothing depends on the boundary now: is_conditional_policy_clause needs only
+    the opener and the fact that a comma exists.
+    """
+    opening, remainder = conditional_policy_split(dict(REAL_TITLES)['bus'])
+    assert opening == ('If no adult will be meeting the bus in the afternoon '
+                       'and your child will be received by a doorman')
+    assert remainder.startswith('appointed guardian')
+    assert 'fill out and submit' in remainder
+    assert is_conditional_policy_clause(dict(REAL_TITLES)['bus'])
 
 
 # ---------------------------------------------------------------------------
@@ -208,34 +267,33 @@ def _email(gid='g1', subject='', body='', date='Mon, 03 Aug 2026 08:00:00 -0400'
     return {'id': gid, 'subject': subject, 'body': body, 'date': date}
 
 
-def test_bus_policy_event_with_a_fabricated_date_is_hidden_recoverably():
+def test_bus_policy_event_loses_its_fabricated_date_and_becomes_a_todo():
     """The anchor. A bus-policy line dated 2027-05-01 off an email that names no
-    such date. It leaves `events`, lands in `_hidden_events` with a reason the
-    Hidden footer renders, and keeps its date so main.py can persist it."""
+    such date. It stops being an event, keeps every word of a child-safety
+    instruction, and drops the invented date."""
     bus = dict(REAL_TITLES)['bus']
     pd = {'events': [{'title': bus, 'date': '2027-05-01', 'gmail_id': 'g1',
                       'child': 'Family'}]}
     emails = [_email(body='Afternoon bus procedures for the coming year.')]
-    demoted, hidden, stripped = apply_conditional_policy_demotion(
-        pd, emails, today_iso='2026-08-03')
-    assert (demoted, hidden) == (0, 1)
+    assert apply_conditional_policy_demotion(pd, emails) == (1, 1)
     assert pd['events'] == []
-    assert pd['_hidden_events'][0]['_filter_reason'] == 'conditional_policy'
-    assert pd['_hidden_events'][0]['date'] == '2027-05-01'
+    assert not pd.get('_hidden_events')
+    todo = pd['action_items'][0]
+    assert todo['task'] == bus
+    assert todo['deadline'] == ''
+    assert todo['parent_actionable'] == 1
 
 
 def test_medication_policy_becomes_an_undated_todo_not_a_dated_event():
-    """The founder's other instinct: this one is genuinely useful in September
-    and must not vanish. It stops being an event, keeps its text, and loses the
-    date the source email never contained."""
+    """The founder's stated want: this one is genuinely useful in September and
+    must not vanish. It stops being an event, keeps its text, and loses the date
+    the source email never contained."""
     med = dict(REAL_TITLES)['medication']
     pd = {'events': [{'title': med, 'date': '2026-08-15', 'gmail_id': 'g1',
                       'child': 'Ari'}]}
     emails = [_email(subject='Health office reminders',
                      body='Medication cannot be given without authorization.')]
-    demoted, hidden, stripped = apply_conditional_policy_demotion(
-        pd, emails, today_iso='2026-08-03')
-    assert (demoted, hidden, stripped) == (1, 0, 1)
+    assert apply_conditional_policy_demotion(pd, emails) == (1, 1)
     assert pd['events'] == []
     todo = pd['action_items'][0]
     assert todo['task'] == med
@@ -251,24 +309,17 @@ def test_a_grounded_date_survives_the_demotion_as_a_deadline():
                                'register by October 30',
                       'date': '2026-10-30', 'gmail_id': 'g1', 'child': 'Levi'}]}
     emails = [_email(body='Registration closes October 30.')]
-    demoted, hidden, stripped = apply_conditional_policy_demotion(
-        pd, emails, today_iso='2026-08-03')
-    assert (demoted, stripped) == (1, 0)
+    assert apply_conditional_policy_demotion(pd, emails) == (1, 0)
     assert pd['action_items'][0]['deadline'] == '2026-10-30'
 
 
-def test_undated_hide_candidate_stays_visible_rather_than_vanishing():
-    """Cardinal-rule guard. main.py's hidden-event persistence skips undated and
-    past-dated rows, so hiding one would be a silent DELETE, not a recoverable
-    hide. Visible beats vanished."""
+def test_an_undated_conditional_event_still_becomes_a_todo():
+    """No date to judge means nothing to strip, but it is still not an event."""
     bus = dict(REAL_TITLES)['bus']
-    for date in ('', '2020-01-01'):
-        pd = {'events': [{'title': bus, 'date': date, 'gmail_id': 'g1'}]}
-        out = apply_conditional_policy_demotion(
-            pd, [_email()], today_iso='2026-08-03')
-        assert out == (0, 0, 0), date
-        assert len(pd['events']) == 1, date
-        assert not pd.get('_hidden_events'), date
+    pd = {'events': [{'title': bus, 'date': '', 'gmail_id': 'g1'}]}
+    assert apply_conditional_policy_demotion(pd, [_email()]) == (1, 0)
+    assert pd['events'] == []
+    assert pd['action_items'][0]['deadline'] == ''
 
 
 def test_ungrounded_todo_deadline_is_stripped_so_promotion_cannot_relaunder_it():
@@ -284,12 +335,27 @@ def test_ungrounded_todo_deadline_is_stripped_so_promotion_cannot_relaunder_it()
                             'gmail_id': 'g1', 'urgency': 'high'}],
           'events': []}
     emails = [_email(body='Cancellations require 30 days notice.')]
-    _, _, stripped = apply_conditional_policy_demotion(
-        pd, emails, today_iso='2026-08-03')
-    assert stripped == 1
+    assert apply_conditional_policy_demotion(pd, emails) == (0, 1)
     assert pd['action_items'][0]['deadline'] == ''
     assert promote_dated_todos_to_events(pd) == 0
     assert pd['events'] == []
+
+
+def test_stripping_a_deadline_forces_parent_actionable_so_the_row_still_renders():
+    """A DATED action renders whatever its parent_actionable value; an UNDATED
+    one renders only if todo_promotion.on_your_list_member passes it, which
+    requires parent_actionable == '1'. Without this the strip would delete the
+    row from the digest outright — suppression through a side door, in a pass
+    that promises to suppress nothing."""
+    from todo_promotion import on_your_list_member
+    task = dict(REAL_TITLES)['cancellation']
+    pd = {'action_items': [{'task': task, 'deadline': '2026-12-06',
+                            'gmail_id': 'g1', 'parent_actionable': 0}]}
+    apply_conditional_policy_demotion(pd, [_email(body='30 days notice.')])
+    row = pd['action_items'][0]
+    assert row['deadline'] == ''
+    assert row['parent_actionable'] == 1
+    assert on_your_list_member({**row, 'parent_actionable': '1'})
 
 
 def test_grounded_todo_deadline_is_left_alone():
@@ -297,8 +363,7 @@ def test_grounded_todo_deadline_is_left_alone():
                                     'camp, complete the form by June 1',
                             'deadline': '2026-06-01', 'gmail_id': 'g1'}]}
     emails = [_email(body='Forms are due June 1.')]
-    assert apply_conditional_policy_demotion(
-        pd, emails, today_iso='2026-05-01') == (0, 0, 0)
+    assert apply_conditional_policy_demotion(pd, emails) == (0, 0)
     assert pd['action_items'][0]['deadline'] == '2026-06-01'
 
 
@@ -306,8 +371,7 @@ def test_genuine_events_are_untouched_by_the_pass():
     pd = {'events': [{'title': t, 'date': '2026-09-04', 'gmail_id': 'g1'}
                      for t in GENUINE_TITLES]}
     before = [dict(e) for e in pd['events']]
-    assert apply_conditional_policy_demotion(
-        pd, [_email()], today_iso='2026-08-03') == (0, 0, 0)
+    assert apply_conditional_policy_demotion(pd, [_email()]) == (0, 0)
     assert pd['events'] == before
     assert not pd.get('_hidden_events')
     assert not pd.get('action_items')
@@ -316,15 +380,14 @@ def test_genuine_events_are_untouched_by_the_pass():
 def test_pass_never_raises_on_garbage():
     for bad in (None, [], {'events': 'nope'}, {'events': [None, 3, 'x']},
                 {'action_items': [{'task': None}]}):
-        assert apply_conditional_policy_demotion(bad, None) == (0, 0, 0)
+        assert apply_conditional_policy_demotion(bad, None) == (0, 0)
 
 
 def test_already_hidden_and_user_recovered_rows_are_left_alone():
     bus = dict(REAL_TITLES)['bus']
     for key in ('hidden_at', 'user_unhidden_at'):
         pd = {'events': [{'title': bus, 'date': '2027-05-01', key: 'x'}]}
-        assert apply_conditional_policy_demotion(
-            pd, [_email()], today_iso='2026-08-03') == (0, 0, 0)
+        assert apply_conditional_policy_demotion(pd, [_email()]) == (0, 0)
         assert len(pd['events']) == 1
 
 

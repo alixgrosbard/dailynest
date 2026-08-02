@@ -752,18 +752,23 @@ def _conditional_policy_demotion_enabled() -> bool:
     Founder-caught 2026-08-02: conditional POLICY sentences lifted verbatim out
     of an email body were reaching customers as dated EVENTS with dates the
     source email never contained ("If no adult will be meeting the bus in the
-    afternoon and your child will be walking home, ..." dated 2027-05-01). Nine
-    visible in 45 days; September school mail is overwhelmingly this shape.
+    afternoon ..., fill out and submit the Transportation Release Permission
+    Form" dated 2027-05-01). Nine visible in 45 days; September school mail is
+    overwhelmingly this shape.
 
     ON: family_filters.apply_conditional_policy_demotion runs. A row whose text
-    opens with a conditional protasis is never an event — it becomes an undated
-    to-do when its apodosis carries an instruction, or is hidden recoverably
-    (Hidden footer) when the apodosis is purely declarative. Its date survives
-    only when date_provenance.date_in_source can find it in the source email.
+    opens with a conditional protasis is never an event — it becomes a to-do,
+    and its date survives only when date_provenance.date_in_source can find it
+    in the source email. The pass HIDES NOTHING; the only thing a row can lose
+    is an unsupported date.
 
     This SUPERSEDES the opener-list half of the fine-print guard for the
     protasis class (rows it routes carry _conditional_policy_handled, which
-    apply_conditional_fineprint_guard skips). OFF = byte-identical."""
+    apply_conditional_fineprint_guard skips). NOTE the direction of that: the
+    four titles the opener list hides today become VISIBLE to-dos when this is
+    on. That is the founder's own call on the medication-authorization row
+    ("should become an ACTION rather than vanish"), and it is the only
+    customer-visible un-hiding in this change. OFF = byte-identical."""
     from user_config import env_flag
     return env_flag('CONDITIONAL_POLICY_DEMOTION', default_on=False)
 
@@ -5424,20 +5429,22 @@ class ClaudeParser:
         #        has no date of its own — nine reached customers in 45 days,
         #        one of them dated 2027-05-01 off a bus-policy line the source
         #        email never dated. Generalizes 6b.3's opener LIST to the
-        #        grammar it was approximating (a sentence-initial protasis
-        #        closed by a comma) and routes by the apodosis: an instruction
-        #        becomes an undated to-do, a pure consequence hides recoverably.
-        #        Runs BEFORE 6b.3 (whose guard skips rows this pass routed) and
-        #        BEFORE S4b to-do promotion, so a stripped deadline can no
-        #        longer be laundered back into an event date. Fail-open.
+        #        grammar it was approximating: a sentence-initial protasis
+        #        closed by a comma. ONE destination, a to-do; this pass hides
+        #        nothing, and the only thing a row can lose is a date the
+        #        source email does not support. Runs BEFORE 6b.3 (whose guard
+        #        skips rows this pass routed, so the four titles its opener
+        #        list currently HIDES become visible to-dos instead) and BEFORE
+        #        S4b to-do promotion, so a stripped deadline can no longer be
+        #        laundered back into an event date. Fail-open.
         try:
             if _conditional_policy_demotion_enabled():
                 from family_filters import apply_conditional_policy_demotion
-                _cp_dem, _cp_hid, _cp_str = apply_conditional_policy_demotion(
-                    all_results, emails, today_iso=self._pipeline_today())
-                if _cp_dem or _cp_hid or _cp_str:
+                _cp_dem, _cp_str = apply_conditional_policy_demotion(
+                    all_results, emails)
+                if _cp_dem or _cp_str:
                     print(f"[parser] conditional-policy: {_cp_dem} event(s) "
-                          f"demoted to to-dos, {_cp_hid} hidden, "
+                          f"demoted to to-dos, "
                           f"{_cp_str} ungrounded date(s) dropped")
         except Exception as _cp_e:
             print(f"[parser] conditional-policy pass failed: {_cp_e}")

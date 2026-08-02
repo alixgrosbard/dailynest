@@ -34107,8 +34107,8 @@ _KNOWN_FLAGS = (
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
     # conditional POLICY clauses extracted as dated events with invented dates
     # (founder catch 2026-08-02; claude_parser step 6b.25). Generalizes the
-    # fine-print opener list to the protasis grammar and routes by apodosis:
-    # instruction -> undated to-do, pure consequence -> recoverable hide.
+    # fine-print opener list to the protasis grammar. One destination, a to-do;
+    # hides nothing, and a row loses only a date the source email cannot support.
     ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
