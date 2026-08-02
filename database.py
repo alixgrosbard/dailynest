@@ -309,6 +309,24 @@ def _pending_events_title_sql(col: str) -> str:
     return f"lower(replace(replace(replace({col}, '''', ''), '\"', ''), '  ', ' '))"
 
 
+def judge_hide_window_start(days: int = 30) -> str:
+    """The `hidden_at` cutoff for a judge-hide lookback of `days`, as the
+    'YYYY-MM-DD HH:MM:SS' string the queries compare against.
+
+    Module-level and shared on purpose: the endpoints that REPORT the window
+    they covered must not compute it independently from the query that APPLIED
+    it. A remediation tool whose stated coverage drifts from its real coverage
+    is worse than one with no stated coverage — the reader believes the number.
+    Returns '' on bad input (the caller then returns nothing rather than
+    silently scanning all of history)."""
+    try:
+        return (datetime.now() - timedelta(days=max(1, int(days)))
+                ).strftime('%Y-%m-%d %H:%M:%S')
+    except Exception as e:  # noqa: BLE001 — fail-safe: no window, no scan
+        print(f"[DB] judge_hide_window_start failed: {e}")
+        return ''
+
+
 # Program types that count as a "camp" for attribution / the link-reader.
 # Only these feed the derived children.camp string; class/sports/other do not.
 _CAMP_PROGRAM_TYPES = {'sleepaway', 'day_camp'}
@@ -9734,11 +9752,8 @@ class Database:
         which is why judge_relevance action rows never showed up in any shadow).
         Fail-safe -> whatever was collected."""
         out = []
-        try:
-            since = (datetime.now() - timedelta(days=max(1, int(days)))
-                     ).strftime('%Y-%m-%d %H:%M:%S')
-        except Exception as e:
-            print(f"[DB] get_hidden_judge_relevance_rows window failed: {e}")
+        since = judge_hide_window_start(days)
+        if not since:
             return out
         _uf = " AND user_id = ?" if user_id else ""
         _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
@@ -9785,6 +9800,35 @@ class Database:
         except Exception as e:
             print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
+
+    def get_oldest_judge_relevance_hidden_at(self, user_id: str = None) -> str:
+        """READ-ONLY: the EARLIEST hidden_at across every currently-hidden,
+        non-dismissed row hidden with reason exactly 'judge_relevance', ignoring
+        any lookback window. '' when there are none.
+
+        The shadow + remediation endpoints echo this next to the window they
+        actually covered, so a run that under-covers is self-evident from its own
+        output instead of having to be inferred from a &days default the reader
+        never set. One MIN() per table; fail-safe -> ''."""
+        oldest = ''
+        for table in ('pending_events', 'action_items'):
+            try:
+                with self._connection() as conn:
+                    cursor = conn.cursor()
+                    _uf = " AND user_id = ?" if user_id else ""
+                    row = cursor.execute(
+                        f"""SELECT MIN(hidden_at) FROM {table}
+                            WHERE hidden_reason = 'judge_relevance'
+                              AND hidden_at IS NOT NULL
+                              AND dismissed_at IS NULL{_uf}""",
+                        ([user_id] if user_id else [])).fetchone()
+                    val = str(row[0]) if row and row[0] else ''
+                    if val and (not oldest or val < oldest):
+                        oldest = val
+            except Exception as e:  # noqa: BLE001 — one table must not abort
+                print(f"[DB] get_oldest_judge_relevance_hidden_at "
+                      f"({table}) failed: {e}")
+        return oldest
 
     # Kind -> (table, id column) for the guarded judge-relevance un-hide below.
     # A table/column identifier cannot be a bound parameter, so it MUST come

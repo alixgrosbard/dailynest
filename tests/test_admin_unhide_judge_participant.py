@@ -300,6 +300,84 @@ def test_shadow_404_on_unknown_email(client, admin_key):
     assert r.status_code == 404
 
 
+# ------------------------------------------------- coverage self-reporting
+# The founder reads "recovered N" and believes it is complete. A run that
+# quietly stopped short of the incident window has to say so in its own output.
+
+def test_days_defaults_to_60_not_30(client, admin_key):
+    """The incident opened 2026-06-28. A 30-day default silently misses the
+    first days of casualties."""
+    body = json.loads(client.get(
+        f'/admin/judge-participant/shadow?key={admin_key}').data)
+    assert body['days'] == 60
+    d = _poll(client, admin_key,
+              f'/admin/unhide-judge-participant?key={admin_key}')
+    assert d['days'] == 60
+
+
+def test_shadow_echoes_the_window_it_actually_covered(client, admin_key):
+    from database import judge_hide_window_start
+    body = json.loads(client.get(
+        f'/admin/judge-participant/shadow?key={admin_key}&days=45').data)
+    # Same shared helper the query uses, so the stated window cannot drift
+    # from the applied one (compare to the minute; the second may tick over).
+    assert body['covered_since'][:16] == judge_hide_window_start(45)[:16]
+
+
+def test_unhide_echoes_the_window_in_both_dry_and_execute(client, admin_key):
+    for suffix in ('', '&execute=1'):
+        body = _poll(client, admin_key,
+                     f'/admin/unhide-judge-participant?key={admin_key}'
+                     f'&days=365&limit=2000&email=parent@x.com{suffix}')
+        assert body['covered_since']
+        assert body['oldest_hidden_at']
+        assert body['covers_oldest_hidden_row'] is True
+
+
+def test_a_run_that_under_covers_says_so(client, admin_key, seeded_db):
+    """Every seeded hide is stamped 2026-07-20. A 1-day window cannot reach
+    it, and the response has to make that visible rather than reporting a
+    confident zero."""
+    body = json.loads(client.get(
+        f'/admin/judge-participant/shadow?key={admin_key}'
+        f'&days=1&email=parent@x.com').data)
+    assert body['scanned'] == 0
+    assert body['would_keep_count'] == 0
+    assert body['oldest_hidden_at'][:10] == '2026-07-20'
+    assert body['oldest_hidden_at'] < body['covered_since']
+    assert body['covers_oldest_hidden_row'] is False
+
+
+def test_oldest_hidden_at_ignores_the_window_and_the_junk_rows(seeded_db):
+    """It reports the oldest judge_relevance hide that EXISTS — never a
+    dismissed row, never another reason."""
+    db_path, uid = seeded_db
+    from database import Database
+    db = Database(db_path)
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET hidden_at='2026-06-28 09:00:00' "
+                     "WHERE event_id='c1'")
+        conn.execute("UPDATE pending_events SET hidden_at='2026-06-01 09:00:00' "
+                     "WHERE event_id IN ('x-mkt','x-dismissed')")
+        conn.commit()
+    assert db.get_oldest_judge_relevance_hidden_at(
+        user_id=uid) == '2026-06-28 09:00:00'
+    assert db.get_oldest_judge_relevance_hidden_at() == '2026-06-28 09:00:00'
+
+
+def test_oldest_hidden_at_is_empty_when_there_are_none(db_path):
+    from database import Database
+    assert Database(db_path).get_oldest_judge_relevance_hidden_at() == ''
+
+
+def test_window_helper_is_fail_safe(monkeypatch):
+    """A bad days value returns '' and the row query then scans nothing,
+    rather than silently falling back to all of history."""
+    from database import judge_hide_window_start
+    assert judge_hide_window_start('not-a-number') == ''
+    assert judge_hide_window_start(0)             # clamped to >=1, still valid
+
+
 # ------------------------------------------------------------------- dry run
 
 def test_dry_run_is_the_default_and_writes_nothing(client, admin_key, seeded_db):

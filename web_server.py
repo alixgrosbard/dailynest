@@ -13594,7 +13594,7 @@ def admin_unhide_judge_fulfill():
 _PARTICIPANT_UNHIDE_JOBS = {}
 
 
-def _participant_floor_candidates(db, days=30, limit=500, scope_uid=None,
+def _participant_floor_candidates(db, days=60, limit=500, scope_uid=None,
                                   include_past=False):
     """Replay judge_consumer.participation_reason over the rows CURRENTLY hidden
     with reason exactly 'judge_relevance' and report which ones the merged
@@ -13618,6 +13618,7 @@ def _participant_floor_candidates(db, days=30, limit=500, scope_uid=None,
     Pure reads + regex. Never raises: a per-row detector error is counted as
     'no signal' (fail-open = the row stays hidden, never a surprise un-hide)."""
     import judge_consumer as _jc
+    from database import judge_hide_window_start as _db_window_start
     rows = db.get_hidden_judge_relevance_rows(days=days, limit=limit,
                                               user_id=scope_uid)
     ctx_cache = {}
@@ -13647,8 +13648,24 @@ def _participant_floor_candidates(db, days=30, limit=500, scope_uid=None,
             ctx_cache[uid] = (kid_first, org_names, today)
         return ctx_cache[uid]
 
+    # COVERAGE, echoed by both endpoints. `covered_since` is the cutoff the
+    # query actually applied (same shared helper, so the stated window cannot
+    # drift from the real one); `oldest_hidden_at` is the earliest
+    # judge_relevance hide that EXISTS, window ignored. When the second is older
+    # than the first, this run did not see the whole incident and says so — the
+    # founder should never have to infer coverage from a &days default she did
+    # not set.
+    covered_since = _db_window_start(days)
+    oldest = ''
+    try:
+        oldest = db.get_oldest_judge_relevance_hidden_at(user_id=scope_uid) or ''
+    except Exception as _oe:              # noqa: BLE001 — reporting only
+        print(f"[participant-shadow] oldest-hide read skipped: {_oe}")
     out = {'scanned': len(rows), 'would_keep': [], 'no_signal': 0,
-           'skipped_past': 0, 'by_signal': {}, 'by_kind': {'event': 0, 'action': 0}}
+           'skipped_past': 0, 'by_signal': {}, 'by_kind': {'event': 0, 'action': 0},
+           'covered_since': covered_since, 'oldest_hidden_at': oldest,
+           'covers_oldest_hidden_row': bool(
+               covered_since and (not oldest or oldest >= covered_since))}
     for r in rows:
         uid = r.get('user_id')
         kid_first, org_names, today = _ctx(uid)
@@ -13691,24 +13708,29 @@ def admin_judge_participant_shadow():
     model call, no Gmail), with the roster read cached per user.
 
     Usage:
-      /admin/judge-participant/shadow?key=...&days=45&limit=2000
+      /admin/judge-participant/shadow?key=...&days=90&limit=2000
       /admin/judge-participant/shadow?key=...&email=<addr>   -> scope to one user
-
-    &days DEFAULTS TO 30 (parity with /admin/fulfill-floor/shadow), and the
-    incident window opened 2026-06-28 — pass a &days wider than the age of the
-    incident or the oldest casualties are simply not in the scan. &limit applies
-    PER TABLE, so it caps events and actions independently.
       &include_past=1  -> also report rows dated before today (default: counted
                           under skipped_past and NOT listed)
+
+    &days DEFAULTS TO 60, NOT to the 30 the fulfill-floor shadow uses: the
+    incident window opened 2026-06-28, and a default run that silently stopped
+    short of it would report a confident 'would keep N' while the first days of
+    casualties sat outside the scan entirely. Every response carries
+    `covered_since` (the cutoff actually applied), `oldest_hidden_at` (the oldest
+    judge_relevance hide that exists, window ignored) and
+    `covers_oldest_hidden_row`, so under-coverage is visible in the output
+    instead of inferable from a default nobody set. &limit applies PER TABLE, so
+    it caps events and actions independently.
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     try:
-        days = int(request.args.get('days') or 30)
+        days = int(request.args.get('days') or 60)
     except (TypeError, ValueError):
-        days = 30
+        days = 60
     days = max(1, min(days, 365))
     try:
         limit = int(request.args.get('limit') or 500)
@@ -13735,6 +13757,9 @@ def admin_judge_participant_shadow():
     return jsonify({
         'scanned': res['scanned'], 'days': days, 'limit': limit,
         'email': email or 'ALL', 'include_past': include_past,
+        'covered_since': res['covered_since'],
+        'oldest_hidden_at': res['oldest_hidden_at'],
+        'covers_oldest_hidden_row': res['covers_oldest_hidden_row'],
         'would_keep_count': res['would_keep_count'],
         'no_signal': res['no_signal'], 'skipped_past': res['skipped_past'],
         'by_signal': res['by_signal'], 'by_kind': res['by_kind'],
@@ -13769,9 +13794,15 @@ def admin_unhide_judge_participant():
       /admin/unhide-judge-participant?key=...&execute=1          -> un-hide
       /admin/unhide-judge-participant?key=...&job=<token>        -> poll
       &email=<addr>     -> scope to one user (omit = all users)
-      &days=45 &limit=2000                                       -> window / cap
+      &days=90 &limit=2000                                       -> window / cap
       &include_past=1   -> also recover rows dated before today (default: skip)
       &force=1          -> execute even while JUDGE_PARTICIPANT_FLOOR is off
+
+    &days DEFAULTS TO 60 for the same reason the shadow does — the incident
+    opened 2026-06-28 and a short default would recover a confident-looking
+    subset while leaving the oldest casualties hidden. Every response carries
+    `covered_since`, `oldest_hidden_at` and `covers_oldest_hidden_row`, so a run
+    that under-covers says so in its own output.
 
     Executing while the floor is OFF is refused by default: the rows would be
     re-judged on the next send and re-hidden within hours, spending the
@@ -13796,9 +13827,9 @@ def admin_unhide_judge_participant():
     include_past = (request.args.get('include_past') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
     try:
-        days = int(request.args.get('days') or 30)
+        days = int(request.args.get('days') or 60)
     except (TypeError, ValueError):
-        days = 30
+        days = 60
     days = max(1, min(days, 365))
     try:
         limit = int(request.args.get('limit') or 500)
@@ -13822,12 +13853,14 @@ def admin_unhide_judge_participant():
                              'be re-judged and re-hidden on the next send. Flip '
                              'the flag first, or pass &force=1 to override.'}, 409
 
+    from database import judge_hide_window_start as _db_window_start
     import uuid as _uuid
     token = _uuid.uuid4().hex[:12]
     _PARTICIPANT_UNHIDE_JOBS[token] = {
         'status': 'running', 'email': email or 'ALL', 'execute': execute,
         'dry_run': not execute, 'days': days, 'limit': limit,
-        'include_past': include_past}
+        'include_past': include_past,
+        'covered_since': _db_window_start(days)}
 
     def _run(app_context):
         with app_context:
@@ -13840,6 +13873,9 @@ def admin_unhide_judge_participant():
                     'status': 'done', 'email': email or 'ALL',
                     'execute': execute, 'dry_run': not execute,
                     'days': days, 'limit': limit, 'include_past': include_past,
+                    'covered_since': res['covered_since'],
+                    'oldest_hidden_at': res['oldest_hidden_at'],
+                    'covers_oldest_hidden_row': res['covers_oldest_hidden_row'],
                     'scanned': res['scanned'],
                     'no_signal_left_hidden': res['no_signal'],
                     'skipped_past': res['skipped_past'],
@@ -13856,7 +13892,10 @@ def admin_unhide_judge_participant():
                 print(f"[participant-unhide] {'EXECUTE' if execute else 'DRY'} "
                       f"user={email or 'ALL'} scanned={res['scanned']} "
                       f"candidates={res['would_keep_count']} "
-                      f"unhidden={rec.get('unhidden', 0)}")
+                      f"unhidden={rec.get('unhidden', 0)} "
+                      f"covered_since={res['covered_since']} "
+                      f"oldest_hidden_at={res['oldest_hidden_at'] or 'none'} "
+                      f"covers_oldest={res['covers_oldest_hidden_row']}")
                 _PARTICIPANT_UNHIDE_JOBS[token] = rec
             except Exception as e:        # noqa: BLE001 — never kill the thread
                 _PARTICIPANT_UNHIDE_JOBS[token] = {

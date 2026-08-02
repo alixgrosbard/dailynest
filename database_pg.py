@@ -9703,12 +9703,10 @@ class PostgresDatabase:
         remediation needs the action rows). The two SELECTs now sit in separate
         connections, which on Postgres also stops one failing statement from
         poisoning the other with 'current transaction is aborted'."""
+        from database import judge_hide_window_start
         out = []
-        try:
-            since = (datetime.now() - timedelta(days=max(1, int(days)))
-                     ).strftime('%Y-%m-%d %H:%M:%S')
-        except Exception as e:
-            print(f"[DB] get_hidden_judge_relevance_rows window failed: {e}")
+        since = judge_hide_window_start(days)
+        if not since:
             return out
         _uf = " AND user_id = %s" if user_id else ""
         _args_e = [since] + ([user_id] if user_id else []) + [int(limit)]
@@ -9753,6 +9751,32 @@ class PostgresDatabase:
         except Exception as e:
             print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
+
+    def get_oldest_judge_relevance_hidden_at(self, user_id: str = None) -> str:
+        """Mirrors database.py: the earliest hidden_at across currently-hidden,
+        non-dismissed 'judge_relevance' rows, window ignored. '' when none.
+        One MIN() per table, each in its own connection so a failure on one
+        cannot poison the other's transaction. Fail-safe -> ''."""
+        oldest = ''
+        for table in ('pending_events', 'action_items'):
+            try:
+                with self._connection() as conn:
+                    cursor = conn.cursor()
+                    _uf = " AND user_id = %s" if user_id else ""
+                    cursor.execute(
+                        f"""SELECT MIN(hidden_at) FROM {table}
+                            WHERE hidden_reason = 'judge_relevance'
+                              AND hidden_at IS NOT NULL
+                              AND dismissed_at IS NULL{_uf}""",
+                        ([user_id] if user_id else []))
+                    row = cursor.fetchone()
+                    val = str(row[0]) if row and row[0] else ''
+                    if val and (not oldest or val < oldest):
+                        oldest = val
+            except Exception as e:  # noqa: BLE001 — one table must not abort
+                print(f"[DB] get_oldest_judge_relevance_hidden_at "
+                      f"({table}) failed: {e}")
+        return oldest
 
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
         """§2.24 catalog: the LIKE 'judge_relevance:%' pattern is doubled to
