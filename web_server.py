@@ -33721,6 +33721,13 @@ _KNOWN_FLAGS = (
     # (september_class_audit._exonerate_dropped_enabled, 2026-07-30 Tennis
     # Innovators trace).
     ('CLASS_AUDIT_EXONERATE_DROPPED', 'bool', None),
+    # Measurement instrument, not pipeline: the September class audit's
+    # phase_in TAGGER (widened prompt bullet + deterministic keyword floor).
+    # Off, the tagger only knows the words "staggered-start" and "phase-in",
+    # so a real "Kindergarten 2026 Transition Schedule" is never put in the
+    # class and phase_in reads ~0% on a fleet run
+    # (september_class_audit._phase_in_floor_enabled, 2026-08-02).
+    ('CLASS_AUDIT_PHASE_IN_FLOOR', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     ('HERO_LABEL_CUT_ELLIPSIS', 'bool', None),

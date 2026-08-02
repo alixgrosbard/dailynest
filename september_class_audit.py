@@ -226,6 +226,196 @@ Return ONLY valid JSON:
 Use an empty list for untagged emails.
 """
 
+# --- phase_in RECALL (CLASS_AUDIT_PHASE_IN_FLOOR, default OFF) --------------
+# The phase_in bullet above names TWO surface forms ("staggered-start",
+# "phase-in") and nothing else. Real school mail almost never uses either
+# word: the anchor specimen (one paying household, July 2026 window) is
+# subject "Kindergarten 2026 Transition Schedule" — a school's own term for
+# the same thing. Production extracted that email correctly, but the
+# audit tagged it phase_in ZERO times, so the grader graded nothing and the
+# class reported 0% on a 46-user fleet run. This bullet enumerates the real
+# vocabulary instead. Selected by _tag_system(); OFF sends the original bytes.
+_TAG_SYSTEM_PHASE_IN_V2 = _TAG_SYSTEM.replace(
+    """- phase_in: staggered-start / phase-in schedules — half-days by group or age, \
+multi-day ramp calendars for the first week(s) of school or a new program.""",
+    """- phase_in: the ramp-in schedule for the start of school or a new program, \
+WHATEVER THE SCHOOL CALLS IT — "phase-in", "phased start", "staggered start", \
+"staggered entry", "gradual entry", "soft start", "ramp-up week", "transition \
+schedule", "orientation week", "first-week schedule", half-days / shortened \
+days for the first week(s), or a calendar telling different groups of children \
+which days they attend. A multi-day ramp calendar is phase_in even when the \
+schedule itself is in an attachment and the mail body is only a cover note.""")
+# A .replace() that ever stops matching would silently send the OLD bullet
+# with the flag ON — fail-safe, but invisible. tests/
+# test_class_audit_phase_in_tagger.py::test_flag_on_widens_only_the_phase_in_
+# bullet is the guard; no import-time assert (it would take the admin route
+# down for a docs-shaped edit, and asserts vanish under -O anyway).
+
+
+def _phase_in_floor_enabled():
+    """Default-OFF flag (CLASS_AUDIT_PHASE_IN_FLOOR) for the phase_in TAGGER
+    fix: the widened phase_in prompt bullet (_TAG_SYSTEM_PHASE_IN_V2) plus the
+    deterministic keyword floor (phase_in_floor_signals) unioned into the
+    model's tags.
+
+    WHY (traced 2026-08-02, not assumed). The 46-user fleet run over
+    2026-07-01..07-31 reported phase_in tagged=6 / measurable=2 /
+    EXTRACTED_FULL=0 across the WHOLE fleet — read to the founder as
+    "phase_in ~0%". It is not an extraction failure. One paying household in
+    that run reports phase_in tagged=0, while the delivered digest for the
+    same window carries that household's Kindergarten transition schedule as
+    real dated rows ("Review Kindergarten 2026 transition schedule attachment
+    and arrange pick-up/drop-off for Sept 10-16"). The email was in-window,
+    captured and extracted; the TAGGER never put it in the class, so the
+    grader graded nothing and the denominator stayed empty.
+
+    Two independent mechanisms in the tagging stage, both fixed here:
+
+      1. NO FLOOR. Tagging is one snippet-only model call and nothing else.
+         Its phase_in bullet names only "staggered-start / phase-in", which
+         is not what schools write ("transition schedule", "gradual entry",
+         "soft start", "orientation week"). A model that shrugs on the
+         snippet silently exempts the email from the audit forever, and the
+         same shrug is invisible in the output.
+      2. WHOLE-BATCH LOSS. A tag batch that raises (that same run: "tag_
+         batch_14: JSONDecodeError") `continue`s, so 20 emails get NO tags at
+         all — and build_scorecard still prints tagged=0 for every class with
+         no per-class trace that 20 emails were never asked about. The floor
+         runs over ALL in-window mail after the batch loop, so it also
+         re-tags emails a failed batch dropped, and counts.tag_unmeasured_
+         emails now states the loss out loud.
+
+    MEASUREMENT-INSTRUMENT ONLY (moratorium-clean): no scanner tier, no
+    filter, no parser or render change, nothing customer-facing. Read at call
+    time; OFF = the original prompt bytes and no floor, i.e. byte-identical
+    audit behavior."""
+    from user_config import env_flag
+    return env_flag('CLASS_AUDIT_PHASE_IN_FLOOR', default_on=False)
+
+
+def _tag_system():
+    """The tag-pass system prompt for this run (flag-selected, call time)."""
+    return (_TAG_SYSTEM_PHASE_IN_V2 if _phase_in_floor_enabled()
+            else _TAG_SYSTEM)
+
+
+# A floor match requires SCHOOL/CHILD CONTEXT somewhere in
+# subject+sender+snippet. Without it, "we'll phase in the new invoicing
+# system" from a vendor would tag, and an over-tagged denominator makes the
+# score look bad for a reason that has nothing to do with the product.
+_PHASE_IN_CONTEXT_RE = re.compile(
+    r'\b(school\w*|kindergart\w*|pre-?k\w*|prek\w*|pre-?school\w*|nursery|'
+    r'grade|grades|classroom\w*|homeroom|teacher\w*|student\w*|child|children|'
+    r'kid|kids|famil(?:y|ies)|parent\w*|camp|campers|daycare|day\s*care|'
+    r'montessori|elementary|lower\s+(?:division|school))\b',
+    re.IGNORECASE)
+
+# The sender alone can carry the context ("office@someprimaryschool.org") —
+# deliberately un-anchored, because a school domain is a compound word.
+_PHASE_IN_SENDER_CONTEXT_RE = re.compile(
+    r'school|academy|elementary|montessori|kindergart|preschool|k12|\.edu\b',
+    re.IGNORECASE)
+
+# STRONG — any ONE of these, with context, is a phase_in tag. Each entry is
+# (signal_name, pattern) so the audit can show WHY it tagged (receipts).
+_PHASE_IN_STRONG = (
+    ('phase_in', re.compile(
+        r'\bphas(?:e|ed|ing)[-\s]?in\b', re.IGNORECASE)),
+    ('phased_start', re.compile(
+        r'\bphased\s+(?:start|entry|entrance|schedule|opening|beginning)\b',
+        re.IGNORECASE)),
+    ('staggered_start', re.compile(
+        r'\bstagger(?:ed|ing)?\s+(?:start|starts|entry|entrance|arrival|'
+        r'arrivals|schedule|schedules|opening|beginning|days?|week)\b',
+        re.IGNORECASE)),
+    ('gradual_entry', re.compile(
+        r'\bgradual(?:ly)?\s+(?:entry|entrance|start|onboarding|transition|'
+        r'introduction|introduce)\b', re.IGNORECASE)),
+    ('soft_start', re.compile(
+        r'\bsoft\s+(?:start|opening|launch)\b', re.IGNORECASE)),
+    ('ramp_up_week', re.compile(
+        r'\bramp[-\s]?up\s+(?:week|weeks|days?|schedule|period)\b',
+        re.IGNORECASE)),
+    ('easing_in', re.compile(
+        r'\beasing\s+in(?:to)?\b', re.IGNORECASE)),
+    # "Kindergarten 2026 Transition Schedule" — the anchor specimen. Bounded
+    # gap, same line: "transition to middle school" must NOT match, and
+    # neither must a "schedule" two sentences below an unrelated transition.
+    ('transition_schedule', re.compile(
+        r'\btransition(?:al)?\b[^.\n]{0,40}?\b(?:schedule|schedules|calendar|'
+        r'plan|days|dates|week|weeks)\b'
+        r'|\b(?:schedule|schedules|calendar|plan)\b[^.\n]{0,40}?'
+        r'\btransition(?:al)?\b', re.IGNORECASE)),
+    ('orientation_week', re.compile(
+        r'\borientation\s+(?:week|weeks|days?|schedule)\b', re.IGNORECASE)),
+    ('first_week_schedule', re.compile(
+        r'\b(?:first|opening)\s+week\'?s?\s+(?:schedule|calendar|plan|hours|'
+        r'times|dismissal)\b'
+        r'|\bschedule\s+for\s+the\s+(?:first|opening)\s+(?:week|few\s+days|'
+        r'days)\b', re.IGNORECASE)),
+    ('entry_schedule', re.compile(
+        r'\b(?:entry|start-?up|start\s+up)\s+(?:schedule|plan|days|week)\b',
+        re.IGNORECASE)),
+)
+
+# WEAK — a ramp signal and a first-week signal must BOTH appear. Either alone
+# is ordinary school mail: "half day Friday" is a closure, "first day of
+# school" is welcome_back. Together they are the class.
+_PHASE_IN_WEAK_RAMP = (
+    ('half_days', re.compile(
+        r'\bhalf[-\s]?days?\b|\bhalf[-\s]?day\s+schedule\b', re.IGNORECASE)),
+    ('shortened_days', re.compile(
+        r'\b(?:shortened|partial|abbreviated|modified)\s+'
+        r'(?:day|days|schedule|schedules|hours)\b', re.IGNORECASE)),
+    ('by_group', re.compile(
+        r'\bsmall\s+groups?\b|\bgroup\s+[ab12]\b|\bby\s+group\b|'
+        r'\bin\s+(?:two\s+|three\s+)?groups\b', re.IGNORECASE)),
+    ('attends_on_days', re.compile(
+        r'\b(?:child|children|student|students|they)\s+(?:will\s+)?'
+        r'attends?\s+on\b'
+        r'|\battends?\s+on\s+(?:these|the\s+following|their\s+assigned)\b',
+        re.IGNORECASE)),
+)
+
+_PHASE_IN_WEAK_FIRSTWEEK = (
+    ('first_week', re.compile(
+        r'\bfirst\s+(?:few\s+)?(?:week|weeks|days)\b', re.IGNORECASE)),
+    ('first_day_of_school', re.compile(
+        r'\bfirst\s+day\s+of\s+(?:school|kindergarten|pre-?k|classes)\b',
+        re.IGNORECASE)),
+    ('start_of_year', re.compile(
+        r'\b(?:start|beginning)\s+of\s+(?:the\s+)?(?:school\s+)?year\b',
+        re.IGNORECASE)),
+    ('new_students', re.compile(
+        r'\bnew\s+students?\b|\bincoming\s+(?:kindergart\w+|students|'
+        r'families)\b', re.IGNORECASE)),
+)
+
+
+def phase_in_floor_signals(subject, snippet='', sender=''):
+    """Deterministic phase_in evidence in an email's tag-pass fields.
+
+    Pure: same three fields the model sees (subject, sender, snippet), no I/O,
+    no flag read — the caller owns the flag. Returns the list of matched
+    signal names (receipts for the audit), empty when the email is not a
+    phase_in on the surface. A match needs school/child CONTEXT plus either
+    one STRONG signal or one ramp + one first-week signal.
+    """
+    blob = ' '.join(str(x or '') for x in (subject, sender, snippet))
+    if not blob.strip():
+        return []
+    if not (_PHASE_IN_CONTEXT_RE.search(blob)
+            or _PHASE_IN_SENDER_CONTEXT_RE.search(str(sender or ''))):
+        return []
+    hits = [name for name, rx in _PHASE_IN_STRONG if rx.search(blob)]
+    if hits:
+        return hits
+    ramp = [name for name, rx in _PHASE_IN_WEAK_RAMP if rx.search(blob)]
+    week = [name for name, rx in _PHASE_IN_WEAK_FIRSTWEEK if rx.search(blob)]
+    if ramp and week:
+        return ramp + week
+    return []
+
 
 def _default_tag_batch(entries, model, client=None, temperature=_UNSET):
     """Tag one batch of {'subject','sender','snippet'} dicts. Injectable.
@@ -251,7 +441,7 @@ def _default_tag_batch(entries, model, client=None, temperature=_UNSET):
             f"Sender: {e.get('sender') or ''}\n"
             f"Snippet: {(e.get('snippet') or '')[:300]}\n"
         )
-    prompt = _TAG_SYSTEM + "\n\n" + "\n".join(lines)
+    prompt = _tag_system() + "\n\n" + "\n".join(lines)
     create_kwargs = {
         'model': model, 'max_tokens': 2000,
         'messages': [{"role": "user", "content": prompt}],
@@ -1027,6 +1217,11 @@ def run_class_audit(user_id, start_date, end_date,
                                       temperature=audit_temperature_sent)
     tags_by_id = {}
     tag_failures = 0
+    # Emails a FAILED tag batch never asked the model about. Before this the
+    # loss was only visible as a batch count at the top of the payload, while
+    # every class printed a confident tagged=N underneath it. The anchor run
+    # lost 20 emails this way and still published a per-class scorecard.
+    tag_unmeasured_ids = set()
     # Diagnosability (2026-07-30): batch failures were print-only, so a
     # 20/20-failed run reported "degraded" with no reachable cause (Render
     # logs are not queryable from the outside). Carry the first few
@@ -1049,6 +1244,8 @@ def run_class_audit(user_id, start_date, end_date,
                   f'failed: {e}')
             _note_error(f'tag_batch_{i // TAG_BATCH_SIZE}', e)
             tag_failures += 1
+            tag_unmeasured_ids.update(
+                m.get('id') for m in chunk if m.get('id'))
             continue
         rows = {}
         for row in (res.get('emails') or []):
@@ -1061,6 +1258,36 @@ def run_class_audit(user_id, start_date, end_date,
                        if c in SEPTEMBER_CLASSES]
             if classes:
                 tags_by_id[m.get('id')] = classes
+
+    # --- deterministic phase_in FLOOR (CLASS_AUDIT_PHASE_IN_FLOOR) ---------
+    # Unioned into the model's tags over ALL in-window mail, so it also
+    # recovers emails a FAILED tag batch never asked about. Never removes a
+    # model tag — recall only, and precision is carried by
+    # phase_in_floor_signals' context + strong/weak structure. Fail-open: a
+    # regex explosion leaves the model's tags exactly as they were.
+    phase_in_floor = _phase_in_floor_enabled()
+    floor_signals_by_id = {}
+    floor_added = 0
+    if phase_in_floor:
+        for m in meta:
+            gid = m.get('id')
+            if not gid:
+                continue
+            try:
+                sigs = phase_in_floor_signals(m.get('subject'),
+                                              m.get('snippet'),
+                                              m.get('sender'))
+            except Exception as e:
+                print(f'[class-audit] phase_in floor failed on {gid}: {e}')
+                _note_error('phase_in_floor', e)
+                continue
+            if not sigs:
+                continue
+            floor_signals_by_id[gid] = sigs
+            existing = list(tags_by_id.get(gid) or [])
+            if 'phase_in' not in existing:
+                tags_by_id[gid] = existing + ['phase_in']
+                floor_added += 1
 
     tagged_meta = [m for m in meta if m.get('id') in tags_by_id]
 
@@ -1224,13 +1451,19 @@ def run_class_audit(user_id, start_date, end_date,
             results[cls] = score_email_class(cls, demands, extracted,
                                              captured,
                                              resolve_kid=_resolve_signal_kid)
-        email_rows.append({
+        row = {
             'id': gid, 'subject': m.get('subject'),
             'sender': m.get('sender'),
             'captured': captured,
             'classes': tags_by_id.get(gid) or [],
             'results': results,
-        })
+        }
+        # Which deterministic signals put this email in phase_in, so a floor
+        # tag is always eyeball-checkable ("was that really a phase-in?")
+        # rather than an unexplained row in the denominator.
+        if floor_signals_by_id.get(gid):
+            row['phase_in_floor_signals'] = floor_signals_by_id[gid]
+        email_rows.append(row)
 
     scorecard = build_scorecard(email_rows)
 
@@ -1255,6 +1488,13 @@ def run_class_audit(user_id, start_date, end_date,
             'captured': len(captured_ids),
             'tagged': len(tagged_meta),
             'tag_batch_failures': tag_failures,
+            # Emails a failed tag batch never asked the model about. A
+            # per-class tagged=0 next to a positive number here is UNMEASURED,
+            # not a clean zero (the anchor 2026-07 run: 20).
+            'tag_unmeasured_emails': len(tag_unmeasured_ids),
+            # Emails the deterministic floor added to phase_in that the model
+            # did not tag (0 when CLASS_AUDIT_PHASE_IN_FLOOR is off).
+            'phase_in_floor_added': floor_added,
             'demand_batch_failures': demand_failures,
             'extracted_events': len(parsed['events']),
             'extracted_actions': len(parsed['action_items']),
@@ -1286,6 +1526,10 @@ def run_class_audit(user_id, start_date, end_date,
             'season_start_extraction': _flag_state(
                 'claude_parser', '_season_start_extraction_enabled'),
             'class_audit_exonerate_dropped': exonerate_dropped,
+            # Which TAGGER produced this scorecard. A phase_in number from a
+            # run with this off measured the narrow two-phrase prompt and no
+            # floor; it is not comparable to one with it on.
+            'class_audit_phase_in_floor': phase_in_floor,
             # The dup_metrics block is this flag's flip condition — a
             # scorecard's duplicate counts are meaningless without knowing
             # which dedup behavior produced them.
