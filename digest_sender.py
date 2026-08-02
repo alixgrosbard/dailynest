@@ -2599,6 +2599,32 @@ def _program_prefix_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _hidden_org_pill_enabled() -> bool:
+    """HIDDEN_ORG_PILL_ENABLED. DEFAULT OFF. Founder complaint 2026-08-02 reading
+    her own /digest/hidden page: "it's hard to know about the other items when it
+    doesn't list the event or organization name." The rows there are raw stored
+    titles ("Session 2", "Week 8 Start (All Locations)", "Week 10 End (Aug
+    17-21)") - faithful to the source email and unreadable on their own, because
+    the camp or school that owns them appears nowhere on the row.
+
+    ON renders the org as a SEPARATE display-only pill beside the existing kid
+    pill, both on /digest/hidden and (as a subject fallback) in the digest's own
+    Hidden footer phrase. Nothing is stored, no suppression / attribution / dedup
+    decision moves, and no title is mutated - a separate pill cannot stutter into
+    "Ramapo Country Day Camp: Ramapo Green Out", which is why the title-prefix
+    route was rejected.
+
+    PARTIAL DEPENDENCY, deliberately NOT registered as a chain: resolution runs
+    through _v2_extract_org_name, whose DOMAIN tiers (registered-org match -
+    including the ecfs.org -> "Ethical Culture Fieldston" acronym path - and the
+    curated map) are themselves gated by PROGRAM_PREFIX_ENABLED. With that flag
+    off this one still resolves orgs from an org-shaped sender DISPLAY name and
+    from _v2_org_from_subject, so it is not a true chain; expect fewer pills.
+    Read at call time. OFF = byte-identical."""
+    v = (os.environ.get('HIDDEN_ORG_PILL_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _program_prefix_domain_guess_enabled() -> bool:
     """Approach 3 of the program-prefix domain derivation — the HEURISTIC
     single-clean-token fallback (e.g. 'ramaquois.com' -> 'Ramaquois'). DEFAULT
@@ -13099,6 +13125,70 @@ class DigestSender:
             f'</p></div>'
         )
 
+    def _v2_subject_org_for_label(self, source_subject: str) -> str:
+        """_v2_org_from_subject with one SUBJECT-PATH-ONLY numeric guard, for the
+        display-only org label.
+
+        _v2_org_from_subject was tuned for a single narrow caller
+        (_v2_generic_title_org_prefix, which only ever runs on "Lesson
+        cancelled"-shaped titles), so on ordinary hidden-item subjects it happily
+        returns date / session / year fragments:
+            "Re: Announcing our 2026 Fall UWS Schedule!" -> "Announcing Our 2026 Fall UWS"
+            "Fwd: Week 10 End (Aug 17-21)"               -> "Week 10 End (aug 17-21)"
+        Those are wrong orgs, and a wrong org is not a cheap mistake here. A
+        digit in a SUBJECT-derived candidate is essentially always a
+        date/session/year, so drop it. Structural, not a vocabulary list.
+
+        NOT applied to the sender path, where a numeral can be the real name
+        ("PS 87", "Troop 1234") and the registered-org / curated / display-name
+        tiers are already high-precision. Fail-open to ''."""
+        try:
+            cand = (self._v2_org_from_subject(source_subject) or '').strip()
+            return '' if re.search(r'\d', cand) else cand
+        except Exception:
+            return ''
+
+    def _v2_hidden_item_org(self, item: dict) -> str:
+        """DISPLAY-ONLY org label for one hidden item, for the org pill on
+        /digest/hidden. Returns '' whenever we can't name the org confidently -
+        the caller renders NOTHING in that case, never an empty pill or an
+        "Unknown" placeholder.
+
+        Same two-helper chain _v2_generic_title_org_prefix already uses, in the
+        same order:
+          1. _v2_extract_org_name(source_sender) - registered-org match
+             (incl. the acronym path), curated map, org-shaped display name.
+          2. _v2_org_from_subject(source_subject) when the sender yields nothing.
+        Step 2 is load-bearing, not a nicety: a large share of real school mail
+        is forwarded or sent BY ANOTHER PARENT from a personal gmail, where the
+        sender resolves to nothing and the org lives only in the subject.
+
+        Stutter guard: if the resolved org is already plainly in the title we
+        return '' and show no pill. Reused comparator (_v2_org_in_title, whole-
+        word distinctive tokens) rather than a new one - a false negative here
+        costs a duplicated word, a wrong org costs trust, so the test stays
+        simple and only a clear match suppresses.
+
+        Pure + fail-open: reads nothing, writes nothing, any error -> ''."""
+        try:
+            if not _hidden_org_pill_enabled():
+                return ''
+            it = item or {}
+            org = self._v2_extract_org_name(it.get('source_sender') or '') or ''
+            if not org:
+                org = self._v2_subject_org_for_label(
+                    it.get('source_subject') or '')
+            org = (org or '').strip()
+            if not org:
+                return ''
+            title = (it.get('title') or it.get('task') or '').strip()
+            if self._v2_org_in_title(org, title):
+                return ''
+            return org
+        except Exception as e:
+            print(f"[hidden-org-pill] skipped (non-fatal): {e}")
+            return ''
+
     def _v2_hidden_reason_phrase(self, item: dict) -> str:
         """Map a single hidden item's reason/sender to a short human phrase
         for the named Hidden footer (brief item 8): 'a promo from the karate
@@ -13113,6 +13203,16 @@ class DigestSender:
             org = self._v2_extract_org_name(item.get('source_sender') or '') or ''
         except Exception:
             org = ''
+        # HIDDEN_ORG_PILL_ENABLED: same sender -> subject chain the review page
+        # uses, so a forwarded / parent-sent thread ("P+T Weekly Announcements"
+        # from a personal gmail) can still name the org here. Flag OFF leaves
+        # this phrase byte-identical.
+        if not org and _hidden_org_pill_enabled():
+            try:
+                org = self._v2_subject_org_for_label(
+                    item.get('source_subject') or '')
+            except Exception:
+                org = ''
         _promo_reasons = ('marketing', 'promo', 'promotions',
                           'marketing_sender', 'family_noise')
         if any(r in reason for r in ('promo', 'marketing')):

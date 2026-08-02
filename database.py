@@ -10224,6 +10224,57 @@ class Database:
             print(f"[DB] restore_action_date failed: {e}")
             return False
 
+    def repair_availability_actionable(self, user_id: str,
+                                       item_id: str) -> bool:
+        """REPAIR (2026-08-02, one-time): force parent_actionable = 1 on ONE
+        stored action item that the pre-fix apply_availability_deadline_guard
+        silently deleted.
+
+        THE CASUALTY CLASS: that guard nulled the deadline WITHOUT forcing
+        parent_actionable = 1 (the invariant now stated in todo_promotion.py and
+        enforced by both sanctioned strip sites). A DATED action renders in the
+        digest's dated sections whatever its parent_actionable value; an UNDATED
+        one renders only if todo_promotion.on_your_list_member passes it, which
+        requires parent_actionable == '1'. So every row that guard touched with
+        parent_actionable NULL stopped rendering: not dismissed, not hidden, not
+        in the recoverable Hidden footer, not in any count. The code fix (main
+        499a631) protects new mail; this recovers the rows already broken.
+
+        EVERY GUARD IS RE-CHECKED INSIDE THIS UPDATE's OWN WHERE, not just by
+        the caller's pre-filter, so a concurrent change wins the race:
+          * parent_actionable IS NULL   -> never overwrite a deliberate 0 (a
+            classifier's real "not for the parent" verdict) or an existing 1.
+          * deadline empty              -> only the undated population is at
+            risk; a row that got a real date back needs nothing from us.
+          * dismissed_at IS NULL, done not set, hidden_at IS NULL -> a parent
+            who acted on the row in the meantime is not overridden.
+
+        Idempotent by construction: a successful write makes parent_actionable
+        non-NULL, so the same row can never match twice.
+
+        This can only make a row RENDER, never remove one, so it needs no flag.
+        Deliberately NOT added to dual_write.WRITE_METHODS: it is a one-time
+        repair driven by an admin endpoint, not a pipeline write path.
+
+        Returns True when this row was actually repaired. Never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET parent_actionable = 1 "
+                    "WHERE item_id = ? AND user_id = ? "
+                    "  AND parent_actionable IS NULL "
+                    "  AND (deadline IS NULL OR TRIM(deadline) = '') "
+                    "  AND dismissed_at IS NULL "
+                    "  AND (done IS NULL OR done = 0) "
+                    "  AND hidden_at IS NULL",
+                    (item_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] repair_availability_actionable failed: {e}")
+            return False
+
     def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
         """Return all hidden items (events + actions) for this user
         whose hidden_at is >= since_iso. Used by the digest's "We hid
@@ -10306,6 +10357,43 @@ class Database:
                               if not _pkg_noise(a.get('task') or '')]
         except Exception as _pe:
             print(f"[DB] hidden-box package-pickup filter skipped: {_pe}")
+        return out
+
+    def get_event_senders(self, user_id: str, event_ids: list) -> dict:
+        """READ-ONLY {event_id: source_sender} for this user's pending events.
+
+        Exists so the /digest/hidden org pill (HIDDEN_ORG_PILL_ENABLED) can
+        resolve a sender without widening get_hidden_items_for_user_since's
+        returned shape - that dict also feeds the digest's Hidden footer, whose
+        _v2_hidden_reason_phrase already reads 'source_sender', so adding the key
+        there would change sent email with the pill flag OFF. Kept separate and
+        called only when the flag is on.
+
+        action_items has no source_sender column, so actions are not covered.
+        Fail-open to {} - a missing sender just means no pill."""
+        ids = [str(i) for i in (event_ids or []) if i]
+        if not user_id or not ids:
+            return {}
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                # Chunked so a long hidden list can't blow SQLite's variable cap.
+                for start in range(0, len(ids), 400):
+                    chunk = ids[start:start + 400]
+                    placeholders = ','.join('?' for _ in chunk)
+                    cursor.execute(
+                        f"""SELECT event_id, source_sender
+                            FROM pending_events
+                            WHERE user_id = ? AND event_id IN ({placeholders})""",
+                        (user_id, *chunk),
+                    )
+                    for row in cursor.fetchall():
+                        if row[1]:
+                            out[row[0]] = row[1]
+        except Exception as e:
+            print(f"[DB] get_event_senders failed: {e}")
+            return {}
         return out
 
     def is_event_hidden(self, event_id: str) -> bool:

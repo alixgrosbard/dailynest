@@ -10916,6 +10916,47 @@ def hidden_items_review_route():
         print(f"[hidden-review] load failed for {user_id}: {e}")
         hidden = {'events': [], 'actions': []}
 
+    # HIDDEN_ORG_PILL_ENABLED (founder 2026-08-02): "it's hard to know about the
+    # other items when it doesn't list the event or organization name." Rows here
+    # are the RAW STORED TITLE ("Session 2", "Week 8 Start (All Locations)") with
+    # no org anywhere. Resolve one for a separate DISPLAY-ONLY pill; nothing is
+    # written and no title is mutated. Flag OFF: neither branch runs, no extra
+    # query, page bytes unchanged.
+    from digest_sender import (
+        DigestSender, _hidden_org_pill_enabled as _org_pill_on)
+    _org_pill = _org_pill_on()
+    _org_sender = {}
+    _org_resolver = None
+    if _org_pill:
+        try:
+            _org_sender = db.get_event_senders(
+                user_id,
+                [ev.get('event_id') or ev.get('_event_id') or ''
+                 for ev in (hidden.get('events') or [])],
+            ) or {}
+        except Exception as e:
+            print(f"[hidden-review] sender lookup failed for {user_id}: {e}")
+            _org_sender = {}
+        try:
+            _org_resolver = DigestSender(
+                None, request.host_url.rstrip('/'), db, user_id=user_id)
+        except Exception as e:
+            print(f"[hidden-review] org resolver init failed for {user_id}: {e}")
+            _org_resolver = None
+
+    def _org_for(item, sender=''):
+        """'' whenever we can't name the org -> the row renders no pill at all.
+        An empty pill is worse than no pill."""
+        if not _org_resolver:
+            return ''
+        try:
+            probe = dict(item or {})
+            if sender:
+                probe['source_sender'] = sender
+            return _org_resolver._v2_hidden_item_org(probe) or ''
+        except Exception:
+            return ''
+
     base_url = request.host_url.rstrip('/')
     rows = []
     for ev in (hidden.get('events') or []):
@@ -10926,7 +10967,7 @@ def hidden_items_review_route():
         kid = (ev.get('child') or 'Family').strip() or 'Family'
         add_url = signed_unhide_url(base_url, user_id, 'event', eid) or \
             f'{base_url}/digest/unhide/event/{eid}?u={user_id}'
-        rows.append((kid, title, add_url))
+        rows.append((kid, title, add_url, _org_for(ev, _org_sender.get(eid, ''))))
     for ac in (hidden.get('actions') or []):
         aid = ac.get('item_id') or ac.get('_action_id') or ''
         task = (ac.get('task') or '').strip()
@@ -10935,9 +10976,23 @@ def hidden_items_review_route():
         kid = (ac.get('child') or 'Family').strip() or 'Family'
         add_url = signed_unhide_url(base_url, user_id, 'action', aid) or \
             f'{base_url}/digest/unhide/action/{aid}?u={user_id}'
-        rows.append((kid, task, add_url))
+        rows.append((kid, task, add_url, _org_for(ac)))
 
     from markupsafe import escape as _esc
+
+    def _org_pill_html(org):
+        # Same pill geometry as the kid pill next to it; Blue Soft / Blue Deep
+        # from BRAND.md (the school-pill pair) so the two read as different
+        # fields at a glance. No org -> empty string, never an empty pill.
+        if not org:
+            return ''
+        return (
+            f'<span style="display:inline-block;background:#DCE7FB;color:#3565C7;'
+            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'letter-spacing:0.5px;border-radius:6px;padding:2px 8px;'
+            f'margin-right:8px;">{_esc(org)}</span>'
+        )
+
     if rows:
         row_html = ''.join(
             f'<tr><td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
@@ -10945,13 +11000,14 @@ def hidden_items_review_route():
             f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
             f'letter-spacing:0.5px;border-radius:6px;padding:2px 8px;margin-right:8px;">'
             f'{_esc(kid)}</span>'
+            f'{_org_pill_html(org)}'
             f'<span style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'color:#1A1A1F;">{_esc(title)}</span>'
             f'<a href="{_esc(add_url)}" style="float:right;background:#4A7AE5;color:#fff;'
             f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
             f'text-decoration:none;border-radius:999px;padding:6px 16px;">Add</a>'
             f'</td></tr>'
-            for kid, title, add_url in rows
+            for kid, title, add_url, org in rows
         )
         body = (
             f'<p style="font-family:Nunito,sans-serif;font-size:15px;color:#4A4A52;'
@@ -16286,6 +16342,257 @@ def admin_repair_availability_deadlines():
                  'strip the appended "(available starting ...)" note from '
                  'task text -- remove that by hand if you restore a row.'),
     }
+    return jsonify(resp), 200
+
+
+# The EXACT parenthetical apply_availability_deadline_guard appends to task
+# text: f'{task} ({note[0].lower()}{note[1:]})' where note is
+# f'Available starting {Month} {D}'. Display-only classification of WHICH
+# branch of the guard produced a candidate row; it never gates the repair.
+_AVAIL_NOTE_APPENDED_RE = re.compile(
+    r'\(available starting [A-Za-z]+ \d{1,2}\)\s*$', re.IGNORECASE)
+
+_REPAIR_ACTIONABLE_DEFAULT_LIMIT = 200
+_REPAIR_ACTIONABLE_HARD_LIMIT = 500
+
+
+@app.route('/admin/repair-availability-actionable')
+def admin_repair_availability_actionable():
+    """REPAIR TOOL (2026-08-02): recover the action items the pre-fix
+    apply_availability_deadline_guard SILENTLY DELETED, by setting
+    parent_actionable = 1 on exactly that population.
+
+    THE BUG (code fix already merged, main 499a631): that guard nulled an
+    action's deadline without forcing parent_actionable = 1. A DATED action
+    renders in the digest's dated sections whatever its parent_actionable
+    value; an UNDATED one renders only if todo_promotion.on_your_list_member
+    passes it, and that requires parent_actionable == '1'. So the rows it
+    touched with parent_actionable NULL stopped rendering entirely -- not
+    dismissed, not hidden, not in the recoverable Hidden footer, not in any
+    count. The merged fix protects NEW mail. This is the backfill for the rows
+    already broken.
+
+    THE POPULATION (deterministic, no AI -- this is a predicate, not a
+    judgment call). Open, undated, never-classified action items whose task
+    text carries the availability marker:
+        deadline empty
+        AND parent_actionable IS NULL   (nobody ever decided -- NOT a
+                                         deliberate 0)
+        AND dismissed_at IS NULL AND not done AND hidden_at IS NULL
+        AND lower(task) LIKE '%available%'
+
+    WHY '%available%' AND NOT THE TIGHTER MARKER. The guard's own append is
+    the parenthetical '(available starting July 31)' -- matched here by
+    _AVAIL_NOTE_APPENDED_RE -- which looks like the precise identifier. It is
+    not sufficient, because the guard appends that note only
+    `if 'available' not in task.lower()`. A task that ALREADY said "available"
+    (e.g. "Wait for Katie to send available dates") had its deadline stripped
+    and got NO note, so an anchored-parenthetical predicate would miss exactly
+    the branch where the guard left no fingerprint. The two markers are
+    therefore nested, not complementary, and '%available%' is the tightest
+    predicate that covers both branches. Each row is reported with which
+    marker matched (`marker`), so the split is auditable from the response
+    without changing what gets repaired.
+
+    DELIBERATELY NOT WIDENED to the fleet's other undated parent_actionable
+    IS NULL rows. That is a different, mostly-junk population and stamping it
+    is a separate founder decision. Do NOT reach for
+    /admin/todo/classify-undated as the repair either: its write is
+    `WHERE parent_actionable IS NULL`, so a 0 it writes is permanent and
+    nothing re-examines it -- and on a dry run it marked members of THIS
+    population DROP.
+
+    GUARDS ARE RE-CHECKED AT WRITE TIME inside
+    db.repair_availability_actionable's own UPDATE ... WHERE, not just by this
+    route's SELECT, so a concurrent dismiss / done / hide / classification
+    wins the race. A row refused by the write guard is reported as
+    `refused_by_write_guard`, never silently counted as repaired.
+
+    IDEMPOTENT: a repaired row's parent_actionable is no longer NULL, so it
+    cannot match the selector again. A second run reports 0 candidates.
+
+    NO FLAG, same reasoning the reviewer accepted for the merged code fix:
+    this can only make a row RENDER, never remove one, and it repairs our own
+    bug. Nothing is deleted and nothing is hidden.
+
+    SYNCHRONOUS, and bounded so that is safe on the single gunicorn worker:
+    one bounded SELECT over action_items (no join fan-out, no Gmail fetch, no
+    model call, no network of any kind) plus at most &limit single-row
+    UPDATEs. &limit defaults to 200 and is hard-capped at 500; the real
+    population is 11. That is milliseconds of work, unlike
+    /admin/unhide-judge-participant which threads because it does ~1,700 rows
+    of regex replay.
+
+    Usage:
+      /admin/repair-availability-actionable?key=...              -> DRY RUN
+      /admin/repair-availability-actionable?key=...&execute=1    -> apply
+      &user=<email>   -> scope to one user (omit = all users)
+      &limit=N        -> cap rows examined (default 200, max 500)
+
+    Every applied row writes an editor_actions row (action=
+    'availability_actionable_repair', from_value=NULL, to_value='1',
+    reason_class='availability_actionable_repair_tool') and a
+    digest_quality_events row (kind='auto_fixed'). UNDO, if one is ever
+    wanted: UPDATE action_items SET parent_actionable = NULL WHERE item_id IN
+    (SELECT item_id FROM editor_actions WHERE action =
+    'availability_actionable_repair').
+
+    Fail-closed on a missing/wrong ADMIN_KEY. Fail-soft per row.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    try:
+        limit = int(request.args.get('limit')
+                    or _REPAIR_ACTIONABLE_DEFAULT_LIMIT)
+    except (TypeError, ValueError):
+        limit = _REPAIR_ACTIONABLE_DEFAULT_LIMIT
+    limit = max(1, min(limit, _REPAIR_ACTIONABLE_HARD_LIMIT))
+
+    import sqlite3 as _sq
+    db = Database()
+
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u.get('id') or u.get('user_id')
+
+    # ONE selector, used by both the dry run and the execute path (they are the
+    # same request), so a preview can never measure a different set than the
+    # write touches. Fetch limit+1 purely to detect truncation.
+    sql = ("SELECT a.item_id, a.user_id, a.task, a.child_name, "
+           "       a.source_subject, a.source_email_id, a.created_at, "
+           "       u.email AS user_email "
+           "  FROM action_items a "
+           "  LEFT JOIN users u ON u.id = a.user_id "
+           " WHERE (a.deadline IS NULL OR TRIM(a.deadline) = '') "
+           "   AND a.parent_actionable IS NULL "
+           "   AND a.dismissed_at IS NULL "
+           "   AND (a.done IS NULL OR a.done = 0) "
+           "   AND a.hidden_at IS NULL "
+           "   AND LOWER(a.task) LIKE '%available%' ")
+    params = []
+    if scope_uid:
+        sql += "   AND a.user_id = ? "
+        params.append(scope_uid)
+    sql += " ORDER BY a.item_id LIMIT ?"
+    params.append(limit + 1)
+
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            candidates = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    except Exception as e:                               # noqa: BLE001
+        return {'error': f'candidate query failed: {e}'}, 500
+
+    truncated = len(candidates) > limit
+    candidates = candidates[:limit]
+
+    rows = []
+    repaired = 0
+    refused = 0
+    errored = 0
+    by_marker = {'availability_note_appended': 0, 'available_word_only': 0}
+    for c in candidates:
+        task = c.get('task') or ''
+        marker = ('availability_note_appended'
+                  if _AVAIL_NOTE_APPENDED_RE.search(task)
+                  else 'available_word_only')
+        by_marker[marker] += 1
+        entry = {
+            'item_id': c.get('item_id'),
+            'user_id': c.get('user_id'),
+            'user': c.get('user_email'),
+            'task': task,
+            'kid': c.get('child_name'),
+            'subject': c.get('source_subject'),
+            'created_at': str(c.get('created_at') or ''),
+            'marker': marker,
+            'why': ('undated + parent_actionable IS NULL + availability marker '
+                    '-> on_your_list_member rejects it, so it renders nowhere'),
+            'before': {'parent_actionable': None},
+        }
+        if not execute:
+            entry['will_repair'] = True
+            rows.append(entry)
+            continue
+        try:
+            ok = db.repair_availability_actionable(c.get('user_id'),
+                                                   c.get('item_id'))
+        except Exception as e:                           # noqa: BLE001 fail-soft
+            entry['repaired'] = False
+            entry['error'] = str(e)[:200]
+            errored += 1
+            rows.append(entry)
+            continue
+        if not ok:
+            entry['repaired'] = False
+            entry['refused_by_write_guard'] = True
+            entry['note'] = ('the row changed between the scan and the write '
+                             '(dismissed / done / hidden / classified / '
+                             're-dated) -- left exactly as it was')
+            refused += 1
+            rows.append(entry)
+            continue
+        entry['repaired'] = True
+        entry['after'] = {'parent_actionable': 1}
+        repaired += 1
+        db.log_editor_action(
+            user_id=c.get('user_id'), user_email=c.get('user_email'),
+            item_kind='action', item_id=str(c.get('item_id')),
+            action='availability_actionable_repair',
+            from_value=None, to_value='1',
+            reason_class='availability_actionable_repair_tool')
+        db.log_quality_event(
+            user_id=c.get('user_id'), user_email=c.get('user_email'),
+            kind='auto_fixed', detail='availability_actionable_repair')
+        print(f"[repair-actionable] {c.get('user_email')} "
+              f"action={c.get('item_id')} parent_actionable NULL -> 1 "
+              f"({marker}): {task[:70]!r}")
+        rows.append(entry)
+
+    if not execute:
+        print(f"[repair-actionable] DRY user={email or 'ALL'} "
+              f"candidates={len(candidates)} truncated={truncated} "
+              f"by_marker={by_marker}")
+
+    resp = {
+        'user': email or 'ALL',
+        'execute': execute,
+        'dry_run': not execute,
+        'limit': limit,
+        'truncated': truncated,
+        'candidates': len(candidates),
+        'by_marker': by_marker,
+        'predicate': ("deadline empty AND parent_actionable IS NULL AND "
+                      "dismissed_at IS NULL AND not done AND hidden_at IS NULL "
+                      "AND lower(task) LIKE '%available%'"),
+        'rows': rows,
+    }
+    if truncated:
+        resp['truncated_note'] = (
+            f'more than &limit={limit} rows matched; re-run with a higher '
+            f'&limit (max {_REPAIR_ACTIONABLE_HARD_LIMIT}) or scope with '
+            f'&user=<email>. Nothing beyond the cap was examined or written.')
+    if execute:
+        resp['repaired'] = repaired
+        resp['refused_by_write_guard'] = refused
+        resp['errors'] = errored
+        resp['undo'] = {
+            'audit_table': ("editor_actions WHERE action = "
+                            "'availability_actionable_repair'"),
+            'method': ("UPDATE action_items SET parent_actionable = NULL WHERE "
+                       "item_id IN (SELECT item_id FROM editor_actions WHERE "
+                       "action = 'availability_actionable_repair')"),
+        }
     return jsonify(resp), 200
 
 
@@ -34138,6 +34445,14 @@ _KNOWN_FLAGS = (
     # division/grade. Chained to NOTHING on purpose (see
     # digest_sender._enrollment_pill_enabled).
     ('ENROLLMENT_PILL_ENABLED', 'bool', None),
+    # Org pill on /digest/hidden + the Hidden footer's subject fallback
+    # (founder: "it's hard to know about the other items when it doesn't list
+    # the event or organization name"). Display only. NOT chained to
+    # PROGRAM_PREFIX_ENABLED even though that flag gates the domain/acronym
+    # tier inside _v2_extract_org_name: this one still resolves orgs from an
+    # org-shaped sender display name and from the subject, so reporting
+    # "effective: false" would be a lie about a pill that renders.
+    ('HIDDEN_ORG_PILL_ENABLED', 'bool', None),
     # Registered 2026-07-30: these six shipped today WITHOUT registry entries,
     # so /admin/flags could not report their state and the founder's own env
     # changes were unverifiable (R10 says registry absence means "unknown in

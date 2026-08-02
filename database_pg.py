@@ -9946,6 +9946,31 @@ class PostgresDatabase:
             print(f"[DB] hidden-box package-pickup filter skipped: {_pe}")
         return out
 
+    def get_event_senders(self, user_id: str, event_ids: list) -> dict:
+        """READ-ONLY {event_id: source_sender}. Twin of database.py's method -
+        see that docstring for why the /digest/hidden org pill reads senders here
+        instead of widening get_hidden_items_for_user_since. Fail-open to {}."""
+        ids = [str(i) for i in (event_ids or []) if i]
+        if not user_id or not ids:
+            return {}
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    """SELECT event_id, source_sender
+                       FROM pending_events
+                       WHERE user_id = %s AND event_id = ANY(%s)""",
+                    (user_id, ids),
+                )
+                for row in cursor.fetchall():
+                    if row['source_sender']:
+                        out[row['event_id']] = row['source_sender']
+        except Exception as e:
+            print(f"[DB] get_event_senders failed: {e}")
+            return {}
+        return out
+
     # ============ DIGEST SCHEDULING / BILLING-ELIGIBILITY / MISC ============
 
     def get_users_due_for_digest(self, current_time: datetime) -> List[Dict]:
