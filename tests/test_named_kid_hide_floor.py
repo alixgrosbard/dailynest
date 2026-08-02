@@ -87,6 +87,18 @@ def test_judge_relevance_also_floored(db, monkeypatch):
     assert _ev_hidden(database, 'e2') is False
 
 
+def test_camp_week_mismatch_also_floored(db, monkeypatch):
+    # Aug 1 punch list Fix 2 follow-up (dn-principal review): the new
+    # camp_week_authority cross-item hide is a heuristic comparing one
+    # stored row against another, same class as grade_mismatch/judge_relevance
+    # -- never silently drops a row the parent can see is about Jack.
+    monkeypatch.setenv('NAMED_KID_HIDE_FLOOR', '1')
+    database, uid = db
+    _ev(database, uid, 'e2b', "Jack's Week 6 Spirit Day")
+    assert database.mark_event_hidden(uid, 'e2b', 'camp_week_mismatch') is False
+    assert _ev_hidden(database, 'e2b') is False
+
+
 def test_no_named_kid_still_hides(db, monkeypatch):
     monkeypatch.setenv('NAMED_KID_HIDE_FLOOR', '1')
     database, uid = db

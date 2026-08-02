@@ -3600,6 +3600,54 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[membership-org] filter skipped (non-fatal): {_e}")
 
+                # (B4.5) Camp week-authority contradiction guard (Aug 1 punch
+                # list Fix 2, allisonrothbart). A camp-wide weekly newsletter
+                # ("Week 6 Spirit Day") stamps its OWN season week-count onto
+                # every family on its list, even one whose own registration-
+                # confirmed first day is still ten days off. When a "First Day
+                # of {camp}" anchor row is on file, any OTHER stored event about
+                # that SAME camp dated BEFORE the anchor that asserts a camp-
+                # wide week-number/in-session claim is unreliable for this
+                # family specifically — hide it RECOVERABLY (reason
+                # 'camp_week_mismatch') rather than let two flatly
+                # contradictory camp-status claims both render. Default OFF
+                # (CAMP_WEEK_AUTHORITY_GUARD_ENABLED), read at call time. Events
+                # only (this is a camp SCHEDULE contradiction, not an action-
+                # item concern). Fail-open: any error leaves parsed_data as-is.
+                try:
+                    import camp_week_authority as _cwa
+                    if _cwa.enabled():
+                        _cw_lists = ('events', 'coming_up')
+                        _cw_by_id = {}
+                        for _cwkey in _cw_lists:
+                            for _it in (parsed_data.get(_cwkey) or []):
+                                if isinstance(_it, dict) and _it.get('event_id'):
+                                    _cw_by_id.setdefault(_it['event_id'], _it)
+                        _cw_hits = _cwa.find_contradictions(list(_cw_by_id.values()))
+                        if _cw_hits:
+                            _cw_hide_ids = {h['event_id'] for h in _cw_hits if h.get('event_id')}
+                            _cw_hid = 0
+                            for _cwid in _cw_hide_ids:
+                                try:
+                                    if db.mark_event_hidden(user_id, _cwid, 'camp_week_mismatch'):
+                                        _cw_hid += 1
+                                except Exception as _cwh:
+                                    print(f"[camp-week-authority] mark_hidden failed "
+                                          f"for {_cwid}: {_cwh}")
+                            if _cw_hid:
+                                for _cwkey in _cw_lists:
+                                    _cwlst = parsed_data.get(_cwkey)
+                                    if isinstance(_cwlst, list) and _cwlst:
+                                        parsed_data[_cwkey] = [
+                                            _it for _it in _cwlst
+                                            if not (isinstance(_it, dict)
+                                                     and _it.get('event_id') in _cw_hide_ids)]
+                                print(f"[camp-week-authority] hid {_cw_hid} "
+                                      f"contradicting camp-week row(s) for "
+                                      f"{user.get('email')}: {_cw_hits}")
+                except Exception as _e:
+                    print(f"[camp-week-authority] guard skipped (non-fatal): {_e}")
+
                 # (C) Collapse duplicates + ladder source emails onto survivors
                 # (so the "why" can draw on EVERY email about the thing). Dismiss
                 # already applied in (A), so if this throws, suppression still

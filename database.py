@@ -425,6 +425,13 @@ def _reason_is_floored(reason: str) -> bool:
         return False
     if r == 'grade_mismatch':
         return True
+    # 'camp_week_mismatch' (Aug 1 punch list Fix 2 — camp_week_authority.py):
+    # a cross-item heuristic comparing one stored event's date/claim against
+    # another's, same class of "we inferred this, not the parent" hide as
+    # grade_mismatch/judge_relevance/duplicate — never silently drops a row
+    # the parent can see is about their named child.
+    if r == 'camp_week_mismatch':
+        return True
     # 'judge_relevance' AND its ':topic_rematch' child (durable-judgment
     # content-following hide) stay under the named-kid floor.
     if r.startswith('judge_relevance'):

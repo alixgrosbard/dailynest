@@ -191,6 +191,16 @@ def test_eventbrite_marketing_is_marketing():
     assert is_marketing_sender("noreply@em.eventbrite.com")
 
 
+def test_five_below_is_marketing():
+    """Aug 1 punch list Fix 1 (allison.hamilton33): a Five Below promo whose
+    wording didn't trip the content-keyword veto still needs to be caught by
+    domain alone, matching the exact real sender that slipped through."""
+    from attribution_rules import is_marketing_sender
+    assert is_marketing_sender('"Five Below" <reply@e.fivebelow.com>')
+    assert is_marketing_sender("reply@e.fivebelow.com")
+    assert is_marketing_sender("reply@email.fivebelow.com")
+
+
 def test_school_sender_is_not_marketing():
     """News from school is NOT marketing even if subdomain is news.*"""
     from attribution_rules import is_marketing_sender

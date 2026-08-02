@@ -34204,6 +34204,19 @@ _KNOWN_FLAGS = (
     # it -- chaining would report 'effective: false' for a send that still
     # fires. Preview it first at /admin/preview-signup-confirmation.
     ('SIGNUP_CONFIRMATION_EMAIL', 'bool', None),
+    # Bytes-per-item digest reduction (2026-08-02, laurajill.altman clip
+    # incident: 91,982 bytes > CLIP_HTML_WARN_BYTES=78,000). Swaps repeated
+    # verbatim inline `style="..."` strings on affordance links/separators
+    # for shared `.dn-*` classes in the digest's own <style> block
+    # (digest_sender._dn_style_attr / _dn_link_css_rules). Default OFF --
+    # safe to merge dark; do NOT flip in prod until a real test digest has
+    # been eyeballed in actual Gmail web, Gmail app, and Apple Mail (the
+    # class-only styling has no inline-style fallback for the small set of
+    # properties it covers, unlike this same template's .dn-container/
+    # .dn-pad/.dn-headline precedent, which always pairs a class with a
+    # full inline base -- risk is a client that doesn't honor the <style>
+    # block, particularly dn-tier-gap collapsing to zero width).
+    ('DIGEST_CSS_CLASS_LINKS_ENABLED', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),

@@ -219,6 +219,16 @@ _MARKETING_DOMAINS = (
     'shop.mattel.com',
     'pottery-barn-kids.com',
     'email.crateandbarrel.com',
+    # Founder spot-check 2026-08-01 (allison.hamilton33, Aug 1 punch list Fix
+    # 1): a Five Below promo ("free... customize... stickers & markers") had
+    # wording that didn't match the STRONG_NEGATIVE_KEYWORDS commerce veto in
+    # smart_scanner.py, so it slipped through content-only detection while two
+    # sibling Five Below emails (caught on keywords) were correctly hidden.
+    # Domain-based match closes that gap regardless of wording, same pattern
+    # as the other retail/toy brands above. (email.fivebelow.com needs no
+    # explicit entry -- already covered by the 'email.' subdomain-prefix rule
+    # below, since fivebelow.com doesn't get the .org/.edu school exemption.)
+    'e.fivebelow.com',
     # Public-attraction marketing newsletters — mass "what's on" blasts (Pride
     # month kickoff, Juneteenth, sing-alongs, garden tours) that get over-
     # extracted into a flood of Family events. Confirmed marketing senders, NOT
