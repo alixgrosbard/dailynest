@@ -46,7 +46,16 @@ ship:
      counts as resolved (deliberately narrow: success/state words only,
      never "due"/"closes");
   3. a negative cue BETWEEN the cue and the date vetoes it;
-  4. the date must sit at or after the cue in the SAME sentence;
+  4. the date must sit at or after the cue in the SAME sentence -- EXCEPT
+     when rule 2's resolved-cue lift applies to a BEGINS-FIRST cue (the
+     begin-verb precedes the program noun, "beginning September 1 for our
+     Fall Clinics"): there the date must sit at or after the NOUN, not the
+     verb, so "Registration is open beginning September 1 for Fall
+     Clinics" abstains instead of minting the registration-open date as
+     the clinics' start. The ordinary begins-first case with no admin cue
+     at all ("Starting October 1, our gymnastics classes meet Wednesdays")
+     is unaffected and keeps anchoring on the verb, because there the verb
+     genuinely leads;
   5. nothing is ever guessed — no resolvable date means no signal.
 
 2026-08 widening (September class audit measured `first_session` at 11% on
@@ -171,16 +180,30 @@ _NEG_CUE_RE = re.compile(
 # An admin cue (register/enroll/sign-up) that has ALREADY been given its
 # OWN state verb ("registration is open", "enrollment approved") rather
 # than stealing the begin-verb below. Real confirmation copy chains these
-# in one comma-joined sentence -- "Early bird registration is open for our
-# Fall Lacrosse Clinics, beginning September 13" -- where the admin clause
-# and the program-start clause are grammatically separate even though
-# there's no period between them. Deliberately narrow: only success/state
-# words. Never 'due'/'closes'/'closed' -- "Enrollment closes September 5"
-# keeps its veto, because that date IS the admin deadline, not a program
-# start. See find_first_sessions VETO 1 for how this is used: it only
-# lifts the veto when EVERY admin cue found is resolved this way, so a
-# sentence mixing a resolved and an unresolved admin cue ("registration is
-# open, but tuition is due October 1") still vetoes.
+# in one comma-joined sentence -- "Registration is open for our Fall
+# Lacrosse Clinics, beginning September 13" -- where the admin clause and
+# the program-start clause are grammatically separate even though there's
+# no period between them. Deliberately narrow: only success/state words.
+# Never 'due'/'closes'/'closed' -- "Enrollment closes September 5" keeps
+# its veto, because that date IS the admin deadline, not a program start.
+# NOTE: an early-bird-qualified opener ("Early bird registration is open
+# for...") still abstains -- "early bird" is its OWN, separate, always-
+# unresolvable neg cue (see _NEG_CUE_RE), so a sentence naming both stays
+# mix-vetoed even though "registration" itself resolved. That is correct,
+# not a gap: nothing here promises "any resolved registration mention"
+# clears every admin word in the sentence, only the ones that are the
+# resolved kind.
+#
+# See find_first_sessions VETO 1 for how this is used: it only lifts the
+# veto when EVERY admin cue found is resolved this way, so a sentence
+# mixing a resolved and an unresolved admin cue ("registration is open,
+# but tuition is due October 1") still vetoes. And when the lift happens
+# on a BEGINS-FIRST cue ("beginning September 1 for our Fall Clinics" --
+# verb before noun), the directional date search anchors on the NOUN, not
+# the verb -- see the ref_start comment in find_first_sessions for why:
+# without it, "Registration is open beginning September 1 for Fall
+# Clinics" would mint September 1 (when REGISTRATION opens) as if it were
+# the clinics' start.
 _ADMIN_RESOLVED_RE = re.compile(
     r'\b(?:register|registration|registering|sign[\s-]?ups?|signups?|'
     r'enroll(?:ment|ing|s)?)\b[^.!?;\n]{0,60}?\b'
@@ -399,18 +422,39 @@ def find_first_sessions(text, anchor=None):
         # October 1") still vetoes -- see _ADMIN_RESOLVED_RE's docstring.
         lead = sentence[:cue.start()]
         neg_hits = list(_NEG_CUE_RE.finditer(lead))
+        resolved_lift = False
         if neg_hits:
             resolved_starts = {m.start() for m in
                                 _ADMIN_RESOLVED_RE.finditer(lead)}
             if any(h.start() not in resolved_starts for h in neg_hits):
                 continue
+            resolved_lift = True
+        # ref_start is normally cue.start(): the date must sit at or after
+        # the cue. But when VETO 1 was just lifted by resolution AND the
+        # winning cue is BEGINS-FIRST (_BEGINS_PROGRAM_RE: the begin-verb
+        # precedes the program noun, e.g. "beginning September 1 for our
+        # Fall Clinics"), cue.start() sits at the VERB, which is BEFORE the
+        # noun it's supposed to govern. That lets a date that precedes the
+        # noun -- the admin action's own date -- bind to the program
+        # instead: "Registration is open beginning September 1 for Fall
+        # Clinics" would otherwise mint September 1 (when REGISTRATION
+        # opens) as the clinics' start. Anchor on the noun's own span
+        # instead in exactly this combination, so only a date that follows
+        # the noun can bind. The ordinary begins-first case with no admin
+        # cue at all ("Starting October 1, our gymnastics classes meet
+        # Wednesdays") never sets resolved_lift, so it is unaffected and
+        # keeps anchoring on the verb, where it belongs.
+        ref_start = cue.start()
+        if resolved_lift and cue.re is _BEGINS_PROGRAM_RE:
+            ref_start = cue.start(1)
         hits = [h for h in _dr.find_dates(sentence, anchor=anchor)
-                if h.get('start', 0) >= cue.start()]
+                if h.get('start', 0) >= ref_start]
         iso = ''
         if hits:
             h = hits[0]
-            # VETO 2 — an admin cue BETWEEN the cue and its date.
-            gap_start = max(cue.start(), min(cue.end(), h['start']))
+            # VETO 2 — an admin cue BETWEEN the cue (or, for the
+            # begins-first noun-anchor case above, the noun) and its date.
+            gap_start = max(ref_start, min(cue.end(), h['start']))
             if _NEG_CUE_RE.search(sentence[gap_start:h['start']]):
                 continue
             iso = h['date'] + (f" {h['time']}" if h.get('time') else '')
@@ -418,7 +462,7 @@ def find_first_sessions(text, anchor=None):
             # Relative-only phrasing the token scanner can't see ("first
             # practice is Monday"). date_reader.to_iso resolves it against the
             # email's own date and still never invents one.
-            tail = sentence[cue.start():]
+            tail = sentence[ref_start:]
             if _NEG_CUE_RE.search(tail):
                 continue
             iso = _dr.to_iso(tail, anchor=anchor) or ''

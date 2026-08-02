@@ -533,9 +533,42 @@ def test_camp_noun_karl_anthony_towns_basketball_camp():
     "This discount is reserved for early registrants until August 1.",
     # Open house stays excluded even with the wider noun/verb set.
     "Open house for the fall program on October 4.",
+    # review-phasein CONFIRMED FALSE POSITIVE (direct repro, pre-fix these
+    # minted the registration-open date as the program's first session):
+    # a BEGINS-FIRST cue ("beginning September 1") whose verb precedes the
+    # program noun, combined with a resolved admin cue ("registration is
+    # open"), let the date that precedes the noun -- REGISTRATION's own
+    # date -- bind to the program instead. September 1 is when
+    # registration opens, not when Fall Clinics / swim classes start.
+    "Registration is open beginning September 1 for Fall Clinics.",
+    "Registration is open beginning September 1 for our swim classes.",
 ])
 def test_widened_patterns_do_not_leak_on_admin_dates(text):
     assert fs.find_first_sessions(text, anchor=ANCHOR) == []
+
+
+def test_begins_first_resolved_lift_still_anchors_correctly_on_the_noun():
+    """Companion positive case to the false-positive fix above: when the
+    date genuinely follows the program noun instead of preceding it, the
+    begins-first + resolved-cue combination still fires correctly. Proves
+    the fix is a directional correction, not a new blanket veto on
+    begins-first + resolved cues."""
+    hits = fs.find_first_sessions(
+        "Registration is open for our Fall Lacrosse Clinics, beginning "
+        "September 13.", anchor=ANCHOR)
+    assert hits and hits[0]["date"][:10] == "2025-09-13"
+
+
+def test_begins_first_with_no_admin_cue_still_anchors_on_the_verb():
+    """The ordinary begins-first case with no admin cue at all must keep
+    anchoring on the verb (not the noun) -- this is the shape of an
+    existing passing case (test_detects_first_session_across_activities)
+    re-asserted directly against the reviewer's discriminator so a future
+    change to ref_start can't silently regress it."""
+    hits = fs.find_first_sessions(
+        "Starting October 1, our gymnastics classes meet Wednesdays.",
+        anchor=ANCHOR)
+    assert hits and hits[0]["date"][:10] == "2025-10-01"
 
 
 def test_camp_widening_does_not_reach_generic_camp_mentions_without_a_date():
