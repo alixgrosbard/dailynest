@@ -161,6 +161,56 @@ backfill's real run targets) were already settled in our last exchange:
 skip-and-log, no blocking; target `dailynest_dev_pg` as the rehearsal
 instance, not a not-yet-provisioned production-tier Postgres.
 
+## Dry-run result against real production data (2026-08-02)
+
+Alix ran the dry run on Render's Shell (web service), pointed at the real
+`/var/data/dailynest.db` and the real `dailynest_dev_pg` instance. Raw
+terminal output:
+
+```
+[postgres_backfill] mode=DRY RUN sqlite=/var/data/dailynest.db
+[postgres_backfill] tables: 69 (sqlite-only, not backfilled: ['connect_tokens', 'judge_restore_log', 'judge_shadow_results', 'judge_verdict_cache', 'sms_debug_capture']; postgres-only, nothing to backfill: [])
+[postgres_backfill] rows: source=492351 would_insert=489904 skipped=2447
+[postgres_backfill] report written to /tmp/dailynest_backfill_reports/postgres_backfill_report_20260802T131234.json
+```
+
+**My read — two real findings, not yet a clean PASS:**
+
+1. **Five tables exist in production SQLite with no Postgres migration yet:**
+   `connect_tokens`, `judge_restore_log`, `judge_shadow_results`,
+   `judge_verdict_cache`, `sms_debug_capture`. Not backfilled — the script
+   correctly reports them rather than silently skipping or crashing. This
+   lines up with something I already flagged as a residual Phase 1 gap in
+   the Phase 3 write-up (`add_judge_shadow_result`, `put_judge_cached_verdict`,
+   and a few other very-recently-added `database.py` methods have no
+   `database_pg.py` translation yet — these are almost certainly the tables
+   backing those methods). Action: these need Alembic migrations (same
+   pattern as migration `0008` for `texting_beta_requests`) before they can
+   ever be backfilled — a small, contained follow-up, not a blocker for
+   backfilling the other 69 tables.
+2. **2,447 skipped rows — far more than the ~27 the July 30 orphan re-scan
+   led us to expect.** Source is internally consistent (492,351 = 489,904 +
+   2,447), so this isn't an arithmetic bug in the script's own counters, but
+   I don't yet know WHICH tables account for the gap or whether the
+   reasons make sense — could be real orphans the July 30 scan's specific
+   query set didn't cover (my script checks every FK relationship in the
+   schema, not just the ones from that scan), or could be a bug in how I'm
+   comparing values. Not calling this clean until I've seen the per-table
+   breakdown. Asked Alix for the following one-liner's output (reads the
+   JSON report already written, no re-run needed):
+
+   ```
+   python3 -c "
+   import json
+   r = json.load(open('/tmp/dailynest_backfill_reports/postgres_backfill_report_20260802T131234.json'))
+   for t, info in sorted(r['per_table'].items(), key=lambda x: -x[1]['skipped_count']):
+       if info['skipped_count']:
+           print(t, info['skipped_count'], info['skip_reasons'])
+   "
+   ```
+
+**Verdict pending this additional detail — not requesting PASS yet.**
+
 ---
 
 <!-- Hub appends VERDICT: PASS / FAIL + reasons below this line. -->
