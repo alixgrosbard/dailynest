@@ -746,6 +746,28 @@ def _content_quality_fixes_enabled() -> bool:
     return env_flag('CONTENT_QUALITY_FIXES', default_on=False)
 
 
+def _conditional_policy_demotion_enabled() -> bool:
+    """CONDITIONAL_POLICY_DEMOTION. DEFAULT OFF; read at call time.
+
+    Founder-caught 2026-08-02: conditional POLICY sentences lifted verbatim out
+    of an email body were reaching customers as dated EVENTS with dates the
+    source email never contained ("If no adult will be meeting the bus in the
+    afternoon and your child will be walking home, ..." dated 2027-05-01). Nine
+    visible in 45 days; September school mail is overwhelmingly this shape.
+
+    ON: family_filters.apply_conditional_policy_demotion runs. A row whose text
+    opens with a conditional protasis is never an event — it becomes an undated
+    to-do when its apodosis carries an instruction, or is hidden recoverably
+    (Hidden footer) when the apodosis is purely declarative. Its date survives
+    only when date_provenance.date_in_source can find it in the source email.
+
+    This SUPERSEDES the opener-list half of the fine-print guard for the
+    protasis class (rows it routes carry _conditional_policy_handled, which
+    apply_conditional_fineprint_guard skips). OFF = byte-identical."""
+    from user_config import env_flag
+    return env_flag('CONDITIONAL_POLICY_DEMOTION', default_on=False)
+
+
 def _title_completeness_prompt_enabled() -> bool:
     """TITLE_COMPLETENESS_PROMPT — DEFAULT OFF. Gates the TITLE COMPLETENESS
     prompt block (`_TITLE_COMPLETENESS_RULE`) that forbids emitting a title/task
@@ -5394,6 +5416,31 @@ class ClaudeParser:
                               f"{len(_lb_filtered)} {_lb_key} row(s)")
         except Exception as e:
             print(f"[parser] legal-boilerplate guard failed: {e}")
+
+        # 6b.25. CONDITIONAL POLICY CLAUSES (CONDITIONAL_POLICY_DEMOTION,
+        #        default OFF, 2026-08-02 founder catch). A conditional policy
+        #        sentence ("If your child needs medication administered at
+        #        school, submit a written authorization") is not an event and
+        #        has no date of its own — nine reached customers in 45 days,
+        #        one of them dated 2027-05-01 off a bus-policy line the source
+        #        email never dated. Generalizes 6b.3's opener LIST to the
+        #        grammar it was approximating (a sentence-initial protasis
+        #        closed by a comma) and routes by the apodosis: an instruction
+        #        becomes an undated to-do, a pure consequence hides recoverably.
+        #        Runs BEFORE 6b.3 (whose guard skips rows this pass routed) and
+        #        BEFORE S4b to-do promotion, so a stripped deadline can no
+        #        longer be laundered back into an event date. Fail-open.
+        try:
+            if _conditional_policy_demotion_enabled():
+                from family_filters import apply_conditional_policy_demotion
+                _cp_dem, _cp_hid, _cp_str = apply_conditional_policy_demotion(
+                    all_results, emails, today_iso=self._pipeline_today())
+                if _cp_dem or _cp_hid or _cp_str:
+                    print(f"[parser] conditional-policy: {_cp_dem} event(s) "
+                          f"demoted to to-dos, {_cp_hid} hidden, "
+                          f"{_cp_str} ungrounded date(s) dropped")
+        except Exception as _cp_e:
+            print(f"[parser] conditional-policy pass failed: {_cp_e}")
 
         # 6b.3. Conditional / fine-print boilerplate (FIX 4, 2026-07-11,
         #        juliegessin): a payment-receipt escape clause ("To cancel or
