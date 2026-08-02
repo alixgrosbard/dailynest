@@ -14,7 +14,11 @@ from typing import List, Dict, Any, Optional
 import anthropic
 
 import date_reader
-from todo_promotion import PARENT_ACTIONABLE_RUBRIC, parent_actionable_rubric
+from todo_promotion import (
+    PARENT_ACTIONABLE_RUBRIC,
+    parent_actionable_rubric,
+    strip_action_deadline,
+)
 
 
 # --- Party-invite event recovery (deterministic backstop) -------------------
@@ -692,7 +696,16 @@ def apply_availability_deadline_guard(all_results, emails):
             if not only_avail:
                 continue
             it['_availability_demoted_from'] = dl
-            it['deadline'] = None
+            # ONE sanctioned in-memory strip (todo_promotion.strip_action_deadline):
+            # nulls the deadline AND forces parent_actionable=1 in one call. A
+            # DATED action renders whatever its parent_actionable value, but an
+            # UNDATED one renders only if todo_promotion.on_your_list_member
+            # passes it, which requires parent_actionable == '1'. Nulling alone
+            # therefore DELETED every parent_actionable=0 row this guard touched
+            # — not hidden, not in the Hidden footer, just gone. This pass's own
+            # premise is that the row is real and only its DATE is wrong, so it
+            # must keep rendering. See the invariant block in todo_promotion.py.
+            strip_action_deadline(it, reason='availability_window')
             have = (str(it.get('task') or '') + ' '
                     + str(it.get('description') or '')).lower()
             if note.lower() not in have:

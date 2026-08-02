@@ -336,7 +336,10 @@ def test_ungrounded_todo_deadline_is_stripped_so_promotion_cannot_relaunder_it()
           'events': []}
     emails = [_email(body='Cancellations require 30 days notice.')]
     assert apply_conditional_policy_demotion(pd, emails) == (0, 1)
-    assert pd['action_items'][0]['deadline'] == ''
+    # Falsy, not a specific falsy value: the strip goes through the shared
+    # todo_promotion.strip_action_deadline chokepoint, which nulls. What every
+    # downstream consumer tests is truthiness ("(row.get('deadline') or '')").
+    assert not pd['action_items'][0]['deadline']
     assert promote_dated_todos_to_events(pd) == 0
     assert pd['events'] == []
 
@@ -346,16 +349,23 @@ def test_stripping_a_deadline_forces_parent_actionable_so_the_row_still_renders(
     one renders only if todo_promotion.on_your_list_member passes it, which
     requires parent_actionable == '1'. Without this the strip would delete the
     row from the digest outright — suppression through a side door, in a pass
-    that promises to suppress nothing."""
+    that promises to suppress nothing.
+
+    The pairing is enforced by routing this strip through the shared chokepoint
+    todo_promotion.strip_action_deadline (which nulls rather than blanking —
+    both are undated to every consumer). tests/test_deadline_strip_invariant.py
+    is what stops a fourth site open-coding it again."""
     from todo_promotion import on_your_list_member
     task = dict(REAL_TITLES)['cancellation']
     pd = {'action_items': [{'task': task, 'deadline': '2026-12-06',
                             'gmail_id': 'g1', 'parent_actionable': 0}]}
     apply_conditional_policy_demotion(pd, [_email(body='30 days notice.')])
     row = pd['action_items'][0]
-    assert row['deadline'] == ''
-    assert row['parent_actionable'] == 1
-    assert on_your_list_member({**row, 'parent_actionable': '1'})
+    assert not row['deadline']
+    assert str(row['parent_actionable']) == '1'
+    # The assertion that matters: the row is a member of the undated surface,
+    # asserted on the row AS THE PASS LEFT IT (no repair in the test).
+    assert on_your_list_member(row) is True
 
 
 def test_grounded_todo_deadline_is_left_alone():

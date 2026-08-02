@@ -9658,6 +9658,11 @@ class PostgresDatabase:
             return False
 
     def demote_action_dateless(self, user_id: str, item_id: str) -> bool:
+        # parent_actionable = 1 rides in the SAME statement as the deadline
+        # null, deliberately — an undated action renders only when
+        # todo_promotion.on_your_list_member passes it (parent_actionable == 1),
+        # so nulling alone is a silent delete. Mirrors database.py; see the
+        # docstring there and the invariant block in todo_promotion.py.
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
@@ -9666,7 +9671,8 @@ class PostgresDatabase:
                     "SET demoted_deadline = CASE "
                     "        WHEN demoted_deadline IS NULL OR demoted_deadline = '' "
                     "        THEN deadline ELSE demoted_deadline END, "
-                    "    deadline = NULL, critic_reviewed_at = %s "
+                    "    deadline = NULL, parent_actionable = 1, "
+                    "    critic_reviewed_at = %s "
                     "WHERE item_id = %s AND user_id = %s "
                     "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
                     (datetime.now(), item_id, user_id))

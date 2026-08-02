@@ -25,6 +25,7 @@ import re
 from typing import List, Dict, Optional, Tuple, Callable
 
 from attribution_rules import is_all_school_title, is_marketing_domain_strict
+from todo_promotion import strip_action_deadline
 
 # activity_type values that are unambiguously about a child → hard-keep, never
 # sent to the LLM. The ambiguous ones (admin, fundraising, commerce, other,
@@ -631,11 +632,13 @@ def apply_conditional_policy_demotion(parsed_data, emails=None):
                         continue
                     if _cond_date_grounded(dl, _cond_source_email(it, by_id)):
                         continue
-                    it['deadline'] = ''
-                    # See the docstring: an undated action needs
-                    # parent_actionable==1 to render at all, so without this the
-                    # strip would be a silent delete.
-                    it['parent_actionable'] = 1
+                    # ONE sanctioned in-memory strip. See the docstring and the
+                    # invariant block in todo_promotion.py: an undated action
+                    # needs parent_actionable==1 to render at all, so the null
+                    # and the flag are a single operation, never two. Routed
+                    # through the shared helper rather than open-coded so a
+                    # later edit here cannot drop half of the pair.
+                    strip_action_deadline(it, reason='conditional_policy')
                     it['_conditional_deadline_stripped'] = True
                     stripped += 1
                 except Exception:

@@ -277,6 +277,78 @@ def on_your_list_member(row) -> bool:
         return False
 
 
+# ===========================================================================
+# THE DEADLINE-STRIP INVARIANT (2026-08-02, third instance of the same bug).
+#
+# THE ASYMMETRY, stated once so nobody has to re-derive it:
+#   A DATED action item renders in the digest's dated sections REGARDLESS of
+#   its parent_actionable value (digest_sender._generate_html_v2 buckets it by
+#   deadline and never consults the column).
+#   An UNDATED action item renders ONLY if on_your_list_member above passes it,
+#   and that requires parent_actionable == '1'.
+#
+# THEREFORE: any pass that nulls an action item's deadline WITHOUT also forcing
+# parent_actionable = 1 SILENTLY DELETES every parent_actionable != 1 row it
+# touches. The row is not hidden, does not reach the recoverable Hidden footer,
+# and does not appear in any count. It simply stops rendering. That is the
+# cardinal error in this product, and it has now been introduced three separate
+# times by three different passes, each of which was individually reasonable.
+#
+# THE RULE: a deadline strip on an action item is TWO operations, never one, and
+# they are only ever performed together. There are exactly TWO places in the
+# codebase allowed to perform them:
+#   * IN-MEMORY (parsed rows, pre-persist): this function. Its callers are
+#     claude_parser.apply_availability_deadline_guard and
+#     family_filters.apply_conditional_policy_demotion.
+#   * DURABLE (stored rows): database.demote_action_dateless / its
+#     database_pg twin, which do both in a single UPDATE statement. Its callers
+#     are radar_critic_sweep's DEMOTE_DATELESS verdict and
+#     /admin/repair-availability-deadlines.
+# tests/test_deadline_strip_invariant.py scans the repo and FAILS the moment an
+# unsanctioned third site appears. If you need to strip a deadline somewhere
+# new, call one of the two above; do not open-code it. The scan covers SQL as
+# well as Python on purpose: the durable instance nulled the column in an UPDATE
+# statement, which a Python-only or AST-adjacency check would have missed.
+#
+# WHY FORCING pa=1 IS THE SAFE DIRECTION: every strip site's own semantics are
+# "this row is real, its DATE is not" (an availability window, an ungrounded
+# guess, a critic DEMOTE_DATELESS verdict). A row we just affirmed is real must
+# keep rendering. admin_residue_veto still applies to the surface, and an
+# over-kept row is one extra low-value to-do; an under-kept one is gone.
+# ===========================================================================
+
+def strip_action_deadline(item, reason=None) -> bool:
+    """Strip an in-memory action item's deadline AND force parent_actionable=1,
+    atomically. The ONLY sanctioned way to remove a parsed action item's
+    deadline. Returns True when a deadline was actually removed.
+
+    The parent_actionable write is load bearing, not cosmetic — see the block
+    comment above. Without it this is a silent delete for every pa != 1 row.
+
+    Stashes the previous deadline on ``_deadline_stripped_from`` and the caller's
+    ``reason`` on ``_deadline_strip_reason`` for logging/audit (both transient —
+    action_items has no column for either, so they do not persist).
+
+    Fail-open: a malformed row or any error leaves ``item`` untouched and
+    returns False (the row keeps its date, which still renders)."""
+    try:
+        if not isinstance(item, dict):
+            return False
+        prev = str(item.get('deadline') or '').strip()
+        if not prev:
+            return False
+        item['_deadline_stripped_from'] = prev
+        if reason:
+            item['_deadline_strip_reason'] = str(reason)
+        item['deadline'] = None
+        # See the block comment: an UNDATED action renders only when
+        # on_your_list_member passes it, which requires parent_actionable == 1.
+        item['parent_actionable'] = 1
+        return True
+    except Exception:
+        return False
+
+
 def _norm(s):
     return re.sub(r'\s+', ' ', (s or '').strip().lower())
 

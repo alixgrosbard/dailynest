@@ -10171,7 +10171,20 @@ class Database:
 
         REVERSIBLE (2026-06-13 never-destroy fix): the original deadline is
         stashed into demoted_deadline BEFORE nulling, so restore_action_date
-        can undo a wrong demote. Stash written only on the first demote."""
+        can undo a wrong demote. Stash written only on the first demote.
+
+        FORCES parent_actionable = 1 IN THE SAME STATEMENT (2026-08-02), and
+        that is load bearing rather than tidy-up: a DATED action renders in the
+        digest's dated sections whatever its parent_actionable value, but an
+        UNDATED one renders only if todo_promotion.on_your_list_member passes
+        it, which requires parent_actionable == '1'. Nulling the deadline alone
+        therefore SILENTLY DELETED every parent_actionable != 1 row demoted here
+        — not hidden, absent from the recoverable Hidden footer, absent from
+        every count. Both callers (radar_critic_sweep's DEMOTE_DATELESS verdict
+        and /admin/repair-availability-deadlines) mean 'this row is real, its
+        DATE is wrong', so a demoted row must keep rendering. Doing it in this
+        one UPDATE is what makes the pairing impossible to forget at a call
+        site. See the invariant block in todo_promotion.py."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
@@ -10180,7 +10193,8 @@ class Database:
                     "SET demoted_deadline = CASE "
                     "        WHEN demoted_deadline IS NULL OR demoted_deadline = '' "
                     "        THEN deadline ELSE demoted_deadline END, "
-                    "    deadline = NULL, critic_reviewed_at = ? "
+                    "    deadline = NULL, parent_actionable = 1, "
+                    "    critic_reviewed_at = ? "
                     "WHERE item_id = ? AND user_id = ? "
                     "  AND dismissed_at IS NULL AND user_unhidden_at IS NULL",
                     (datetime.now(), item_id, user_id))
