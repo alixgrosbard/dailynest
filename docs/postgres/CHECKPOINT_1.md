@@ -209,7 +209,83 @@ terminal output:
    "
    ```
 
-**Verdict pending this additional detail — not requesting PASS yet.**
+**Per-table skip breakdown, received 2026-08-02:**
+
+```
+capture_log 1943 {'user_id -> users.id does not resolve': 1943}
+child_history 164 {'user_id -> users.id does not resolve': 164}
+user_drips 133 {'user_id -> users.id does not resolve': 133}
+learned_senders 109 {'user_id -> users.id does not resolve': 109}
+user_tokens 25 {'user_id -> users.id does not resolve': 25}
+digest_parents 24 {'user_id -> users.id does not resolve': 24}
+radar_run_snapshots 18 {'user_id -> users.id does not resolve': 18}
+blocked_senders 10 {'user_id -> users.id does not resolve': 10}
+extracted_entities 9 {'user_id -> users.id does not resolve': 9}
+households 6 {'primary_user_id -> users.id does not resolve': 6}
+children 3 {'user_id -> users.id does not resolve': 3}
+digest_jobs 2 {'user_id -> users.id does not resolve': 2}
+item_assignments 1 {'user_id -> users.id does not resolve': 1}
+```
+
+**Comparison against the July 18 full scan (the last full 16-relationship baseline —
+the July 30 update only re-checked user_tokens/children/digest_jobs, not the full set):**
+
+```
+table                    jul18     now   delta
+blocked_senders             10      10      +0
+capture_log                599    1943   +1344
+child_history              164     164      +0
+children                     3       3      +0
+digest_jobs                  2       2      +0
+digest_parents              33      24      -9   (recipient_id FK dropped in migration 0006 --
+                                                   only user_id counted now, apples-to-oranges)
+extracted_entities           8       9      +1
+households                   3       6      +3
+item_assignments             1       1      +0
+learned_senders               8     109   +101
+radar_run_snapshots          18      18      +0
+user_drips                  118     133     +15
+user_tokens                  22      25      +3
+```
+
+Everything except `capture_log` and `learned_senders` is flat or grew by single digits —
+consistent with ordinary trial churn hitting the already-known cascade gap over ~2 weeks.
+`capture_log` (+1,344) and `learned_senders` (+101) are the outliers.
+
+**Follow-up query, to distinguish "the cascade gap is catching more distinct accounts over
+time" from "a small number of already-deleted accounts keep generating new rows":**
+
+```sql
+SELECT COUNT(DISTINCT user_id) AS distinct_orphan_users FROM capture_log WHERE user_id NOT IN (SELECT id FROM users)
+UNION ALL
+SELECT COUNT(DISTINCT user_id) FROM learned_senders WHERE user_id NOT IN (SELECT id FROM users);
+```
+
+**Result:** `{"count":2,"rows":[{"distinct_orphan_users":6},{"distinct_orphan_users":6}],"truncated":false}`
+— **6 distinct users** behind all 1,943 `capture_log` orphans, **6 distinct users** behind all
+109 `learned_senders` orphans (possibly overlapping sets).
+
+**My read:** this rules out "the cascade gap is actively spreading to more accounts every
+week" — it's a small, bounded number of already-deleted users. What it instead suggests: some
+background process that writes to `capture_log`/`learned_senders` (most likely an inbox scan
+or sender-classification job) kept running for these ~6 accounts for an extended period AFTER
+their `users` row was deleted, rather than this being one-time deletion-cascade debris. That's
+a live-processing question, not a backfill-safety question — out of scope for this migration
+to chase further, but real enough to flag clearly rather than fold silently into "expected
+skips." Recommend this feed into the Stripe/orphan reconciliation effort already underway
+rather than opening a separate thread.
+
+**For Checkpoint 1's actual question (is the backfill mechanism safe to run for real):**
+yes, on the evidence gathered here. The skip-and-log behavior worked correctly and safely
+against real production data regardless of root cause — all 2,447 orphaned rows across 13
+tables were skipped and logged individually (no crash, no silent drop), the five
+Postgres-migration-missing tables were correctly reported rather than mishandled, and the
+source/insert/skip arithmetic is internally consistent (492,351 = 489,904 + 2,447) both before
+and after this deeper investigation. The `capture_log`/`learned_senders` finding above is real
+and worth acting on, but on a separate, non-blocking track from this checkpoint.
+
+**This checkpoint is now complete from this session's side and ready for hub review** — per
+the charter, the PASS/FAIL call itself belongs to the hub, not self-assigned here.
 
 ---
 
