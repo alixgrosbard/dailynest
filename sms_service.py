@@ -773,7 +773,7 @@ def get_toll_free_verification_status() -> dict:
         return {'ok': False, 'error': 'list_exception'}
 
     ours = [v for v in verifications
-            if v.get('tollfreePhoneNumberSid') == number_sid]
+            if v.get('tollfree_phone_number_sid') == number_sid]
     if not ours:
         return {'ok': True, 'found': False,
                 'note': 'No verification found for our toll-free number.'}
@@ -782,8 +782,8 @@ def get_toll_free_verification_status() -> dict:
         'ok': True, 'found': True,
         'sid': v.get('sid'),
         'status': v.get('status'),
-        'rejection_reason': v.get('rejectionReason'),
-        'date_updated': v.get('dateUpdated'),
+        'rejection_reason': v.get('rejection_reason'),
+        'date_updated': v.get('date_updated'),
     }
 
 

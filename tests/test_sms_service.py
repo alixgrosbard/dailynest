@@ -486,22 +486,28 @@ def test_resubmit_surfaces_twilio_error(monkeypatch):
 # --------------------------------------------------------------------------
 
 def test_verification_status_finds_match(monkeypatch):
+    """Twilio's List Verifications response is snake_case (confirmed against
+    the live Tollfree Verification API docs) -- a prior camelCase mock here
+    matched the (buggy) camelCase read in the implementation, so the mismatch
+    never surfaced. Real symptom: /admin/sms/status reported found=False for
+    a verification that was actually TWILIO_APPROVED."""
     monkeypatch.setattr(sms_service, '_tollfree_number_sid', lambda: 'PNtoll')
     monkeypatch.setattr(
         sms_service.requests, 'get',
         lambda *a, **k: _FakeResp(200, {'verifications': [
-            {'sid': 'HHother', 'tollfreePhoneNumberSid': 'PNother',
+            {'sid': 'HHother', 'tollfree_phone_number_sid': 'PNother',
              'status': 'APPROVED'},
             {'sid': 'HH1fe26b65b55a80480d94192b712941ff',
-             'tollfreePhoneNumberSid': 'PNtoll',
-             'status': 'PENDING_REVIEW', 'rejectionReason': None,
-             'dateUpdated': '2026-07-09T12:00:00Z'},
+             'tollfree_phone_number_sid': 'PNtoll',
+             'status': 'PENDING_REVIEW', 'rejection_reason': None,
+             'date_updated': '2026-07-09T12:00:00Z'},
         ]}))
     result = sms_service.get_toll_free_verification_status()
     assert result['ok'] is True
     assert result['found'] is True
     assert result['sid'] == 'HH1fe26b65b55a80480d94192b712941ff'
     assert result['status'] == 'PENDING_REVIEW'
+    assert result['date_updated'] == '2026-07-09T12:00:00Z'
 
 
 def test_verification_status_no_match(monkeypatch):
