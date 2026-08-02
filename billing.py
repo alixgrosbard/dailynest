@@ -86,7 +86,7 @@ def trial_days_for_cohort(cohort) -> int:
 # ---------------------------------------------------------------------------
 # BACK TO SCHOOL PROMO (2026-08-01, founder campaign)
 # ---------------------------------------------------------------------------
-# $9.99/mo billed annually ($119/yr, was $240/yr) and $14/mo billed monthly
+# $119/yr billed annually (displayed as $10/mo, was $240/yr) and $14/mo billed monthly
 # (was $24/mo, $168/yr). Deliberately NOT $12/mo: at $12 the monthly plan
 # saved MORE per year ($144) than annual ($121), which would have pushed
 # people toward the cadence we want them to avoid. At $14, annual still

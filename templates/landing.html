@@ -1475,7 +1475,7 @@
         {%- if show_promo %}
         <div class="lp-price-row">
             <span class="lp-price-was" id="lp-price-was">$20</span>
-            <span class="lp-price" id="lp-price-amount">$9.99</span><span class="lp-per" id="lp-price-per">/month</span>
+            <span class="lp-price" id="lp-price-amount">$10</span><span class="lp-per" id="lp-price-per">/month</span>
         </div>
         {#- Must match priceFor()'s annual string exactly: renderPrice()
             runs on load and would otherwise rewrite this a beat after the
@@ -1701,7 +1701,7 @@
                 return {amt: '$14', was: '$24', cad: 'Billed monthly. Cancel anytime.',
                        save: 'Save $120 a year'};
             }
-            return {amt: '$9.99', was: '$20', cad: '$119 billed annually.',
+            return {amt: '$10', was: '$20', cad: '$119 billed annually.',
                    save: 'Save $121 a year'};
         }
         if (cadence === 'monthly') return {amt: '$24', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
