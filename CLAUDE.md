@@ -29,7 +29,13 @@ All colors defined in `templates/base.html` as CSS variables. Reference them —
 --cream, --cream-deep, --paper
 --ink, --text, --text-dim, --text-mute
 --line
+--danger, --danger-bg
+--good, --good-bg, --warn, --warn-bg
 ```
+
+`--good`/`--good-bg`/`--warn`/`--warn-bg` were added 2026-08-02 for the kids-first
+dashboard layout's status pill (green = active, amber = paused/needs-attention).
+Only `templates/home_v4_kids.html` uses them today.
 
 ### Patterns to use
 

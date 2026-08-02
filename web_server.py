@@ -2039,6 +2039,39 @@ def _home_v4_enabled() -> bool:
         not in ('0', 'false', 'no', 'off')
 
 
+# ---- Kids-first dashboard layout (2026-08-02, founder go: "ship to my
+# account first") ----
+# Default-OFF env flag PLUS a one-email allowlist, same two-gate pattern as
+# LUP's original Phase D rollout (digest_sender.LUP_DIGEST_ALLOWLIST_INTENDED
+# + _lup_user_in_allowlist). The env var is the founder's single Render-side
+# kill switch; the allowlist is what actually scopes who sees the new
+# template. Do NOT add another email to this set without a separate,
+# explicit instruction — this first ship is one account only.
+DASHBOARD_KIDS_LAYOUT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _dashboard_kids_layout_enabled() -> bool:
+    """Default-OFF (DASHBOARD_KIDS_LAYOUT_ENABLED), read at call time. Global
+    kill switch only — seeing the new template ALSO requires allowlist
+    membership, see _kids_layout_enabled_for."""
+    return (os.environ.get('DASHBOARD_KIDS_LAYOUT_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _kids_layout_enabled_for(user) -> bool:
+    """True only when the env flag is on AND this user's email (lowercased,
+    stripped) is in DASHBOARD_KIDS_LAYOUT_ALLOWLIST. Two-gate AND, not OR:
+    an allowlist typo or a stray env flip alone must not be enough to expose
+    the new layout to anyone else. Fail-closed on a missing/odd user dict."""
+    if not _dashboard_kids_layout_enabled():
+        return False
+    try:
+        email = ((user or {}).get('email') or '').strip().lower()
+    except Exception:
+        return False
+    return email in DASHBOARD_KIDS_LAYOUT_ALLOWLIST
+
+
 @app.context_processor
 def _inject_home_v4():
     """Expose home_v4_on to every template. On = the HOME_V4 env flag is set
@@ -4577,6 +4610,75 @@ def dashboard():
             print(f"[SMS-beta] contact-card check failed: {_e!r}")
         session.pop('sms_optin_just_saved', None)
 
+        # ---- KIDS-FIRST LAYOUT (2026-08-02) -----------------------------
+        # DASHBOARD_KIDS_LAYOUT_ENABLED + one-email allowlist (see
+        # _kids_layout_enabled_for above). Reuses every kwarg already built
+        # above; the only new value is unsure_count, computed here (gated
+        # behind the same check, so no other user pays for the extra
+        # query). home_v4.html does not reference unsure_count, so passing
+        # it unconditionally cannot change that template's rendered bytes.
+        _kids_layout_on = _kids_layout_enabled_for(user)
+        unsure_count = 0
+        if _kids_layout_on:
+            try:
+                with db._connection() as conn:
+                    uc = conn.cursor()
+                    uc.execute(
+                        "SELECT "
+                        "(SELECT COUNT(*) FROM pending_events "
+                        "  WHERE user_id = ? AND hidden_reason = 'judge_relevance' "
+                        "    AND hidden_at IS NOT NULL AND dismissed_at IS NULL) + "
+                        "(SELECT COUNT(*) FROM action_items "
+                        "  WHERE user_id = ? AND hidden_reason = 'judge_relevance' "
+                        "    AND hidden_at IS NOT NULL AND dismissed_at IS NULL)",
+                        (state_owner_uid, state_owner_uid),
+                    )
+                    unsure_count = uc.fetchone()[0] or 0
+            except Exception as e:
+                print(f"[dashboard-kids-layout] unsure_count query failed: {e}")
+                unsure_count = 0
+
+        # Two literal calls (not a ternary template-name variable) on
+        # purpose: an existing regression test (test_overnight_fixes_2026_07_30
+        # .py::TestTextingFollowsTheChannel) source-scans for the literal
+        # "render_template('home_v4.html'" call site to confirm
+        # sms_channel_live is actually supplied nearby. A single call with a
+        # computed template-name variable would make that literal vanish
+        # while the real behavior (sms_channel_live IS still passed) stays
+        # correct — breaking the test's proxy for the thing it actually
+        # guards. Every kwarg below is identical between the two branches
+        # except which template name is used; nothing above this point (the
+        # context-building code) is forked.
+        if _kids_layout_on:
+            return render_template('home_v4_kids.html',
+                                  user=user,
+                                  just_paid=(request.args.get('first_digest') == '1'
+                                             and household_member_count == 1),
+                                  trial_no_card=_trial_no_card_state(user),
+                                  sms_channel_live=_sms_channel_live(),
+                                  sms_optin_just_saved=_sms_just_saved,
+                                  sms_from_number=os.environ.get('TWILIO_PHONE_NUMBER', '').strip(),
+                                  children=children,
+                                  home_kid_cards=home_kid_cards,
+                                  greeting_word=greeting_word,
+                                  greeting_name=greeting_name,
+                                  recipient_count=recipient_count,
+                                  categories_count=categories_count,
+                                  household_member_count=household_member_count,
+                                  household=household,
+                                  user_role=user_role,
+                                  now_iso=now_iso,
+                                  household_cadence=household_cadence,
+                                  prorated_upgrade_amount=prorated_upgrade_amount,
+                                  proof=proof,
+                                  proof_first_run=proof_first_run,
+                                  status_line=status_line,
+                                  latest_digest_id=latest_digest_id,
+                                  hidden_this_week=hidden_this_week,
+                                  lup_watching=lup_watching,
+                                  pause_until_label=pause_until_label,
+                                  unsure_count=unsure_count)
+
         return render_template('home_v4.html',
                               user=user,
                               # One-time co-parent invite card (2026-07-30):
@@ -4620,7 +4722,8 @@ def dashboard():
                               latest_digest_id=latest_digest_id,
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
-                              pause_until_label=pause_until_label)
+                              pause_until_label=pause_until_label,
+                              unsure_count=unsure_count)
 
     # SMS beta pill (open beta 2026-07-18): offer opt-in on the dashboard
     # when the channel is live and this user hasn't joined yet.
