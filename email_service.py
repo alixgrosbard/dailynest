@@ -2065,11 +2065,11 @@ FALL_CHECK_EDIT_LINE_TEXT = (
 FALL_CHECK_EXTRAS_TEXT = (
     "We spent the summer making the digest itself sharper, and building a "
     "way to capture things that never show up as an email at all.\n\n"
-    "New: text us anything you want to remember. A flyer photo from the "
-    "pickup line. A screenshot of the parent WhatsApp thread. Whatever "
-    "you don't want to forget, snapped on the go. Text it to your "
-    "DailyNest number and it lands in your digest. We'll also text you "
-    "the evening before something needs you. Opt in on your dashboard: "
+    "New: text us anything you want to remember. A photo of the flyer "
+    "from pickup, a screenshot of the parent WhatsApp thread, or "
+    "anything else you don't want to forget, and it lands in your "
+    "digest. We'll also text you the evening before something needs "
+    "you. Opt in on your dashboard: "
     + FALL_CHECK_SMS_URL + "\n\n"
     "Upload the calendar they never emailed you. The paper year-at-a-"
     "glance from the folder, the class list PDF, the sports schedule. "
@@ -2123,10 +2123,10 @@ FALL_CHECK_SUMMER_LINE = (
 
 FALL_CHECK_SMS_CARD_TITLE = 'Text us anything you want to remember'
 FALL_CHECK_SMS_CARD_BODY = (
-    "A flyer photo from the pickup line. A screenshot of the parent "
-    "WhatsApp thread. Whatever you don't want to forget, snapped on the "
-    "go. Text it to your DailyNest number and it lands in your digest. "
-    "We'll also text you the evening before something needs you.")
+    "Text us a photo of the flyer from pickup, a screenshot of the "
+    "parent WhatsApp thread, or anything else you don't want to forget, "
+    "and it lands in your digest. We'll also text you the evening "
+    "before something needs you.")
 
 
 def _fall_check_extras_html() -> str:

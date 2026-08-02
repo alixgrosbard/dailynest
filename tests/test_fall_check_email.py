@@ -349,7 +349,7 @@ class TestEditLinkAndSmsHighlight:
         kids = [_advancing()]
         _s, html, text = build_fall_check_email('Rae', kids)
         for blob in (html, text):
-            assert 'flyer photo' in blob
+            assert 'flyer' in blob
             assert 'WhatsApp' in blob
             assert 'lands in your digest' in blob
 
