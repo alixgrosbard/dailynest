@@ -137,7 +137,7 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
     enriched judge built from `client`/`model`."""
     summary = {'reviewed': 0, 'hidden': 0, 'kept': 0, 'errors': 0,
                'would_hide': 0, 'fulfill_floor_kept': 0,
-               'actionable_floor_kept': 0,
+               'actionable_floor_kept': 0, 'participant_floor_kept': 0,
                'registered_kid_kept': 0, 'no_body_kept': 0, 'hide_items': []}
     try:
         # HAIKU-SHADOW per-run budget marker (2026-07-30): a sweep batch is a
@@ -158,6 +158,12 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
             nm = (k.get('name') or '').strip()
             if nm:
                 kid_first.append(nm.split()[0])
+        # PARTICIPANT FLOOR (JUDGE_PARTICIPANT_FLOOR, default OFF) — the SAME
+        # keep-only floor the in-digest consumer applies. It has to live here
+        # too: the sweep re-walks stored rows after the send, so a consumer-only
+        # fix would just move the wrong hide a few hours later.
+        participant_floor_on = jc._judge_participant_floor_enabled()
+        org_names = jc.family_org_names(kids) if participant_floor_on else []
 
         batch = db.get_renderable_items_for_critic_sweep(
             user_id, limit=limit, marker_col='judge_reviewed_at')
@@ -268,19 +274,34 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
                         and str(row.get('parent_actionable')).strip() == '1')
                 except Exception:          # noqa: BLE001 — fail-open: don't floor
                     actionable_kept = False
+            participant = ''
+            if (not floored) and (not actionable_kept) and participant_floor_on:
+                try:
+                    participant = jc.participation_reason(
+                        ent.get('title') or '', description=full or '',
+                        sender=ent.get('sender') or '', kid_names=kid_first,
+                        child_name=row.get('child_name') or '',
+                        org_names=org_names)
+                except Exception:      # noqa: BLE001 — fail-open: don't floor
+                    participant = ''
             reg_kid = _child_resolves_registered(row.get('child_name'), children)
             marketing = jc._is_marketing_solicitation(
                 ent.get('title') or '', full or '')
             # body available OR the judge did not request enrichment.
             body_ok = state['body'] or (not state['requested'])
 
-            hide = ((not floored) and (not actionable_kept) and body_ok
+            hide = ((not floored) and (not actionable_kept)
+                    and (not participant) and body_ok
                     and ((not reg_kid) or marketing))
 
             if floored:
                 summary['fulfill_floor_kept'] += 1
             elif actionable_kept:
                 summary['actionable_floor_kept'] += 1
+            elif participant:
+                summary['participant_floor_kept'] += 1
+                print(f"[participant-floor] kept judge_relevance "
+                      f"({participant}) {title[:70]}")
             elif not body_ok:
                 summary['no_body_kept'] += 1
             elif reg_kid and not marketing:
@@ -303,6 +324,7 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
               f"reviewed={summary['reviewed']} hidden={summary['hidden']} "
               f"would_hide={summary['would_hide']} kept={summary['kept']} "
               f"fulfill_floor_kept={summary['fulfill_floor_kept']} "
+              f"participant_floor_kept={summary['participant_floor_kept']} "
               f"registered_kid_kept={summary['registered_kid_kept']} "
               f"no_body_kept={summary['no_body_kept']} "
               f"errors={summary['errors']} dry_run={dry_run}")

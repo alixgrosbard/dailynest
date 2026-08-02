@@ -76,6 +76,47 @@ def _judge_actionable_floor_enabled() -> bool:
         return False
 
 
+def _judge_participant_floor_enabled() -> bool:
+    """Default-OFF flag (JUDGE_PARTICIPANT_FLOOR). On = a 'judge_relevance'
+    drop is REFUSED (downgraded to keep) when a CHILD OF THIS FAMILY is the
+    PARTICIPANT / SUBJECT of the item — regardless of who the email is
+    addressed to.
+
+    The class it fixes (live regression, 2026-08-02: 1,740 rows hidden with
+    reason judge_relevance across 49 users). Camp logistics, class
+    registrations confirming an enrolled class, league season starts and
+    after-school program starts are addressed to the PARENT, because the
+    parent is the registrant. The judge prompt has no rail saying "the parent
+    is the addressee but the child is the subject", and three of its drop
+    rules over-fire on exactly this shape:
+      * the bare week/session-marker rule fires on any title CONTAINING a
+        week/session marker, even when a named activity rides with it
+        ("Cheers and Tears - Last Day of Camp (Week 8 End)", "Week Start -
+        Explorers: Woodworking NORY-lympics");
+      * the JOIN/ACQUIRE rule is written to fire "EVEN [for] your OWN child's
+        current camp/school", so "Fall After School Classes Begin",
+        "Flag Football League Season Start" read as decide-to-join;
+      * the "adult or personal" drop bullet sits next to an AUDIENCE section
+        that files "a parent's own PERSONAL item" under audience=parent, with
+        nothing distinguishing a parent-addressed KID item from a parent's own
+        errand.
+    The existing JUDGE_FULFILL_FLOOR cannot catch these: it requires a
+    FULFILLMENT token in the title (a form, a closure, a costume day, packing
+    or bus logistics) and this class carries none — it is PARTICIPATION, not
+    fulfillment. Measured against the ten real hidden titles from the incident,
+    the fulfill floor rescues zero.
+
+    Keep-only, exactly like the other two floors: it ONLY turns a drop into a
+    keep and NEVER creates a drop. Read at call time so a Render env flip takes
+    effect on the next send with no redeploy. Fail-open: any error -> False (no
+    floor, normal judge behavior). OFF = byte-identical to today."""
+    try:
+        return (os.environ.get("JUDGE_PARTICIPANT_FLOOR", "") or "").strip().lower() \
+            in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Fulfill-signal detector (TIGHTENED 2026-06-29 after the red-team measured the
 # v1 detector against the 1,278 REAL judge_relevance drops: v1 flipped 180 (14%)
@@ -439,6 +480,233 @@ def _is_marketing_solicitation(title, body="") -> bool:
         return False
 
 
+# ===================== FAMILY-PARTICIPATION DETECTOR =====================
+# Powers the default-OFF JUDGE_PARTICIPANT_FLOOR (see the flag docstring for the
+# incident + why the fulfill floor cannot cover this class). The question it
+# answers is the founder's own discriminator: IS A CHILD OF THIS FAMILY THE
+# PARTICIPANT / SUBJECT? If yes the item belongs in the digest no matter who the
+# email is addressed to.
+#
+# FIVE signals, two strengths. STRONG signals are evidence the family is IN the
+# program; WEAK signals only say the item looks like kid-program content.
+#
+#   STRONG  attributed_kid  the row's child_name resolves to a REGISTERED kid.
+#           kid_named       a registered kid's first name is in the TITLE.
+#           enrolled_org    a roster/detected org (children.school /
+#                           children.camp / camp_detection, as folded by
+#                           build_kids_context) is named in the TITLE or SENDER.
+#   WEAK    program_context a kid-program word in the TITLE (camp/school/class/
+#                           league/team/practice/lesson/...).
+#           marker_activity the title carries a week/session/season MARKER *and*
+#                           a named activity beyond it — the prompt's own
+#                           "Week 3: Wacky Day shows" carve-out, enforced
+#                           deterministically instead of hoped for. A BARE
+#                           marker ("Week 5 ends", "Session 2 starts") leaves
+#                           nothing behind and is NOT a participation signal, so
+#                           the founder's week-counter-is-noise ruling stands.
+#
+# Every signal is read off the TITLE (or the stored attribution / sender) — never
+# the body. Same principle _has_fulfill_signal already documents: a catalog ad
+# describes program logistics in its BODY, so a body read is what lets a
+# solicitation impersonate a real item. It also stops a NEWS newsletter, whose
+# body mentions "school" constantly, from tripping the context word.
+#
+# VETOES reuse the fulfill floor's OWN regexes so the two detectors stay in sync:
+#   HARD (kill every tier)  retail/commerce, a % off / $ off amount, a catalog
+#                           price, adult-non-kid (alumni/gala/road closure), an
+#                           adult-age birthday, a known marketing SENDER
+#                           (attribution_rules.is_marketing_sender).
+#   WEAK-TIER ONLY          strong cold-join (register/enroll/reserve your spot)
+#                           and the recap/newsletter class. A STRONG tier is not
+#                           vetoed by cold-join on purpose: the body of a
+#                           confirmation for the class your child is ALREADY in
+#                           routinely says "registration", and treating that word
+#                           as proof of marketing is what hid Eleanor's
+#                           gymnastics class.
+#
+# Deterministic + fail-open (any error -> "" = no floor). No org allowlist, no
+# hardcoded family/school/camp names: the org names come from the user's OWN
+# roster + detected camps at call time.
+
+# Generic ACTIVITY nouns, complementing _RX_CTX_WORDS (which is camp/school
+# shaped). Class-level vocabulary only — no sport names, no org names.
+_RX_ACTIVITY_WORDS = re.compile(
+    r"\b(?:leagues?|teams?|practices?|rehearsals?|tryouts?|scrimmages?|"
+    r"lessons?|programs?|after[- ]?school|afterschool)\b", re.I)
+
+# WEEK / SESSION / SEASON marker phrasings, in the shapes real camp + league
+# subjects actually use.
+_RX_SESSION_MARKER = re.compile(
+    r"\b(?:week|wk|session)\s*#?\s*\d+\b"
+    r"|\b(?:week|session|semester|season|term)\s+"
+    r"(?:start|starts|starting|begin|begins|beginning|end|ends|ending|"
+    r"wrap|wraps|wrapping|kick[- ]?off|kickoff)\b"
+    r"|\b(?:start|end|beginning)\s+of\s+(?:the\s+)?"
+    r"(?:week|session|season|term)\b",
+    re.I)
+
+# Words that carry NO activity information once the marker itself is removed —
+# what is left of "Week 8 ends Friday" after stripping "Week 8". Without these
+# a bare marker would look like a named activity and the founder's
+# week-counter-is-noise ruling would be undone.
+_MARKER_FILLER = frozenset("""
+start starts started starting begin begins beginning began end ends ended
+ending wrap wraps wrapping up week weeks wk session sessions semester season
+term monday tuesday wednesday thursday friday saturday sunday mon tue tues wed
+thu thur thurs fri sat sun am pm today tomorrow tonight morning afternoon
+evening next this
+""".split())
+_FUNCTION_WORDS = frozenset(
+    "the a an of and or at for in on to with is are be by from our your".split())
+
+# RECAP / newsletter class the founder ruled noise (2026-06-27): a daily recap,
+# a photo link, a camp-news blast. Vetoes the WEAK tiers only.
+_RX_RECAP = re.compile(
+    r"\brecaps?\b|\bnewsletters?\b|\bblog\b|\bphotos?\b|\bhighlights?\b|"
+    r"\bround[- ]?up\b|\bcamp news\b|\bweekly news\b|\bdaily (?:update|report)\b",
+    re.I)
+
+# Org-name tokens too generic to be evidence the family is in THAT org.
+_GENERIC_ORG_TOKENS = frozenset("""
+camp camps school schools academy center centre club clubs day days summer
+spring fall winter autumn kids child children early learning youth community
+program programs sports arts gym house lower upper middle high elementary
+preschool nursery daycare little the and for group class classes team teams
+new york city county district
+""".split())
+
+
+def _child_name_is_registered(child_name, kid_names) -> bool:
+    """True iff the stored attribution cell (possibly comma-multi, e.g.
+    'Lucie,Jack') resolves to at least one REGISTERED first name.
+    'Family'/'Both'/'Unknown'/an unregistered name never count. Fail-open
+    False."""
+    try:
+        reg = {str(n or "").strip().lower() for n in (kid_names or [])}
+        reg.discard("")
+        if not reg:
+            return False
+        for tok in str(child_name or "").split(","):
+            t = tok.strip().lower()
+            if not t or t in ("family", "both", "unknown"):
+                continue
+            first = t.split()[0]
+            if first in reg:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
+def family_org_names(kids) -> list:
+    """Distinct org names the family is KNOWN to be in, read off the judge's own
+    kids context: children.school + children.camp, where build_kids_context has
+    already folded camp_detection's detected camps into the camp field. Split on
+    ';' and ',' because that fold is semicolon-joined. Fail-open []."""
+    out, seen = [], set()
+    try:
+        for k in (kids or []):
+            if not isinstance(k, dict):
+                continue
+            for key in ("school", "camp"):
+                raw = str(k.get(key) or "")
+                for part in re.split(r"[;,]", raw):
+                    p = part.strip()
+                    low = p.lower()
+                    if len(p) >= 3 and low not in seen:
+                        seen.add(low)
+                        out.append(p)
+    except Exception:  # noqa: BLE001 — fail-open
+        return out
+    return out
+
+
+def _org_match(title, sender, org_names) -> bool:
+    """True iff a DISTINCTIVE token of a known family org appears in the title or
+    the sender. Distinctive = alphabetic, >=4 chars, not in
+    _GENERIC_ORG_TOKENS — so 'Camp'/'School'/'Academy' alone never match, but
+    'Fieldston' / 'Ramapo' / 'NORY' do. Fail-open False."""
+    try:
+        hay = ((title or "") + " " + (sender or "")).lower()
+        if not hay.strip():
+            return False
+        for org in (org_names or []):
+            for tok in re.findall(r"[a-z]{4,}", str(org).lower()):
+                if tok in _GENERIC_ORG_TOKENS:
+                    continue
+                if re.search(r"\b" + re.escape(tok) + r"\b", hay):
+                    return True
+        return False
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
+def _marker_with_named_activity(title) -> bool:
+    """True iff the title carries a week/session/season MARKER *and* still names
+    a real activity once the marker and its filler words are removed (>=2
+    significant words). This is the judge prompt's OWN carve-out — 'Week 3:
+    Wacky Day' shows, a bare 'Week 3 ends' drops — made deterministic, because
+    the model demonstrably is not honoring it (four of the ten incident titles
+    are marker-plus-activity). Fail-open False."""
+    try:
+        t = (title or "").lower()
+        if not t.strip() or not _RX_SESSION_MARKER.search(t):
+            return False
+        stripped = _RX_SESSION_MARKER.sub(" ", t)
+        words = [w for w in re.findall(r"[a-z][a-z']*", stripped)
+                 if len(w) >= 2 and w not in _MARKER_FILLER
+                 and w not in _FUNCTION_WORDS]
+        return len(words) >= 2
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
+def participation_reason(title, description="", sender="", kid_names=None,
+                         child_name="", org_names=None) -> str:
+    """Return the NAME of the family-participation signal that protects this
+    item from a judge 'drop', or "" when none does.
+
+    Never raises; any error returns "" (no floor -> normal judge behavior), so
+    the floor can only ever be a no-op on failure, never a hide."""
+    try:
+        ttl = (title or "").strip()
+        if not ttl:
+            return ""
+        low = ttl.lower()
+        full = (low + " " + (description or "").lower()).strip()
+
+        # ---- HARD vetoes: kill every tier. ----
+        if (_RX_RETAIL.search(full) or _RX_RETAIL_AMT.search(full)
+                or _RX_PRICE.search(full) or _RX_ADULT_NONKID.search(full)
+                or _RX_ADULT_BDAY.search(full)):
+            return ""
+        try:
+            from attribution_rules import is_marketing_sender
+            if is_marketing_sender(sender):
+                return ""
+        except Exception:  # noqa: BLE001 — a missing check must not grant a keep
+            pass
+
+        # ---- STRONG signals: the family is IN this program. ----
+        if _child_name_is_registered(child_name, kid_names):
+            return "attributed_kid"
+        if _name_in(low, kid_names):
+            return "kid_named"
+        if _org_match(low, sender, org_names):
+            return "enrolled_org"
+
+        # ---- WEAK signals: extra vetoes before they can protect anything. ----
+        if _RX_COLD_JOIN_STRONG.search(full) or _RX_RECAP.search(full):
+            return ""
+        if _RX_CTX_WORDS.search(low) or _RX_ACTIVITY_WORDS.search(low):
+            return "program_context"
+        if _marker_with_named_activity(low):
+            return "marker_activity"
+        return ""
+    except Exception:  # noqa: BLE001 — fail-open: no floor
+        return ""
+
+
 def build_kids_context(db, user_id):
     """Build the judge's kids roster context — registered children PLUS the
     detected-camps fold (camp_detection) folded into every roster kid's camp
@@ -596,12 +864,14 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                "hidden": 0, "kept_no_id": 0, "blank_kept_prior": 0,
                "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,
                "fulfill_floor_kept": 0, "actionable_floor_kept": 0,
+               "participant_floor_kept": 0,
                "reviewed_stamped": 0,
                "dropped_event_ids": [], "dropped_action_ids": [],
                "shadow": bool(shadow), "items": []}
 
     fulfill_floor_on = _judge_fulfill_floor_enabled()
     actionable_floor_on = _judge_actionable_floor_enabled()
+    participant_floor_on = _judge_participant_floor_enabled()
     # Registered kid first names — one of the fulfill-floor CONTEXT co-signals.
     _kid_first_names = []
     for _k in (kids or []):
@@ -609,6 +879,9 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
         _nm = str(_nm).strip().split()[0] if _nm.strip() else ""
         if _nm:
             _kid_first_names.append(_nm)
+    # Orgs the family is KNOWN to be in (roster school/camp + detected camps) —
+    # the participant floor's enrolled_org signal. Computed once per run.
+    _org_names = family_org_names(kids) if participant_floor_on else []
 
     try:
         per_list = max(1, int(os.environ.get("JUDGE_MAX_PER_LIST", "20")))
@@ -772,6 +1045,28 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                             and str(item.get("parent_actionable")).strip() == "1")
                     except Exception:  # noqa: BLE001 — fail-open: don't floor
                         _actionable_kept = False
+                # PARTICIPANT FLOOR (default-OFF JUDGE_PARTICIPANT_FLOOR): the
+                # judge said 'drop' but a CHILD OF THIS FAMILY is the
+                # participant/subject — the row is attributed to a registered
+                # kid, names one, names an org the family is enrolled in, names
+                # a kid program, or is a week-marker WITH a named activity.
+                # These are addressed to the parent because the parent is the
+                # registrant; that is not a reason to hide them. Keep-only,
+                # fail-open (see _judge_participant_floor_enabled).
+                _participant_reason = ""
+                if (not _floored) and (not _actionable_kept) \
+                        and participant_floor_on:
+                    try:
+                        _participant_reason = participation_reason(
+                            ent.get("title") or "",
+                            description=full or "",
+                            sender=ent.get("sender") or "",
+                            kid_names=_kid_first_names,
+                            child_name=item.get("child_name")
+                            or item.get("child") or "",
+                            org_names=_org_names)
+                    except Exception:  # noqa: BLE001 — fail-open: don't floor
+                        _participant_reason = ""
                 if _floored:
                     would["action"] = "fulfill_floor_kept"
                     summary["fulfill_floor_kept"] += 1
@@ -783,6 +1078,14 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                     summary["actionable_floor_kept"] += 1
                     kept.append(item)
                     print(f"[actionable-floor] kept judge_relevance "
+                          f"{(ent.get('title') or '')[:70]}")
+                elif _participant_reason:
+                    would["action"] = "participant_floor_kept"
+                    would["participant_reason"] = _participant_reason
+                    summary["participant_floor_kept"] += 1
+                    kept.append(item)
+                    print(f"[participant-floor] kept judge_relevance "
+                          f"({_participant_reason}) "
                           f"{(ent.get('title') or '')[:70]}")
                 elif not pid:
                     would["action"] = "would_hide_but_no_id_keep"
@@ -860,6 +1163,7 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
           f"show={summary['show']} compress={summary['compress']} "
           f"drop={summary['drop']} hidden={summary['hidden']} "
           f"fulfill_floor_kept={summary['fulfill_floor_kept']} "
+          f"participant_floor_kept={summary['participant_floor_kept']} "
           f"reviewed_stamped={summary['reviewed_stamped']} "
           f"blank_kept_prior={summary['blank_kept_prior']} "
           f"attr_added={summary['attr_added']} attr_corrected={summary['attr_corrected']} "

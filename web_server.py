@@ -33836,6 +33836,27 @@ _KNOWN_FLAGS = (
     # (judgment_layer.py; report at /admin/judge-shadow/report).
     ('JUDGE_VERDICT_CACHE_ENABLED', 'bool', None),
     ('JUDGE_HAIKU_SHADOW_ENABLED', 'bool', None),
+    # Registered 2026-08-02. These six are the flags that decide whether the
+    # judge HIDES customer content, and until now none of them was readable
+    # here — /admin/flags could not answer "is the judge enforcing?", which is
+    # exactly the question the 1,740-row judge_relevance incident turned on.
+    # JUDGE_RENDER_SHADOW is a KILL SWITCH (unset = shadow = safe), and so is
+    # DURABLE_JUDGMENT_ENABLED (unset = not killed; JUDGE_SWEEP_SCOPE then
+    # decides founder-vs-fleet and is a string, so it is not registrable here —
+    # read it in Render). Nothing is chained on purpose: the floors are honored
+    # by the after-send sweep as well as the consumer, so chaining them to
+    # JUDGE_RENDER_ENABLED would report 'effective: false' for a floor that is
+    # still doing work.
+    ('JUDGE_RENDER_ENABLED', 'bool', None),
+    ('JUDGE_RENDER_SHADOW', 'killsw', None),
+    ('JUDGE_FULFILL_FLOOR', 'bool', None),
+    ('JUDGE_ACTIONABLE_FLOOR', 'bool', None),
+    # Keep-only floor for the parent-addressed / child-is-the-subject class
+    # (judge_consumer._judge_participant_floor_enabled). Applied by BOTH the
+    # in-digest consumer and the after-send sweep. NOT chained: the sweep
+    # honors it under DURABLE_JUDGMENT_ENABLED even when the consumer is off.
+    ('JUDGE_PARTICIPANT_FLOOR', 'bool', None),
+    ('DURABLE_JUDGMENT_ENABLED', 'killsw', None),
     # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
     # docs/postgres/CHARTER.md -- does not enable before the fall capture
     # window closes (target: after the September class audit is green,
