@@ -10224,6 +10224,57 @@ class Database:
             print(f"[DB] restore_action_date failed: {e}")
             return False
 
+    def repair_availability_actionable(self, user_id: str,
+                                       item_id: str) -> bool:
+        """REPAIR (2026-08-02, one-time): force parent_actionable = 1 on ONE
+        stored action item that the pre-fix apply_availability_deadline_guard
+        silently deleted.
+
+        THE CASUALTY CLASS: that guard nulled the deadline WITHOUT forcing
+        parent_actionable = 1 (the invariant now stated in todo_promotion.py and
+        enforced by both sanctioned strip sites). A DATED action renders in the
+        digest's dated sections whatever its parent_actionable value; an UNDATED
+        one renders only if todo_promotion.on_your_list_member passes it, which
+        requires parent_actionable == '1'. So every row that guard touched with
+        parent_actionable NULL stopped rendering: not dismissed, not hidden, not
+        in the recoverable Hidden footer, not in any count. The code fix (main
+        499a631) protects new mail; this recovers the rows already broken.
+
+        EVERY GUARD IS RE-CHECKED INSIDE THIS UPDATE's OWN WHERE, not just by
+        the caller's pre-filter, so a concurrent change wins the race:
+          * parent_actionable IS NULL   -> never overwrite a deliberate 0 (a
+            classifier's real "not for the parent" verdict) or an existing 1.
+          * deadline empty              -> only the undated population is at
+            risk; a row that got a real date back needs nothing from us.
+          * dismissed_at IS NULL, done not set, hidden_at IS NULL -> a parent
+            who acted on the row in the meantime is not overridden.
+
+        Idempotent by construction: a successful write makes parent_actionable
+        non-NULL, so the same row can never match twice.
+
+        This can only make a row RENDER, never remove one, so it needs no flag.
+        Deliberately NOT added to dual_write.WRITE_METHODS: it is a one-time
+        repair driven by an admin endpoint, not a pipeline write path.
+
+        Returns True when this row was actually repaired. Never raises."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE action_items SET parent_actionable = 1 "
+                    "WHERE item_id = ? AND user_id = ? "
+                    "  AND parent_actionable IS NULL "
+                    "  AND (deadline IS NULL OR TRIM(deadline) = '') "
+                    "  AND dismissed_at IS NULL "
+                    "  AND (done IS NULL OR done = 0) "
+                    "  AND hidden_at IS NULL",
+                    (item_id, user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] repair_availability_actionable failed: {e}")
+            return False
+
     def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
         """Return all hidden items (events + actions) for this user
         whose hidden_at is >= since_iso. Used by the digest's "We hid
