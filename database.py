@@ -10359,6 +10359,43 @@ class Database:
             print(f"[DB] hidden-box package-pickup filter skipped: {_pe}")
         return out
 
+    def get_event_senders(self, user_id: str, event_ids: list) -> dict:
+        """READ-ONLY {event_id: source_sender} for this user's pending events.
+
+        Exists so the /digest/hidden org pill (HIDDEN_ORG_PILL_ENABLED) can
+        resolve a sender without widening get_hidden_items_for_user_since's
+        returned shape - that dict also feeds the digest's Hidden footer, whose
+        _v2_hidden_reason_phrase already reads 'source_sender', so adding the key
+        there would change sent email with the pill flag OFF. Kept separate and
+        called only when the flag is on.
+
+        action_items has no source_sender column, so actions are not covered.
+        Fail-open to {} - a missing sender just means no pill."""
+        ids = [str(i) for i in (event_ids or []) if i]
+        if not user_id or not ids:
+            return {}
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                # Chunked so a long hidden list can't blow SQLite's variable cap.
+                for start in range(0, len(ids), 400):
+                    chunk = ids[start:start + 400]
+                    placeholders = ','.join('?' for _ in chunk)
+                    cursor.execute(
+                        f"""SELECT event_id, source_sender
+                            FROM pending_events
+                            WHERE user_id = ? AND event_id IN ({placeholders})""",
+                        (user_id, *chunk),
+                    )
+                    for row in cursor.fetchall():
+                        if row[1]:
+                            out[row[0]] = row[1]
+        except Exception as e:
+            print(f"[DB] get_event_senders failed: {e}")
+            return {}
+        return out
+
     def is_event_hidden(self, event_id: str) -> bool:
         try:
             with self._connection() as conn:

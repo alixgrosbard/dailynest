@@ -10916,6 +10916,47 @@ def hidden_items_review_route():
         print(f"[hidden-review] load failed for {user_id}: {e}")
         hidden = {'events': [], 'actions': []}
 
+    # HIDDEN_ORG_PILL_ENABLED (founder 2026-08-02): "it's hard to know about the
+    # other items when it doesn't list the event or organization name." Rows here
+    # are the RAW STORED TITLE ("Session 2", "Week 8 Start (All Locations)") with
+    # no org anywhere. Resolve one for a separate DISPLAY-ONLY pill; nothing is
+    # written and no title is mutated. Flag OFF: neither branch runs, no extra
+    # query, page bytes unchanged.
+    from digest_sender import (
+        DigestSender, _hidden_org_pill_enabled as _org_pill_on)
+    _org_pill = _org_pill_on()
+    _org_sender = {}
+    _org_resolver = None
+    if _org_pill:
+        try:
+            _org_sender = db.get_event_senders(
+                user_id,
+                [ev.get('event_id') or ev.get('_event_id') or ''
+                 for ev in (hidden.get('events') or [])],
+            ) or {}
+        except Exception as e:
+            print(f"[hidden-review] sender lookup failed for {user_id}: {e}")
+            _org_sender = {}
+        try:
+            _org_resolver = DigestSender(
+                None, request.host_url.rstrip('/'), db, user_id=user_id)
+        except Exception as e:
+            print(f"[hidden-review] org resolver init failed for {user_id}: {e}")
+            _org_resolver = None
+
+    def _org_for(item, sender=''):
+        """'' whenever we can't name the org -> the row renders no pill at all.
+        An empty pill is worse than no pill."""
+        if not _org_resolver:
+            return ''
+        try:
+            probe = dict(item or {})
+            if sender:
+                probe['source_sender'] = sender
+            return _org_resolver._v2_hidden_item_org(probe) or ''
+        except Exception:
+            return ''
+
     base_url = request.host_url.rstrip('/')
     rows = []
     for ev in (hidden.get('events') or []):
@@ -10926,7 +10967,7 @@ def hidden_items_review_route():
         kid = (ev.get('child') or 'Family').strip() or 'Family'
         add_url = signed_unhide_url(base_url, user_id, 'event', eid) or \
             f'{base_url}/digest/unhide/event/{eid}?u={user_id}'
-        rows.append((kid, title, add_url))
+        rows.append((kid, title, add_url, _org_for(ev, _org_sender.get(eid, ''))))
     for ac in (hidden.get('actions') or []):
         aid = ac.get('item_id') or ac.get('_action_id') or ''
         task = (ac.get('task') or '').strip()
@@ -10935,9 +10976,23 @@ def hidden_items_review_route():
         kid = (ac.get('child') or 'Family').strip() or 'Family'
         add_url = signed_unhide_url(base_url, user_id, 'action', aid) or \
             f'{base_url}/digest/unhide/action/{aid}?u={user_id}'
-        rows.append((kid, task, add_url))
+        rows.append((kid, task, add_url, _org_for(ac)))
 
     from markupsafe import escape as _esc
+
+    def _org_pill_html(org):
+        # Same pill geometry as the kid pill next to it; Blue Soft / Blue Deep
+        # from BRAND.md (the school-pill pair) so the two read as different
+        # fields at a glance. No org -> empty string, never an empty pill.
+        if not org:
+            return ''
+        return (
+            f'<span style="display:inline-block;background:#DCE7FB;color:#3565C7;'
+            f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
+            f'letter-spacing:0.5px;border-radius:6px;padding:2px 8px;'
+            f'margin-right:8px;">{_esc(org)}</span>'
+        )
+
     if rows:
         row_html = ''.join(
             f'<tr><td style="padding:14px 0;border-bottom:1px solid #E4DCD0;">'
@@ -10945,13 +11000,14 @@ def hidden_items_review_route():
             f'font-family:Nunito,sans-serif;font-size:11px;font-weight:800;'
             f'letter-spacing:0.5px;border-radius:6px;padding:2px 8px;margin-right:8px;">'
             f'{_esc(kid)}</span>'
+            f'{_org_pill_html(org)}'
             f'<span style="font-family:\'Fraunces\',Georgia,serif;font-size:16px;'
             f'color:#1A1A1F;">{_esc(title)}</span>'
             f'<a href="{_esc(add_url)}" style="float:right;background:#4A7AE5;color:#fff;'
             f'font-family:Nunito,sans-serif;font-size:13px;font-weight:700;'
             f'text-decoration:none;border-radius:999px;padding:6px 16px;">Add</a>'
             f'</td></tr>'
-            for kid, title, add_url in rows
+            for kid, title, add_url, org in rows
         )
         body = (
             f'<p style="font-family:Nunito,sans-serif;font-size:15px;color:#4A4A52;'
@@ -34389,6 +34445,14 @@ _KNOWN_FLAGS = (
     # division/grade. Chained to NOTHING on purpose (see
     # digest_sender._enrollment_pill_enabled).
     ('ENROLLMENT_PILL_ENABLED', 'bool', None),
+    # Org pill on /digest/hidden + the Hidden footer's subject fallback
+    # (founder: "it's hard to know about the other items when it doesn't list
+    # the event or organization name"). Display only. NOT chained to
+    # PROGRAM_PREFIX_ENABLED even though that flag gates the domain/acronym
+    # tier inside _v2_extract_org_name: this one still resolves orgs from an
+    # org-shaped sender display name and from the subject, so reporting
+    # "effective: false" would be a lie about a pill that renders.
+    ('HIDDEN_ORG_PILL_ENABLED', 'bool', None),
     # Registered 2026-07-30: these six shipped today WITHOUT registry entries,
     # so /admin/flags could not report their state and the founder's own env
     # changes were unverifiable (R10 says registry absence means "unknown in
