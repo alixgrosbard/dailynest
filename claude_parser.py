@@ -14,7 +14,11 @@ from typing import List, Dict, Any, Optional
 import anthropic
 
 import date_reader
-from todo_promotion import PARENT_ACTIONABLE_RUBRIC, parent_actionable_rubric
+from todo_promotion import (
+    PARENT_ACTIONABLE_RUBRIC,
+    parent_actionable_rubric,
+    strip_action_deadline,
+)
 
 
 # --- Party-invite event recovery (deterministic backstop) -------------------
@@ -692,7 +696,16 @@ def apply_availability_deadline_guard(all_results, emails):
             if not only_avail:
                 continue
             it['_availability_demoted_from'] = dl
-            it['deadline'] = None
+            # ONE sanctioned in-memory strip (todo_promotion.strip_action_deadline):
+            # nulls the deadline AND forces parent_actionable=1 in one call. A
+            # DATED action renders whatever its parent_actionable value, but an
+            # UNDATED one renders only if todo_promotion.on_your_list_member
+            # passes it, which requires parent_actionable == '1'. Nulling alone
+            # therefore DELETED every parent_actionable=0 row this guard touched
+            # — not hidden, not in the Hidden footer, just gone. This pass's own
+            # premise is that the row is real and only its DATE is wrong, so it
+            # must keep rendering. See the invariant block in todo_promotion.py.
+            strip_action_deadline(it, reason='availability_window')
             have = (str(it.get('task') or '') + ' '
                     + str(it.get('description') or '')).lower()
             if note.lower() not in have:
@@ -744,6 +757,33 @@ def _content_quality_fixes_enabled() -> bool:
     ('1'/'true'/'yes'/'on'). OFF = byte-identical to today."""
     from user_config import env_flag
     return env_flag('CONTENT_QUALITY_FIXES', default_on=False)
+
+
+def _conditional_policy_demotion_enabled() -> bool:
+    """CONDITIONAL_POLICY_DEMOTION. DEFAULT OFF; read at call time.
+
+    Founder-caught 2026-08-02: conditional POLICY sentences lifted verbatim out
+    of an email body were reaching customers as dated EVENTS with dates the
+    source email never contained ("If no adult will be meeting the bus in the
+    afternoon ..., fill out and submit the Transportation Release Permission
+    Form" dated 2027-05-01). Nine visible in 45 days; September school mail is
+    overwhelmingly this shape.
+
+    ON: family_filters.apply_conditional_policy_demotion runs. A row whose text
+    opens with a conditional protasis is never an event — it becomes a to-do,
+    and its date survives only when date_provenance.date_in_source can find it
+    in the source email. The pass HIDES NOTHING; the only thing a row can lose
+    is an unsupported date.
+
+    This SUPERSEDES the opener-list half of the fine-print guard for the
+    protasis class (rows it routes carry _conditional_policy_handled, which
+    apply_conditional_fineprint_guard skips). NOTE the direction of that: the
+    four titles the opener list hides today become VISIBLE to-dos when this is
+    on. That is the founder's own call on the medication-authorization row
+    ("should become an ACTION rather than vanish"), and it is the only
+    customer-visible un-hiding in this change. OFF = byte-identical."""
+    from user_config import env_flag
+    return env_flag('CONDITIONAL_POLICY_DEMOTION', default_on=False)
 
 
 def _title_completeness_prompt_enabled() -> bool:
@@ -5394,6 +5434,33 @@ class ClaudeParser:
                               f"{len(_lb_filtered)} {_lb_key} row(s)")
         except Exception as e:
             print(f"[parser] legal-boilerplate guard failed: {e}")
+
+        # 6b.25. CONDITIONAL POLICY CLAUSES (CONDITIONAL_POLICY_DEMOTION,
+        #        default OFF, 2026-08-02 founder catch). A conditional policy
+        #        sentence ("If your child needs medication administered at
+        #        school, submit a written authorization") is not an event and
+        #        has no date of its own — nine reached customers in 45 days,
+        #        one of them dated 2027-05-01 off a bus-policy line the source
+        #        email never dated. Generalizes 6b.3's opener LIST to the
+        #        grammar it was approximating: a sentence-initial protasis
+        #        closed by a comma. ONE destination, a to-do; this pass hides
+        #        nothing, and the only thing a row can lose is a date the
+        #        source email does not support. Runs BEFORE 6b.3 (whose guard
+        #        skips rows this pass routed, so the four titles its opener
+        #        list currently HIDES become visible to-dos instead) and BEFORE
+        #        S4b to-do promotion, so a stripped deadline can no longer be
+        #        laundered back into an event date. Fail-open.
+        try:
+            if _conditional_policy_demotion_enabled():
+                from family_filters import apply_conditional_policy_demotion
+                _cp_dem, _cp_str = apply_conditional_policy_demotion(
+                    all_results, emails)
+                if _cp_dem or _cp_str:
+                    print(f"[parser] conditional-policy: {_cp_dem} event(s) "
+                          f"demoted to to-dos, "
+                          f"{_cp_str} ungrounded date(s) dropped")
+        except Exception as _cp_e:
+            print(f"[parser] conditional-policy pass failed: {_cp_e}")
 
         # 6b.3. Conditional / fine-print boilerplate (FIX 4, 2026-07-11,
         #        juliegessin): a payment-receipt escape clause ("To cancel or

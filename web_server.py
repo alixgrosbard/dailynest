@@ -34208,6 +34208,11 @@ _KNOWN_FLAGS = (
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
     # in five render-time comparisons (founder directive 2026-07-30)
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
+    # conditional POLICY clauses extracted as dated events with invented dates
+    # (founder catch 2026-08-02; claude_parser step 6b.25). Generalizes the
+    # fine-print opener list to the protasis grammar. One destination, a to-do;
+    # hides nothing, and a row loses only a date the source email cannot support.
+    ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),

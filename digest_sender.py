@@ -13636,6 +13636,22 @@ class DigestSender:
             ba = dict(b)
             ba['task'] = f"Bring: {b.get('item').strip()}"
             ba['deadline'] = b.get('date_needed') or ''
+            # items_to_bring carries no parent_actionable — the column is an
+            # action_items concept and the parser never tags a bring-item. A
+            # bring-item WITH a date_needed rendered fine (dated actions ignore
+            # the column); one WITHOUT it became an undated action with no tag,
+            # and todo_promotion.on_your_list_member requires
+            # parent_actionable == '1', so "Bring a water bottle" with no date
+            # rendered NOWHERE. Not hidden, not in the Hidden footer, not in any
+            # count. Bringing a thing is by definition something the parent
+            # does, so 1 is the right constant and not a workaround.
+            #
+            # This is the MINT half of the deadline-strip invariant (see the
+            # block comment in todo_promotion.py): an action that ends up
+            # undated must carry parent_actionable=1 whether it got there by a
+            # STRIP or, as here, by being minted that way. The repo scan in
+            # tests/test_deadline_strip_invariant.py only sees strips.
+            ba['parent_actionable'] = 1
             actions.append(ba)
 
         # Cross-table fuzzy dedup: drop items_to_bring whose text overlaps

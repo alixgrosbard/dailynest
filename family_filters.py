@@ -25,6 +25,7 @@ import re
 from typing import List, Dict, Optional, Tuple, Callable
 
 from attribution_rules import is_all_school_title, is_marketing_domain_strict
+from todo_promotion import strip_action_deadline
 
 # activity_type values that are unambiguously about a child → hard-keep, never
 # sent to the LLM. The ambiguous ones (admin, fundraising, commerce, other,
@@ -349,6 +350,13 @@ def apply_conditional_fineprint_guard(
         try:
             if (not it.get('hidden_at')
                     and not it.get('user_unhidden_at')
+                    # A row the CONDITIONAL_POLICY_DEMOTION pass already routed
+                    # is not re-judged here: that pass is the generalization of
+                    # this opener list, and it decides the destination (to-do vs
+                    # hide) for the whole protasis class. The breadcrumb is only
+                    # ever set by that pass, so with its flag OFF this condition
+                    # is always True and the guard is byte-identical.
+                    and not it.get('_conditional_policy_handled')
                     and is_conditional_fineprint_task(_title_of(it, item_kind))):
                 it['_filter_reason'] = 'boilerplate_fineprint'
                 filtered.append(it)
@@ -357,6 +365,288 @@ def apply_conditional_fineprint_guard(
             pass
         kept.append(it)
     return kept, filtered
+
+
+# ---- CONDITIONAL POLICY CLAUSES (2026-08-02, founder-caught) ---------------
+# The class: a conditional POLICY sentence lifted verbatim out of an email body
+# and given a date it never had. Nine reached customers in 45 days:
+#   "If no adult will be meeting the bus in the afternoon and your child will be
+#    received by a doorman, appointed guardian, or allowed home unsupervised,
+#    fill out and submit the Transportation Release Permission Form"
+#                                                           -> dated 2027-05-01
+#   "If your child needs medication administered at school, submit a written
+#    authorization"                                         -> dated 2026-08-15
+#   "If someone other than a parent/guardian will pick up your child, ..."
+#   "If enrolled in Extended Day, bring required nap items: ..."
+# September school mail is overwhelmingly this shape, so the class multiplies in
+# exactly the month the product most needs to look right.
+#
+# WHY A GENERALIZATION, NOT A NEW RULE (Convergence Plan moratorium):
+# is_conditional_fineprint_task above already polices this class — but through an
+# ad-hoc list of OPENERS ("if you wish", "if your child", "if enrolling",
+# "should you"). Measured against the ten real titles it catches four and misses
+# six, and the six it misses are missed for no reason a person could state
+# ("if you need" is on the list, "if you have" is not; "if enrolling" is on it,
+# "if enrolled" is not). The discriminator here is GRAMMAR, not vocabulary: a
+# sentence that OPENS with a conditional protasis closed by a comma is a
+# conditional, whatever words fill it. That is the same mechanism with its list
+# replaced by the principle the list was approximating.
+#
+# ONE DESTINATION: a to-do. NEVER a hide.
+# The first cut of this pass had a second branch that HID conditionals whose
+# apodosis was declarative, on the theory that a consequence with no instruction
+# is pure reference. Three things killed it.
+#   1. The founder pulled the bus row's full text out of prod and its apodosis is
+#      "fill out and submit the Transportation Release Permission Form" — an
+#      instruction, and a child-safety one. That left the branch with ZERO real
+#      specimens out of ten, and an unexercised suppression path going into
+#      September is exactly the thing that fires on a shape nobody anticipated.
+#   2. The shapes it WOULD have fired on are ones a parent most needs:
+#          "If it rains, the Field Day rain date is June 12."
+#          "If school is closed Monday, the make-up day is January 15."
+#      Declarative, dated, real school mail, and all suppressed. The signal
+#      conflates "nothing for the parent to DO" with "nothing for the parent to
+#      KNOW", and this product's job includes the second.
+#   3. It could not even find the apodosis. The bus title contains a three-item
+#      list, so the first comma lands mid-list and the branch was reading the
+#      word "appointed" — a fragment of the protasis. See
+#      conditional_policy_split's docstring.
+# So: a conditional policy row is never an EVENT, and it is never hidden either.
+# It becomes a to-do and keeps every word.
+#
+# NOT A DATE, EVER: a standing policy has no date of its own, so a conditional
+# row's date is either invented or borrowed from an unrelated sentence. The date
+# is kept only when it is literally grounded in the source email
+# (date_provenance.date_in_source) — the same grounding test strip_guessed_dates
+# uses. See apply_conditional_policy_demotion.
+
+_COND_OPENER_RE = re.compile(
+    r'^\s*(?:if\b'
+    r'|should\s+you\b'
+    r'|in\s+the\s+event\s+(?:of|that)\b'
+    r'|in\s+case\s+(?:of|that)\b)',
+    re.IGNORECASE)
+
+# A protasis longer than this is not a protasis — the comma is punctuating a
+# list or an appositive somewhere deep in a long sentence.
+_COND_MAX_PROTASIS = 160
+
+
+def conditional_policy_split(text):
+    """``(opening_clause, remainder)`` when ``text`` OPENS with a conditional
+    protasis and a comma follows it; ``(None, None)`` otherwise.
+
+    Requiring the comma is what keeps this high-precision: a real event title
+    ("Picture Day is August 15", "Back to School Night, September 4") cannot
+    match because it does not open with a conditional.
+
+    THE SPLIT POINT IS NOT A RELIABLE PROTASIS/APODOSIS BOUNDARY, and callers
+    must not read it as one. The founder's own anchor row proves it:
+
+        "If no adult will be meeting the bus in the afternoon and your child
+         will be received by a doorman, appointed guardian, or allowed home
+         unsupervised, fill out and submit the Transportation Release ..."
+
+    The first comma lands inside a three-item list, so ``remainder`` opens with
+    "appointed guardian" and the real apodosis ("fill out and submit ...") is
+    three commas further on. Finding the true boundary needs a parser, not a
+    ``find(',')``. This is the second reason the apodosis-classifying hide
+    branch was deleted: quite apart from having no real specimens, on the
+    anchor row it was classifying a fragment of the protasis. The one thing
+    this function is used for is the boolean in is_conditional_policy_clause,
+    which only needs the opener and the comma's existence.
+
+    Pure; never raises."""
+    try:
+        t = str(text or '').strip()
+        if not t or not _COND_OPENER_RE.match(t):
+            return (None, None)
+        comma = t.find(',')
+        if comma < 0 or comma > _COND_MAX_PROTASIS:
+            return (None, None)
+        stop = re.search(r'[.?!;\n]', t)
+        if stop is not None and stop.start() < comma:
+            # The opener's sentence ended before any comma -> whatever the
+            # opener was, it was not a protasis introducing an instruction.
+            return (None, None)
+        return (t[:comma].strip(), t[comma + 1:].strip())
+    except Exception:
+        return (None, None)
+
+
+def is_conditional_policy_clause(text) -> bool:
+    """True when ``text`` is a conditional policy clause, i.e. it opens with a
+    protasis closed by a comma. Such a row is never an EVENT and never carries a
+    date of its own.
+
+    There is deliberately no second question here about whether the apodosis is
+    an instruction. See the module comment above: the apodosis test had zero real
+    specimens and the shapes it would have fired on ("If it rains, the Field Day
+    rain date is June 12") are content a parent needs.
+
+    Pure; never raises."""
+    return conditional_policy_split(text)[0] is not None
+
+
+def _cond_date_grounded(iso_date, email):
+    """Is ``iso_date`` literally supported by this row's source email?
+
+    Reuses date_provenance.date_in_source over subject+body — the SAME haystack
+    and the SAME test strip_guessed_dates uses, so a conditional row's date is
+    judged by the one date-grounding authority the pipeline already has. Returns
+    True (keep the date) whenever we cannot reason: no date, no source email, or
+    any error. Never invents a reason to drop."""
+    d = (iso_date or '').strip()
+    if not d:
+        return True
+    if not isinstance(email, dict):
+        return True
+    try:
+        import date_provenance as _dp
+        subject = email.get('subject') or ''
+        body = subject + '\n' + (email.get('body') or email.get('snippet') or '')
+        return bool(_dp.date_in_source(d, _dp.email_iso(email.get('date') or ''),
+                                       body))
+    except Exception:
+        return True
+
+
+def _cond_emails_by_id(emails):
+    by_id = {}
+    for em in (emails or []):
+        if not isinstance(em, dict):
+            continue
+        gid = em.get('id') or em.get('gmail_id') or em.get('source_email_id')
+        if gid:
+            by_id[gid] = em
+    return by_id
+
+
+def _cond_source_email(row, by_id):
+    gid = (row.get('source_email_id') or row.get('gmail_id') or '')
+    return by_id.get(gid)
+
+
+def apply_conditional_policy_demotion(parsed_data, emails=None):
+    """The whole conditional-policy pass. Caller owns the flag.
+
+    NOTHING IS EVER HIDDEN HERE. The pass has exactly one destination, and the
+    only thing a row can lose is a date the source email does not support. That
+    is deliberate and it is the second design of this function — see the module
+    comment for the hide branch that was removed and why.
+
+    EVENTS whose title is a conditional policy clause stop being events: the row
+    is REPLACED by an action_item (``parent_actionable=1``) carrying the same
+    text, kid and source. It keeps its date as the to-do's deadline ONLY when
+    that date is grounded in the source email; an invented date is dropped.
+
+    ACTION ITEMS / ITEMS TO BRING of the same shape keep their text (they are
+    already to-dos, not calendar rows) but lose an UNGROUNDED deadline. That is
+    what stops the class coming back: todo_promotion.promote_dated_todos_to_events
+    mints an event from any dated to-do, and date_provenance.strip_guessed_dates
+    explicitly SKIPS ``_promoted_from_todo`` rows on the assumption that "a to-do
+    promoted to an event takes its date from a real deadline" — an assumption
+    nothing anywhere validates, because strip_guessed_dates only ever walks
+    ``events``. A to-do with no deadline is never promoted.
+
+    A stripped row is also forced to ``parent_actionable=1``, and that is load
+    bearing rather than cosmetic: a DATED action renders in the digest's dated
+    sections whatever its parent_actionable value, but an UNDATED one renders
+    only if todo_promotion.on_your_list_member passes it, which requires
+    ``parent_actionable == '1'``. Without this the deadline strip would delete
+    every parent_actionable=0 conditional from the digest outright — accidental
+    suppression through a side door, in a pass whose whole promise is that it
+    suppresses nothing. todo_promotion.admin_residue_veto still applies to that
+    surface, and a row it vetoes still lives in the timeline.
+
+    Mutates ``parsed_data`` in place. Returns ``(demoted, deadlines_stripped)``.
+    Fully fail-open: any error leaves ``parsed_data`` untouched, returns zeros."""
+    try:
+        if not isinstance(parsed_data, dict):
+            return (0, 0)
+        by_id = _cond_emails_by_id(emails)
+        demoted = stripped = 0
+
+        # --- events -> to-dos ---------------------------------------------
+        events = parsed_data.get('events')
+        if isinstance(events, list) and events:
+            kept_events = []
+            new_actions = []
+            for ev in events:
+                if not isinstance(ev, dict):
+                    kept_events.append(ev)
+                    continue
+                try:
+                    if ev.get('hidden_at') or ev.get('user_unhidden_at'):
+                        kept_events.append(ev)
+                        continue
+                    if not is_conditional_policy_clause(_title_of(ev, 'event')):
+                        kept_events.append(ev)
+                        continue
+                    d = (ev.get('date') or '')[:10]
+                    src = _cond_source_email(ev, by_id)
+                    deadline = d if (d and _cond_date_grounded(d, src)) else ''
+                    if d and not deadline:
+                        stripped += 1
+                    new_actions.append({
+                        'task': (ev.get('title') or '').strip(),
+                        'deadline': deadline,
+                        'urgency': 'low',
+                        'child': ev.get('child') or ev.get('child_name') or 'Family',
+                        'description': ev.get('description') or '',
+                        'gmail_id': ev.get('gmail_id') or ev.get('source_email_id') or '',
+                        'source_subject': ev.get('source_subject', ''),
+                        'source_subject_full': (ev.get('source_subject_full')
+                                                or ev.get('source_subject', '')),
+                        'source_sender': ev.get('source_sender', ''),
+                        'thread_id': ev.get('thread_id', ''),
+                        'activity_type': ev.get('activity_type'),
+                        'parent_actionable': 1,
+                        '_extracted_via': ev.get('_extracted_via'),
+                        '_conditional_policy_handled': True,
+                        '_demoted_from_event': True,
+                    })
+                    demoted += 1
+                except Exception:
+                    kept_events.append(ev)
+            if new_actions:
+                parsed_data['events'] = kept_events
+                parsed_data.setdefault('action_items', []).extend(new_actions)
+
+        # --- to-dos keep their text, lose an ungrounded deadline ----------
+        for key, kind in (('action_items', 'action'), ('items_to_bring', 'action')):
+            lst = parsed_data.get(key)
+            if not (isinstance(lst, list) and lst):
+                continue
+            for it in lst:
+                if not isinstance(it, dict):
+                    continue
+                try:
+                    if it.get('_conditional_policy_handled'):
+                        continue        # minted by this pass, already grounded
+                    if not is_conditional_policy_clause(_title_of(it, kind)):
+                        continue
+                    it['_conditional_policy_handled'] = True
+                    dl = (it.get('deadline') or '')[:10]
+                    if not dl:
+                        continue
+                    if _cond_date_grounded(dl, _cond_source_email(it, by_id)):
+                        continue
+                    # ONE sanctioned in-memory strip. See the docstring and the
+                    # invariant block in todo_promotion.py: an undated action
+                    # needs parent_actionable==1 to render at all, so the null
+                    # and the flag are a single operation, never two. Routed
+                    # through the shared helper rather than open-coded so a
+                    # later edit here cannot drop half of the pair.
+                    strip_action_deadline(it, reason='conditional_policy')
+                    it['_conditional_deadline_stripped'] = True
+                    stripped += 1
+                except Exception:
+                    continue
+
+        return (demoted, stripped)
+    except Exception:
+        return (0, 0)
 
 
 # ---- CONTENT-LEVEL marketing/promo classifier (2026-06-21) -----------------
