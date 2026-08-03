@@ -2678,6 +2678,71 @@ class Database:
                 "ON sender_kid_signals(user_id, created_at DESC)"
             )
 
+            # family_ledger — THE RELATIONSHIP LEDGER (2026-08-03). One row per
+            # PIECE OF EVIDENCE that this family has a real relationship with an
+            # organization. Not a rollup: membership is EXISTS(unrevoked
+            # enrollment-grade row), so one receipt outweighs fifty newsletters
+            # by construction, with no threshold, no decay, and no aggregator.
+            #
+            # evidence_kind:
+            #   payment      money moved from the family to the org
+            #   registration the org confirms the family/child holds a spot
+            #   waiver       the family signed something (waiver, policy, forms)
+            #   assignment   the org placed the child in a unit (class/bunk/team)
+            #   mention      NOT enrollment-grade; only completes kid binding
+            # The first four are ENROLLMENT-GRADE: any ONE proves the family tie.
+            #
+            # kid_name NULL is the DEFAULT and is meaningful: the family uses
+            # this org, but no email has ever named which child. Program mail
+            # then SHOWS UNLABELED. A name is only ever written from a literal
+            # registered-name match — never from a model's guess.
+            #
+            # user_id = the inbox the evidence arrived in (audit + revoke).
+            # household_id = the read key: a co-parent's receipt must inform
+            # both digests. Reads union the household; writes stamp both.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS family_ledger (
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id           TEXT NOT NULL,
+                    household_id      TEXT,
+                    org_key           TEXT NOT NULL,
+                    org_domain        TEXT,
+                    org_name          TEXT,
+                    evidence_kind     TEXT NOT NULL,
+                    evidence_email_id TEXT,
+                    evidence_subject  TEXT,
+                    evidence_sender   TEXT,
+                    evidence_date     TIMESTAMP,
+                    kid_name          TEXT,
+                    strength          REAL NOT NULL DEFAULT 1.0,
+                    source            TEXT NOT NULL DEFAULT 'scan',
+                    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    revoked_at        TIMESTAMP,
+                    revoked_reason    TEXT
+                )
+            """)
+            # Idempotency. SQLite treats NULLs as DISTINCT in a UNIQUE
+            # constraint, so a table-level UNIQUE would let a re-run duplicate
+            # every kid_name-NULL row (the common case). COALESCE in an
+            # expression index closes that. Precedent: idx_pending_events_dedup
+            # uses the same technique.
+            try:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_family_ledger_dedup "
+                    "ON family_ledger(user_id, org_key, evidence_kind, "
+                    "  COALESCE(evidence_email_id,''), COALESCE(kid_name,''))"
+                )
+            except Exception as e:
+                print(f"[DB Migration] family_ledger dedup index warning: {e}")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_family_ledger_read "
+                "ON family_ledger(household_id, revoked_at)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_family_ledger_user "
+                "ON family_ledger(user_id, org_key, revoked_at)"
+            )
+
             # admin_actions audit trail. Every call to a tightly-scoped
             # admin endpoint logs here so we have forensic visibility
             # into who-touched-what when scope expands beyond the
@@ -9146,6 +9211,160 @@ class Database:
                 return cursor.rowcount > 0
         except Exception as e:
             print(f"[auto_bind_sender_from_signals] failed: {e}")
+            return False
+
+    # ============ FAMILY LEDGER (the Relationship Ledger) ============
+    # Append-only evidence rows; membership = EXISTS(unrevoked enrollment-grade
+    # row). Reads union the household (a co-parent's receipt informs both
+    # digests); writes are per-user with the household stamped. No aggregator,
+    # no decay, no automatic revoker — contradiction is a human act
+    # (/admin/ledger/revoke). See family_ledger.py for org identity.
+
+    # Kept in sync with family_ledger.ENROLLMENT_GRADE_KINDS (the canonical
+    # definition); the literal exists so a DB read never depends on an import.
+    _LEDGER_ENROLLMENT_KINDS = ('payment', 'registration', 'waiver',
+                                'assignment')
+
+    def _household_user_ids(self, user_id: str):
+        """(household_id, [member user_ids]) for reads that must union the
+        household. A solo/unbackfilled user gets (None-or-hh, [user_id]).
+        Fail-open to the single user."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT household_id FROM users WHERE id = ?",
+                    (user_id,)).fetchone()
+                hh = row[0] if row else None
+                if not hh:
+                    return None, [user_id]
+                ids = [r[0] for r in conn.execute(
+                    "SELECT id FROM users WHERE household_id = ?",
+                    (hh,)).fetchall()]
+                return hh, (ids or [user_id])
+        except Exception as e:
+            print(f"[ledger] household resolve failed (fail-open solo): {e}")
+            return None, [user_id]
+
+    def add_ledger_evidence(self, user_id: str, org_key: str,
+                            evidence_kind: str, org_domain: str = None,
+                            org_name: str = None, evidence_email_id: str = None,
+                            evidence_subject: str = None,
+                            evidence_sender: str = None, evidence_date=None,
+                            kid_name: str = None, strength: float = None,
+                            source: str = 'scan') -> bool:
+        """Append one evidence row. Idempotent via idx_family_ledger_dedup
+        (INSERT OR IGNORE), so re-runs of a seed/backfill/scan never duplicate.
+        Returns True only when a NEW row was inserted. kid_name must already be
+        a literal registered-name match — this method never validates a guess
+        into a fact, it only stores what the caller proved. Fail-soft False."""
+        if not user_id or not org_key or not evidence_kind:
+            return False
+        try:
+            hh, _ = self._household_user_ids(user_id)
+            if strength is None:
+                strength = {'payment': 1.0, 'registration': 1.0,
+                            'waiver': 0.9, 'assignment': 0.9,
+                            'mention': 0.2}.get(evidence_kind, 0.2)
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """INSERT OR IGNORE INTO family_ledger
+                       (user_id, household_id, org_key, org_domain, org_name,
+                        evidence_kind, evidence_email_id, evidence_subject,
+                        evidence_sender, evidence_date, kid_name, strength,
+                        source)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (user_id, hh, org_key, org_domain, org_name,
+                     evidence_kind, evidence_email_id, evidence_subject,
+                     evidence_sender, evidence_date,
+                     (kid_name or None), strength, source))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[ledger] add_ledger_evidence failed: {e}")
+            return False
+
+    def get_ledger_entries_for_user(self, user_id: str,
+                                    include_revoked: bool = False):
+        """Every ledger evidence row visible to this user's HOUSEHOLD (union of
+        member user_ids), unrevoked by default. Fail-open []."""
+        if not user_id:
+            return []
+        try:
+            _, ids = self._household_user_ids(user_id)
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                ph = ','.join(['?'] * len(ids))
+                q = (f"SELECT * FROM family_ledger WHERE user_id IN ({ph}) "
+                     + ("" if include_revoked else "AND revoked_at IS NULL ")
+                     + "ORDER BY org_key, created_at")
+                return [dict(r) for r in conn.execute(q, ids).fetchall()]
+        except Exception as e:
+            print(f"[ledger] get_ledger_entries_for_user failed: {e}")
+            return []
+
+    def family_uses_org(self, user_id: str, org_key: str) -> bool:
+        """The Ledger membership test: does ANY unrevoked ENROLLMENT-GRADE row
+        exist for this org in this household? One receipt beats fifty mentions
+        by construction. Fail-open False (= no grant)."""
+        if not user_id or not org_key:
+            return False
+        try:
+            _, ids = self._household_user_ids(user_id)
+            with self._connection() as conn:
+                ph = ','.join(['?'] * len(ids))
+                kph = ','.join(['?'] * len(self._LEDGER_ENROLLMENT_KINDS))
+                row = conn.execute(
+                    f"SELECT 1 FROM family_ledger WHERE user_id IN ({ph}) "
+                    f"AND org_key = ? AND revoked_at IS NULL "
+                    f"AND evidence_kind IN ({kph}) LIMIT 1",
+                    ids + [org_key] + list(self._LEDGER_ENROLLMENT_KINDS),
+                ).fetchone()
+                return row is not None
+        except Exception as e:
+            print(f"[ledger] family_uses_org failed: {e}")
+            return False
+
+    def ledger_kid_for_org(self, user_id: str, org_key: str):
+        """The ONE kid bound to this org, or None. Returns a name only when the
+        household's unrevoked rows for the org name EXACTLY ONE distinct kid —
+        ambiguity abstains (2+ kids -> None), absence abstains (0 -> None).
+        Never returns 'Family'/'Both'/'Unknown'. Fail-open None."""
+        if not user_id or not org_key:
+            return None
+        try:
+            _, ids = self._household_user_ids(user_id)
+            with self._connection() as conn:
+                ph = ','.join(['?'] * len(ids))
+                rows = conn.execute(
+                    f"SELECT DISTINCT kid_name FROM family_ledger "
+                    f"WHERE user_id IN ({ph}) AND org_key = ? "
+                    f"AND revoked_at IS NULL AND kid_name IS NOT NULL "
+                    f"AND kid_name != ''",
+                    ids + [org_key]).fetchall()
+                names = [r[0] for r in rows if r[0]]
+                return names[0] if len(names) == 1 else None
+        except Exception as e:
+            print(f"[ledger] ledger_kid_for_org failed: {e}")
+            return None
+
+    def revoke_ledger_entry(self, entry_id, reason: str = None) -> bool:
+        """Soft-revoke one evidence row (sets revoked_at + reason). Never
+        deletes — 'permanent until contradicted' means the contradiction is
+        recorded, not erased. Returns True when a live row was revoked."""
+        if not entry_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE family_ledger SET revoked_at = CURRENT_TIMESTAMP, "
+                    "revoked_reason = ? WHERE id = ? AND revoked_at IS NULL",
+                    ((reason or 'admin_revoke'), entry_id))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[ledger] revoke_ledger_entry failed: {e}")
             return False
 
     # ============ DISMISS (smart per-event hide) ============
