@@ -39,8 +39,12 @@ def _utc_str(dt: datetime) -> str:
     return _utc(dt).strftime('%Y-%m-%d %H:%M:%S')
 
 
+_FAR_PAST_CREATED_AT = '2020-01-01 00:00:00'  # always before any synthetic "now"
+
+
 def _mk_household(db, email, digest_time='07:00', tz='America/New_York',
-                  freq='daily', days='everyday', onboarded=True):
+                  freq='daily', days='everyday', onboarded=True,
+                  created_at_utc=None):
     """Create a user (auto-creates their solo household) and shape the
     household row's schedule fields.
 
@@ -50,7 +54,15 @@ def _mk_household(db, email, digest_time='07:00', tz='America/New_York',
     the fixture describes an unentitled account, which the entitlement send
     gate (entitlement.py, 2026-07-29) deliberately skips — the watchdog then
     correctly abstains and every assertion here would be testing the wrong
-    thing whenever ENTITLEMENT_ENFORCEMENT_ENABLED is on."""
+    thing whenever ENTITLEMENT_ENFORCEMENT_ENABLED is on.
+
+    households.created_at is explicitly backdated to a fixed far-past
+    sentinel by default (rather than left as whatever the real wall clock
+    was when the test ran) so the not_yet_a_customer_at_expected_time check
+    can never accidentally fire depending on what time of day the suite
+    runs — same TIMEZONE DISCIPLINE rule as the rest of this file. Pass
+    created_at_utc (an aware datetime) to control it explicitly for tests
+    that exercise that check."""
     uid = db.create_user(email, 'g-' + email, 'Test Parent')
     conn = sqlite3.connect(str(db.db_path))
     conn.execute(
@@ -60,10 +72,12 @@ def _mk_household(db, email, digest_time='07:00', tz='America/New_York',
         conn.execute("UPDATE users SET onboarding_complete = 1 WHERE id = ?", (uid,))
     hh_id = conn.execute(
         "SELECT household_id FROM users WHERE id = ?", (uid,)).fetchone()[0]
+    created_at_str = (_utc_str(created_at_utc) if created_at_utc is not None
+                      else _FAR_PAST_CREATED_AT)
     conn.execute(
         "UPDATE households SET digest_time = ?, timezone = ?, "
-        "digest_frequency = ?, digest_days = ? WHERE id = ?",
-        (digest_time, tz, freq, days, hh_id))
+        "digest_frequency = ?, digest_days = ?, created_at = ? WHERE id = ?",
+        (digest_time, tz, freq, days, created_at_str, hh_id))
     conn.commit()
     conn.close()
     if onboarded:
@@ -319,6 +333,52 @@ class TestPartnerRole:
         assert out['missed'] == []
         assert out['alerts_sent'] == 0
         assert cap.calls == []
+
+
+class TestNotYetACustomerAtExpectedTime:
+    """The beckygorlin false alarm (2026-08-03): a household whose account
+    didn't exist yet at today's expected local send time must not alarm —
+    the expected send for them doesn't really begin until their NEXT
+    occurrence of that local time."""
+
+    def test_signup_after_expected_time_does_not_alarm(self, temp_db):
+        expected = _local_today_at('America/New_York', 6, 0)
+        signup = expected.replace(hour=17, minute=55)      # 5:55pm, same day
+        uid, hh_id = _mk_household(
+            temp_db, 'beckygorlin@example.com', digest_time='06:00',
+            created_at_utc=signup)
+        out = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(signup + timedelta(minutes=20)),
+            send_alert_fn=_Capture(), enabled=True)
+        assert out['missed'] == []
+        assert out['skipped'].get('not_yet_a_customer_at_expected_time') == 1
+
+    def test_household_created_well_before_expected_still_alerts(self, temp_db):
+        """No regression: a household that existed hours before its own
+        expected send, with no successful job, still alarms."""
+        uid, hh_id = _mk_household(
+            temp_db, 'oldcustomer@example.com', digest_time='06:00',
+            created_at_utc=_local_today_at('America/New_York', 2, 0))
+        out = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(_local_today_at('America/New_York', 7, 0)),
+            send_alert_fn=_Capture(), enabled=True)
+        assert len(out['missed']) == 1
+        assert out['missed'][0]['reason'] == 'no_success_job_today'
+
+    def test_boundary_created_at_equal_to_expected_still_alerts(self, temp_db):
+        """created_at exactly equal to the expected send time is treated as
+        'existed in time' (inclusive) -- only STRICTLY-after expected is
+        skipped. Documented choice: a signup at the very instant of the
+        scheduled send had a real chance to be scheduled."""
+        expected = _local_today_at('America/New_York', 6, 0)
+        uid, hh_id = _mk_household(
+            temp_db, 'boundary@example.com', digest_time='06:00',
+            created_at_utc=expected)
+        out = mdw.check_missed_digests(
+            temp_db, now_utc=_utc(expected + timedelta(minutes=45)),
+            send_alert_fn=_Capture(), enabled=True)
+        assert len(out['missed']) == 1
+        assert out['missed'][0]['reason'] == 'no_success_job_today'
 
 
 class TestFlagAndFailSoft:

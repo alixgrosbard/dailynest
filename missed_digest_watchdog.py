@@ -51,6 +51,22 @@ Deliberate scope choices:
   send paths deliberately skip them, so quiet is the intended state. While
   the column is NULL everywhere (flag never flipped on), this check is a
   no-op and genuinely missed sends alert exactly as today.
+- Brand-new signups are NOT alerted for a send whose expected time had
+  already PASSED before the account existed (skip reason
+  'not_yet_a_customer_at_expected_time', 2026-08-03, the beckygorlin false
+  alarm: she signed up at 5:55pm local with a 6am digest_time; there was no
+  account at 6am for the scheduler to have missed). This is a pure
+  household['created_at'] vs expected-send-time comparison, checked right
+  after the before_grace check (no DB round-trip needed — created_at is
+  already on the household dict from get_active_households, and is written
+  in the same create_user() transaction as the primary's own users.created_at,
+  so it's an accurate stand-in without an extra lookup). It is deliberately
+  NOT "skip anyone created today": a household created at 2am local with a
+  6am digest_time still alerts if 6am passes with nothing sent, because they
+  existed in time for today's send. Only "created strictly after today's
+  expected send" is skipped. Fail-open: a missing/unparsable created_at
+  falls through to the normal alert logic rather than suppressing a real
+  miss.
 """
 
 import os
@@ -122,6 +138,27 @@ def expected_send_local(household: dict, now_utc: datetime):
         return None
 
 
+def _parse_created_at_local(raw, tz):
+    """Parse a households.created_at value into an aware datetime in tz.
+
+    raw is normally a naive 'YYYY-MM-DD HH:MM:SS' string (SQLite's
+    CURRENT_TIMESTAMP, stored as UTC — the same convention this module
+    already uses for since_utc). Also tolerates a datetime object (naive ->
+    assumed UTC, aware -> converted). Returns None for anything falsy or
+    unparsable; callers treat None as 'unknown, do not skip' (fail-open).
+    """
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        dt = raw if raw.tzinfo is not None else pytz.utc.localize(raw)
+        return dt.astimezone(tz)
+    s = str(raw).strip().replace('T', ' ')
+    if '.' in s:
+        s = s.split('.', 1)[0]      # drop fractional seconds if present
+    dt = datetime.strptime(s, '%Y-%m-%d %H:%M:%S')
+    return pytz.utc.localize(dt).astimezone(tz)
+
+
 def _billing_canceled(primary_uid: str) -> bool:
     """Only explicit cancellations suppress the alert (mirrors the
     scheduler's skip). Fail-open to 'not canceled' so a Stripe hiccup never
@@ -172,6 +209,20 @@ def _check_household(db, household: dict, now_utc: datetime):
     now_local = now_utc.astimezone(expected.tzinfo)
     if now_local <= expected + timedelta(minutes=GRACE_MINUTES):
         return {'_skip': 'before_grace'}
+
+    # The household did not exist yet at today's expected send time (the
+    # beckygorlin false alarm, 2026-08-03 — see module docstring). Pure
+    # timestamp comparison, no DB round-trip: created_at is already on the
+    # household dict. Boundary is inclusive of "existed in time": a
+    # created_at exactly equal to expected is NOT skipped, only
+    # strictly-after is. Fail-open on any parse error.
+    try:
+        created_local = _parse_created_at_local(household.get('created_at'),
+                                                  expected.tzinfo)
+        if created_local is not None and created_local > expected:
+            return {'_skip': 'not_yet_a_customer_at_expected_time'}
+    except Exception:                             # noqa: BLE001 — fail-open
+        pass
 
     # 'Today' window: local midnight converted to the UTC string format both
     # digest_jobs.created_at and digest_quality_events.created_at store

@@ -553,7 +553,8 @@ def _shape_household(db, hh, digest_time='07:00', tz='America/New_York'):
     conn = sqlite3.connect(str(db.db_path))
     conn.execute(
         "UPDATE households SET digest_time = ?, timezone = ?, "
-        "digest_frequency = 'daily', digest_days = 'everyday' WHERE id = ?",
+        "digest_frequency = 'daily', digest_days = 'everyday', "
+        "created_at = '2020-01-01 00:00:00' WHERE id = ?",
         (digest_time, tz, hh))
     conn.commit()
     conn.close()
