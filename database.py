@@ -9935,49 +9935,84 @@ class Database:
         return res
 
     def get_hidden_judge_relevance_actions(self, user_id: str = None,
-                                           limit: int = None) -> list:
+                                           limit: int = None,
+                                           after_hidden_at: str = None,
+                                           after_id: str = None) -> list:
         """READ-ONLY: the item-1 replay population — ACTION rows still hidden
         with reason EXACTLY 'judge_relevance' (~585 fleet-wide as of
         2026-08-03). NO lookback window on purpose, unlike
         get_hidden_judge_relevance_rows: the population predicate is the whole
-        contract (hidden_reason='judge_relevance' AND hidden_at IS NOT NULL AND
-        dismissed_at IS NULL AND done=0) and a windowed default would silently
-        leave the oldest hides out of the replay.
+        contract and a windowed default would silently leave the oldest hides
+        out of the replay.
 
-        Ordered oldest-hide-first so a &limit-capped test run walks a stable
-        prefix. Fail-safe -> whatever was collected (empty on error)."""
+        Predicate: hidden_reason='judge_relevance' AND hidden_at IS NOT NULL
+        AND dismissed_at IS NULL AND (done IS NULL OR done = 0). The done half
+        matches the RENDER queries (get_open_decisions:7746 /
+        get_open_action_items:7811) rather than a bare `done = 0`: those two
+        were written defensively because NULLs exist in this column, and a
+        `done = 0` predicate would make a done-IS-NULL row invisible to both
+        this SELECT and the companion COUNT — hidden forever while the
+        remaining-count reported zero of them (gotcha #1's shape, narrower).
+        The write guard is unaffected either way: NULL fails `done = 0` there,
+        which fails CLOSED.
+
+        Ordered oldest-hide-first, tie-broken by item_id, and paginated by an
+        (after_hidden_at, after_id) CURSOR rather than an offset. Rows the
+        replay keeps leave the population, so an offset would shift under a
+        second run; a cursor cannot. Without pagination successive &limit runs
+        just re-walk the same already-judged drops/errors, which is what made
+        the 'test on 50 then widen' rollout impossible.
+
+        Fail-safe -> whatever was collected (empty on error)."""
         out = []
-        _uf = " AND user_id = ?" if user_id else ""
-        _lim = " LIMIT ?" if limit else ""
-        args = ([user_id] if user_id else []) + ([int(limit)] if limit else [])
+        where = [
+            "hidden_reason = 'judge_relevance'",
+            "hidden_at IS NOT NULL",
+            "dismissed_at IS NULL",
+            "(done IS NULL OR done = 0)",
+        ]
+        args = []
+        if user_id:
+            where.append("user_id = ?")
+            args.append(user_id)
+        if after_hidden_at is not None:
+            # Strict "after" on the (hidden_at, item_id) sort key, so a tie on
+            # hidden_at cannot skip a row.
+            where.append("(hidden_at > ? OR (hidden_at = ? AND item_id > ?))")
+            args += [after_hidden_at, after_hidden_at, after_id or '']
+        _lim = ""
+        if limit:
+            _lim = " LIMIT ?"
+            args.append(int(limit))
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
                     f"""SELECT item_id AS id, task AS title, child_name,
-                              source_subject, deadline, user_id
+                              source_subject, deadline, hidden_at, user_id
                        FROM action_items
-                       WHERE hidden_reason = 'judge_relevance'
-                         AND hidden_at IS NOT NULL
-                         AND dismissed_at IS NULL
-                         AND done = 0{_uf}
-                       ORDER BY hidden_at ASC{_lim}""",
+                       WHERE {' AND '.join(where)}
+                       ORDER BY hidden_at ASC, item_id ASC{_lim}""",
                     args)
                 for r in cursor.fetchall():
                     out.append({'kind': 'action', 'id': r['id'],
                                 'title': r['title'], 'child': r['child_name'],
                                 'subject': r['source_subject'],
-                                'date': r['deadline'], 'user_id': r['user_id']})
+                                'date': r['deadline'],
+                                'hidden_at': str(r['hidden_at'] or ''),
+                                'user_id': r['user_id']})
         except Exception as e:
             print(f"[DB] get_hidden_judge_relevance_actions failed: {e}")
         return out
 
     def count_hidden_judge_relevance_actions(self, user_id: str = None) -> int:
-        """READ-ONLY: COUNT(*) over the exact replay predicate above. The replay
-        endpoint re-queries this AFTER its writes so completion is verified
-        against the DB, never against the job's own loop counter (gotcha #1).
-        Fail-safe -> -1 (an unreadable count must never read as 'done')."""
+        """READ-ONLY: COUNT(*) over the exact replay predicate above (same
+        done IS NULL OR done = 0 half — the count and the population must not
+        disagree). The replay endpoint re-queries this AFTER its writes so
+        completion is verified against the DB, never against the job's own loop
+        counter (gotcha #1). Fail-safe -> -1 (an unreadable count must never
+        read as 'done')."""
         try:
             _uf = " AND user_id = ?" if user_id else ""
             with self._connection() as conn:
@@ -9986,7 +10021,7 @@ class Database:
                        WHERE hidden_reason = 'judge_relevance'
                          AND hidden_at IS NOT NULL
                          AND dismissed_at IS NULL
-                         AND done = 0{_uf}""",
+                         AND (done IS NULL OR done = 0){_uf}""",
                     ([user_id] if user_id else [])).fetchone()
                 return int(row[0]) if row else -1
         except Exception as e:  # noqa: BLE001 — reporting only, never raise
@@ -10006,7 +10041,13 @@ class Database:
           * hidden_reason still EXACTLY 'judge_relevance',
           * hidden_at still set,
           * dismissed_at still NULL (a parent dismissal is absolute),
-          * done still 0 (a completed task is never resurrected),
+          * still not done (a completed task is never resurrected). Expressed
+            as (done IS NULL OR done = 0) to MATCH the population predicate and
+            the render queries — a bare `done = 0` would fail closed on a
+            done-IS-NULL row, which sounds safe but means that row enters the
+            population, gets judged every run, and can never be written: stuck
+            hidden forever with no counter saying so. done = 1 is still refused,
+            which is the guard that matters,
           * item_id + user_id match.
         A row failing any guard is counted and skipped, not written.
 
@@ -10060,7 +10101,7 @@ class Database:
                             "  AND hidden_reason = 'judge_relevance' "
                             "  AND hidden_at IS NOT NULL "
                             "  AND dismissed_at IS NULL "
-                            "  AND done = 0",
+                            "  AND (done IS NULL OR done = 0)",
                             (datetime.now(), rid, uid))
                         if cur.rowcount > 0:
                             res['unhidden'] += 1

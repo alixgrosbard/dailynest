@@ -25,6 +25,12 @@ Pinned here:
   * resumability: un-hidden keeps leave the predicate; population_remaining is
     RE-QUERIED from the DB, never trusted from the loop counters.
 
+  * MALFORMED/UNUSABLE model responses NEVER un-hide (red-team, 2026-08-03):
+    parse_judge_response fail-opens to relevance='show' WITHOUT raising on a
+    truncated / prose / schema-less answer, and here 'show' means un-hide —
+    which is a one-way door (user_unhidden_at makes mark_action_hidden refuse
+    every future hide, for any reason, for the row's life).
+
 The judge model call is faked at judgment_layer._judge_model_text — the single
 model-call point the endpoint is required to use — so these tests cover the
 plumbing; verdict quality is proven by the dry-run A/B on real mail.
@@ -49,6 +55,9 @@ UID2 = 'uid-replay-other'
 # Dynamic dates so this file never rots into the latent-hardcoded-date class.
 FUTURE_DL = (date.today() + timedelta(days=120)).isoformat()
 PAST_DL = (date.today() - timedelta(days=30)).isoformat()
+# 1 day overdue: INSIDE get_open_decisions' 3-day grace, so the digest still
+# renders it and the replay must NOT treat it as past.
+GRACE_DL = (date.today() - timedelta(days=1)).isoformat()
 
 # (item_id, task, child, hidden_at, deadline) — the in-population rows for
 # UID. Titles drive the fake judge: JUNK -> drop, BOOM -> raise, COMPRESSME ->
@@ -73,9 +82,16 @@ POPULATION = [
     # un-hidden with &include_past=1.
     ('rpast', 'Return the signed permission slip for the aquarium trip',
      'Eleanor', '2026-07-08 00:00:00', PAST_DL),
+    # A KEEP one day past deadline — still INSIDE the Needs-you 3-day grace,
+    # so the digest would still render it: NOT "past" for this endpoint.
+    ('rgrace', 'Send in the field-trip form',
+     'Sawyer', '2026-07-09 00:00:00', GRACE_DL),
+    # done IS NULL rather than 0 (see the fixture) — must still be in scope.
+    ('nulldone', 'Bring Sawyer a costume for the play',
+     'Sawyer', '2026-07-10 00:00:00', FUTURE_DL),
 ]
-KEEP_IDS = {'r1', 'r2', 'r3', 'mid', 'rpast'}   # show/compress under the fake
-STILL_RELEVANT_KEEPS = {'r1', 'r2', 'r3', 'mid'}
+KEEP_IDS = {'r1', 'r2', 'r3', 'mid', 'rpast', 'rgrace', 'nulldone'}
+STILL_RELEVANT_KEEPS = {'r1', 'r2', 'r3', 'mid', 'rgrace', 'nulldone'}
 PAST_KEEPS = {'rpast'}
 DROP_IDS = {'j1', 'j2'}
 ERROR_IDS = {'e1'}
@@ -152,6 +168,15 @@ def seeded_db(db_path):
         reason=None, hidden_at=None)
     #  - another user's in-population row (scope tests)
     _ac('other-u', 'Register the neighbor kid for chess', 'Family', uid=UID2)
+    # 'nulldone' is seeded from POPULATION like the rest, then its done column
+    # is set to NULL — the state both render queries defend against with
+    # (done IS NULL OR done = 0). A bare `done = 0` predicate would make it
+    # invisible to the population SELECT and the COUNT while it stayed hidden
+    # forever, reported as zero.
+    with db._connection() as conn:
+        conn.execute("UPDATE action_items SET done = NULL "
+                     "WHERE item_id = 'nulldone'")
+        conn.commit()
     #  - an EVENT hidden with judge_relevance: this replay is ACTIONS only
     with db._connection() as conn:
         conn.execute(
@@ -532,3 +557,223 @@ def test_db_guard_refuses_bad_rows_even_if_asked_directly(seeded_db):
     assert res['skipped_already_clear'] == 1      # x-visible
     assert res['skipped_not_found'] == 2          # missing id + wrong user
     assert _state(db_path, 'r1')['hidden_at'] is not None
+
+
+# ------------------------------- UNUSABLE MODEL RESPONSES (red team, 08-03)
+# parse_judge_response fail-opens to relevance='show' on ANY unusable input and
+# does NOT raise, so an exception-only error path lets a garbled answer un-hide
+# junk the model actually judged 'drop'. That un-hide is a one-way door.
+
+UNUSABLE = [
+    ('empty', ''),
+    ('whitespace', '   \n  '),
+    ('prose refusal', "I'm sorry, I can't help with that request."),
+    ('truncated mid-string',
+     '{"relevance": "drop", "audience": "parent", "kids": [], '
+     '"reasoning": "an adult rooftop-bar membership renewal with no child'),
+    ('json list', '[{"relevance": "drop"}]'),
+    ('no relevance key', '{"audience": "parent", "kids": []}'),
+    ('unknown relevance', '{"relevance": "DROP_IT", "kids": []}'),
+    ('null relevance', '{"relevance": null, "kids": []}'),
+]
+
+
+@pytest.mark.parametrize('label,text', UNUSABLE, ids=[u[0] for u in UNUSABLE])
+def test_strict_verdict_rejects_unusable_responses(label, text):
+    import web_server
+    assert web_server._replay_strict_verdict(text, []) is None, label
+
+
+@pytest.mark.parametrize('rel', ['show', 'compress', 'drop'])
+def test_strict_verdict_accepts_every_valid_relevance(rel):
+    import web_server
+    v = web_server._replay_strict_verdict(
+        '{"relevance": "%s", "audience": "kid", "kids": [], '
+        '"self_sufficient": true}' % rel, [])
+    assert v is not None and v['relevance'] == rel
+
+
+def test_strict_verdict_accepts_a_fenced_response():
+    """A code-fenced answer is well-formed, just wrapped — it must not be
+    thrown away as unusable (that would stall real rows in the population)."""
+    import web_server
+    v = web_server._replay_strict_verdict(
+        '```json\n{"relevance": "drop", "audience": "parent", "kids": []}\n```',
+        [])
+    assert v is not None and v['relevance'] == 'drop'
+
+
+@pytest.fixture
+def garbled_judge(monkeypatch):
+    """The reviewer's repro: the model answers 'drop' but the response is cut
+    off at max_tokens mid-reasoning. Valid JSON prefix, unrecoverable object."""
+    import judgment_layer
+
+    def _fake(client, model, user_message, caller, user_id=None, kids=None):
+        m = re.search(r'^  title: (.*)$', user_message, re.MULTILINE)
+        title = m.group(1) if m else ''
+        if 'BOOM' in title:                 # parity with the main fixture
+            raise RuntimeError('simulated API failure')
+        if 'JUNK' in title:
+            return ('{"relevance": "drop", "audience": "parent", "kids": [], '
+                    '"reasoning": "This is an adult rooftop-bar membership '
+                    'renewal with no child involvement whatsoever and it')
+        return ('{"relevance": "show", "audience": "kid", "kids": [], '
+                '"self_sufficient": true, "reasoning": "real kid task"}')
+
+    monkeypatch.setattr(judgment_layer, '_judge_model_text', _fake)
+    return _fake
+
+
+@pytest.fixture
+def garbled_client(seeded_db, admin_key, garbled_judge, monkeypatch):
+    import importlib
+    import web_server
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'test-key-never-used')
+    monkeypatch.setenv('JUDGE_RELEVANCE_RAILS_ENABLED', '1')
+    monkeypatch.delenv('JUDGE_VERDICT_CACHE_ENABLED', raising=False)
+    monkeypatch.delenv('JUDGE_HAIKU_SHADOW_ENABLED', raising=False)
+    monkeypatch.delenv('TEST_MID_DISMISS', raising=False)
+    importlib.reload(web_server)
+    web_server.app.config['TESTING'] = True
+    return web_server.app.test_client()
+
+
+def test_truncated_drop_response_never_unhides_junk(garbled_client, admin_key,
+                                                    seeded_db):
+    """END-TO-END repro. Before the fix this reported keep=8 drop=0 errors=0,
+    un-hid both JUNK rows, and stamped user_unhidden_at on them — permanently
+    immunising rows the model had explicitly judged 'drop' against every future
+    machine hide."""
+    db_path, _ = seeded_db
+    body = _poll(garbled_client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&execute=1')
+    by_id = {row['id']: row for row in body['rows']}
+    for jid in DROP_IDS:
+        assert by_id[jid]['verdict'] == 'error', jid
+        assert by_id[jid]['keep'] is False, jid
+        st = _state(db_path, jid)
+        assert st['hidden_at'] is not None, jid
+        assert st['user_unhidden_at'] is None, jid
+    assert body['errors'] == len(DROP_IDS) + len(ERROR_IDS)
+    assert body['keep'] == len(STILL_RELEVANT_KEEPS) + len(PAST_KEEPS)
+
+
+def test_unusable_rows_stay_resumable(garbled_client, admin_key, seeded_db):
+    """An unusable verdict must leave the row in the population, not consume
+    it — the next run re-judges it."""
+    db_path, uid = seeded_db
+    body = _poll(garbled_client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&execute=1')
+    from database import Database
+    remaining = Database(db_path).count_hidden_judge_relevance_actions(
+        user_id=uid)
+    assert remaining == body['population_remaining']
+    # every JUNK row is still there to be re-judged
+    assert remaining == len(DROP_IDS) + len(ERROR_IDS) + len(PAST_KEEPS)
+    assert body['complete'] is True     # nothing UNJUDGED was left behind
+
+
+# ------------------------------------------- done IS NULL (S1) + grace (S4)
+
+def test_done_is_null_rows_are_in_the_population(client, admin_key, seeded_db):
+    """A done-IS-NULL row is not 'done'. Both render queries say so; the
+    population SELECT, the COUNT and the write guard must agree, or the row is
+    hidden forever while the remaining-count reports zero of them."""
+    db_path, uid = seeded_db
+    from database import Database
+    db = Database(db_path)
+    assert 'nulldone' in {r['id'] for r in
+                          db.get_hidden_judge_relevance_actions(user_id=uid)}
+    before = db.count_hidden_judge_relevance_actions(user_id=uid)
+    body = _poll(client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&execute=1')
+    assert 'nulldone' in {r['id'] for r in body['rows']}
+    st = _state(db_path, 'nulldone')
+    assert st['hidden_at'] is None            # judged keep AND writable
+    assert st['user_unhidden_at'] is not None
+    assert before == len(POPULATION)
+
+
+def test_a_deadline_inside_the_needs_you_grace_is_not_past(client, admin_key,
+                                                           seeded_db):
+    """The Needs-you block renders to today-3, so 1 day overdue still shows.
+    Treating it as 'past' would withhold a row the digest would have rendered."""
+    db_path, _ = seeded_db
+    body = _poll(client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&execute=1')
+    by_id = {row['id']: row for row in body['rows']}
+    assert by_id['rgrace']['past_deadline'] is False
+    assert by_id['rpast']['past_deadline'] is True
+    assert _state(db_path, 'rgrace')['hidden_at'] is None
+
+
+# ------------------------------------- completion accounting (S2) + cursor (S3)
+
+def test_complete_flag_answers_did_it_finish(client, admin_key):
+    """population_remaining floors out at the deliberate residue (drops +
+    errors + withheld past keeps), so it can never reach 0 and cannot answer
+    the operator's actual question. remaining_unjudged / complete do."""
+    body = _poll(client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&execute=1')
+    residue = len(DROP_IDS) + len(ERROR_IDS) + len(PAST_KEEPS)
+    assert body['population_remaining'] == residue
+    assert body['remaining_judged_by_this_run'] == residue
+    assert body['remaining_unjudged'] == 0
+    assert body['complete'] is True
+
+
+def test_a_limited_run_reports_itself_incomplete(client, admin_key):
+    body = _poll(client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&limit=2&execute=1')
+    assert body['examined'] == 2
+    assert body['complete'] is False
+    assert body['remaining_unjudged'] > 0
+    assert body['next_cursor']
+
+
+def test_cursor_advances_past_already_judged_rows(client, admin_key):
+    """Drops/errors never leave the population, so successive &limit runs
+    WITHOUT a cursor re-judge the same rows forever. With &after= each window
+    moves on, and the windows partition the population exactly once."""
+    seen = []
+    cursor = ''
+    for _ in range(10):
+        url = (f'/admin/judge/replay-hidden-actions?key={admin_key}'
+               f'&user=parent@x.com&limit=3')
+        if cursor:
+            url += f'&after={cursor}'
+        body = _poll(client, admin_key, url)
+        ids = [r['id'] for r in body['rows']]
+        if not ids:
+            break
+        seen += ids
+        cursor = body['next_cursor']
+    assert len(seen) == len(set(seen)), 'a row was judged twice'
+    assert set(seen) == {p[0] for p in POPULATION}
+
+
+def test_without_a_cursor_a_limited_run_repeats_itself(client, admin_key):
+    """Pins the behaviour the cursor exists to fix, so nobody 'simplifies' it
+    away: identical &limit runs with no &after re-examine the same prefix."""
+    a = _poll(client, admin_key,
+              f'/admin/judge/replay-hidden-actions?key={admin_key}'
+              f'&user=parent@x.com&limit=3')
+    b = _poll(client, admin_key,
+              f'/admin/judge/replay-hidden-actions?key={admin_key}'
+              f'&user=parent@x.com&limit=3')
+    assert [r['id'] for r in a['rows']] == [r['id'] for r in b['rows']]
+
+
+def test_a_malformed_cursor_is_ignored_not_fatal(client, admin_key):
+    body = _poll(client, admin_key,
+                 f'/admin/judge/replay-hidden-actions?key={admin_key}'
+                 f'&user=parent@x.com&after=garbage-no-pipe')
+    assert body['status'] == 'done'
+    assert body['examined'] == len(POPULATION)
