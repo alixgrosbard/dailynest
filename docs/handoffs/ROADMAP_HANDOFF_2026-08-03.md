@@ -1,220 +1,481 @@
 # Digest Quality Roadmap — Execution Handoff (2026-08-03)
 
-**Founder-agreed 2026-08-03, overnight session.** This is the governing plan for
-digest-quality work until superseded. The executing session works items IN ORDER,
-one at a time, each proven before the next. Read `docs/CONVERGENCE_PLAN.md` first;
-its rule moratorium is still in force.
+**Founder-agreed 2026-08-03 (overnight session). Governing plan until superseded.**
+Work the roadmap IN ORDER, one item at a time, each proven before the next.
+Read `docs/CONVERGENCE_PLAN.md` first; its rule moratorium is in force.
 
-## The North Star (founder's words, recorded in session memory)
+This document has three parts: I. Strategy (what and why). II. Execution detail
+per item (how, with anchors). III. Reference (flags, endpoints, accounts,
+gotchas). A cold session should be able to execute from this file alone.
 
-"You can't filter things out like that when they could obviously apply to my kids."
-Anything plausibly about a registered kid must never be silently filtered. When
-unsure, SHOW. Noise costs a glance; a miss costs the obligation — and trust.
+---
 
-Refined 2026-08-03 with two tiers:
+# PART I — STRATEGY
 
-- **School: zero-miss.** Everything from the school shows. Only two filters are
+## What we're building, and why now
+
+DailyNest reads a parent's Gmail, finds everything about their kids — school,
+camps, activities — and sends one clean daily digest so working parents (kids
+5-12, suburban moms, NYC/LA/DC) never miss a form, a deadline, or a first day.
+$20/month billed annually, 30-day free trial, live at dailynest.io. ~46 active
+customers.
+
+**The stakes right now:** paid Instagram ads are running and trial users are
+NOT converting to paying customers. The founder's read, which this roadmap
+serves: they don't convert because the digest misses things or gets things
+wrong — a parent who catches ONE miss stops trusting it, and trust is the whole
+product. **September is back-to-school, the single month this product most
+needs to be right**: registrations, first days, phase-in schedules, supply
+lists all land at once. Every item below exists to make September digests
+trustworthy. That is the business goal; accuracy is the strategy.
+
+What "right" means, in order: (1) never miss anything real, (2) correct kid on
+every item, (3) correct date from the actual email, (4) junk stays out. A wrong
+show costs a glance; a wrong drop costs the obligation and the customer.
+
+## Working with the founder (Alix — non-technical, moves fast)
+
+- **Explain like she's 5.** Plain words, no jargon, lead with the answer.
+  Short. She reads outcomes, not diffs — say what changed for customers.
+- **Very succinct.** She will redirect you; don't pre-explain everything.
+- Broad goals, then iterate: build, show her, she redirects. "Fix it" means
+  fix it, not explain it.
+- Never say "done" without proof (her standing verification rule). Report
+  failures plainly with the evidence. She catches overstatements — several of
+  today's best findings came from her asking "you sure?"
+- Her questions are product signal, not interruptions: Art Farm, Miss Rachel,
+  and the December-signup window each reshaped this roadmap. When she flags a
+  specimen, treat it as an anchor case and generalize the class.
+- Decisions that are hers alone: anything customers see (email copy, sends),
+  deploy timing, flag flips on customer-visible behavior, money.
+
+## The Notion Production Log is the memory — read it, write it
+
+The Production Log (data source `1d889967-162c-40b5-9aec-e5140265dda3`) is the
+complete engineering record — one row per shipped change, including this whole
+incident's history with commit SHAs. **Consult it before re-diagnosing anything
+that smells known.** And it is NOT optional output: every shipped change gets a
+row THE SAME SESSION (What / Date / Type / Status / Commit / Theme / AI Summary
+/ Needs verification, per CLAUDE.md's protocol), and the 🗺️ Roadmap DB
+(`b9c83210-b7a4-4ecb-972e-e8d127fd81ec`) gets Done ticked + ship date on
+completion, a Backlog row for anything named-but-deferred. If it touched the
+product and isn't in Notion, it didn't ship.
+
+## The North Star (founder's words, in session memory as `north-star-never-filter-plausible-kid-content`)
+
+"You can't filter things out like that when they could obviously apply to my
+kids." Anything plausibly about a registered kid must never be silently
+filtered. When unsure, SHOW. Noise costs a glance; a miss costs the obligation.
+
+Refined 2026-08-03 into two tiers:
+
+- **School: zero-miss.** Everything from the school shows. Exactly two filters
   allowed, both recoverable-hide (never delete): (1) events for a grade the kid
   is not in, (2) all-school boilerplate ("all-school welcome back assembly",
   "Thanksgiving assembly"). Grade and name attribution on school mail must be
   airtight.
-- **Programs/camps/activities: ledger-driven.** In the relationship ledger →
-  treated like school. Not in the ledger → marketing rules apply.
+- **Programs/camps/activities: ledger-driven.** In the Relationship Ledger
+  (item 2) → treated like school. Not in it → marketing rules apply.
 
-## House rules that bind every item
+Founder's calibration cases, use them as the permanent test pair:
+- **Heather × Art Farm** (negative): her kids don't attend; Art Farm blasts
+  "Register for Summer Camp" → stays filtered. She never paid them; they never
+  enter her ledger.
+- **Lucie × Dance with Miss Rachel** (positive): enrolled, but the ONLY email
+  naming Lucie is one old billing email. Weekly Miss Rachel mail never names
+  her. Every generic "Fall Session starts!" from Miss Rachel must SHOW (family
+  proof: a signed policy agreement naming only the parent) and carry Lucie's
+  name (kid proof: the one billing email). One proof, permanent binding.
 
-- Every fix: worktree build → independent adversarial review → full suite →
-  merge. No self-certified merges of production code.
-- Flag-gated default-OFF unless the change can only ever SHOW content (the
-  reviewed precedent: silent-delete fixes ship unflagged).
-- Anything suppressed must be recoverable via the hidden-items footer.
-- Verify completion against the DATABASE, never a job's own summary
-  (a 500-row default limit silently truncated a "complete" recovery tonight).
-- After any bulk repair: re-count the remaining population directly.
-- Deploys: manual, via Render MCP (`srv-d5m2rpn5r7bs73csaq00`, workspace
-  `tea-d5m2pp94tr6s73cbi0i0`). Verify `/health` commit after. Env-var saves do
-  NOT restart the service — a deploy is required to pick them up.
-- Production Log + Roadmap rows in Notion for every shipped change.
-- Marker accounts (founder-designated): meg.murphy07, laurajill.altman,
-  heather.n.soffer, alixgrosbard. Check them against DELIVERED BYTES after any
-  meaningful change; report unprompted.
-- Single gunicorn worker: never run synchronous heavy admin loops; background
-  everything; three outages were caused this way on 2026-08-01.
+## DEPLOY FREEZE
 
-## DEPLOY FREEZE — read this first
+**No deploys, restarts, flag flips, or heavy admin calls without the founder's
+explicit go-time.** Instagram ad traffic hits evenings; every deploy blips the
+single-worker service ~1-2 min. The 2026-08-02 deploy went out 49 min early —
+coordinator clock error, owned. Env-var saves do NOT restart the service (safe
+to stage anytime); a DEPLOY applies them. Founder names the window.
 
-**No deploys, no service restarts, no flag flips, no heavy admin calls without
-the founder's explicit go-time.** Live ad traffic (Instagram) hits the site in
-the evenings; the single-worker service blips ~1-2 min on every deploy. The
-2026-08-02 deploy went out 49 minutes before the agreed window — coordinator
-error, owned in-session. Do not repeat it. Env-var saves do NOT restart the
-service (safe to stage anytime); a DEPLOY is what applies them. The founder
-names the quiet window; nothing touches the running service outside it.
+## The roadmap in one screen
 
-## The quiet-window sequence (~20 min, runs when founder says go)
+1. **Turn the fixed judge on** — A/B-gate the rails, flip, re-arm filtering,
+   finish the 585 held-back actions.
+2. **The Relationship Ledger + right-name attribution** — the centerpiece.
+3. **Collect missing grades** (20 May-cohort parents) — founder approves copy.
+4. **Ground every date in the source email** — the invented-dates class.
+5. **Polish**: truncated titles, duplicate events, no-provenance rows, CE-webinar
+   leak, marketing-expiry dates, test hygiene.
 
-1. Stage env vars in ONE update (merge semantics, never replace=true):
-   `CONDITIONAL_POLICY_DEMOTION=1`, `HIDDEN_ORG_PILL_ENABLED=1`,
-   `CLASS_AUDIT_PHASE_IN_FLOOR=1`. All three are reviewed, validated,
-   show-only or instrument-only.
-2. Trigger ONE deploy (`trigger_deploy`, service `srv-d5m2rpn5r7bs73csaq00`).
-   Verify `/health` commit AND `/admin/flags` effective states after.
-3. Run the SMS bench (server-side, real model, ~1 min):
-   `/admin/sms/extraction-bench?key=...&user=alixgrosbard@gmail.com&rule=on`
-   — `save_the_date_camp_flyer` must land as EVENT on 2026-10-04;
-   `rsvp_deadline_stays_a_task` must stay an action. `&rule=` is per-request;
-   no env change needed. PASS → `DEADLINE_VS_OCCURRENCE_RULE=1` staged for the
-   NEXT quiet window (or same one if founder approves a second restart).
-4. Launch fleet audit v3: `nohup .../fleet_audit_v3.sh` (path below), strictly
-   sequential, ~3-5h, writes `fleet_audit_v3_results.jsonl`. Compare pooled
-   (sum/sum, never per-user averaged) against `fleet_audit_v2_results.jsonl`.
-5. The judge A/B (item 1) needs its own window: the ON arm sets the global
-   rails env + restart. Schedule with the founder; likely the following night.
+Overnight ambition (founder directive: "be more ambitious"): items 2's build,
+3's build-to-approval, the magnet-kid investigation, and 1's prep can ALL be
+built dark tonight without touching the running service.
 
-## Overnight build list (NO service contact; build dark, review, merge)
+---
 
-Founder directive 2026-08-03: "be more ambitious." All buildable now:
+# PART II — EXECUTION DETAIL
 
-- **The Relationship Ledger** (item 2 below) — architect pass first, then
-  build. This is the centerpiece; do not let it wait for daylight.
-- **Grade-ask email + dashboard prompt** (item 3) — build to one-approval-away.
-  DO NOT SEND anything; founder approves copy + send list first.
-- **Magnet-kid mechanism investigation** (item 2's twin) — find WHY one kid's
-  name gets stamped on every item from a mixed email; fix dark.
-- **Judge A/B prep artifacts** — target list, anchor checklist, leak-budget
-  sheet, so the A/B is 30 minutes of execution in a quiet window.
+## Item 1 — Turn the fixed judge on
 
-## Session mechanics for the executing session
+**State:** rails merged (`judgment_layer.py`, constant `JUDGE_RELEVANCE_RAILS`,
+flag `JUDGE_RELEVANCE_RAILS_ENABLED`, default OFF, registered in /admin/flags).
+Three rails: (1) registration/enrollment/schedule content SHOWS on any family
+co-signal, explicitly superseding the "EVEN to your OWN child's current
+camp/school" drop sentence; ambiguous → SHOW; (2) a week/session marker drops
+only when the bare marker IS the whole title; (3) the parent is the addressee,
+the child is the subject — adult/personal only when an adult is the SUBJECT;
+CE webinars ("Trauma and the Brain (Live CE)") explicitly stay drops.
 
-- This doc supersedes the prior session's in-flight state. That session's
-  background monitors (morning-digest watch) DIED with it — re-arm your own:
-  watch `digest_jobs` for the morning run, then audit the four marker accounts
-  against delivered bytes and report.
-- Prior session's scratchpad (scripts, audit results, restore logs) persists at
-  `/private/tmp/claude-501/-Users-alix-GitHub-dailynest/2e894ebc-1c0a-4e33-8198-b62efada16c3/scratchpad/`
-  — fleet_audit_v3.sh, fleet_audit_v2_results.jsonl, restore_ids.txt live there.
-  The ADMIN_KEY is inside those scripts; never commit it.
-- Review discipline: spawn a dedicated reviewer (dn-principal/dn-redteam class)
-  for every production diff. The prior session's reviewer caught a confirmed
-  false positive, a live silent-delete sibling, and a prompt-injection edge in
-  separate reviews — the layer pays for itself. Builders report; reviews verify;
-  the hub integrates and pushes. Never let a builder push.
-- Cherry-pick integration in a THROWAWAY worktree off origin/main; main moved
-  4+ times tonight mid-integration — always re-fetch before pushing, expect
-  collisions, read the other session's commit before resolving.
+**Cache-hash property (verified):** `judge_prompt_version()` fingerprints
+`active_judge_prompt()`. OFF hash = `4d671498339b22aa` = pre-change formula, so
+the verdict cache stays valid across deploys. ON changes every key. Rollback
+re-validates pre-rail entries. Mid-call env flips are safe (prompt+fingerprint
+resolved once per call).
 
-## State as of this handoff
+**The A/B gate** (also in `tests/test_judge_relevance_rails.py` docstring; the
+flag NEVER flips without passing all of it):
 
-- Prod at `7f5b664` (verify against /health). Suite baseline: ZERO known failures.
-- JUDGE_RENDER_SHADOW=1 (judge filtering DISARMED, deliberately — stays off until
-  item 1 passes). JUDGE_PARTICIPANT_FLOOR=1 (live). Grade-scope, first-session,
-  policy-demotion (CONDITIONAL_POLICY_DEMOTION), org pill (HIDDEN_ORG_PILL_ENABLED),
-  save-the-date rule (DEADLINE_VS_OCCURRENCE_RULE), judge rails
-  (JUDGE_RELEVANCE_RAILS_ENABLED) — check /admin/flags for live state; some flips
-  are part of tonight's post-deploy sequence and may already be done.
-- 2,346 wrongly-hidden items recovered and DB-verified. ~585 no-signal hidden
-  ACTIONS deliberately not restored (60/40 real/junk) — item 1 finishes them.
-- Fleet audit v3 (fixed instrument, July window) may be running or complete:
-  `scratchpad/fleet_audit_v3_results.jsonl`. It is the before/after baseline.
+1. Off-arm: `GET /admin/judge/dry-run-live?key=$K&all=1&limit=40` (or
+   `&sample=30` busiest). Returns `{job, poll}`; poll
+   `...?key=$K&job=<token>` until `status:done`. READ-ONLY — never `execute=1`.
+   Save the full result (per-item before/after with relevance verdicts).
+2. On-arm: stage `JUDGE_RELEVANCE_RAILS_ENABLED=1` + deploy (founder window!),
+   re-run the IDENTICAL target, save. There is NO per-request rails override —
+   the ON arm rails live judge calls too (safe direction: shows more). Quiet
+   window; unset + redeploy after if not going straight to pass.
+3. RECALL: these must flip drop→show: "Register for Southampton Soccer Camp -
+   Amagansett week", "Register child for 2026-27 North Texas Soccer ODP
+   Tryouts", "Metro North Monthly Train Pass Enrollment Deadline for GCDS",
+   "Purchase required football equipment", "Summer Suzuki Early Childhood
+   Education - Wednesdays end", "Dance with Miss Rachel - UWS Fall Session",
+   "The Greatest Showman Musical Theater Workshop", "Storytime at the Pool",
+   "Cheers and Tears - Last Day of Camp (Week 8 End)", "Week Start - Explorers:
+   Woodworking NORY-lympics", "Flag Football League Season Begins", "Fall After
+   School Classes Begin at ECFS", "Precision Gymnastics Beginner Girls Class".
+4. PRECISION: zero movement on: the mayoral-candidate fundraiser, "Raebo's
+   Rooftop Bar & Grille Summerfest 2.0", news briefings ("AM: Budget vote..."),
+   "Trauma and the Brain (Live CE)", "CBT Strategies for Suicide (Live CE)".
+5. Hand-inspect the ENTIRE show→drop set (items showing before that drop
+   under rails). The only harmful direction. Must be empty or each justified.
+6. Declare a soft-marketing leak budget BEFORE the run (newly-shown cold
+   promos per N items) and measure against it. Include a cold
+   "Fall X Registration Open!" specimen — that phrasing is Rail 2's known edge.
 
-## THE ROADMAP
+**After PASS:** flip rails on (founder window) → build+run the railed-judge
+replay over the ~585 still-hidden no-signal ACTIONS (below) → set
+`JUDGE_RENDER_SHADOW=0` to re-arm filtering.
 
-### Item 1 — Turn the fixed judge on (finish the incident)
+**The 585 replay needs a SMALL BUILD** — no existing endpoint does it.
+`/admin/unhide-judge-participant` replays `participation_reason` (deterministic
+floor), not the judge; `/admin/judge/dry-run-live` walks LIVE items, not hidden
+ones. Build: an admin endpoint in the shape of `/admin/fulfill-floor/shadow`
+(web_server.py:~12738) that feeds hidden `judge_relevance` ACTION rows through
+the railed judge (model calls — background it, daemon thread + job token like
+dry-run-live), reports keep/drop per row, then `&execute=1` un-hides the keeps
+with the same five write-guards as `/admin/unhide-judge-participant` (reason
+still judge_relevance, dismissed_at NULL, done=0, hidden_at set, user match —
+all re-checked in the UPDATE's WHERE). Population predicate:
+`action_items WHERE hidden_reason='judge_relevance' AND hidden_at IS NOT NULL
+AND dismissed_at IS NULL AND done=0` (~585 rows; sampled 60% real / 40% junk —
+that junk ratio is why they were NOT blanket-restored).
 
-The rails (JUDGE_RELEVANCE_RAILS_ENABLED, default OFF) are merged. The flip gate
-is pre-written in `tests/test_judge_relevance_rails.py`'s docstring and task #45:
-A/B via `/admin/judge/dry-run-live` (read-only, never execute=1), off-arm vs
-on-arm on the SAME target, minimum sample = all active users or ≥30 busiest;
-the 384-class anchors must flip to show; the five named correct-drops (mayoral
-fundraiser, Raebo's, news briefings, both CE webinars) must not move; the ENTIRE
-show→drop set hand-inspected (must be empty or individually justified); a
-pre-stated soft-marketing leak budget including a cold "Fall X Registration
-Open!" specimen. Note: no per-request rails override — the ON arm sets the
-global env (safe direction; quiet window; unset after).
-PASS → flip rails on → replay railed judge over the ~585 hidden actions, restore
-its keeps → JUDGE_RENDER_SHADOW back to 0. FAIL → tighten rail text, never widen.
+## Item 2 — The Relationship Ledger (centerpiece; build tonight)
 
-### Item 2 — The Relationship Ledger + right-name attribution (the centerpiece)
-
-**The founder's design, agreed verbatim tonight:**
-
-Two look-backs because relationships outlive content: 30 days of "what's
-happening now" (the existing content scan) plus **12 months of "who does this
-family already belong to"** — a targeted SEARCH (not parse) of Gmail history for
-receipt-shaped mail: payments, registration confirmations, signed
+**Design (founder-approved verbatim, 2026-08-03):** two look-backs, because
+relationships outlive content. 30 days of "what's happening now" (existing
+content scan) + **12 months of "who does this family already belong to"** — a
+targeted SEARCH, not a parse: payments, registration confirmations, signed
 agreements/waivers, class assignments. Dozens of messages, not thousands.
-December signup with a June camp registration: content pass rightly skips it
-(event is over), relationship pass catches it (program is theirs).
+December signup with June registration: content pass skips it (event over),
+relationship pass catches it (program is theirs).
 
-Ledger semantics:
-- ONE enrollment-grade proof establishes "this family uses this program" —
-  permanently, until contradicted. A signed policy agreement with only the
-  PARENT's name proves the FAMILY relationship: mail from that program SHOWS,
-  unlabeled (never guess the kid).
-- The moment ANY email names the kid (a billing receipt months ago counts),
-  the binding completes: program ↔ kid, durable, and even generic mail from
-  that program gets the kid's name. Founder's anchor case: Lucie ↔ "Dance with
-  Miss Rachel", provable only from one old billing email.
-- The existing sender_kid_bindings aggregator requires ≥5 naming emails — wrong
-  weighting. One receipt outweighs fifty newsletters. Weight by SIGNAL STRENGTH
-  (enrollment-grade vs mention-grade), not count.
-- Counter-case that must stay junk: Heather × Art Farm. She never paid them;
-  they never enter her ledger; their blasts stay filtered.
+**Semantics:**
+- ONE enrollment-grade proof ⇒ "this family uses this program", permanent
+  until contradicted. Parent-only signature (policy agreement) proves the
+  FAMILY tie: program mail SHOWS, **unlabeled** — never guess the kid.
+- ANY email ever naming the kid (one old billing receipt counts) completes the
+  binding program↔kid, durable; generic program mail then carries the name.
+- Weight by SIGNAL STRENGTH, not count. The existing aggregator
+  (`cron_sender_bindings` → `sender_kid_signals` → `sender_kid_bindings`,
+  thresholds ≥5 distinct emails + ≥70% dominant kid) is mention-grade thinking;
+  one receipt outweighs fifty newsletters. Extend it, don't duplicate it —
+  moratorium prefers generalizing the existing mechanism.
+- Negative case stays negative: no payment/registration/waiver from a sender ⇒
+  no ledger entry ⇒ marketing rules apply (Heather × Art Farm).
 
-The ledger feeds: attribution (Miss Rachel → Lucie), the participant floor's
-org signals, and the judge rails' family-tie test.
+**Build notes:**
+- ARCHITECT PASS FIRST (dn-architect style agent). Schema likely needed —
+  a ledger table (suggest: user_id/household_id, org key (domain + resolved
+  name via `digest_sender._v2_extract_org_name`), evidence_kind
+  (payment|registration|waiver|assignment|mention), evidence_email_id,
+  kid_name NULLable, strength, first_seen, revoked_at). Migrations go inline
+  in `database.py:_init_db()` per house convention.
+- Evidence discovery: (a) backfill pass over `processed_emails` +
+  `pending_events`/`action_items` source_subject for receipt-shaped signals;
+  (b) a 12-month targeted Gmail search at onboarding and via
+  `/admin/deep-rescan`-style fetch (subject terms: receipt, confirmation,
+  registration, invoice, enrolled, waiver, "is registered", "payment
+  received"); (c) forward: smart_scanner tags enrollment-grade evidence at
+  scan time.
+- Consumers to wire (each flag-gated): `judge_consumer.family_org_names` /
+  `_org_match` (participant floor + rails family-tie), kid attribution in
+  `claude_parser` (Miss Rachel → Lucie), and `attribution_rules`
+  marketing decisions (ledger membership beats sender-list heuristics).
+- Acceptance: the Lucie/Miss Rachel case binds from one historical billing
+  email; the Heather/Art Farm case stays out; a parent-signed waiver shows
+  program mail unlabeled.
 
-Also under item 2 (same root, "wrong name" class): the magnet-kid defects —
-task #42 (Eddie absorbing adult items; Charlie with zero solo items), #49
-(adult content carrying kid names: "Strength Training for Men over 60" labeled
-with a kid — kid names are now rescue credentials, so a wrong name resurrects
-junk), #16 (program/venue/grade → kid attribution). NEVER-GUESS rule: no name
-without evidence; unlabeled beats wrong.
+**Magnet-kid investigation (same item, the "wrong name" twin):** kid names are
+now RESCUE CREDENTIALS (620 of 714 first-wave rescues rode `attributed_kid`),
+so a wrong name resurrects junk and a missing name buries truth.
+- Fleet evidence distribution (60d, kid-pinned rows):
+  `attribution_evidence`: NULL 1368 / inferred 515 / named_in_source 134 /
+  enrolled_program 111 / single_kid_household 63 / user_binding 3.
+- Known bad specimens: Meg's four adult Paperless Post/social events pinned to
+  Eddie, all `evidence='inferred'`; "Sit & Be Fit" / "Strength Training for Men
+  over 60" / "Yogalates" pinned to one kid (user 2f98fcab, Girl Scouts
+  newsletter bundling kid + adult community classes); "RSVP to Stevie's 36th
+  Birthday" pinned to Ari; task #26's "Charles's pickup form" labeled Luca.
+- Charlie (Meg's 3rd grader): ZERO solo items in 21 days — the inverse failure.
+- Hypothesis to test: for mixed-content senders, the parser stamps one kid on
+  every extracted item. Measure per-sender: items from one email split across
+  kid labels vs all-one-kid. Fix direction: NEVER-GUESS — low-evidence
+  `inferred` on non-kid-shaped content → unlabeled, not named. But MEASURE
+  first; `inferred` is also right often, and stripping it wholesale would
+  un-protect real items.
 
-Design this with dn-architect BEFORE building. Likely schema addition (a ledger
-table) — argue it properly against the migrations-inline convention.
+## Item 3 — Collect the missing grades (build tonight, send on approval)
 
-### Item 3 — Collect the missing grades
+- Cohort: 20 active parents / 39 kids with NO grade, +4 partial (24 of 46).
+  100% signed up May 2026, before grade became required in onboarding.
+  All later cohorts are clean — onboarding is NOT leaking, no product change.
+- Why it matters: grade-scope sibling resolution and the school-tier
+  wrong-grade filter are inert without grades.
+- Build: one-tap email (each grade a link, K-12) + a dashboard prompt card.
+  Write path exists: `GET /admin/set-child-grade/<email>?name=<kid>&grade=<g>&confirm_season=1`
+  (writes children.grade INT + current_grade TEXT). Read:
+  `/admin/child-grades/<email>`. Copy MUST ask for the CURRENT 2026-27 grade
+  (grades just rolled over) and be one tap, not a form.
+- **FOUNDER APPROVES copy + send list before ANY send.** Laura
+  (laurajill.altman@gmail.com — Eleanor/Sawyer/Tatum, all NULL) is
+  individually pre-approved. No exceptions to the approval gate.
 
-20 May-2026-cohort parents (39 kids) have no grades; the grade-scope resolver
-and school-tier grade filter are inert for them. One-tap ask, copy must request
-the CURRENT (2026-27) grade. FOUNDER MUST APPROVE THE COPY AND THE SEND LIST
-before anything sends. Laura (laurajill.altman) individually pre-approved.
-Task #44 has the cohort analysis.
+## Item 4 — Ground every date in the source
 
-### Item 4 — Ground every date in the source
+The invented-dates class (a bus policy dated 2027-05-01 from thin air).
+Two live holes, confirmed (flags on in prod):
+- `date_provenance.strip_guessed_dates` walks only `events`
+  (`main.py:~1995`, `list_keys=('events',)`) — action deadlines are NEVER
+  grounded on the digest path (SMS path DOES ground them: `sms_inbound.py`).
+- It exempts `_promoted_from_todo` rows (`date_provenance.py:~178`) on the
+  unvalidated comment "a to-do promoted takes its date from a real deadline" —
+  the one path converting an unchecked date into an event date is the one path
+  exempt from checking.
 
-The invented-dates class (bus policy dated 2027-05-01). Two known holes, both
-live: `date_provenance.strip_guessed_dates` never walks action_items in the
-digest path, and it exempts `_promoted_from_todo` rows on an unvalidated
-assumption. Half A (delete the exemption) is small; Half B (ground action
-deadlines) needs a shadow week first — the prior builder's plan is in task #46's
-record and the 2026-08-02 Production Log. The parent_actionable invariant is
-load-bearing: any pass that nulls/strips a deadline MUST force
-parent_actionable=1 (chokepoint: `todo_promotion.strip_action_deadline`; a repo
-scan test enforces it — do not open-code strips).
+Plan (prior builder's, in task #46 record + 2026-08-02 Production Log):
+- **Half A (XS):** delete the `_promoted_from_todo` exemption; ground promoted
+  rows like any event. Small blast radius (TODO_SURFACE promotes only
+  camp-tied dated to-dos).
+- **Half B (M, shadow week first):** extend `strip_guessed_dates` to
+  `action_items.deadline`. Reuse the `DATE_RESOLVER_SHADOW` idiom
+  (`main.py:~2007`) + its report shape (`web_server.py:~35440`). Fail-OPEN on
+  the digest path (unreadable signal keeps the item) — the SMS fail-CLOSED
+  choice is correct there only.
+- **Load-bearing invariant:** any pass that nulls an action's deadline MUST
+  force `parent_actionable=1` or it silently deletes the row (undated actions
+  render only via `todo_promotion.on_your_list_member`, which requires '1').
+  Chokepoint exists: `todo_promotion.strip_action_deadline`. A repo-scan test
+  (`tests/test_deadline_strip_invariant.py`) fails on any open-coded strip —
+  route new strips through the chokepoint. Note the scan covers STRIPS only,
+  not MINTS (measured: a mint scan would be 29/32 false positives); a producer
+  minting undated actions must set parent_actionable itself (precedent:
+  `digest_sender.py` `_v2_bucket_items` bring-items fix).
 
-### Item 5 — Polish, in whatever order evidence ranks them
+## Item 5 — Polish (evidence-ranked, not order-fixed)
 
-- Truncated titles cut mid-sentence (#13)
-- Duplicate adjacent-day events + day-grid collapse (#14; PHASE_IN day-collapse
-  interacts — the class-audit will now start reporting it as EXTRACTED_PARTIAL)
-- 59 no-provenance rows + the nightly backfill cron minting them (#48; fix the
-  writer's kid inheritance first — the cron reads child_history which HAS
-  child_name; 32 of 59 lost it)
-- Laura's CE-webinar leak (#43 — deliberately deprioritized; only after rails
-  have enforced cleanly; never suppress a plausible school-counselor email)
-- Marketing-offer expiry dates (the "Save $20 / expires 8/2" class — needs its
-  own corpus check; "expires <date>" as a promo signal would misfire on
-  "registration expires")
-- SMS fork budget test measures the wrong thing (#50); self-tuning clip fixture
-  (Roadmap row exists, design in task record)
+- **Truncated titles** (#13): 34 findings, cut mid-sentence. Render caps
+  descriptions ~180 chars (`digest_sender.py:~9430`).
+- **Duplicate adjacent-day events + day-grid collapse** (#14): "Kindergarten
+  Transition Day 1..5" collapses to one row under `_dedup_titles_similar`.
+  The repaired class-audit now reports this as EXTRACTED_PARTIAL — measure
+  via the fleet audit before designing.
+- **59 no-provenance rows** (#48): producer is the nightly child_history
+  backfill cron (`web_server.py:~872` `_backfill_pending_events_tick`,
+  hardcodes source_sender=None; stitcher via processed_emails misses exactly
+  these — pruned/co-parent/synthetic ids; all 59 confirmed no processed_emails
+  row). Provenance is GONE — no backfill possible. Fix the WRITER: the cron
+  reads child_history which HAS child_name, yet 32/59 rows lost the kid —
+  make it inherit kid correctly (that puts them under the floor's protection),
+  and stop re-minting rows it cannot provenance OR give child_history the
+  columns. Its title-only dedup also mints near-duplicates of sender-bearing
+  rows (16/59 have a sibling with sender).
+- **Laura's CE-webinar leak** (#43): DELIBERATELY DEPRIORITIZED until rails
+  enforce cleanly (pushing the judge to drop MORE during an over-drop cleanup
+  is the wrong direction). Never suppress a plausible school-counselor email.
+- **Marketing-expiry dates**: "Save $20 ... expires 8/2" class. The gap is
+  promo RECOGNITION (`family_filters.is_promotional_content` scores "Save $20
+  on" only one weak hit; the strong `$N off` pattern needs the literal "off"),
+  not the date. "expires <date>" as a STRONG signal would misfire on
+  "registration expires" — corpus-check first.
+- **Test hygiene** (#50 + Roadmap row): SMS fork budget test asserts the whole
+  prompt (input-dependent — multi-kid users already exceed 3000) instead of
+  the fork's own text; self-tuning clip fixture (full probe-validated design
+  in the 2026-08-02 task record: bidirectional filler tuning + fixed-core
+  OFF−ON delta floor ≥4k); ~14 latent hardcoded dates in test_row_title_echo.
 
-## Standing verification
+---
 
-Every morning: check the marker accounts against delivered digests. Weekly (or
-after any pipeline change): fleet audit, sequential, one user at a time
-(concurrent runs lose data — poll endpoint only exposes the newest result),
-capture the SCORECARD not just counts. Lead status reports with the accuracy
-number. If a fix ships, log it in the Production Log AND tick/add Roadmap rows
-the same session.
+# PART III — REFERENCE
+
+## Current state (verify, don't trust: /admin/flags?key=$K is the authority)
+
+- Prod: commit `7f5b664` deployed 2026-08-03 02:1x UTC. `/health` → `{commit,
+  database, status}`. main since moved to `2b7a6eb` (docs only — no deploy
+  needed for docs).
+- Suite baseline: **ZERO known failures** (9,694 passed as of 7f5b664).
+  Any red test = real breakage. Keep it zero.
+- ON in prod (last verified): JUDGE_RENDER_ENABLED=1 with
+  **JUDGE_RENDER_SHADOW=1 (filtering DISARMED — deliberate, stays until item 1
+  passes)**, JUDGE_PARTICIPANT_FLOOR=1, PROFILE_SIGNAL_GRADE_SCOPE_ENABLED,
+  FIRST_SESSION_MARKING, CONTENT_QUALITY_FIXES, DATE_PROVENANCE_ENABLED,
+  TEXT_DATE_AUTHORITY, TODO_SURFACE, PROGRAM_PREFIX_ENABLED,
+  AVAILABILITY_DATE_SEMANTICS, SMS_DEDICATED_EXTRACTION_PROMPT,
+  JUDGE_VERDICT_CACHE_ENABLED, JUDGE_HAIKU_SHADOW_ENABLED, JUDGE_MAX_PER_LIST=50.
+  DUAL_WRITE_ENABLED off (SQLite authoritative).
+- Dark, merged, awaiting gates: JUDGE_RELEVANCE_RAILS_ENABLED (item 1 A/B),
+  DEADLINE_VS_OCCURRENCE_RULE (SMS bench), CONDITIONAL_POLICY_DEMOTION
+  (validated, quiet-window flip), HIDDEN_ORG_PILL_ENABLED (validated,
+  quiet-window flip), CLASS_AUDIT_PHASE_IN_FLOOR (flip with fleet audit).
+- Recoveries DONE and DB-verified: 2,346 items (714 + 1,223 signal-matched +
+  377 founder-authorized blanket, batch `restore_20260803T011245` in
+  judge_restore_log + 32 via editor_actions 'availability_actionable_repair').
+  Zero upcoming judge-hidden EVENTS remain. ~585 no-signal hidden ACTIONS
+  remain (item 1 finishes them). ~183 past-dated hidden events left alone.
+
+## The quiet-window sequence (~20 min, founder gives go-time)
+
+1. `update_environment_variables` (Render MCP, service
+   `srv-d5m2rpn5r7bs73csaq00`, workspace `tea-d5m2pp94tr6s73cbi0i0`, MERGE
+   semantics — never replace:true): CONDITIONAL_POLICY_DEMOTION=1,
+   HIDDEN_ORG_PILL_ENABLED=1, CLASS_AUDIT_PHASE_IN_FLOOR=1.
+2. `trigger_deploy` same service. Poll `get_deploy` / `curl /health` until the
+   commit updates. Then verify all three via `/admin/flags?key=$K`.
+3. SMS bench (~1 min, server-side real model):
+   `/admin/sms/extraction-bench?key=$K&user=alixgrosbard@gmail.com&rule=on`
+   PASS = `save_the_date_camp_flyer` → EVENT on 2026-10-04 AND
+   `rsvp_deadline_stays_a_task` → action item. Then stage
+   DEADLINE_VS_OCCURRENCE_RULE=1 for the next deploy.
+4. Launch fleet audit v3 (see script path below): `nohup bash
+   fleet_audit_v3.sh > v3.log 2>&1 & disown`. Sequential by design — the
+   class-audit poll endpoint exposes ONLY the newest result; concurrent
+   triggers lose data. ~3-5h. Compare POOLED (sum FULL / sum measurable)
+   against fleet_audit_v2_results.jsonl; never average per-user rates.
+5. Morning: audit the four marker accounts against DELIVERED digests
+   (digest_history / the real HTML), report unprompted.
+
+## Key admin endpoints (all gate on ?key=$ADMIN_KEY; 404 on miss)
+
+- `/admin/sql?key=&q=` — ad-hoc SELECT/WITH only (writes physically rejected;
+  the word "insert" anywhere in the text is rejected too). ≤5000 rows.
+- `/admin/flags?key=` — every registered flag's set/on/effective state. THE
+  authority on live flag state; never read code defaults as prod state.
+- `/admin/judge/dry-run-live?key=&user=|&users=|&sample=N|&all=1&limit=40`
+  → `{job}`; poll `&job=`. READ-ONLY default; `&execute=1` is a retroactive
+  hide sweep — do not use.
+- `/admin/unhide-judge-participant?key=&days=60&limit=5000[&execute=1]` —
+  participation-floor-based un-hide; dry-run default; job-token polled;
+  coverage self-reporting (covers_oldest_hidden_row).
+- `/admin/judge/restore-false-drops?key=&execute=0|1` POST
+  `event_ids=/item_ids=` — explicit-allowlist restore, logs to
+  judge_restore_log for re-hide.
+- `/admin/repair-availability-actionable?key=[&execute=1]` — pa=1 repair,
+  audited in editor_actions.
+- `/admin/sms/extraction-bench?key=&user=&rule=on|off[&case=NAME]` — real
+  model; `&rule=` forces the flag per-request and restores it exactly.
+- `/admin/september-class-audit?key=&user=&start=&end=&max=500&runs=1`, poll
+  `&status=1` — NEWEST RESULT ONLY; strictly sequential fleet runs.
+- `/admin/deep-rescan?key=&user=&sender=&days=N[&execute=1]` — re-parse OLD
+  mail (fetches Gmail directly; forget-emails alone does NOT re-fetch old
+  mail). `/admin/set-child-grade/<email>?name=&grade=&confirm_season=1`.
+  `/admin/child-grades/<email>`. `/admin/judge-shadow/report?key=`.
+- Single gunicorn worker: NEVER run synchronous heavy loops in a request
+  (three self-inflicted outages on 2026-08-01: sync=1 digest, all_users=1
+  Gmail loop). Background jobs + poll; `/admin/sql` reads for status.
+
+## Marker accounts (founder-designated; check after every meaningful change)
+
+| Account | Kids (grade) | Orgs | Known defects / cases |
+|---|---|---|---|
+| alixgrosbard@gmail.com | Jack, Lucie | ECFS/Fieldston Lower, Ramapo Country Day Camp | Ledger anchor: Lucie↔Dance with Miss Rachel (one old billing email). School mail often arrives from OTHER PARENTS' personal gmails, org only in subject ("P+T Weekly Announcements") |
+| meg.murphy07@gmail.com | Louie (K), Charlie (3), Eddie (6) | Charlie+Louie "Ethical Culture Fieldston School", Eddie "Fieldston Middle" — ONE domain ecfs.org | sender_kid_bindings EMPTY; grade is the only tie-breaker. Charlie: ZERO solo items in 21d (defect). Eddie: adult socials pinned via evidence='inferred'; his bar/bat-mitzvah invites are CORRECT (he's 6th grade) |
+| laurajill.altman@gmail.com | Eleanor, Sawyer, Tatum — ALL grades/school NULL (May cohort) | Little Gym of Spring House, GA | Therapist: her own CE webinars leak (child-topic trap). Grade-ask pre-approved for her |
+| heather.n.soffer@gmail.com | Luca (K), Charles (2) | Trevor Day (?), Art Farm = NOT enrolled | Phase-in anchor specimen (Kindergarten Transition Schedule). Art Farm = ledger negative case. Charles-vs-Luca mislabeling history (task #26) |
+
+## Hard-won gotchas (each cost real time or a real mistake)
+
+1. **Verify completion against the DB, never a job's own summary.** A 500-row
+   default limit silently truncated a "714 restored, 0 errors, covers-oldest
+   true" run; 1,371 rows remained. Re-count the population after every repair.
+2. **Env-var save ≠ restart.** Saving in Render does nothing until a deploy.
+   After any flip, verify via /admin/flags, not assumption.
+3. **main moves constantly.** 4+ pushes from other sessions in one evening,
+   twice mid-integration. Always fetch immediately before push; integrate via
+   cherry-pick in a throwaway worktree; read the colliding commit before
+   resolving (one collision was a parallel fix for the SAME bug — the merge
+   kept theirs OFF-state, subsumed it ON-state).
+4. **The class-audit poll returns ONLY the newest result.** Fleet runs are
+   strictly sequential or data is lost.
+5. **Recoveries interact.** Un-hiding rows changed a later repair's candidate
+   set 11→32 (hidden_at is in its predicate). Re-dry-run anything queued
+   behind a bulk change.
+6. **`/admin/sql` rejects the word "insert" even in a string literal.**
+7. **Bash tool `run_in_background` still enforces its timeout** (10 min cap).
+   Multi-hour jobs: `nohup ... & disown` + poll files.
+8. **Pooled stats only** (sum/sum). Per-user averaging over-weights tiny-n
+   users; this exact mistake shipped a wrong fleet number once.
+9. **Kid names are rescue credentials now** — attribution errors are
+   visibility errors. Both directions matter (wrong name resurrects junk;
+   missing name buries truth).
+10. **Prompt changes cannot be unit-tested.** The proof gates are the SMS
+    bench (real model, frozen cases) and the judge dry-run A/B on real mail.
+    Offline tests cover plumbing/byte-identity only.
+11. **The founder reads dashboards, not diffs.** Report accuracy numbers and
+    delivered-bytes evidence, not commit lists. Lead with what changed for
+    customers.
+
+## Where things live
+
+- Prior session scratchpad (persists on disk; ADMIN_KEY inside scripts —
+  NEVER commit it):
+  `/private/tmp/claude-501/-Users-alix-GitHub-dailynest/2e894ebc-1c0a-4e33-8198-b62efada16c3/scratchpad/`
+  → `fleet_audit_v3.sh` (ready to launch), `fleet_audit_v2_results.jsonl`
+  (the broken-ruler baseline — counts comparable, phase_in NOT), restore ids
+  and logs.
+- **Render MCP is connected** (claude.ai connector): workspace
+  `tea-d5m2pp94tr6s73cbi0i0`; web service `srv-d5m2rpn5r7bs73csaq00`
+  (DailyNest, autoDeploy OFF, disk-mounted, 1 worker); 7 cron services
+  (autoDeploy on commit — a docs push triggers their builds, harmless).
+  You can read services/deploys/logs and update env vars + trigger deploys
+  yourself — WITHIN the deploy freeze rules above. Verify state by reading it
+  back; never assume a write took.
+- **Resend MCP is connected — use it to see digests AS CUSTOMERS SEE THEM.**
+  The definitive check of any digest fix is the final rendered email in
+  Resend (list/get sent emails per recipient), not DB rows and not local
+  renders. The morning marker-account audit should read the actual sent
+  digests there. (Send tools exist too — NEVER send anything; founder approval
+  gates all outbound mail.)
+- Notion: Production Log data source `1d889967-162c-40b5-9aec-e5140265dda3`;
+  Roadmap `b9c83210-b7a4-4ecb-972e-e8d127fd81ec`. Every shipped change gets a
+  Production Log row; completed Roadmap items get Done ticked + ship date;
+  deferred work gets a Backlog row. Same session, not later.
+- Session memory (auto-loaded): the North Star file, verify-before-recommending,
+  measurement-parity, explain-like-im-5 (founder communication style).
+- 2026-08-02/03 Production Log rows carry the full incident + fix history with
+  commit SHAs if archaeology is needed.
+
+## Review discipline (non-negotiable)
+
+Every production diff: worktree build → independent adversarial review → full
+suite → hub integrates and pushes. Builders NEVER push. The review layer caught
+a confirmed false positive, a live silent-delete sibling, a cache-poisoning
+edge, and a promo bypass in separate changes in ONE day. Its cost is justified.
+Reviews verify claims independently (rerun the suite, rerun the repro, recompute
+the hash) — a review that trusts the builder's report is not a review.
