@@ -16817,6 +16817,16 @@ def _judge_id_chunks(seq, n=400):
         yield seq[i:i + n]
 
 
+def _judge_sweep_may_write(execute, cohort, relevance) -> bool:
+    """LAYER 2 write guard for the retroactive sweep, extracted so the layer
+    that actually holds the line is independently testable. Layer 1 is the
+    route-level 400 on `&execute=1` + any read-only param; if that refusal is
+    ever bypassed or regressed, THIS is what keeps a hidden-cohort row (or a
+    non-drop verdict) from reaching `mark_event_hidden`/`mark_action_hidden`.
+    Fail-closed: anything not exactly (execute, live, drop) is not writable."""
+    return bool(execute) and cohort == 'live' and relevance == 'drop'
+
+
 def _judge_new_agg():
     """One aggregate bucket. The first block is the ORIGINAL shape (unchanged
     keys, unchanged meanings); the second is the A/B gate instrumentation."""
@@ -16940,6 +16950,11 @@ def admin_judge_dry_run_live():
     # ---- A/B gate instrumentation params (READ-ONLY) -----------------------
     include_hidden = (request.args.get('include_hidden') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
+    # PRESENCE of the param, not its parse result. An `&ids=` whose shell
+    # variable expanded EMPTY must 400 with `&execute=1`, not silently fall
+    # through to the original unpinned selection and run a fleet-shaped
+    # retroactive hide sweep the operator thought was a pinned dry-run.
+    ids_present = request.args.get('ids') is not None
     pinned_pairs, pinned_requested = _judge_parse_pinned_ids(
         request.args.get('ids') or '')
     # The instrumentation is for measuring, never for sweeping. Refused rather
@@ -16947,7 +16962,7 @@ def admin_judge_dry_run_live():
     # also cleaned something up: a hidden-cohort row is ALREADY hidden, and
     # re-hiding it (or hiding an explicitly pasted id list) is not a thing this
     # endpoint should be able to do by accident.
-    if execute and (include_hidden or pinned_pairs):
+    if execute and (include_hidden or ids_present):
         return {'error': 'read-only params: &include_hidden / &ids cannot be '
                          'combined with &execute=1'}, 400
 
@@ -17254,11 +17269,13 @@ def admin_judge_dry_run_live():
                         # relevance=='drop' hides, reason 'judge_relevance', into
                         # the existing recoverable footer. NEVER delete. Skips
                         # maybe_real_dropped unless the operator opts in.
-                        # (`cohort == 'live'` is belt-and-braces: the route
-                        # already 400s on &execute=1 + &include_hidden=1, so a
-                        # hidden row can never reach the sweep.)
+                        # (the cohort check inside _judge_sweep_may_write is
+                        # belt-and-braces: the route already 400s on
+                        # &execute=1 + &include_hidden/&ids, so a hidden row
+                        # can never reach the sweep even if that 400 slips.)
                         action_taken = None
-                        if execute and cohort == 'live' and v['relevance'] == 'drop':
+                        if _judge_sweep_may_write(execute, cohort,
+                                                  v['relevance']):
                             if maybe_real_dropped and not include_maybe_real:
                                 action_taken = 'skipped_maybe_real'
                                 agg['skipped_maybe_real'] += 1

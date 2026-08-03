@@ -283,6 +283,69 @@ def test_new_params_refuse_to_combine_with_execute(client, admin_key):
         assert 'read-only' in json.loads(r.data)['error']
 
 
+def test_execute_with_empty_ids_still_400s(client, admin_key, seeded_db):
+    """The refusal keys on the param's PRESENCE, not its parse result. An
+    operator whose `&ids=$IDS` shell variable expanded EMPTY must get a 400,
+    not a silent fall-through to the original unpinned selection running a
+    fleet-shaped retroactive hide sweep. Every empty-shaped spelling refuses,
+    and the DB is untouched afterward."""
+    db_path, _ = seeded_db
+    before = _states(db_path)
+    for extra in ('&ids=', '&ids=,,,', '&ids=%20', '&ids=+',
+                  '&ids=%20,%20', '&include_hidden=0&ids='):
+        r = client.get('/admin/judge/dry-run-live?key=' + admin_key +
+                       '&user=parent@x.com&execute=1' + extra)
+        assert r.status_code == 400, extra
+        assert 'read-only' in json.loads(r.data)['error']
+    assert _states(db_path) == before
+
+
+def test_layer2_guard_alone_never_writes_a_hidden_cohort_row():
+    """The layer that actually holds the line when the route-level 400 is
+    bypassed (or later regressed) is `_judge_sweep_may_write` — pin it alone.
+    Only exactly (execute, live, drop) is writable; a hidden-cohort row is
+    refused whatever the verdict, and so is any non-drop or non-execute."""
+    import web_server
+    g = web_server._judge_sweep_may_write
+    # The ONE writable combination.
+    assert g(True, 'live', 'drop') is True
+    # A hidden-cohort row is never writable, whatever the verdict says.
+    for rel in ('drop', 'show', 'compress', '', None):
+        assert g(True, 'hidden', rel) is False, rel
+    # Fail-closed on anything that is not exactly the live cohort.
+    for cohort in ('', None, 'LIVE', 'live ', 'pinned', 'unknown'):
+        assert g(True, cohort, 'drop') is False, cohort
+    # Non-drop verdicts and non-execute runs never write.
+    for rel in ('show', 'compress', '', None):
+        assert g(True, 'live', rel) is False, rel
+    for ex in (False, 0, '', None):
+        assert g(ex, 'live', 'drop') is False, ex
+
+
+def test_execute_run_writes_live_drops_only_and_never_the_hidden_rows(
+        client, admin_key, seeded_db):
+    """End-to-end pin on the selection layer: a real &execute=1 run (no new
+    params — the only combination the route permits) hides the clean live
+    drop and leaves every hidden-population row byte-identical: hidden_at and
+    hidden_reason unchanged on h1/h2/h3, the marketing_sender hide, and the
+    dismissed/done rows."""
+    db_path, _ = seeded_db
+    before = _states(db_path)
+    body = _run(client, admin_key, '&execute=1')
+    after = _states(db_path)
+    # a2 is the only clean junk drop (no kid label, no date) -> hidden.
+    assert after['action:a2'][1] == 'judge_relevance'
+    assert after['action:a2'][0] is not None
+    assert body['aggregate']['hidden'] == 1
+    # kid-labeled drops are spared by the maybe_real guard (unchanged rows).
+    for k in ('event:e2', 'event:e3'):
+        assert after[k] == before[k], k
+    # THE point: every row of the hidden population is untouched.
+    for k in ('event:h1', 'event:h2', 'action:h3', 'event:x-mkt',
+              'event:x-dismissed', 'action:x-done'):
+        assert after[k] == before[k], k
+
+
 # --------------------------------------------- default = unchanged behavior
 
 def test_default_walks_exactly_the_live_rows_in_the_original_order(
