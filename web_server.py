@@ -34526,6 +34526,100 @@ def admin_ledger_seed():
     }), 200
 
 
+_LEDGER_LOOKBACK_JOBS = {}
+
+
+@app.route('/admin/ledger/lookback')
+def admin_ledger_lookback():
+    """Twelve-month relationship lookback for ONE user (spec 4c) — targeted
+    Gmail SEARCH for receipts/confirmations/waivers, classified into ledger
+    evidence. DRY-RUN by default (search + report only; the once-only claim is
+    untouched); &execute=1 hydrates + classifies + writes, exactly once per
+    user. Background daemon thread + job token (single-worker safety — the
+    same pattern as /admin/judge/dry-run). Usage:
+      /admin/ledger/lookback?key=...&user=<email>[&execute=1]  -> {job, poll}
+      /admin/ledger/lookback?key=...&job=<token>               -> poll
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _LEDGER_LOOKBACK_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _LEDGER_LOOKBACK_JOBS[token] = {'status': 'running', 'user': email,
+                                    'mode': 'execute' if execute else 'dry_run'}
+
+    def _run(uid, addr, execute):
+        try:
+            from auth import get_user_credentials
+            from main import _build_gmail_client_from_creds
+            from family_ledger_lookback import lookback_for_user
+            _db = Database()
+            creds = get_user_credentials(uid)
+            if not creds:
+                _LEDGER_LOOKBACK_JOBS[token] = {
+                    'status': 'error', 'user': addr,
+                    'error': 'no OAuth credentials (re-auth needed)'}
+                return
+            gmail_client = _build_gmail_client_from_creds(creds)
+
+            llm = None
+            if execute:
+                import anthropic as _an
+                _model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '')
+                          or '').strip() or 'claude-haiku-4-5-20251001'
+                _client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+
+                def llm(prompt_text):
+                    resp = _client.messages.create(
+                        model=_model, max_tokens=1500,
+                        messages=[{'role': 'user', 'content': prompt_text}])
+                    try:
+                        from claude_usage import log as _log_claude
+                        _log_claude(resp, caller='family_ledger.lookback',
+                                    model=_model, user_id=uid)
+                    except Exception:
+                        pass
+                    return resp.content[0].text
+
+            rep = lookback_for_user(
+                _db, uid, gmail_client=gmail_client, execute=execute,
+                llm_call=llm)
+            rep['status'] = 'done'
+            rep['user'] = addr
+            _LEDGER_LOOKBACK_JOBS[token] = rep
+        except Exception as e:  # noqa: BLE001
+            import traceback as _tb
+            _LEDGER_LOOKBACK_JOBS[token] = {
+                'status': 'error', 'user': addr, 'error': str(e),
+                'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run, args=(uid, email, execute),
+                     daemon=True).start()
+    return jsonify({'status': 'running', 'job': token, 'user': email,
+                    'mode': 'execute' if execute else 'dry_run',
+                    'poll': f'/admin/ledger/lookback?key=...&job={token}'}), 202
+
+
 @app.route('/admin/ledger/revoke')
 def admin_ledger_revoke():
     """Revoke one ledger evidence row ('permanent until contradicted' —
