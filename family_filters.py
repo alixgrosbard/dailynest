@@ -775,6 +775,140 @@ def is_promotional_content(text) -> bool:
     return weak >= 2
 
 
+# ---------------------------------------------------------------------------
+# SOLICITATION GATE (2026-08-03, flag SOLICITATION_GATE_ENABLED, default OFF)
+#
+# THE RULE, one sentence: an item is solicitation when its IMPERATIVE ASK is
+# for the SENDER'S benefit -- becoming a customer, an audience, a reviewer or a
+# referrer -- rather than an obligation the family already owes.
+#
+# Founder directive this is built under: "to-dos are less important than
+# events; we should filter to-dos tighter, but events need to be perfect." So
+# the gate is ACTION-ITEM ONLY (see apply_marketing_content_guard) and inert on
+# events by construction, not by luck.
+#
+# WHY NOT the obvious alternatives (measured on 62 hand-labeled JUNK / 100 REAL
+# action items, not argued):
+#   - "no child is the subject": 61% recall but 40% FALSE POSITIVES. Forty of
+#     the 100 real obligations name no child at all, because bring-items and
+#     reply-owed items are written bare ("Swimsuit", "Small snack bag",
+#     "Confirm appointment time with Acorn to Oak"). Rejected outright.
+#   - optionality markers ("if interested", "consider"): 13% recall, 6% FP.
+#     Real school mail is full of conditional obligations. Too weak, too
+#     dangerous.
+# What IS computable offline is the surface form of the ask: its verb family.
+# That is what the two families below encode.
+#
+# HEAD-ANCHORED, and this is load-bearing rather than cosmetic. Only the
+# IMPERATIVE CLAUSE is matched -- the text up to the first ',' '(' ';' ':'
+# em/en dash or ' - '. The ask is the leading clause; the tail is context.
+# Anchor specimen: "Confirm appointment time with Acorn to Oak for Monday Aug
+# 10 after 2:00 PM (or Aug 6 at 11:00 AM) to book the free consultation with
+# Dr. Naramor" is a REAL obligation whose TAIL says "free consultation".
+# Un-anchored it is a false positive; head-anchored it is not. Pinned in
+# tests/test_solicitation_gate.py.
+_SOLICIT_HEAD_SPLIT_RE = re.compile(r'[,(;:—–]|\s-\s')
+
+
+def _solicitation_head(text) -> str:
+    """The imperative clause: `text` up to its first clause boundary."""
+    t = str(text or '').strip()
+    m = _SOLICIT_HEAD_SPLIT_RE.search(t)
+    return (t[:m.start()] if m else t).strip()
+
+
+# Family A -- SOLICITED ENGAGEMENT. The ask is to become the sender's audience,
+# reviewer, referrer or app-installer.
+_SOLICIT_ENGAGEMENT_RE = re.compile(
+    r'\brefer\s+a\s+friend\b'
+    r'|\breferral\s+(?:link|program|code)\b'
+    r'|\bshare\s+your\s+(?:unique\s+)?referral\b'
+    r'|\bleave\s+a\s+(?:google|yelp|\w+\s+)?review\b'
+    r'|\brate\s+your\b'
+    r'|\bstar\s+rating\b'
+    r'|\breview\s+title\b'
+    r'|\bdownload\s+the\s+(?:free\s+)?[\w\'&.-]+(?:\s+[\w\'&.-]+)?\s+app\b'
+    r'|\bdownload\s+(?:the\s+)?(?:free\s+)?\w+\s+age\s+calculator\b'
+    r'|\bsubscribe\s+to\b'
+    r'|\bsign\s+up\s+to\s+receive\b'
+    r'|\bemail\s+preference\s+center\b'
+    r'|\bverify\s+your\s+account\b'
+    r'|\bone[-\s]question\s+survey\b'
+    r'|\bspread\s+the\s+word\b',
+    re.IGNORECASE,
+)
+
+# Family B -- PROSPECTING OFFER. The ask is to sample or buy a service the
+# family does not currently use (the free intro, the party booking, the quiz
+# that ends in a product recommendation).
+_SOLICIT_OFFER_RE = re.compile(
+    r'\bbook\s+a\s+(?:kids?\s+|children\'?s?\s+)?birthday\s+party\b'
+    r'|\bprivate\s+(?:gym|venue|studio|party)\s+rental\b'
+    r'|\bfree\s+(?:intro|trial|consult|consultation|class|session|demo)\b'
+    r'|\btry\s+a\s+free\b'
+    r'|\bintro(?:ductory)?\s+class\b'
+    r'|\bno\s+commitment\b'
+    r'|\btake\s+the\s+[\w\'&.-]+\s+quiz\b'
+    r'|\bage\s+calculator\b'
+    r'|\bbook\s+a\s+free\b',
+    re.IGNORECASE,
+)
+
+
+def is_solicitation_content(text) -> bool:
+    """True when the item's IMPERATIVE ASK exists for the SENDER'S benefit --
+    customer, audience, reviewer, referrer -- rather than being an obligation
+    the family already owes. Pure, deterministic, sender-blind (the sender
+    exemptions live in the guard, same split as is_promotional_content).
+
+    Deliberately SEPARATE from is_promotional_content rather than folded into
+    it: that predicate has three callers, one of them smart_scanner's
+    _is_camp_shaped_marketing, and widening a shared predicate to reach the
+    scanner is not what this gate is for."""
+    head = _solicitation_head(text)
+    if not head:
+        return False
+    return bool(_SOLICIT_ENGAGEMENT_RE.search(head)
+                or _SOLICIT_OFFER_RE.search(head))
+
+
+def solicitation_gate_enabled() -> bool:
+    """Read at call time so a Render env flip takes effect on the next digest
+    with no redeploy. Default OFF; OFF is byte-identical."""
+    return (os.environ.get('SOLICITATION_GATE_ENABLED', '')
+            .strip().lower() in ('1', 'true', 'yes', 'on'))
+
+
+# CLINICAL / PATIENT-PORTAL senders. A false-positive NARROWING of the existing
+# school exemption, not a new filter: it only ever KEEPS. Required by the
+# measurement -- a pediatric patient portal's "Download the healow app ...
+# connect to the practice using code CJBICA" is Family A by surface form and a
+# real obligation in fact. Matched against the whole sender string (display
+# name + address) because the giveaway is as often the display name.
+_CLINICAL_SENDER_RE = re.compile(
+    r'patient\s*portal|patientportal'
+    r'|\bhealow\b|\beclinical\w*|\bmychart\b|\bathenahealth\b|\bfollowmyhealth\b'
+    r'|\bpediatric\w*|\bmedical\b|\bmedicine\b|\bhealth\b|\bhealthcare\b'
+    r'|\bclinic\b|\bclinical\b|\bdental\b|\bdentistry\b|\borthodont\w*'
+    r'|\ballerg\w*|\bhospital\b|\bphysicians?\b',
+    re.IGNORECASE,
+)
+
+
+def _exempt_as_trusted_institution(sender) -> bool:
+    """KEEP-only companion to _exempt_as_school for the solicitation gate:
+    clinical / patient-portal senders, plus the PTO/PTA vocabulary already
+    owned by _SCHOOL_COMMERCE_RE when it appears in the SENDER (a school PTO's
+    "Subscribe to Mustang News" is a real class-list announcement, and its
+    Constant Contact domain earns no .edu/.org exemption). Reusing the existing
+    constant keeps the rule count flat. Applied ONLY to items the gate alone
+    flagged, so with the flag off nothing changes."""
+    s = str(sender or '')
+    if not s.strip():
+        return False
+    return bool(_CLINICAL_SENDER_RE.search(s) or _SCHOOL_COMMERCE_RE.search(s))
+
+
 def _is_school_sender(sender) -> bool:
     """True for a plausible SCHOOL/non-profit sender (.edu or .org domain) that
     is NOT itself a known bulk-mail marketing domain. Used to exempt legit
@@ -841,26 +975,55 @@ def apply_marketing_content_guard(
     SCHOOL-SENDER EXEMPTION: a flagged item from a .edu/.org school sender is
     KEPT — legit school commerce (book fair, spirit wear) must never be hidden.
     Already-hidden rows and explicitly-recovered rows are kept (caller owns
-    them). Fail-open: any per-item error keeps the item."""
+    them). Fail-open: any per-item error keeps the item.
+
+    SOLICITATION GATE (SOLICITATION_GATE_ENABLED, default OFF, read at call
+    time): additionally flags ACTION ITEMS ONLY whose imperative ask exists for
+    the SENDER'S benefit (is_solicitation_content). Scoped to actions on the
+    founder's directive that to-dos filter tighter while events must be
+    perfect — this guard is called on events too ('events', 'coming_up' in
+    main.py B3.3), so the scoping is explicit rather than incidental. A
+    solicitation-only hit additionally clears the clinical / PTO sender
+    exemption. With the flag OFF this whole branch is dead and the split is
+    byte-identical."""
     items = items or []
     kept: List[Dict] = []
     filtered: List[Dict] = []
+    gate_on = False
+    try:
+        # Scoped to actions BY CONSTRUCTION: an event can never reach the gate.
+        gate_on = (item_kind == 'action') and solicitation_gate_enabled()
+    except Exception:
+        gate_on = False
     for it in items:
         if not isinstance(it, dict):
             kept.append(it)
             continue
         try:
             if (not it.get('hidden_at')
-                    and not it.get('user_unhidden_at')  # explicit recovery wins
-                    and is_promotional_content(_promo_text_of(it, item_kind))):
-                sender = (it.get('source_sender') or it.get('sender') or '')
-                if _exempt_as_school(sender, it, item_kind,
-                                     school_senders, school_names):
-                    kept.append(it)  # legit school commerce -> never flag
+                    and not it.get('user_unhidden_at')):  # explicit recovery wins
+                promo = is_promotional_content(_promo_text_of(it, item_kind))
+                # TITLE only, never title+description. The promo test reads the
+                # body because "use code SUMMER" lands there; the solicitation
+                # ASK is the extracted to-do itself. Feeding it the description
+                # too would let the body form the HEAD whenever the title
+                # carries no clause boundary ("Swimsuit" + a chatty body), and
+                # the head is the whole safety property.
+                solicit = bool(gate_on and not promo
+                               and is_solicitation_content(
+                                   _title_of(it, item_kind)))
+                if promo or solicit:
+                    sender = (it.get('source_sender') or it.get('sender') or '')
+                    if _exempt_as_school(sender, it, item_kind,
+                                         school_senders, school_names):
+                        kept.append(it)  # legit school commerce -> never flag
+                        continue
+                    if solicit and _exempt_as_trusted_institution(sender):
+                        kept.append(it)  # clinical portal / school PTO -> keep
+                        continue
+                    it['_filter_reason'] = 'marketing_content'
+                    filtered.append(it)
                     continue
-                it['_filter_reason'] = 'marketing_content'
-                filtered.append(it)
-                continue
         except Exception:
             pass
         kept.append(it)
