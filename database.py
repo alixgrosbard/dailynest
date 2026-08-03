@@ -10402,6 +10402,191 @@ class Database:
                 print(f"[participant-unhide] chunk failed (rows unchanged): {e}")
         return res
 
+    def get_hidden_judge_relevance_actions(self, user_id: str = None,
+                                           limit: int = None,
+                                           after_hidden_at: str = None,
+                                           after_id: str = None) -> list:
+        """READ-ONLY: the item-1 replay population — ACTION rows still hidden
+        with reason EXACTLY 'judge_relevance' (~585 fleet-wide as of
+        2026-08-03). NO lookback window on purpose, unlike
+        get_hidden_judge_relevance_rows: the population predicate is the whole
+        contract and a windowed default would silently leave the oldest hides
+        out of the replay.
+
+        Predicate: hidden_reason='judge_relevance' AND hidden_at IS NOT NULL
+        AND dismissed_at IS NULL AND (done IS NULL OR done = 0). The done half
+        matches the RENDER queries (get_open_decisions:7746 /
+        get_open_action_items:7811) rather than a bare `done = 0`: those two
+        were written defensively because NULLs exist in this column, and a
+        `done = 0` predicate would make a done-IS-NULL row invisible to both
+        this SELECT and the companion COUNT — hidden forever while the
+        remaining-count reported zero of them (gotcha #1's shape, narrower).
+        The write guard is unaffected either way: NULL fails `done = 0` there,
+        which fails CLOSED.
+
+        Ordered oldest-hide-first, tie-broken by item_id, and paginated by an
+        (after_hidden_at, after_id) CURSOR rather than an offset. Rows the
+        replay keeps leave the population, so an offset would shift under a
+        second run; a cursor cannot. Without pagination successive &limit runs
+        just re-walk the same already-judged drops/errors, which is what made
+        the 'test on 50 then widen' rollout impossible.
+
+        Fail-safe -> whatever was collected (empty on error)."""
+        out = []
+        where = [
+            "hidden_reason = 'judge_relevance'",
+            "hidden_at IS NOT NULL",
+            "dismissed_at IS NULL",
+            "(done IS NULL OR done = 0)",
+        ]
+        args = []
+        if user_id:
+            where.append("user_id = ?")
+            args.append(user_id)
+        if after_hidden_at is not None:
+            # Strict "after" on the (hidden_at, item_id) sort key, so a tie on
+            # hidden_at cannot skip a row.
+            where.append("(hidden_at > ? OR (hidden_at = ? AND item_id > ?))")
+            args += [after_hidden_at, after_hidden_at, after_id or '']
+        _lim = ""
+        if limit:
+            _lim = " LIMIT ?"
+            args.append(int(limit))
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT item_id AS id, task AS title, child_name,
+                              source_subject, deadline, hidden_at, user_id
+                       FROM action_items
+                       WHERE {' AND '.join(where)}
+                       ORDER BY hidden_at ASC, item_id ASC{_lim}""",
+                    args)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'action', 'id': r['id'],
+                                'title': r['title'], 'child': r['child_name'],
+                                'subject': r['source_subject'],
+                                'date': r['deadline'],
+                                'hidden_at': str(r['hidden_at'] or ''),
+                                'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_actions failed: {e}")
+        return out
+
+    def count_hidden_judge_relevance_actions(self, user_id: str = None) -> int:
+        """READ-ONLY: COUNT(*) over the exact replay predicate above (same
+        done IS NULL OR done = 0 half — the count and the population must not
+        disagree). The replay endpoint re-queries this AFTER its writes so
+        completion is verified against the DB, never against the job's own loop
+        counter (gotcha #1). Fail-safe -> -1 (an unreadable count must never
+        read as 'done')."""
+        try:
+            _uf = " AND user_id = ?" if user_id else ""
+            with self._connection() as conn:
+                row = conn.execute(
+                    f"""SELECT COUNT(*) FROM action_items
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL
+                         AND dismissed_at IS NULL
+                         AND (done IS NULL OR done = 0){_uf}""",
+                    ([user_id] if user_id else [])).fetchone()
+                return int(row[0]) if row else -1
+        except Exception as e:  # noqa: BLE001 — reporting only, never raise
+            print(f"[DB] count_hidden_judge_relevance_actions failed: {e}")
+            return -1
+
+    def unhide_judge_replay_actions(self, targets: list, chunk: int = 200) -> dict:
+        """REMEDIATION WRITE for the item-1 railed-judge replay: clear the
+        machine hide on an EXPLICIT list of ACTION rows the railed judge has
+        just KEPT. Un-hide only — never deletes, never hides, never widens
+        beyond the ids passed in. Same write semantics as
+        unhide_judge_relevance_rows (hidden_at=NULL, hidden_reason=NULL,
+        user_unhidden_at stamped so the born-hide recovered-veto treats the row
+        as pulled back), with ALL FIVE guards re-checked INSIDE the UPDATE's own
+        WHERE so a concurrent dismissal / completion / re-hide between the judge
+        call and the write wins the race:
+          * hidden_reason still EXACTLY 'judge_relevance',
+          * hidden_at still set,
+          * dismissed_at still NULL (a parent dismissal is absolute),
+          * still not done (a completed task is never resurrected). Expressed
+            as (done IS NULL OR done = 0) to MATCH the population predicate and
+            the render queries — a bare `done = 0` would fail closed on a
+            done-IS-NULL row, which sounds safe but means that row enters the
+            population, gets judged every run, and can never be written: stuck
+            hidden forever with no counter saying so. done = 1 is still refused,
+            which is the guard that matters,
+          * item_id + user_id match.
+        A row failing any guard is counted and skipped, not written.
+
+        `targets` = [{'id': ..., 'user_id': ..., 'title': ...(log only),
+                      'reason': ...(log only)}]. Chunked transactions; fail-open
+        per chunk (an error is recorded, remaining chunks still run — the
+        skipped rows stay in the replay population for a clean re-run)."""
+        res = {'requested': len(targets or []), 'unhidden': 0,
+               'skipped_not_found': 0, 'skipped_wrong_reason': 0,
+               'skipped_dismissed': 0, 'skipped_done': 0,
+               'skipped_already_clear': 0, 'errors': 0, 'rows': []}
+        targets = list(targets or [])
+        step = max(1, int(chunk or 200))
+        for start in range(0, len(targets), step):
+            batch = targets[start:start + step]
+            try:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cur = conn.cursor()
+                    for t in batch:
+                        rid = t.get('id')
+                        uid = t.get('user_id')
+                        if not rid or not uid:
+                            res['skipped_not_found'] += 1
+                            continue
+                        row = cur.execute(
+                            "SELECT hidden_at, hidden_reason, dismissed_at, "
+                            "done FROM action_items "
+                            "WHERE item_id = ? AND user_id = ?",
+                            (rid, uid)).fetchone()
+                        if row is None:
+                            res['skipped_not_found'] += 1
+                            continue
+                        if row['dismissed_at'] is not None:
+                            res['skipped_dismissed'] += 1
+                            continue
+                        if row['done']:
+                            res['skipped_done'] += 1
+                            continue
+                        if row['hidden_reason'] is None and row['hidden_at'] is None:
+                            res['skipped_already_clear'] += 1   # idempotent re-run
+                            continue
+                        if row['hidden_reason'] != 'judge_relevance' \
+                                or row['hidden_at'] is None:
+                            res['skipped_wrong_reason'] += 1
+                            continue
+                        cur.execute(
+                            "UPDATE action_items SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "WHERE item_id = ? AND user_id = ? "
+                            "  AND hidden_reason = 'judge_relevance' "
+                            "  AND hidden_at IS NOT NULL "
+                            "  AND dismissed_at IS NULL "
+                            "  AND (done IS NULL OR done = 0)",
+                            (datetime.now(), rid, uid))
+                        if cur.rowcount > 0:
+                            res['unhidden'] += 1
+                            res['rows'].append(
+                                {'id': rid, 'user_id': uid,
+                                 'title': t.get('title'),
+                                 'reason': t.get('reason')})
+                            print(f"[judge-replay] un-hid action:{rid} "
+                                  f"user={uid} "
+                                  f"{(t.get('title') or '')[:70]}")
+                        else:
+                            res['skipped_wrong_reason'] += 1
+            except Exception as e:    # noqa: BLE001 — one chunk must not abort
+                res['errors'] += 1
+                print(f"[judge-replay] chunk failed (rows unchanged): {e}")
+        return res
+
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
         """The user's recently-hidden JUDGE topics — the seed set for the
         durable-judgment content-following (born-hide) pass. SEEDED ONLY from

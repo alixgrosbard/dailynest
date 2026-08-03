@@ -9886,6 +9886,141 @@ class PostgresDatabase:
                       f"({table}) failed: {e}")
         return oldest
 
+    def get_hidden_judge_relevance_actions(self, user_id: str = None,
+                                           limit: int = None,
+                                           after_hidden_at: str = None,
+                                           after_id: str = None) -> list:
+        """Mirrors database.py — the item-1 replay population (ACTION rows
+        still hidden with reason exactly 'judge_relevance'). No lookback
+        window; `(done IS NULL OR done = 0)` matches the render queries;
+        (hidden_at, item_id) cursor pagination, not offset. Fail-safe -> []."""
+        out = []
+        where = [
+            "hidden_reason = 'judge_relevance'",
+            "hidden_at IS NOT NULL",
+            "dismissed_at IS NULL",
+            "(done IS NULL OR done = 0)",
+        ]
+        args = []
+        if user_id:
+            where.append("user_id = %s")
+            args.append(user_id)
+        if after_hidden_at is not None:
+            where.append(
+                "(hidden_at > %s OR (hidden_at = %s AND item_id > %s))")
+            args += [after_hidden_at, after_hidden_at, after_id or '']
+        _lim = ""
+        if limit:
+            _lim = " LIMIT %s"
+            args.append(int(limit))
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT item_id AS id, task AS title, child_name,
+                              source_subject, deadline, hidden_at, user_id
+                       FROM action_items
+                       WHERE {' AND '.join(where)}
+                       ORDER BY hidden_at ASC, item_id ASC{_lim}""",
+                    args)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'action', 'id': r['id'],
+                                'title': r['title'], 'child': r['child_name'],
+                                'subject': r['source_subject'],
+                                'date': r['deadline'],
+                                'hidden_at': str(r['hidden_at'] or ''),
+                                'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_actions failed: {e}")
+        return out
+
+    def count_hidden_judge_relevance_actions(self, user_id: str = None) -> int:
+        """Mirrors database.py: COUNT(*) over the same replay predicate.
+        Fail-safe -> -1 (an unreadable count must never read as 'done')."""
+        try:
+            _uf = " AND user_id = %s" if user_id else ""
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT COUNT(*) FROM action_items
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL
+                         AND dismissed_at IS NULL
+                         AND (done IS NULL OR done = 0){_uf}""",
+                    ([user_id] if user_id else []))
+                row = cursor.fetchone()
+                return int(row[0]) if row else -1
+        except Exception as e:  # noqa: BLE001 — reporting only, never raise
+            print(f"[DB] count_hidden_judge_relevance_actions failed: {e}")
+            return -1
+
+    def unhide_judge_replay_actions(self, targets: list, chunk: int = 200) -> dict:
+        """Mirrors database.py: guarded un-hide of an EXPLICIT list of ACTION
+        rows the railed judge kept. All five guards re-checked inside the
+        UPDATE's own WHERE. Un-hide only; never deletes, never hides, never
+        widens beyond the ids passed in. Fail-open per chunk."""
+        res = {'requested': len(targets or []), 'unhidden': 0,
+               'skipped_not_found': 0, 'skipped_wrong_reason': 0,
+               'skipped_dismissed': 0, 'skipped_done': 0,
+               'skipped_already_clear': 0, 'errors': 0, 'rows': []}
+        targets = list(targets or [])
+        step = max(1, int(chunk or 200))
+        for start in range(0, len(targets), step):
+            batch = targets[start:start + step]
+            try:
+                with self._connection() as conn:
+                    cur = self._dict_cursor(conn)
+                    for t in batch:
+                        rid = t.get('id')
+                        uid = t.get('user_id')
+                        if not rid or not uid:
+                            res['skipped_not_found'] += 1
+                            continue
+                        cur.execute(
+                            "SELECT hidden_at, hidden_reason, dismissed_at, "
+                            "done FROM action_items "
+                            "WHERE item_id = %s AND user_id = %s",
+                            (rid, uid))
+                        row = cur.fetchone()
+                        if row is None:
+                            res['skipped_not_found'] += 1
+                            continue
+                        if row['dismissed_at'] is not None:
+                            res['skipped_dismissed'] += 1
+                            continue
+                        if row['done']:
+                            res['skipped_done'] += 1
+                            continue
+                        if row['hidden_reason'] is None and row['hidden_at'] is None:
+                            res['skipped_already_clear'] += 1
+                            continue
+                        if row['hidden_reason'] != 'judge_relevance' \
+                                or row['hidden_at'] is None:
+                            res['skipped_wrong_reason'] += 1
+                            continue
+                        cur.execute(
+                            "UPDATE action_items SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "WHERE item_id = %s AND user_id = %s "
+                            "  AND hidden_reason = 'judge_relevance' "
+                            "  AND hidden_at IS NOT NULL "
+                            "  AND dismissed_at IS NULL "
+                            "  AND (done IS NULL OR done = 0)",
+                            (datetime.now(), rid, uid))
+                        if cur.rowcount > 0:
+                            res['unhidden'] += 1
+                            res['rows'].append(
+                                {'id': rid, 'user_id': uid,
+                                 'title': t.get('title'),
+                                 'reason': t.get('reason')})
+                        else:
+                            res['skipped_wrong_reason'] += 1
+                    # _connection() commits on clean exit / rolls back on error.
+            except Exception as e:    # noqa: BLE001 — one chunk must not abort
+                res['errors'] += 1
+                print(f"[judge-replay] chunk failed (rows unchanged): {e}")
+        return res
+
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
         """§2.24 catalog: the LIKE 'judge_relevance:%' pattern is doubled to
         '%%' since this query runs with bound parameters."""

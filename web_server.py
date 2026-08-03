@@ -16926,6 +16926,9 @@ def admin_repair_availability_actionable():
 
 
 _JUDGE_DRYRUN_JOBS = {}
+# Same best-effort in-memory job store for the item-1 railed-judge replay over
+# the still-hidden judge_relevance ACTION rows.
+_JUDGE_REPLAY_JOBS = {}
 
 
 @app.route('/admin/judge/dry-run')
@@ -17823,6 +17826,478 @@ def admin_judge_dry_run_live():
     return jsonify({'status': 'running', 'job': token,
                     'users_total': len(target_uids),
                     'poll': f'/admin/judge/dry-run-live?key=...&job={token}'}), 202
+
+
+# The "Needs you" block renders an action up to this many days PAST its
+# deadline (digest_sender.py:12164 -> database.get_open_decisions,
+# overdue_grace_days=3). The replay's past-deadline split uses the SAME grace,
+# so "past" here means "beyond anything the digest would still render".
+_REPLAY_OVERDUE_GRACE_DAYS = 3
+
+
+def _replay_strict_verdict(raw_text: str, kids: list):
+    """STRICT verdict read for the replay. Returns the parsed verdict dict, or
+    None when the model's answer is not a usable judgment.
+
+    WHY THIS EXISTS (red-team finding, 2026-08-03): judgment_layer.
+    parse_judge_response fail-opens to relevance='show' on ANY unusable input —
+    empty string, a prose refusal, JSON truncated at max_tokens, a list instead
+    of an object, a missing/None/unknown relevance value — and it does so
+    WITHOUT raising. That default is correct on the live path (never silently
+    drop a real item) and INVERTED here, where 'show' means UN-HIDE. A response
+    truncated mid-string on a verbose reasoning field made the endpoint un-hide
+    two junk rows the model had explicitly judged 'drop', reported as keeps
+    with errors=0, and that un-hide is a ONE-WAY DOOR: unhide_judge_replay_actions
+    stamps user_unhidden_at and mark_action_hidden (database.py:9546) then
+    refuses EVERY future machine hide on that row, for any reason, for the row's
+    life. So the replay must REJECT the default rather than inherit it.
+
+    None routes into the endpoint's existing error path: the row stays hidden,
+    stays in the population, and is re-judged on the next run."""
+    try:
+        import json as _json
+        import judgment_layer as _jl
+        text = (raw_text or '').strip()
+        if not text:
+            return None
+        data = None
+        try:
+            data = _json.loads(_jl._strip_code_fence(text))
+        except Exception:      # noqa: BLE001 — try the prose/fence recovery
+            obj = _jl._extract_json_object(text)
+            if obj:
+                try:
+                    data = _json.loads(obj)
+                except Exception:  # noqa: BLE001
+                    data = None
+        if not isinstance(data, dict):
+            return None
+        # Membership is tested against judgment_layer.RELEVANCE, the SAME tuple
+        # the parser validates against — not a local copy that could drift. A
+        # JSON-shape check alone is NOT sufficient: {"error": "overloaded"} and
+        # {"relevance": null} are both valid JSON objects and both must be
+        # rejected; this membership test is what rejects them.
+        rel = str(data.get('relevance') or '').strip().lower()
+        if rel not in _jl.RELEVANCE:
+            return None
+        # Only now hand it to the real parser, so the calibrated safety net
+        # (attribution floor, privacy labels) still applies to the verdict we
+        # act on. Its relevance normalization cannot disagree with the value
+        # just validated, but re-check rather than assume.
+        v = _jl.parse_judge_response(text, kids)
+        if str(v.get('relevance') or '').strip().lower() != rel:
+            return None
+        return v
+    except Exception as e:     # noqa: BLE001 — unreadable => not a judgment
+        print(f"[judge-replay] strict verdict read failed (non-fatal): {e}")
+        return None
+
+
+@app.route('/admin/judge/replay-hidden-actions')
+def admin_judge_replay_hidden_actions():
+    """ITEM-1 REPLAY (roadmap handoff 2026-08-03): feed the still-hidden
+    no-signal judge_relevance ACTION rows (~585 fleet-wide; sampled 60% real /
+    40% junk, which is why they were never blanket-restored) through the LIVE
+    judge — with the rails on, that is the railed judge — and, on execute,
+    un-hide the keeps. The judge decides each row; nothing is blanket-restored.
+
+    Population predicate (database.get_hidden_judge_relevance_actions — NO
+    lookback window): action_items WHERE hidden_reason='judge_relevance' AND
+    hidden_at IS NOT NULL AND dismissed_at IS NULL AND done=0.
+
+    Every judge call goes through judgment_layer._judge_model_text — the ONE
+    model-call point — so the verdict cache and the Haiku shadow behave exactly
+    as they do on the live path, and the prompt is active_judge_prompt() (there
+    is deliberately NO per-request rails override; the A/B gate design has
+    none). keep = relevance in (show, compress); drop stays hidden. A judge
+    ERROR leaves the row hidden and counts under `errors` — it stays in the
+    population, so a re-run finishes it (un-hiding on an API hiccup would
+    resurrect the 40% junk without a verdict). Un-hidden keeps leave the
+    predicate, so re-runs are naturally resumable.
+
+    MODEL CALLS => backgrounded: daemon thread + job token, poll with &job=
+    (single gunicorn worker; a synchronous ~585-call loop is an outage). The
+    un-hide is db.unhide_judge_replay_actions: all five guards re-checked in
+    the UPDATE's own WHERE (reason still judge_relevance, hidden_at set,
+    dismissed_at NULL, done=0, user match) — a row dismissed or completed
+    mid-job is never resurrected. Un-hide only; nothing is ever deleted.
+
+    PAST-DEADLINE POLICY (explicit, never silent — most of this population is
+    15-30 days old, so many deadlines have already passed): every row is
+    JUDGED regardless of date, and every keep is reported, but keeps are split
+    into `keep_still_relevant` (deadline >= today in the USER'S timezone, or
+    no/unparseable deadline) vs `keep_past_deadline`. Default execute un-hides
+    ONLY the still-relevant keeps; `&include_past=1` also un-hides the
+    past-deadline ones. Why the gate: a past-deadline action is NOT inert —
+    the "Needs you" block renders up to 3 days past deadline
+    (digest_sender.py:12164 -> database.get_open_decisions,
+    overdue_grace_days=3), so a blanket un-hide could resurface stale tasks as
+    overdue; beyond that grace the main path refuses them outright
+    (database.get_open_action_items, overdue_grace_days=0 — founder,
+    2026-06-02). Same directive as the participant-floor recovery's
+    include_past. A past-deadline keep left hidden stays in the population and
+    is re-examined on a later &include_past=1 run.
+
+    The done record reports totals (examined / keep / keep_still_relevant /
+    keep_past_deadline / drop / errors), a per-user rollup, per-row verdicts,
+    and `population_remaining` RE-QUERIED from the DB after the writes
+    (gotcha #1: completion is verified against the DB, never the job's own
+    counters). Because drops, errors and withheld past keeps all stay in the
+    population by design, `population_remaining` floors out well above zero and
+    cannot answer "did it finish?" on its own — so `remaining_judged_by_this_run`,
+    `remaining_unjudged` and the boolean `complete` split that residue. Read
+    `complete` / `remaining_unjudged`, not `population_remaining`.
+
+    Usage:
+      /admin/judge/replay-hidden-actions?key=...              -> dry run, ALL
+      /admin/judge/replay-hidden-actions?key=...&execute=1    -> un-hide keeps
+      /admin/judge/replay-hidden-actions?key=...&job=<token>  -> poll
+      &user=<email>    -> scope to one user (omit = whole population)
+      &limit=N         -> cap rows for a test run (oldest-hide-first)
+      &after=<cursor>  -> resume AFTER a previous run's `next_cursor`
+      &include_past=1  -> also un-hide past-deadline keeps (default: report
+                          them but leave them hidden)
+      &force=1         -> execute even while JUDGE_RELEVANCE_RAILS_ENABLED is off
+
+    PAGINATION: drop / error / withheld-past rows deliberately stay in the
+    population, so a second `&limit=50` run WITHOUT a cursor re-judges the same
+    already-decided rows and never advances (that is what breaks a "test on 50,
+    then widen" rollout). Each done record carries `next_cursor`; pass it as
+    `&after=` to continue past everything this run examined. The cursor is
+    (hidden_at, item_id), not an offset, so rows leaving the population under a
+    concurrent execute cannot shift it.
+
+    Executing while the rails are OFF is refused by default (409): this replay
+    exists to re-judge with the RAILED prompt; the un-railed prompt is the one
+    that hid these rows in the first place. Fail-closed on a missing/wrong
+    ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _JUDGE_REPLAY_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    force = (request.args.get('force') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = int(request.args.get('limit') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    limit = max(0, min(limit, 5000))          # 0 = whole population (default)
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    # Opaque resume cursor: "<hidden_at>|<item_id>" from a prior run's
+    # `next_cursor`. Malformed input is ignored (start from the beginning)
+    # rather than 400ing an operator mid-rollout.
+    after_hidden_at, after_id = None, None
+    _after = (request.args.get('after') or '').strip()
+    if _after and '|' in _after:
+        after_hidden_at, after_id = _after.rsplit('|', 1)
+
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+
+    import judgment_layer as _jl_gate
+    # Captured ONCE, at job start, and reported from here — never re-read at
+    # the end of the run. The 409 gate below checks the flag once, but
+    # active_judge_prompt() resolves per call inside the thread, so a flip
+    # mid-run would otherwise make the report claim a rails state that did not
+    # hold for the rows it judged. A run is labelled with the state it STARTED
+    # under; a mid-run flip is visible as a mismatch against prompt_version.
+    rails_at_start = _jl_gate.relevance_rails_enabled()
+    try:
+        prompt_version_at_start = _jl_gate.judge_prompt_version()
+    except Exception:  # noqa: BLE001 — reporting only
+        prompt_version_at_start = ''
+    if execute and not force and not rails_at_start:
+        return {'error': 'JUDGE_RELEVANCE_RAILS_ENABLED is off — this replay '
+                         'would re-judge with the un-railed prompt that hid '
+                         'these rows in the first place. Flip the rails on '
+                         'first, or pass &force=1 to override.'}, 409
+
+    population = db.count_hidden_judge_relevance_actions(user_id=scope_uid)
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _JUDGE_REPLAY_JOBS[token] = {
+        'status': 'running', 'email': email or 'ALL', 'execute': execute,
+        'dry_run': not execute, 'include_past': include_past,
+        'limit': limit or 'ALL', 'after': _after or None,
+        'rails_enabled': rails_at_start,
+        'prompt_version': prompt_version_at_start,
+        'population_at_start': population, 'examined': 0}
+
+    def _run(app_context):
+        with app_context:
+            try:
+                import judgment_layer as _jl
+                import yaml as _yaml
+                import anthropic as _an
+                import concurrent.futures as _cf
+                model = (_yaml.safe_load(open('config.yaml')).get(
+                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                _db = Database()
+                rows = _db.get_hidden_judge_relevance_actions(
+                    user_id=scope_uid, limit=limit or None,
+                    after_hidden_at=after_hidden_at, after_id=after_id)
+                # Rows come back in (hidden_at, item_id) order; the LAST one is
+                # the resume point for the next window.
+                next_cursor = ''
+                if rows:
+                    _last = rows[-1]
+                    next_cursor = f"{_last.get('hidden_at') or ''}|" \
+                                  f"{_last.get('id') or ''}"
+
+                by_user = {}
+                for r in rows:
+                    by_user.setdefault(r.get('user_id'), []).append(r)
+
+                totals = {'examined': 0, 'keep': 0, 'keep_still_relevant': 0,
+                          'keep_past_deadline': 0, 'drop': 0, 'errors': 0}
+                per_user = {}
+                report_rows = []
+                keeps = []                 # un-hide targets (policy applied)
+                for uid, urows in by_user.items():
+                    try:
+                        uaddr = ((_db.get_user(uid) or {}).get('email')
+                                 or uid or '')
+                    except Exception:  # noqa: BLE001 — label only
+                        uaddr = uid or ''
+                    # Today in the USER'S timezone — the past-deadline split
+                    # must agree with the render queries the user actually
+                    # sees (mirrors _participant_floor_candidates). The
+                    # fallback is America/New_York, never the SERVER date:
+                    # utcnow() is a different calendar day than every US user
+                    # between 00:00 and ~05:00 UTC, which is exactly the
+                    # boundary bug that has bitten date logic here before.
+                    try:
+                        _tz = (_db.get_user(uid) or {}).get('timezone') \
+                            or 'America/New_York'
+                    except Exception:     # noqa: BLE001
+                        _tz = 'America/New_York'
+                    today = ''
+                    for _tzname in (_tz, 'America/New_York'):
+                        try:
+                            import pytz as _pytz
+                            today = datetime.now(
+                                _pytz.timezone(_tzname)).strftime('%Y-%m-%d')
+                            break
+                        except Exception:  # noqa: BLE001 — try the fallback tz
+                            continue
+                    if not today:
+                        # pytz itself unusable: fixed ET offset, still never
+                        # the raw server date.
+                        today = (datetime.utcnow() - timedelta(hours=5)
+                                 ).strftime('%Y-%m-%d')
+                    # A deadline is "past" only when it is beyond what the
+                    # digest would still render (Needs-you grace, 3 days).
+                    _past_cutoff = (
+                        datetime.strptime(today, '%Y-%m-%d')
+                        - timedelta(days=_REPLAY_OVERDUE_GRACE_DAYS)
+                    ).strftime('%Y-%m-%d')
+                    kids = []
+                    try:
+                        for c in (_db.get_user_children(uid) or []):
+                            kids.append({
+                                'name': c.get('name'),
+                                'grade': str(c.get('grade')
+                                             or c.get('current_grade') or ''),
+                                'school': c.get('school') or '',
+                                'camp': c.get('camp') or ''})
+                    except Exception as _ke:  # noqa: BLE001 — thinner context
+                        print(f"[judge-replay] roster load skipped {uid}: {_ke}")
+
+                    def _judge_row(_r):
+                        """Returns a verdict dict, or None on ERROR. None is
+                        deliberate and covers BOTH failure doors, because in
+                        this endpoint a 'show' means an UN-HIDE and that is a
+                        one-way door (see _replay_strict_verdict):
+                          * the EXCEPTION door — judge_entity's internal
+                            fail-open would return 'show' on an API error, so
+                            the model call is made directly;
+                          * the PARSE door — parse_judge_response ALSO
+                            fail-opens to 'show', without raising, on a
+                            truncated/garbled/refusal response, so the raw text
+                            is validated by _replay_strict_verdict first.
+                        Either way the row stays hidden and stays resumable."""
+                        _ein = {'title': _r.get('title') or '', 'sender': '',
+                                'subject': _r.get('subject') or '',
+                                'excerpt': (_r.get('title') or '')[:1000],
+                                'date': str(_r.get('date') or '')[:10]}
+                        try:
+                            text = _jl._judge_model_text(
+                                client, model,
+                                _jl.build_judge_user_message(_ein, kids),
+                                caller='judgment_layer.replay',
+                                user_id=uid, kids=kids)
+                        except Exception as _je:  # noqa: BLE001
+                            print(f"[judge-replay] judge call failed "
+                                  f"action:{_r.get('id')}: {_je}")
+                            return None
+                        v = _replay_strict_verdict(text, kids)
+                        if v is None:
+                            print(f"[judge-replay] unusable verdict "
+                                  f"action:{_r.get('id')} — left hidden: "
+                                  f"{(text or '')[:120]!r}")
+                        return v
+
+                    verds = [None] * len(urows)
+                    _w = max(1, min(6, len(urows)))
+                    with _cf.ThreadPoolExecutor(max_workers=_w) as _ex:
+                        fmap = {_ex.submit(_judge_row, urows[i]): i
+                                for i in range(len(urows))}
+                        for f in _cf.as_completed(fmap):
+                            try:
+                                verds[fmap[f]] = f.result()
+                            except Exception:  # noqa: BLE001 — error = hidden
+                                verds[fmap[f]] = None
+
+                    pu = per_user.setdefault(
+                        uaddr, {'examined': 0, 'keep': 0,
+                                'keep_past_deadline': 0, 'drop': 0,
+                                'errors': 0})
+                    for r, v in zip(urows, verds):
+                        totals['examined'] += 1
+                        pu['examined'] += 1
+                        # Past-deadline split: a parseable deadline older than
+                        # the Needs-you grace cutoff (user tz). No/garbled
+                        # deadline counts as still-relevant (renders only via
+                        # the created-recently undated path, which ages out).
+                        _d = str(r.get('date') or '')[:10]
+                        past = bool(re.match(r'^\d{4}-\d{2}-\d{2}$', _d)
+                                    and _d < _past_cutoff)
+                        if v is None:
+                            totals['errors'] += 1
+                            pu['errors'] += 1
+                            verdict, keep = 'error', False
+                            reason = 'no usable verdict (call failed or ' \
+                                     'unparseable response) — left hidden, ' \
+                                     're-run resumes it'
+                        else:
+                            keep = v.get('relevance') != 'drop'
+                            verdict = v.get('relevance')
+                            reason = v.get('reasoning', '')
+                            if keep:
+                                totals['keep'] += 1
+                                pu['keep'] += 1
+                                if past:
+                                    totals['keep_past_deadline'] += 1
+                                    pu['keep_past_deadline'] += 1
+                                else:
+                                    totals['keep_still_relevant'] += 1
+                            else:
+                                totals['drop'] += 1
+                                pu['drop'] += 1
+                        report_rows.append({
+                            'id': r.get('id'), 'user': uaddr,
+                            'title': r.get('title'), 'kid': r.get('child'),
+                            'deadline': _d, 'past_deadline': past,
+                            'verdict': verdict, 'keep': keep,
+                            'reason': reason})
+                        if keep and (include_past or not past):
+                            keeps.append({'id': r.get('id'), 'user_id': uid,
+                                          'title': r.get('title'),
+                                          'reason': verdict})
+                    _JUDGE_REPLAY_JOBS[token]['examined'] = totals['examined']
+
+                rec = {
+                    'status': 'done', 'email': email or 'ALL',
+                    'execute': execute, 'dry_run': not execute,
+                    'include_past': include_past, 'limit': limit or 'ALL',
+                    'after': _after or None, 'next_cursor': next_cursor,
+                    # Captured at job START (see the route), never re-read here.
+                    'rails_enabled': rails_at_start,
+                    'prompt_version': prompt_version_at_start,
+                    'examined': totals['examined'], 'keep': totals['keep'],
+                    'keep_still_relevant': totals['keep_still_relevant'],
+                    'keep_past_deadline': totals['keep_past_deadline'],
+                    'drop': totals['drop'], 'errors': totals['errors'],
+                    'past_deadline_policy': (
+                        'past-deadline keeps un-hidden too (&include_past=1)'
+                        if include_past else
+                        'past-deadline keeps reported but LEFT HIDDEN — the '
+                        '"Needs you" block renders up to 3 days past deadline '
+                        '(digest_sender.py:12164 -> get_open_decisions '
+                        'grace=3); re-run with &include_past=1 to un-hide '
+                        'them'),
+                    'per_user': per_user,
+                    'population_at_start': population,
+                    'rows': report_rows[:1000],
+                }
+                if execute:
+                    rec['unhide_result'] = _db.unhide_judge_replay_actions(keeps)
+                    rec['unhidden'] = rec['unhide_result'].get('unhidden', 0)
+                else:
+                    rec['will_unhide'] = len(keeps)
+                # Gotcha #1: verify completion against the DB, never the loop
+                # counters — re-query the population AFTER the writes.
+                rec['population_remaining'] = \
+                    _db.count_hidden_judge_relevance_actions(user_id=scope_uid)
+                # population_remaining alone CANNOT answer "did it finish?":
+                # it floors out at (drops + errors + withheld past keeps),
+                # which is a correct, deliberate, non-zero residue. So report
+                # how much of that residue THIS run already decided, and what
+                # is left that it never looked at. `remaining_unjudged` == 0 is
+                # the completion signal; a non-zero value is the work left.
+                _withheld_past = (0 if include_past
+                                  else totals['keep_past_deadline'])
+                _judged_still_hidden = (
+                    totals['drop'] + totals['errors'] + _withheld_past)
+                rec['remaining_judged_by_this_run'] = _judged_still_hidden
+                rec['remaining_unjudged'] = (
+                    max(0, rec['population_remaining'] - _judged_still_hidden)
+                    if rec['population_remaining'] >= 0 else -1)
+                rec['complete'] = (rec['remaining_unjudged'] == 0)
+                rec['population_remaining_breakdown'] = {
+                    'judged_drop_stays_hidden': totals['drop'],
+                    'no_usable_verdict_retry_next_run': totals['errors'],
+                    'past_deadline_withheld': _withheld_past,
+                    'never_examined_by_this_run': rec['remaining_unjudged'],
+                    'note': 'population_remaining is NOT work-left: on a clean '
+                            'run it equals drops + errors + withheld past '
+                            'keeps and never reaches 0. Read `complete` / '
+                            '`never_examined_by_this_run`.',
+                }
+                print(f"[judge-replay] {'EXECUTE' if execute else 'DRY'} "
+                      f"user={email or 'ALL'} examined={totals['examined']} "
+                      f"keep={totals['keep']} drop={totals['drop']} "
+                      f"errors={totals['errors']} "
+                      f"unhidden={rec.get('unhidden', 0)} "
+                      f"population_remaining={rec['population_remaining']} "
+                      f"remaining_unjudged={rec['remaining_unjudged']} "
+                      f"next_cursor={next_cursor or 'none'}")
+                _JUDGE_REPLAY_JOBS[token] = rec
+            except Exception as e:        # noqa: BLE001 — never kill the thread
+                import traceback as _tb
+                _JUDGE_REPLAY_JOBS[token] = {
+                    'status': 'error', 'email': email or 'ALL',
+                    'execute': execute, 'error': str(e),
+                    'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run, args=(app.app_context(),),
+                     daemon=True).start()
+    return jsonify({'status': 'running', 'job': token,
+                    'email': email or 'ALL', 'execute': execute,
+                    'dry_run': not execute,
+                    'population_at_start': population,
+                    'poll': f'/admin/judge/replay-hidden-actions?key=...'
+                            f'&job={token}'}), 202
 
 
 @app.route('/admin/judge/golden-net')
