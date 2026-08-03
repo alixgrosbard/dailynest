@@ -35531,6 +35531,13 @@ _KNOWN_FLAGS = (
     # Known flag-ON divergence (cosmetic, declared): see
     # time_utils.user_local_as_of_enabled's docstring.
     ('USER_LOCAL_AS_OF', 'bool', None),
+    # Solicitation gate (family_filters.is_solicitation_content, wired into
+    # apply_marketing_content_guard). ACTION ITEMS ONLY — inert on events by
+    # construction. Hides recoverably as 'marketing_content' (Hidden footer),
+    # never deletes. Chained to MARKETING_CONTENT_GUARD: that kill switch owns
+    # the guard this rides inside, so /admin/flags must not report this
+    # 'effective' while the guard is off.
+    ('SOLICITATION_GATE_ENABLED', 'bool', 'MARKETING_CONTENT_GUARD'),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),
