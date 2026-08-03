@@ -17,10 +17,10 @@
         Continue button, the coral roster box and the coral blocker hint are
         all gone. Nothing on this screen is error-colored at a parent who has
         made no mistake.
-      - Camps collapse to one optional line, summer only, posted as
-        program_name_0 + a hidden program_type_0=day_camp so
-        database._derive_camp_from_programs still populates children.camp and
-        camp attribution keeps working unchanged.
+      - Camps collapse to one optional line, shown year-round (2026-08-03;
+        was summer-only), posted as program_name_0 + a hidden
+        program_type_0=day_camp so database._derive_camp_from_programs still
+        populates children.camp and camp attribution keeps working unchanged.
 
     Both buttons submit THIS form (name="action"), so a parent who fills the
     fields and reaches straight for the primary button does not lose the kid
@@ -101,16 +101,19 @@
             <small class="text-muted">Lets us drop other grades' noise.</small>
         </div>
 
-        {% if summer_camp_nudge %}
+        {#- Founder 2026-08-03: camp/program registration runs outside the
+            May-Aug window too (year-round programs, fall registration), and
+            missing it causes real digest gaps. Was wrapped in
+            {% if summer_camp_nudge %}; now always renders. Stays optional --
+            "It can be optional. School / grade can't be." #}
         <div class="form-group">
-            <label for="program_name_0">Camp or program this summer <span class="opt-chip">optional</span></label>
+            <label for="program_name_0">Camp or program <span class="opt-chip">optional</span></label>
             <input type="text" id="program_name_0" name="program_name_0" placeholder="e.g., Camp Vega"
                    value="{{ form_values.program_name_0 or '' }}">
             {# Typed as a camp so _derive_camp_from_programs keeps children.camp
                populated and camp->kid attribution is unchanged. #}
             <input type="hidden" name="program_type_0" value="day_camp">
         </div>
-        {% endif %}
 
         {#- Add-another-kid sits on its own full-width row ABOVE the primary,
             as a coral outline rather than the near-invisible white-on-cream

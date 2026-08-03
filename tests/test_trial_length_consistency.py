@@ -24,7 +24,9 @@ SURFACES = [
     'templates/terms.html',
     'templates/blog_post.html',
     'templates/billing/setup_required.html',
-    'templates/onboard/schedule.html',
+    # onboard/schedule.html carried this until the 2026-08-03 two-screen
+    # split moved all trial/pricing copy onto onboard/plan.html.
+    'templates/onboard/plan.html',
     # Added 2026-08-01 after a founder sweep ("double check it doesn't say
     # 14 days free anywhere") found 16 stale claims OUTSIDE the original
     # nine templates.
@@ -123,7 +125,7 @@ class TestZeroDollarEmphasis:
     # everyone who actually sees it.
     PRICING_SURFACES = {
         'templates/landing.html': 'You pay $0 for the next month',
-        'templates/onboard/schedule.html': 'You pay $0 for the next month',
+        'templates/onboard/plan.html': 'You pay $0 for the next month',
         'templates/billing/setup_required.html': 'You pay $0 today',
     }
 
@@ -148,7 +150,7 @@ class TestZeroDollarEmphasis:
             'number a visitor sees')
 
     def test_on_onboarding_it_sits_above_the_cadence_choice(self):
-        src = _read('templates/onboard/schedule.html')
+        src = _read('templates/onboard/plan.html')
         zero = src.index('You pay $0 for the next month')
         first_option = src.index('name="billing_cadence"')
         assert zero < first_option

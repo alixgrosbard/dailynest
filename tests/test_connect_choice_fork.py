@@ -127,15 +127,23 @@ def no_mail(monkeypatch):
 
 
 def _reach_the_fork(client, email='her@example.com', ua=UA_DESKTOP):
-    """Type an address, add a kid, save a schedule. Lands on the fork."""
+    """Type an address, add a kid, save a schedule, save the plan step.
+
+    Lands on the fork. Two-screen split (2026-08-03): /onboard/schedule no
+    longer redirects to the fork itself -- it saves the digest fields and
+    hands off to /onboard/plan, whose POST is what actually redirects an
+    email-first (unverified) session to signup_connect_choice.
+    """
     client.post('/start', data={'email': email},
                 headers={'User-Agent': ua})
     client.post('/onboard/children', data={
         'name': 'Emma', 'school': 'PS 234', 'grade': '1'},
         headers={'User-Agent': ua})
-    return client.post('/onboard/schedule', data={
+    client.post('/onboard/schedule', data={
         'timezone': 'America/New_York', 'digest_frequency': 'daily',
         'digest_time': '07:00'}, headers={'User-Agent': ua})
+    return client.post('/onboard/plan', data={
+        'billing_cadence': 'annual'}, headers={'User-Agent': ua})
 
 
 def _fork_html(client, ua):

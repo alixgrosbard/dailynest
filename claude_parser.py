@@ -4941,10 +4941,23 @@ class ClaudeParser:
         # was events-only and gated on 5+ Month-Day phrases) so a SHORT teacher
         # email full of "send X by Monday" imperatives is covered too.
         # Anchor: Sarah Shugar "1S Update 6/5" (2026-06-07).
+        # Skipped for user_submitted (SMS/save@) content: the dedicated
+        # prompt already does ONE exhaustive, focused extraction pass by
+        # design (its whole reason for existing is to avoid the shared
+        # prompt's curation instincts). Running this SECOND independent
+        # pass on top re-derives facts already found -- worded differently,
+        # so no dedup rule reliably catches it -- which is exactly how
+        # "Fall Harvest Festival" (main pass) ended up ALSO extracted as
+        # "Dunk tank volunteer slot" + "Sign up to volunteer..." (this
+        # pass), a same-fact duplicate across event/action buckets that
+        # every existing collapse rule missed (founder incident
+        # 2026-08-02/03, commit 2047b3a fixed the resulting deletion/
+        # miscount but not this root cause).
         try:
             comp_events, comp_actions = [], []
             for email in emails:
-                if self._looks_like_multi_item(email):
+                if (not getattr(self, 'user_submitted', False)
+                        and self._looks_like_multi_item(email)):
                     res = self._extract_completeness_items(email)
                     ce = res.get('events') or []
                     ca = res.get('action_items') or []

@@ -250,6 +250,7 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
             'counts': {'Queued': N, 'Drafting': N, ...},   # all known statuses
             'ready_for_review': [{'id', 'title', 'url'}, ...],   # up to 3
             'publishing_today': [{'id', 'title', 'url', 'status'}, ...],
+            'approved': [{'id', 'title', 'url'}, ...],   # Approved, publish-ready
         }
 
     On any Notion error (missing key, database access revoked) returns
@@ -267,6 +268,7 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
     counts = {s: 0 for s in KNOWN_STATUSES}
     ready_for_review: List[Dict] = []
     publishing_today: List[Dict] = []
+    approved: List[Dict] = []
     today_str = datetime.now(DASHBOARD_TZ).strftime('%Y-%m-%d')
 
     for row in rows:
@@ -278,6 +280,10 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
             ready_for_review.append({
                 'id': row['id'], 'title': row['title'], 'url': row['url'],
             })
+        if status == 'Approved':
+            approved.append({
+                'id': row['id'], 'title': row['title'], 'url': row['url'],
+            })
         target = props.get('Target publish date')
         if target and today_str in target and status in ('Approved', 'Scheduled'):
             publishing_today.append({
@@ -285,12 +291,22 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
                 'url': row['url'], 'status': status,
             })
 
+    cooldown = None
+    try:
+        import blog_publisher
+        from database import Database
+        cooldown = blog_publisher.check_cooldown(Database())
+    except Exception:
+        pass
+
     return {
         'available': True,
         'total': len(rows),
         'counts': counts,
         'ready_for_review': ready_for_review[:3],
         'publishing_today': publishing_today,
+        'approved': approved,
+        'publish_cooldown': cooldown,
     }
 
 

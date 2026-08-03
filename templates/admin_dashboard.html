@@ -947,8 +947,33 @@
                     </div>
                 {% endif %}
 
-                {% if not pipeline.ready_for_review and not pipeline.publishing_today %}
-                    <div class="pipeline-empty">Nothing pending review or publishing today.</div>
+                {% if pipeline.approved %}
+                    <div class="pipeline-section">
+                        <h4>Approved &mdash; ready to publish</h4>
+                        {% if pipeline.publish_cooldown and not pipeline.publish_cooldown.ok %}
+                            <div class="pipeline-badge" style="margin-bottom:8px;">
+                                Staggered: last post published {{ pipeline.publish_cooldown.days_since_last }} day(s) ago,
+                                {{ pipeline.publish_cooldown.days_remaining }} day(s) left on cooldown
+                            </div>
+                        {% endif %}
+                        {% for p in pipeline.approved %}
+                            <div class="pipeline-row">
+                                <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
+                                <a href="/admin/blog/publish?key={{ admin_key }}&page_id={{ p.id }}" target="_blank" rel="noopener"
+                                   style="font-size:11px; color:#8E8E93; margin-left:8px;">Preview</a>
+                                <form method="post" action="/admin/blog/publish?key={{ admin_key }}" style="display:inline;"
+                                      onsubmit="return confirm('Publish &quot;{{ p.title }}&quot;? This commits to main; it goes live at the next manual deploy.');">
+                                    <input type="hidden" name="page_id" value="{{ p.id }}">
+                                    <input type="hidden" name="execute" value="1">
+                                    <button type="submit" class="btn btn-coral" style="font-size:11px; padding:3px 10px; margin-left:8px;">Publish</button>
+                                </form>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+
+                {% if not pipeline.ready_for_review and not pipeline.publishing_today and not pipeline.approved %}
+                    <div class="pipeline-empty">Nothing pending review, approved, or publishing today.</div>
                 {% endif %}
             {% endif %}
         </div>

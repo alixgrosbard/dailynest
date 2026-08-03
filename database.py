@@ -2413,6 +2413,21 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_draft_events_blog ON draft_events(blog_page_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_draft_events_date ON draft_events(event_date DESC)")
 
+            # Onboarding step funnel: one row per screen a signup reaches, so a
+            # drop-off can be pinned to a step instead of just "never finished
+            # onboarding" (founder ask 2026-08-03, after 2 signups dropped and
+            # nobody could say where).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS onboarding_step_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    step TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_onboarding_step_events_user ON onboarding_step_events(user_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_onboarding_step_events_step_date ON onboarding_step_events(step, created_at DESC)")
+
             # Social posts log: manual entries for last-post-per-channel display
             # on /admin. No API integrations yet (Twitter, Meta, etc.) — Alix
             # logs each post by hand for now.
@@ -12096,6 +12111,54 @@ class Database:
                 print(f"[log_engagement_event] failed: {e}")
                 return None
 
+    # Ordered onboarding screens, signup to paid. The live chain is three
+    # screens as of 2026-08-03 (children -> schedule -> plan; priorities/
+    # recipients are legacy routes no longer linked from onboarding, see
+    # tests/test_onboard_step_indicators.py). 'signed_up' and 'stripe
+    # started' already exist as users.created_at / users.stripe_customer_id.
+    ONBOARDING_STEPS = ('children', 'schedule', 'plan')
+
+    def log_onboarding_step(self, user_id: str, step: str) -> None:
+        """Record that this user reached an onboarding screen. One row per
+        visit (not deduped) so a step someone bounced off and returned to is
+        visible in the data, not hidden. Best-effort: never blocks the
+        onboarding page it's called from."""
+        if step not in self.ONBOARDING_STEPS:
+            print(f"[log_onboarding_step] unknown step={step!r}")
+            return
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO onboarding_step_events (user_id, step) "
+                    "VALUES (?, ?)",
+                    (user_id, step),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"[log_onboarding_step] failed: {e}")
+
+    def get_onboarding_funnel_by_step(self, days: int = 14) -> dict:
+        """Distinct signups who reached each onboarding screen in the last
+        `days`, keyed by step name. Distinct-user counts (not row counts),
+        so a step someone revisited three times still counts once. Used by
+        the admin funnel view to show exactly where a cohort dropped."""
+        out = {}
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                for step in self.ONBOARDING_STEPS:
+                    cursor.execute(
+                        "SELECT COUNT(DISTINCT user_id) FROM onboarding_step_events "
+                        "WHERE step = ? AND created_at >= datetime('now', ?)",
+                        (step, f'-{int(days)} days'),
+                    )
+                    out[step] = (cursor.fetchone() or [0])[0]
+        except Exception as e:
+            print(f"[get_onboarding_funnel_by_step] failed: {e}")
+            out = {s: None for s in self.ONBOARDING_STEPS}
+        return out
+
     def aggregator_user_completed_since(
         self,
         user_id: str,
@@ -17265,27 +17328,36 @@ class Database:
             return False
 
     def attribute_sms_items_to_kid(self, user_id: str, source_email_id: str,
-                                   kid_name: str) -> int:
-        """Set child_name on the kid-less rows minted from ONE inbound SMS.
+                                   kid_name: str,
+                                   overwrite: bool = False) -> int:
+        """Set child_name on the rows minted from ONE inbound SMS.
 
-        Backs the optional "Which kid? Reply Jack or Lucie." tag-on: the
-        items are already committed, so this only refines attribution and
-        never creates or deletes anything. Scoped to one source message so
-        a stray name can't re-label unrelated rows. Returns rows updated.
-        """
+        Backs the optional "Which kid? Reply Jack, Lucie, or both." tag-on:
+        the items are already committed, so this only refines attribution
+        and never creates or deletes anything. Scoped to one source message
+        so a stray name can't re-label unrelated rows. Returns rows updated.
+
+        Default targets only kid-LESS rows (blank/Family/Unknown/both).
+        overwrite=True also replaces a real prior name -- the correction
+        path (red-team 2026-08-03: parser guessed Jack, she texted "Lucie"
+        to fix it, and the fill-blanks-only update returned 0 so her
+        correction was apologized at and the wrong kid persisted). Callers
+        must keep overwrite scoped to the message she is actively
+        answering about, never a broad sweep."""
         if not (user_id and source_email_id and (kid_name or '').strip()):
             return 0
         kid = kid_name.strip()
         n = 0
+        blank_filter = ("AND (child_name IS NULL OR child_name = '' "
+                        "     OR lower(child_name) IN "
+                        "        ('family','unknown','both'))")
         try:
             with self._connection() as conn:
                 for table in ('pending_events', 'action_items'):
                     cur = conn.execute(
                         f"UPDATE {table} SET child_name = ? "
                         f"WHERE user_id = ? AND source_email_id = ? "
-                        f"AND (child_name IS NULL OR child_name = '' "
-                        f"     OR lower(child_name) IN "
-                        f"        ('family','unknown','both'))",
+                        f"{'' if overwrite else blank_filter}",
                         (kid, user_id, source_email_id))
                     n += cur.rowcount or 0
         except Exception as e:                        # noqa: BLE001

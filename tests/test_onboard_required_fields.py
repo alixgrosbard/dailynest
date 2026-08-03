@@ -98,16 +98,37 @@ def test_form_renders_required_markers_when_flag_on(app, temp_db, monkeypatch):
     # School's "why we ask" line was cut the same day (founder: the screen
     # already reads as busy, and School's own placeholder makes the ask
     # self-evident) -- grade keeps its helper since "other grades' noise"
-    # is not obvious without it. Camp is still summer-gated, one optional line.
+    # is not obvious without it. Camp is unconditional and season-neutral
+    # since 2026-08-03 (was summer-gated), one optional line.
     monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
-    # Force summer so the camp line renders too.
     monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: True)
     uid = temp_db.create_user('r1@x.com', 'gr1', 'P')
     html = _get_children_page(app, uid)
     assert 'Tells us which senders matter.' not in html
     assert "Lets us drop other grades' noise." in html
-    assert 'Camp or program this summer' in html
+    assert 'Camp or program' in html
     assert 'required' in html
+
+
+def test_camp_field_renders_regardless_of_month(app, temp_db, monkeypatch):
+    """Founder 2026-08-03: camp/program registration runs outside May-Aug too
+    (year-round programs, fall registration), and missing it caused real
+    digest gaps. The field must render both in and out of season, and it
+    must stay optional -- 'It can be optional. School / grade can't be.'"""
+    monkeypatch.setenv('ONBOARD_REQUIRED_FIELDS', '1')
+    uid = temp_db.create_user('r5@x.com', 'gr5', 'P')
+
+    for in_summer in (True, False):
+        monkeypatch.setattr(ws, '_in_summer_months', lambda now=None, v=in_summer: v)
+        html = _get_children_page(app, uid)
+        assert 'Camp or program' in html, f'in_summer={in_summer}'
+        assert 'this summer' not in html, f'in_summer={in_summer}'
+        # Optional: no `required` attribute on the camp input itself.
+        import re as _re
+        m = _re.search(r'<input[^>]*id="program_name_0"[^>]*>', html)
+        assert m, f'in_summer={in_summer}'
+        assert 'required' not in m.group(0), f'in_summer={in_summer}'
+        assert 'opt-chip' in html, f'in_summer={in_summer}'
 
 
 def test_form_unchanged_when_flag_off(app, temp_db, monkeypatch):

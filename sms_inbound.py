@@ -59,7 +59,7 @@ MAX_MEDIA_BYTES = 5 * 1024 * 1024
 # exclamation points; founder tone note 2026-07-19: "a bit more playful,
 # less robotic, but still concise and to the point") ------------------------
 REPLY_ADDED = "Got it. Added: {title}."                  # single item
-REPLY_CONFIRM = "Got it. Want this in your Digest? Reply YES."
+REPLY_CONFIRM = "Got it. Want this in your digest? Reply YES."
 # Date-clarification asks (founder call 2026-07-25: we have her attention in
 # a live thread, so ask for the date instead of silently parking it undated).
 REPLY_DATE_ASK = "Got it: {title}. What date should I use?"
@@ -76,22 +76,30 @@ REPLY_MULTI_GUESS = "Got it, {n} things: {listing}. Reply YES to add them."
 REPLY_NOTHING_FOUND = ("Hmm, I couldn't find a date or to-do in that one. "
                        "Try a photo of the flyer itself, or just text me "
                        "the details.")
-REPLY_ALREADY = "Good news, that one's already in your Digest."
+REPLY_ALREADY = "Good news, that one's already in your digest."
+# Past-dated content is DROPPED, not stored -- saying "already in your
+# digest" was a lie a quick digest check would expose (red-team 2026-08-03).
+REPLY_PAST_DATED = ("Looks like that date has already passed, so I didn't "
+                    "add it. Text me anything upcoming and I'm on it.")
 # Non-kid PHOTO content (founder copy 2026-07-26): the parser found items
 # but nothing ties them to her kids. Saying "couldn't find a date or to-do"
 # would be false — be honest and hand her the override. Scoped to photos:
 # TYPED text never gets this question (founder ruling 2026-07-25, "of
 # course I want it in my digest").
+# "Reply YES", not "just say the word": the parked payload only commits on
+# _is_yes's exact tokens, so an invited free-form answer ("yes add it
+# please") re-parsed as fresh content and silently orphaned the photo
+# (design review 2026-08-03).
 REPLY_NOT_KID = ("Hmm, this doesn't look kid-related. Still want it in "
-                 "your Digest? Just say the word.")
+                 "your digest? Reply YES and I'll add it.")
 REPLY_NOT_KID_DATELESS = ("Hmm, this doesn't look kid-related, and I don't "
-                          "see a date. Want it in your Digest? Text me the "
+                          "see a date. Want it in your digest? Text me the "
                           "date and I'll add it.")
 REPLY_YES_NOTHING = ("Nothing waiting to add right now. Text me a flyer or "
                      "the details and I'm on it.")
 REPLY_QUESTION = ("I can't answer questions quite yet, that's coming soon. "
                   "For now, text me photos or details and I'll add them to "
-                  "your Digest.")
+                  "your digest.")
 REPLY_AUDIO = ("Voice notes are coming soon. For now, text me the words or "
                "a photo.")
 REPLY_TOO_MANY_MEDIA = ("One attachment at a time for me, please. Send the "
@@ -954,40 +962,143 @@ def _is_not_a_kid_answer(text: str) -> bool:
 
 
 _ALL_KIDS_ANSWERS = frozenset({
-    'both', 'both kids', 'both of them', 'both my kids', 'them both',
-    'all', 'all kids', 'all of them', 'all my kids', 'the kids', 'my kids',
-    'everyone', 'every kid', 'each of them', 'each kid',
+    'both', 'both kids', 'both of them', 'both my kids', 'both of my kids',
+    'them both', 'all', 'all kids', 'all of them', 'all my kids',
+    'all of my kids', 'the kids', 'my kids', 'everyone', 'every kid',
+    'each of them', 'each kid',
 })
+
+# Connectors allowed between kid names in a compound answer ("Jack and
+# Lucie", "jack & lucie", "Jack, Lucie", "jack+lucie").
+_KID_JOIN_RE = re.compile(r'\s*(?:,|\band\b|&|\+)\s*', re.IGNORECASE)
 
 
 def _match_kid_reply(text: str, kids: list):
-    """Is this whole message just one of her kids' first names, or a
-    generic "both"/"all" reply meaning every registered kid?
+    """Is this whole message an answer to "Which kid?" -- one registered
+    first name, several joined by and/&/+/comma, or a generic "both"/"all"
+    phrase meaning every registered kid?
 
-    Tolerates "Jack", "jack.", "it's Jack", "for Jack" (a single kid), and
-    "both", "both kids", "all of them" etc. (every registered kid, returned
-    comma-joined -- the digest's kid-pill renderer already splits on comma,
-    same convention as multi-kid items minted from email). Founder incident
-    2026-08-02: replying "Both kids" to "Which kid? Reply Jack or Lucie" was
-    silently dropped, leaving the item unattributed forever -- there was
-    simply no path for "both" to mean anything.
+    Tolerates "Jack", "jack.", "it's Jack", "for Jack", "Lucie!" (single),
+    "Jack and Lucie" / "jack&lucie" (compound -- red-team 2026-08-03: the
+    prompt literally says "Reply Jack or Lucie" and the natural answer
+    naming both was apologized at), and "both"/"all of them" etc. Multi-kid
+    answers come back comma-joined in HER order -- the digest's kid-pill
+    renderer already splits on comma, same convention as email items.
 
-    Deliberately whole-message-only: a compound reply that ALSO carries a
-    correction ("Both kids, and it's not tie-dye day") is real content
-    beyond a bare answer and must fall through to fresh parsing rather than
-    silently eating the correction."""
+    Deliberately whole-message-only and exact-names-only: a compound reply
+    carrying any word that is NOT a registered name or a connector ("Both
+    kids, and it's not tie-dye day"; "call Jack the plumber") is real
+    content and must fall through to fresh parsing rather than be eaten."""
     raw = (text or '').strip().lower().strip('.!,')
     raw = re.sub(r"^(it'?s|its|for|that'?s|thats)\s+", '', raw).strip()
     if not raw:
         return None
     if kids and raw in _ALL_KIDS_ANSWERS:
         return ','.join(kids)
-    if len(raw.split()) > 2:
-        return None
-    for k in kids or []:
-        if raw == k.lower():
-            return k
+    by_lower = {k.lower(): k for k in (kids or [])}
+    if raw in by_lower:
+        return by_lower[raw]
+    # Compound: every token must be a registered name; connectors only.
+    parts = [p.strip().strip('.!,') for p in _KID_JOIN_RE.split(raw)
+             if p.strip().strip('.!,')]
+    if len(parts) >= 2 and all(p in by_lower for p in parts):
+        seen, named = set(), []
+        for p in parts:
+            if p not in seen:
+                seen.add(p)
+                named.append(by_lower[p])
+        return ','.join(named)
     return None
+
+
+def _stored_parsed_for_source(db, owner_uid, source_id) -> dict:
+    """Rebuild a minimal parsed-shaped dict from the rows that ACTUALLY
+    landed for one inbound message, so the confirmation reply (count,
+    item names, 'First up') describes stored reality -- not the pre-insert
+    dict, which can still list an item the DB deduped away (red-team
+    2026-08-03: 'First up: Open House' named the one item that did NOT
+    newly land). Returns {} on any error so callers can fall back."""
+    try:
+        with db._connection() as conn:
+            evs = conn.execute(
+                "SELECT title, start_time, child_name FROM pending_events "
+                "WHERE user_id = ? AND source_email_id = ? "
+                "AND hidden_at IS NULL",
+                (owner_uid, source_id)).fetchall()
+            acts = conn.execute(
+                "SELECT task, deadline, child_name FROM action_items "
+                "WHERE user_id = ? AND source_email_id = ? "
+                "AND hidden_at IS NULL",
+                (owner_uid, source_id)).fetchall()
+        return {
+            'events': [{'title': r[0], 'date': r[1] or '',
+                        'child': r[2] or ''} for r in evs],
+            'action_items': [{'task': r[0], 'deadline': r[1] or '',
+                              'child': r[2] or ''} for r in acts],
+            'schedule_changes': [], 'items_to_bring': [],
+        }
+    except Exception:
+        return {}
+
+
+def _all_grounded_dates_past(grounded: dict, tz_name: str = None) -> bool:
+    """True when the committed-path items ALL carry dates strictly before
+    today (her tz) -- the old-flyer case. At least one dated item required;
+    any today-or-future date, or any undated item, returns False. Drives
+    the honest past-date reply instead of a false "already in your
+    digest" (red-team 2026-08-03)."""
+    try:
+        from time_utils import today_iso
+        today = today_iso(tz_name or 'America/New_York')
+    except Exception:
+        return False
+    dates = []
+    for key, field in (('events', 'date'), ('schedule_changes', 'date'),
+                       ('action_items', 'deadline'),
+                       ('items_to_bring', 'deadline')):
+        for it in (grounded.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            d = (it.get(field) or '').strip()[:10]
+            if not d:
+                return False          # an undated item isn't "past"
+            dates.append(d)
+    return bool(dates) and all(d < today for d in dates)
+
+
+def _other_kidless_sms_source(db, owner_uid, exclude_source):
+    """(source_email_id, title) of the most recent SMS-minted row still
+    MISSING a kid, excluding `exclude_source` (pass None to search all).
+    Backs the multi-flyer kid-answer flow (red-team 2026-08-03): when two
+    texted flyers both asked "Which kid?", a single name answer should
+    land on one and the OTHER should be asked about again -- never
+    silently left blank. 48h window, same recency tie-break discipline as
+    _latest_sms_source. Returns (None, None) when nothing qualifies."""
+    try:
+        with db._connection() as conn:
+            q = ("SELECT source_email_id, title FROM ("
+                 "  SELECT source_email_id, task AS title, created_at,"
+                 "         rowid AS rid, child_name"
+                 "    FROM action_items"
+                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
+                 "     AND hidden_at IS NULL AND dismissed_at IS NULL"
+                 "     AND created_at >= datetime('now', '-2 days')"
+                 "  UNION ALL"
+                 "  SELECT source_email_id, title, created_at,"
+                 "         rowid AS rid, child_name"
+                 "    FROM pending_events"
+                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
+                 "     AND hidden_at IS NULL AND dismissed_at IS NULL"
+                 "     AND created_at >= datetime('now', '-2 days')"
+                 ") WHERE (child_name IS NULL OR child_name = ''"
+                 "         OR lower(child_name) IN ('family','unknown','both'))"
+                 "  AND (? IS NULL OR source_email_id != ?)"
+                 " ORDER BY created_at DESC, rid DESC LIMIT 1")
+            row = conn.execute(q, (owner_uid, owner_uid,
+                                   exclude_source, exclude_source)).fetchone()
+        return (row[0], row[1]) if row else (None, None)
+    except Exception:
+        return (None, None)
 
 
 def _latest_sms_source(db, owner_uid):
@@ -1222,10 +1333,14 @@ def _kid_question(db, owner_uid, parsed: dict) -> str:
     # topic, just who she said it was for.
     if _all_items_first_person(parsed):
         return ''
+    # Advertise the collective answer: _match_kid_reply accepts "both"/
+    # "all", and for the most common multi-kid content (spirit day, snow
+    # day) it's the LIKELIEST answer -- hiding it made a working path look
+    # like a lucky guess (design review 2026-08-03).
     if len(kids) == 2:
-        choices = f"{kids[0]} or {kids[1]}"
+        choices = f"{kids[0]}, {kids[1]}, or both"
     else:
-        choices = ', '.join(kids[:-1]) + f", or {kids[-1]}"
+        choices = ', '.join(kids) + ", or all"
     return f" Which kid? Reply {choices}."
 
 
@@ -1822,15 +1937,49 @@ def _process_inbound_sms(params: dict, db, *,
     if _kid_reply and not (params.get('NumMedia') or '0').strip('0 '):
         _last_src = _latest_sms_source(db, owner_uid)
         if _last_src:
+            # Resolution order for a bare kid-name answer (red-team
+            # 2026-08-03, two findings):
+            #   1. Fill kid-less rows on her LATEST message (the common
+            #      case: she's answering the question we just asked).
+            #   2. Else fill kid-less rows on the most recent OTHER SMS
+            #      message that still has any -- she texted flyer B before
+            #      answering the question about flyer A; the answer belongs
+            #      to the one still missing a kid, not blindly the newest.
+            #   3. Else (nothing kid-less anywhere) treat it as a
+            #      CORRECTION of the latest message's attribution and
+            #      overwrite, scoped to that one message ("Soccer" guessed
+            #      as Jack; she texts "Lucie" -- the old behavior
+            #      apologized and kept the wrong kid).
+            _corrected = False
             _n = db.attribute_sms_items_to_kid(owner_uid, _last_src,
                                                _kid_reply)
+            if not _n:
+                _other_src, _ = _other_kidless_sms_source(db, owner_uid,
+                                                          _last_src)
+                if _other_src:
+                    _n = db.attribute_sms_items_to_kid(owner_uid, _other_src,
+                                                       _kid_reply)
+            if not _n:
+                _n = db.attribute_sms_items_to_kid(owner_uid, _last_src,
+                                                   _kid_reply,
+                                                   overwrite=True)
+                _corrected = bool(_n)
             if _n:
                 _kid_said = ' and '.join(_kid_reply.split(','))
-                _reply(send_sms, user, f"Got it, that's {_kid_said}.",
-                       log, result)
+                _msg = (f"Got it, changed that to {_kid_said}."
+                        if _corrected else f"Got it, that's {_kid_said}.")
+                # Anything ELSE still missing a kid? Ask instead of letting
+                # her think one answer covered every open question.
+                _, _still_title = _other_kidless_sms_source(db, owner_uid,
+                                                            None)
+                if _still_title:
+                    _msg += (f" Also, which kid for: "
+                             f"{_fit_title(_still_title, 40)}?")
+                _reply(send_sms, user, _msg, log, result)
                 _mark_processed(db, owner_uid, sms_id, 'Kid reply',
                                 user.get('phone'))
-                result['status'] = 'kid_attributed'
+                result['status'] = ('kid_corrected' if _corrected
+                                    else 'kid_attributed')
                 return result
 
     # ---- A DATE-SHAPED REPLY answers our date question -----------------------
@@ -2175,6 +2324,15 @@ def _process_inbound_sms(params: dict, db, *,
     _newly_stored = _count_stored_by_source(db, owner_uid, sms_id, log)
 
     if (events or actions) and _newly_stored == 0 and not has_held:
+        # Nothing landed. Two honest explanations, and they need DIFFERENT
+        # replies (red-team 2026-08-03): all-past-dated content got "Good
+        # news, that one's already in your Digest" -- a flat lie; nothing
+        # was stored and nothing was there before. Check the dates before
+        # claiming she already has it.
+        if _all_grounded_dates_past(grounded, user.get('timezone')):
+            _reply(send_sms, user, REPLY_PAST_DATED, log, result)
+            result['status'] = 'past_dated'
+            return result
         # Everything she sent was already in her digest. Say so — that's
         # reassurance ("it's handled"), not an error.
         _reply(send_sms, user, REPLY_ALREADY, log, result)
@@ -2183,6 +2341,12 @@ def _process_inbound_sms(params: dict, db, *,
 
     if events or actions:
         _tz = user.get('timezone')
+        # Describe what LANDED, from the DB, not the pre-insert dict --
+        # a deduped-away item must not be named or counted (red-team
+        # 2026-08-03: "First up" named the one item that did NOT newly
+        # land). Falls back to the parsed dict on any read error.
+        _reply_basis = (_stored_parsed_for_source(db, owner_uid, sms_id)
+                        or grounded)
         if has_held:
             # NAME the waiting items too, with whatever date each resolved
             # to. The old copy ("Plus 2 more. Some items had no clear
@@ -2192,21 +2356,27 @@ def _process_inbound_sms(params: dict, db, *,
             # (2026-07-27).
             _held_listing = _name_all(held, _tz)
             _reply(send_sms, user,
-                   f"{_added_reply(grounded, _tz, n_override=_newly_stored)} "
+                   f"{_added_reply(_reply_basis, _tz, n_override=_newly_stored)} "
                    f"Also waiting: {_held_listing}. Reply YES to add "
                    f"{'those' if _count_items(held) > 1 else 'that'} too.",
                    log, result)
         else:
             _reply(send_sms, user,
-                   _added_reply(grounded, _tz, n_override=_newly_stored)
+                   _added_reply(_reply_basis, _tz, n_override=_newly_stored)
                    + _kid_question(db, owner_uid, grounded),
                    log, result)
         result['status'] = 'added'
     else:
         # Grounded date but nothing persisted: it already exists in the
-        # digest (dedup) or is past-dated. Say that, don't ask a dead-end YES.
-        _reply(send_sms, user, REPLY_ALREADY, log, result)
-        result['status'] = 'already_have_it'
+        # digest (dedup) or is past-dated. Tell her WHICH, honestly --
+        # never ask a dead-end YES, and never claim "already in your
+        # digest" about a past date that was simply dropped.
+        if _all_grounded_dates_past(grounded, user.get('timezone')):
+            _reply(send_sms, user, REPLY_PAST_DATED, log, result)
+            result['status'] = 'past_dated'
+        else:
+            _reply(send_sms, user, REPLY_ALREADY, log, result)
+            result['status'] = 'already_have_it'
     return result
 
 
@@ -2358,49 +2528,96 @@ def _strip_trailing_when(title: str):
 
 
 def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result):
-    """A bare YES: commit the newest un-consumed pending payload for this user
-    via the SAME ingest path. Dates are committed verbatim — never re-inferred
-    or upgraded. Nothing pending gets a graceful nudge."""
-    pending = None
-    try:
-        pending = db.get_newest_pending_confirm(user['id'])
-    except Exception as e:
-        log(f"pending lookup failed: {type(e).__name__}: {e}")
-        pending = None
+    """A bare YES: commit EVERY un-consumed pending payload for this user
+    via the SAME ingest path. Dates are committed verbatim — never
+    re-inferred or upgraded. Nothing pending gets a graceful nudge.
 
-    if not pending:
+    Every, not just the newest (red-team 2026-08-03): two dateless
+    reminders in a row each parked their own confirm hold; one "yes"
+    consumed only the second, silently stranding the first while she
+    reasonably believed both landed. We asked the question twice, so one
+    yes answers both. Capped at a small fixed number of holds per YES so a
+    pathological backlog can't run away; each hold is consumed as it
+    commits, so a retry never double-adds."""
+    MAX_HOLDS_PER_YES = 5
+    total_events = total_actions = 0
+    merged_parsed = None
+    merged_stored = 0
+    consumed_any = False
+    ingest_errored = False
+    for _ in range(MAX_HOLDS_PER_YES):
+        pending = None
+        try:
+            pending = db.get_newest_pending_confirm(user['id'])
+        except Exception as e:
+            log(f"pending lookup failed: {type(e).__name__}: {e}")
+            pending = None
+        if not pending:
+            break
+
+        try:
+            held = json.loads(pending.get('payload') or '{}')
+        except Exception:
+            held = {}
+        email_dict = held.get('email') or {}
+        parsed = held.get('parsed') or {}
+        held_source = email_dict.get('id') or sms_id
+
+        try:
+            events, actions = ingest_synthetic_email(
+                db, user, owner_uid, email_dict, held_source,
+                parser_factory=(lambda u, d, _p=parsed: _CannedParser(_p)),
+                log=log)
+        except Exception as e:
+            log(f"YES ingest error (fail-open): {type(e).__name__}: {e}")
+            ingest_errored = True
+            break
+
+        if not (events or actions):
+            # Nothing from this hold could commit (a dateless EVENT can't
+            # clear the grounding gate). Consuming anyway would silently
+            # burn the item forever, with the reply claiming "nothing
+            # waiting" (QA finding 2026-08-03). Leave the hold intact so
+            # her date reply can still rescue it, and re-ask for the date.
+            _titles = _pending_titles(parsed)
+            if _titles and not consumed_any:
+                _reply(send_sms, user,
+                       (f"I still need a date for {_fit_title(_titles[0], 40)} "
+                        f"before I can add it. Text me the date."),
+                       log, result)
+                _mark_processed(db, owner_uid, sms_id, 'YES',
+                                user.get('phone'))
+                result['status'] = 'yes_needs_date'
+                return result
+            break
+
+        db.mark_pending_confirm_consumed(pending.get('id'))
+        consumed_any = True
+        total_events += events
+        total_actions += actions
+        stored = _count_stored_by_source(db, owner_uid, held_source, log)
+        if stored:
+            merged_stored += stored
+        merged_parsed = (parsed if merged_parsed is None
+                         else _merge_parsed(merged_parsed, parsed))
+
+    if ingest_errored and not consumed_any:
+        _reply(send_sms, user, REPLY_CONFIRM, log, result)
+        result['status'] = 'yes_ingest_error'
+        return result
+    if not consumed_any:
         _reply(send_sms, user, REPLY_YES_NOTHING, log, result)
         result['status'] = 'yes_nothing_pending'
         return result
 
-    try:
-        held = json.loads(pending.get('payload') or '{}')
-    except Exception:
-        held = {}
-    email_dict = held.get('email') or {}
-    parsed = held.get('parsed') or {}
-    held_source = email_dict.get('id') or sms_id
-
-    try:
-        events, actions = ingest_synthetic_email(
-            db, user, owner_uid, email_dict, held_source,
-            parser_factory=(lambda u, d: _CannedParser(parsed)),
-            log=log)
-    except Exception as e:
-        log(f"YES ingest error (fail-open): {type(e).__name__}: {e}")
-        _reply(send_sms, user, REPLY_CONFIRM, log, result)
-        result['status'] = 'yes_ingest_error'
-        return result
-
-    db.mark_pending_confirm_consumed(pending.get('id'))
-    result['events'], result['actions'] = events, actions
+    result['events'], result['actions'] = total_events, total_actions
     # Mark THIS YES message processed for idempotency.
     _mark_processed(db, owner_uid, sms_id, 'YES', user.get('phone'))
 
-    if events or actions:
-        _yes_stored = _count_stored_by_source(db, owner_uid, held_source, log)
+    if total_events or total_actions:
         _reply(send_sms, user,
-              _added_reply(parsed, n_override=_yes_stored), log, result)
+              _added_reply(merged_parsed or {},
+                           n_override=(merged_stored or None)), log, result)
         result['status'] = 'yes_added'
     else:
         _reply(send_sms, user, REPLY_YES_NOTHING, log, result)

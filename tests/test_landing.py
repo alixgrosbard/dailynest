@@ -193,11 +193,14 @@ class TestLandingV3Flag:
         assert "Who's got it?" not in body
 
     def test_funnel_button_copy_updated(self, client, app):
-        """The onboarding schedule step's button is NOT flag-gated (it ships
+        """The onboarding plan step's button is NOT flag-gated (it ships
         in the base template). 'Continue to payment' is gone; the trial CTA
         is present. The day count is now cohort-driven (see
-        TestOnboardingTrialCopy) so it must NOT be hardcoded in the source."""
-        src = open('templates/onboard/schedule.html').read()
+        TestOnboardingTrialCopy) so it must NOT be hardcoded in the source.
+
+        The plan/payment step moved off onboard/schedule.html onto its own
+        onboard/plan.html screen 2026-08-03; this button lives there now."""
+        src = open('templates/onboard/plan.html').read()
         assert 'Continue to payment' not in src
         assert 'Start my free trial' in src
         # The old hardcoded "14-day" / "day 15" literals must be gone — the
@@ -232,7 +235,9 @@ class TestTrialDaysForCohort:
 class TestOnboardingTrialCopy:
     """The payment-setup copy on the final onboarding screen must state the
     real trial length for the customer's cohort. A demo_funnel lead promised
-    '30 days free' must not read a 14-day claim here (the bug this fixes)."""
+    '30 days free' must not read a 14-day claim here (the bug this fixes).
+
+    That screen is onboard/plan.html as of the 2026-08-03 two-screen split."""
 
     def _render(self, app, cohort):
         from flask import render_template
@@ -240,7 +245,7 @@ class TestOnboardingTrialCopy:
         with app.test_request_context('/'):
             td = trial_days_for_cohort(cohort)
             return render_template(
-                'onboard/schedule.html',
+                'onboard/plan.html',
                 user={'email': 'p@example.com', 'display_name': 'P'},
                 trial_days=td, charge_day=td + 1,
             )

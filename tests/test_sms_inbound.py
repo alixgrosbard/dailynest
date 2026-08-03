@@ -871,7 +871,7 @@ def test_texting_an_item_already_in_the_digest_says_so(temp_db):
                 message_sid='SM-dupe'), temp_db,
         parser_factory=lambda u, d: parser, send_sms=sink)
     assert result['status'] == 'already_have_it'
-    assert 'already in your Digest' in sink.bodies[0]
+    assert 'already in your digest' in sink.bodies[0]
     assert 'Added' not in sink.bodies[0]
     # And still exactly one of each -- dedup itself was never the bug.
     with temp_db._connection() as c:

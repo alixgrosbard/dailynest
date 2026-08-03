@@ -10,6 +10,7 @@ Public surface:
         .list_child_pages(parent_page_id) -> list   # [{id, title}, ...]
         .update_page_content(page_id, new_content)  # appends markdown as blocks
         .query_database_pages(database_id) -> list  # [{id, url, title, properties}, ...]
+        .get_database_row(page_id) -> dict          # {id, url, title, properties} for one row
         .set_db_property(page_id, name, value, type) # update typed db property
         .get_page_property(page_id, name) -> str    # legacy: "**Name:** value" body parse
         .set_page_property(page_id, name, value)    # legacy: rewrites the matching block
@@ -136,6 +137,11 @@ class NotionClient:
                 break
             cursor = resp.get('next_cursor')
         return out
+
+    def get_database_row(self, page_id: str) -> Dict:
+        """Fetch and flatten a single database row by page id."""
+        page = self._client.pages.retrieve(page_id=page_id)
+        return self._parse_database_row(page)
 
     def _parse_database_row(self, page: Dict) -> Dict:
         """Flatten a Notion database row into {id, url, title, properties}."""

@@ -235,9 +235,10 @@ def sender(monkeypatch, app):
 
 
 def _make_user(digest_time='07:00', tz='America/New_York', sync=True):
-    """A user post-onboarding. `sync=True` mirrors what /onboard/schedule does
-    (sync_household_schedule_from_primary), which is what makes the households
-    row agree with the users row by the time /billing/success runs."""
+    """A user post-onboarding. `sync=True` mirrors what /onboard/plan does
+    (sync_household_schedule_from_primary, moved there in the 2026-08-03
+    two-screen split), which is what makes the households row agree with the
+    users row by the time /billing/success runs."""
     from database import Database
     db = Database()
     uid = db.create_user('parent@example.com', 'google-signup-conf',

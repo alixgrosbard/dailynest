@@ -42,7 +42,8 @@ class _PatchedPrices(unittest.TestCase):
 
 
 def resolve(form_cadence, session_plan=None, session_cadence=None):
-    """Mirror of the cadence resolution in web_server.onboard_schedule.
+    """Mirror of the cadence resolution in web_server.onboard_plan (the
+    pricing screen -- split out of onboard_schedule 2026-08-03).
 
     A MIRROR, and therefore weak evidence: it can pass while the route it
     imitates is broken, which is what happened for the 2026-07-30 monthly bug.
@@ -94,9 +95,12 @@ class TestCadenceResolution(_PatchedPrices):
         self.assertEqual(resolve(None, None, None), ANNUAL_IND)
 
 
-class TestSchedulePageOffersTheChoice(unittest.TestCase):
+class TestPlanPageOffersTheChoice(unittest.TestCase):
+    """The cadence radios moved off onboard/schedule.html onto
+    onboard/plan.html in the 2026-08-03 two-screen split."""
+
     def setUp(self):
-        with open('templates/onboard/schedule.html') as f:
+        with open('templates/onboard/plan.html') as f:
             self.html = f.read()
 
     def test_both_cadence_radios_present(self):

@@ -1,17 +1,17 @@
 {#
-  Two-segment onboarding progress bar.
+  Three-segment onboarding progress bar.
 
   Params (pass via {% with %}):
-    - step : 1-based position in the chain (1 = kids, 2 = schedule)
+    - step : 1-based position in the chain (1 = kids, 2 = schedule, 3 = plan)
 
-  The chain is TWO screens (see tests/test_onboard_step_indicators.py).
+  The chain is THREE screens (see tests/test_onboard_step_indicators.py).
   Filled segments use var(--blue), empty ones var(--line).
 
-  Currently used by onboard/children.html only. onboard/schedule.html still
-  carries the text "Step 2 of 2" indicator; wiring this partial into that
-  screen is a separate change.
+  Currently used by onboard/children_v2.html only. onboard/schedule.html and
+  onboard/plan.html still carry their own text "Step N of 3" indicators;
+  wiring this partial into those screens is a separate change.
 #}
-{% set _total = 2 %}
+{% set _total = 3 %}
 <div class="onboard-progress" role="progressbar"
      aria-valuenow="{{ step }}" aria-valuemin="1" aria-valuemax="{{ _total }}"
      aria-label="Step {{ step }} of {{ _total }}">

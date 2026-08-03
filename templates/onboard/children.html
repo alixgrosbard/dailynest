@@ -4,10 +4,12 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    {# 2 steps, not 3: the co-parent/recipients screen left the chain on
-       2026-07-30 (web_server.onboard_children_continue redirects straight to
-       onboard_schedule). Keep this in step with onboard/schedule.html. #}
-    <div class="step-indicator">Step 1 of 2</div>
+    {# 3 steps: children -> schedule -> plan (the plan/payment step split out
+       of onboard_schedule on 2026-08-03). The co-parent/recipients screen
+       left the chain on 2026-07-30 (web_server.onboard_children_continue
+       redirects straight to onboard_schedule). Keep this in step with
+       onboard/schedule.html and onboard/plan.html. #}
+    <div class="step-indicator">Step 1 of 3</div>
     <h1>Tell us about <em>your kids.</em></h1>
 </div>
 

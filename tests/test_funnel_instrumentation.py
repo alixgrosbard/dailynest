@@ -10,7 +10,8 @@ traffic had never once produced, so Meta had nothing to learn from.
 Checkpoints, in the order a visitor reaches them:
   PageView         base.html, every render
   Lead             auth.handle_oauth_callback, Google consent granted
-  InitiateCheckout onboard_schedule GET, last screen before Stripe
+  InitiateCheckout onboard_plan GET, last screen before Stripe (lived on
+                   onboard_schedule GET until the 2026-08-03 two-screen split)
   StartTrial       /billing/success, unchanged
 """
 import os

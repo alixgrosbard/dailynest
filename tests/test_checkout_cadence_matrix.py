@@ -13,7 +13,7 @@ Two rules this file enforces, and they matter separately:
 
 2. The tests must drive the REAL routes, not a re-implementation of their
    logic. tests/test_signup_cadence.py has a `resolve()` helper that mirrors
-   web_server.onboard_schedule; a mirror passes while production is broken,
+   web_server.onboard_plan; a mirror passes while production is broken,
    which is exactly what happened here.
 
 Every test patches the four price constants to distinct sentinels. Without
@@ -165,9 +165,11 @@ class TestBillingCheckoutRoute:
         assert captured['price'] == ANNUAL
 
 
-class TestOnboardScheduleRoute:
-    """POST /onboard/schedule — the screen with the two radio buttons the
-    founder actually clicked. Drives the real route end to end."""
+class TestOnboardPlanRoute:
+    """POST /onboard/plan — the screen with the two radio buttons the founder
+    actually clicked. Two-screen split (2026-08-03) moved the pricing radios
+    off /onboard/schedule onto this screen; drives both real routes end to
+    end since /onboard/plan requires the schedule step to have run first."""
 
     @pytest.fixture
     def captured(self, monkeypatch):
@@ -192,12 +194,14 @@ class TestOnboardScheduleRoute:
         u = d.create_user(f'sched-{cadence}@example.com', f'g-{cadence}', 'Sched Parent')
         with client.session_transaction() as s:
             s['user_id'] = u
-        return client.post('/onboard/schedule', data={
+        sched_resp = client.post('/onboard/schedule', data={
             'timezone': 'America/New_York',
             'digest_frequency': 'daily',
             'digest_time': '07:00',
-            'billing_cadence': cadence,
         })
+        assert sched_resp.status_code == 302
+        assert '/onboard/plan' in sched_resp.location
+        return client.post('/onboard/plan', data={'billing_cadence': cadence})
 
     def test_picking_monthly_bills_monthly(self, logged_in_client, prices, captured):
         resp = self._post(logged_in_client, 'monthly')

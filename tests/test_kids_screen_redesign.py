@@ -228,13 +228,19 @@ class TestCampCollapsesToOneLine:
                          'action': 'add'})
         assert not temp_db.get_user_children(uid)[0]['camp']
 
-    def test_camp_line_is_summer_only(self, app, temp_db, monkeypatch):
+    def test_camp_line_renders_year_round(self, app, temp_db, monkeypatch):
+        """Founder 2026-08-03: camp/program registration runs outside the
+        summer window too (year-round programs, fall registration), and
+        gating it to May-Aug caused real digest gaps. The line is now
+        unconditional and season-neutral ("this summer" was dropped from the
+        label)."""
         _on(monkeypatch)
         uid = temp_db.create_user('k18@x.com', 'k18', 'P')
         monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: False)
-        assert 'Camp or program this summer' not in _get(app, uid)
+        assert 'Camp or program' in _get(app, uid)
+        assert 'this summer' not in _get(app, uid)
         monkeypatch.setattr(ws, '_in_summer_months', lambda now=None: True)
-        assert 'Camp or program this summer' in _get(app, uid)
+        assert 'Camp or program' in _get(app, uid)
 
     def test_the_five_type_pills_are_gone(self, app, temp_db, monkeypatch):
         _on(monkeypatch)
@@ -533,13 +539,14 @@ class TestFlagOffIsUntouchedByBothFixes:
 # ---------------- progress bar ----------------
 
 class TestProgressBar:
-    def test_renders_two_segments_one_filled(self, app, temp_db, monkeypatch):
+    def test_renders_three_segments_one_filled(self, app, temp_db, monkeypatch):
+        """Three segments as of the 2026-08-03 onboard/plan split (was two)."""
         _on(monkeypatch)
         uid = temp_db.create_user('k25@x.com', 'k25', 'P')
         html = _get(app, uid)
-        assert html.count('onboard-progress-seg') >= 2
+        assert html.count('onboard-progress-seg') >= 3
         assert 'is-filled' in html
-        assert 'aria-label="Step 1 of 2"' in html
+        assert 'aria-label="Step 1 of 3"' in html
 
 
 # ---------------- flag off is the old screen ----------------

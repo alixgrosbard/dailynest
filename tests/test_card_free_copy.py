@@ -55,7 +55,11 @@ FLAG_AGNOSTIC_SURFACES = [
 FLAG_GATED_SURFACES = [
     'faq.html',
     'terms.html',
-    os.path.join('onboard', 'schedule.html'),
+    # onboard/schedule.html carried the card_free_on plan/payment branches
+    # until the 2026-08-03 two-screen split moved them onto onboard/plan.html
+    # (the actual last onboarding screen now). schedule.html no longer reads
+    # the flag at all.
+    os.path.join('onboard', 'plan.html'),
     # Added after the founder found this page live saying "Add a card to start
     # your free 30-day trial" while her trial was already running. It was missed
     # by the first sweep because it never uses the words "credit card required" —
@@ -205,8 +209,9 @@ class TestCardFreeCopy(unittest.TestCase):
     def test_onboarding_last_step_does_not_promise_a_stripe_screen(self):
         """The highest-intent screen in the funnel. Under card-free it is the
         final step, so promising a payment screen next is false exactly where a
-        surprise is most expensive."""
-        rendered = _card_free_branch(_read(os.path.join('onboard', 'schedule.html'))).lower()
+        surprise is most expensive. onboard/plan.html as of the 2026-08-03
+        two-screen split (was onboard/schedule.html)."""
+        rendered = _card_free_branch(_read(os.path.join('onboard', 'plan.html'))).lower()
         self.assertNotIn('taken to stripe', rendered)
         self.assertNotIn('payment setup', rendered)
 
