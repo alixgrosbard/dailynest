@@ -34411,6 +34411,19 @@ _KNOWN_FLAGS = (
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     ('DATE_PROVENANCE_ENABLED', 'bool', None),
+    # Default OFF (database.undated_event_persist_enabled). Closes "shown once,
+    # then gone": a guard-stripped event was RENDERED under "Date to confirm"
+    # but never PERSISTED (main.py's persist loop skipped the empty date), so
+    # it had no event_id, could not reach the Hidden footer, and could never
+    # re-enter a later digest. ON, it persists with start_time='' +
+    # date_stripped=1 (the shape forward_in.py:575-586 already shipped),
+    # resurfaces for 21 days, and is tombstoned into the Hidden footer instead
+    # of hard-deleted. Deliberately NOT chained to DATE_PROVENANCE_ENABLED:
+    # three of the four producers are gated elsewhere and one
+    # (claude_parser._strip_fabricated_transport_dates) is ungated and
+    # fleet-wide, so chaining would report "effective: false" for a storage
+    # path that still runs.
+    ('UNDATED_EVENT_PERSIST', 'bool', None),
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.

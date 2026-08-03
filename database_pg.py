@@ -54,6 +54,7 @@ from database import (
     _grade_int_to_current_grade_text_full,
     grade_label_for,
     _row_signals,
+    undated_event_persist_enabled,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -1415,7 +1416,8 @@ class PostgresDatabase:
                           thread_id: str = '',
                           event_group_id: int = None,
                           date_authority: int = None,
-                          attribution_evidence: str = None) -> str:
+                          attribution_evidence: str = None,
+                          date_stripped: bool = False) -> str:
         """Add a calendar event pending user confirmation. Deliberately
         deferred out of the first pending_events batch (see this file's
         bottom-of-file note) because of this dependency chain — now
@@ -1642,8 +1644,8 @@ class PostgresDatabase:
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
-                    attribution_evidence)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    attribution_evidence, date_stripped)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
@@ -1652,7 +1654,7 @@ class PostgresDatabase:
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
-                 attribution_evidence)
+                 attribution_evidence, 1 if date_stripped else 0)
             )
             if cursor.rowcount == 0:
                 recovery_sql = (
@@ -1919,14 +1921,25 @@ class PostgresDatabase:
         and end_time are both TEXT columns, and Postgres won't compare text
         to date/timestamp without an explicit cast (unlike SQLite's dynamic
         typing, which does the comparison as plain strings either way).
+
+        UNDATED_EVENT_PERSIST arm mirrors database.get_week_ahead_events: a
+        guard-stripped row (start_time='' AND date_stripped=1) keeps coming
+        back for 21 days. date_stripped=1 is load-bearing — demote_event_dateless
+        also writes start_time='' and those rows stay out of this set.
         """
+        _undated_arm = ''
+        if undated_event_persist_enabled():
+            _undated_arm = (
+                " OR (COALESCE(start_time, '') = ''"
+                "     AND COALESCE(date_stripped, 0) = 1"
+                "     AND created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '21 days')")
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                """SELECT * FROM pending_events
+                f"""SELECT * FROM pending_events
                    WHERE user_id = %s
-                   AND (start_time >= (NOW() AT TIME ZONE 'UTC')::date::text
-                        OR end_time >= (NOW() AT TIME ZONE 'UTC')::date::text)
+                   AND ((start_time >= (NOW() AT TIME ZONE 'UTC')::date::text
+                        OR end_time >= (NOW() AT TIME ZONE 'UTC')::date::text){_undated_arm})
                    AND start_time < ((NOW() AT TIME ZONE 'UTC')::date + 61)::text
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
@@ -3664,9 +3677,38 @@ class PostgresDatabase:
         (inlined, whole-day integer offset per the get_week_ahead_events
         precedent — interval addition would promote date to timestamp) ->
         ((NOW() AT TIME ZONE 'UTC')::date - N)::text, cast to text since
-        it's compared against substr(start_time, 1, 10) (a TEXT column)."""
+        it's compared against substr(start_time, 1, 10) (a TEXT column).
+
+        UNDATED_EVENT_PERSIST third leg — mirrors database.cleanup_old_records:
+        a date_stripped row is TOMBSTONED into the recoverable Hidden footer
+        before it is ever eligible for the dateless hard-delete, so the 21-day
+        render window closing can't quietly destroy it. Not flag-gated (it must
+        keep protecting rows the flag already created after a rollback)."""
+        _tombstone_sql = (
+            "UPDATE pending_events "
+            "   SET hidden_at = (NOW() AT TIME ZONE 'UTC'), "
+            "       hidden_reason = 'undated_unconfirmed' "
+            " WHERE confirmed = 0 "
+            "   AND (start_time IS NULL OR start_time = '') "
+            "   AND COALESCE(date_stripped, 0) = 1 "
+            "   AND hidden_at IS NULL "
+            "   AND dismissed_at IS NULL "
+            "   AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval")
+        _undated_delete_guard = (
+            " AND (COALESCE(date_stripped, 0) = 0"
+            "      OR (hidden_at IS NOT NULL"
+            f"          AND hidden_at < (NOW() AT TIME ZONE 'UTC')"
+            f"              + INTERVAL '-{int(days)} days'))")
         with self._connection() as conn:
             cursor = conn.cursor()
+            try:
+                if user_id:
+                    cursor.execute(_tombstone_sql + " AND user_id = %s",
+                                   (f'-{days} days', user_id))
+                else:
+                    cursor.execute(_tombstone_sql, (f'-{days} days',))
+            except Exception as e:                    # noqa: BLE001 — fail-open
+                print(f"[cleanup] undated tombstone skipped (non-fatal): {e}")
             if user_id:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -3674,14 +3716,15 @@ class PostgresDatabase:
                     (f'-{days} days', user_id)
                 )
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0 AND user_id = %s
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - 3)::text)
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval)
+                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval
+                            {_undated_delete_guard})
                          )""",
                     (user_id, f'-{days} days')
                 )
@@ -3715,14 +3758,15 @@ class PostgresDatabase:
                     (f'-{days} days',)
                 )
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - 3)::text)
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval)
+                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval
+                            {_undated_delete_guard})
                          )""",
                     (f'-{days} days',)
                 )

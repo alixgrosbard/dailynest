@@ -6376,11 +6376,34 @@ class DigestSender:
         """S5: the date-provenance guard strips a GUESSED date (_date_stripped)
         rather than show a fabricated day. This renders those items in a visible
         'Date to confirm' section so they never silently vanish. Returns '' when
-        there are none — dormant unless the guard is active (founder-gated)."""
+        there are none — dormant unless the guard is active (founder-gated).
+
+        UNDATED_EVENT_PERSIST (default OFF) adds `_undated_carryover`: the same
+        class of row, persisted with start_time='' and resurfaced from
+        pending_events by main.py for 21 days. Before that flag this block was
+        a ONE-DIGEST guarantee — the item rendered once, was never persisted,
+        and a parent who didn't open that digest never saw it again. OFF, the
+        carryover list is always empty and this renders exactly as before."""
         try:
             items = [e for e in (parsed_data.get('events') or [])
                      if isinstance(e, dict) and e.get('_date_stripped')
                      and not e.get('dismissed_at') and not e.get('hidden_at')]
+            # Carried-over rows, deduped against anything freshly stripped in
+            # THIS run so a re-parse can't render the same item twice. Reuses
+            # the house title normalizer (the same one pending_events' unique
+            # dedup index is built on) rather than a fourth private one.
+            from database import _normalize_event_title as _nt
+            _seen = {_nt(e.get('title') or '') for e in items}
+            for e in (parsed_data.get('_undated_carryover') or []):
+                if not isinstance(e, dict):
+                    continue
+                if e.get('dismissed_at') or e.get('hidden_at'):
+                    continue
+                _k = _nt(e.get('title') or '')
+                if _k and _k in _seen:
+                    continue
+                _seen.add(_k)
+                items.append(e)
             if not items:
                 return ''
             # NEW VARIANT (brief item 10 cool-gray cleanup): swap the cool

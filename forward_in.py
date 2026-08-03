@@ -57,6 +57,17 @@ FWD_PREFIX = 'fwd-'
 TIMESTAMP_TOLERANCE_SECONDS = 5 * 60
 
 
+def _undated_event_persist_enabled() -> bool:
+    """UNDATED_EVENT_PERSIST (default OFF) — see
+    database.undated_event_persist_enabled. Read at call time; fail-open to OFF
+    so a bad import can never change what gets persisted."""
+    try:
+        from database import undated_event_persist_enabled
+        return undated_event_persist_enabled()
+    except Exception:
+        return False
+
+
 def forward_in_enabled() -> bool:
     """OFF by default. Flip FORWARD_IN_ENABLED=1/true/yes/on in Render once the
     Resend inbound route + DNS + webhook secret are configured and the founder
@@ -603,7 +614,16 @@ def ingest_synthetic_email(db, user, owner_uid, email_for_parser, source_id,
                 activity_type=_normalize_activity_type(event.get('activity_type')),
                 priority=bool(event.get('priority')),
                 thread_id=event.get('thread_id') or '',
-                event_group_id=event.get('event_group_id'))
+                event_group_id=event.get('event_group_id'),
+                # UNDATED_EVENT_PERSIST (2026-08-03). This path already stored
+                # the row; what it never got was the RESURFACING half — an
+                # undated row is invisible to get_week_ahead_events, so a
+                # forwarded/texted item with an untrusted date also rendered in
+                # exactly one digest. Stamping the discriminator here puts the
+                # forward path on the same 21-day "Date to confirm" carry as
+                # the digest path. Gated so OFF changes nothing at all.
+                date_stripped=(date_stripped
+                               and _undated_event_persist_enabled()))
             events_persisted += 1
         except Exception as pe:
             if log:
