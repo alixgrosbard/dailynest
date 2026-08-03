@@ -9511,24 +9511,27 @@ class DigestSender:
                 # Word-boundary cut + ellipsis — the flat [:180] slice shipped
                 # dangling fragments like "...the arts and re" (2026-06-10 QA).
                 if _fidelity:
-                    # The actionable sentence still LEADS; the rest FOLLOW it in
-                    # source order instead of being DISCARDED. The same 180-char
-                    # cap then applies to the whole line, so the only thing that
-                    # can shorten a description is the cap — which says so with
-                    # an ellipsis. Nothing disappears without a signal.
-                    # Index-based reorder (not `is not` / `!=` filtering): a
-                    # description may legitimately repeat a sentence, and
-                    # identity on possibly-interned strings would drop a copy.
-                    _order = list(range(len(_parts)))
-                    if _lead is not None:
-                        try:
-                            _li = next(i for i in _order if _parts[i] is _lead)
-                        except StopIteration:
-                            _li = None
-                        if _li is not None:
-                            _order.remove(_li)
-                            _order.insert(0, _li)
-                    _lead_text = ' '.join(_parts[i] for i in _order).strip() or desc
+                    # EVERY actionable sentence LEADS (source order among
+                    # them), then everything else follows in source order,
+                    # instead of the rest being DISCARDED. Hoisting only the
+                    # FIRST actionable sentence was reviewed and rejected
+                    # (2026-08-03): with strict source order after one lead,
+                    # long filler got budget ahead of a SECOND actionable
+                    # sentence — "Register by Friday. <picnic prose> Bring $40
+                    # cash for the bus deposit." rendered the prose and lost
+                    # the $40 line that the OFF path displayed. Grouping all
+                    # actionable sentences at the front puts every deadline /
+                    # amount / bring-item inside the cap before any filler.
+                    # Only closed sentences are hoisted — a fragment still
+                    # renders in place, it just cannot lead. The same 180-char
+                    # cap then applies to the whole line, so the only thing
+                    # that can shorten a description is the cap — which says
+                    # so with an ellipsis. Nothing disappears without a signal.
+                    _hoist = [i for i in range(len(_parts))
+                              if _is_sent(_parts[i]) and _act.search(_parts[i])]
+                    _rest = [i for i in range(len(_parts)) if i not in _hoist]
+                    _lead_text = ' '.join(
+                        _parts[i] for i in (_hoist + _rest)).strip() or desc
                 else:
                     _lead_text = (_lead or (_sents[0] if _sents else desc)).strip()
                 # FIX 3 (default OFF): on the actionable-lead path, keep the
@@ -9541,7 +9544,29 @@ class DigestSender:
                 # ellipsis, since a truncated description SHOULD say so.
                 if _lead and _fact_preserving_truncation_enabled():
                     try:
-                        why = truncate_preserving_fact(_lead_text, 180)
+                        if _fidelity:
+                            # DELIBERATE INTERACTION (review 2026-08-03, and
+                            # FACT_PRESERVING_TRUNCATION is ON in prod): with
+                            # fidelity ON, _lead_text is the WHOLE description,
+                            # so FPT's default hard_cap=260 would extend the
+                            # line to chase a date sitting in FILLER 250 chars
+                            # downstream — measured 258-char lines against a
+                            # 142-char max under OFF. FPT's purpose is "don't
+                            # amputate the fact the sentence was SELECTED for",
+                            # and under fidelity every selected (actionable)
+                            # sentence is already hoisted to the front. So the
+                            # extension may reach ONLY to the end of that
+                            # hoisted actionable region (still ceilinged by
+                            # FPT's own 260): a multi-actionable line may run
+                            # past 180 to finish its last deadline/amount, but
+                            # a fact in trailing filler never stretches the
+                            # line — the cap cuts there and says so.
+                            _hcap = max(180, min(260, len(' '.join(
+                                _parts[i] for i in _hoist))))
+                            why = truncate_preserving_fact(
+                                _lead_text, 180, hard_cap=_hcap)
+                        else:
+                            why = truncate_preserving_fact(_lead_text, 180)
                     except Exception:
                         why = truncate_clean(_lead_text, 180)
                 else:

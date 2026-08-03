@@ -68,17 +68,20 @@ from description_hygiene import is_sentence_shaped, split_sentences  # noqa: E40
 from digest_sender import DigestSender, _split_camp_logistics  # noqa: E402
 
 FLAG = 'DESC_SENTENCE_FIDELITY'
+FPT = 'FACT_PRESERVING_TRUNCATION'
 
 
 @pytest.fixture(autouse=True)
 def _clean_flag():
-    saved = os.environ.get(FLAG)
-    os.environ.pop(FLAG, None)
+    saved = {k: os.environ.get(k) for k in (FLAG, FPT)}
+    for k in (FLAG, FPT):
+        os.environ.pop(k, None)
     yield
-    if saved is None:
-        os.environ.pop(FLAG, None)
-    else:
-        os.environ[FLAG] = saved
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
 
 
 def _on():
@@ -191,6 +194,127 @@ def test_on_does_not_invent_or_reword_anything():
 
 
 # ---------------------------------------------------------------------------
+# Composition — EVERY actionable sentence leads, not just the first
+# (review 2026-08-03: one-lead + strict source order let long filler take
+# budget ahead of a SECOND actionable sentence, losing it past the cap)
+# ---------------------------------------------------------------------------
+
+_PICNIC_PROSE = (
+    'The annual all-family picnic returns to the great lawn with carnival '
+    'games, face painting, a bake table, live music from the fifth grade '
+    'band, and a visit from the ice cream truck for every classroom in the '
+    'lower school.')
+
+
+def test_second_actionable_sentence_survives_ahead_of_filler():
+    """The reviewer's specimen: "Register by Friday. <~200 chars of picnic
+    prose> Bring $40 cash for the bus deposit." OFF happened to render the $40
+    line; a one-lead composition rendered the prose and LOST it past the cap.
+    Both actionable sentences must render, before any filler."""
+    _on()
+    desc = f'Register by Friday. {_PICNIC_PROSE} Bring $40 cash for the bus deposit.'
+    out = _text('Family Picnic', desc)
+    assert 'Register by Friday.' in out, out
+    assert 'Bring $40 cash for the bus deposit.' in out, out
+    # And they lead — the filler follows them.
+    assert out.startswith('Register by Friday. Bring $40 cash'), out
+
+
+def test_on_never_loses_an_actionable_sentence_off_displayed():
+    """Direction pin for the exact regression class the reviewer measured
+    (15/711 rows): every actionable sentence OFF's single-lead selection
+    displayed must also be present ON."""
+    cases = [
+        f'Register by Friday. {_PICNIC_PROSE} Bring $40 cash for the bus deposit.',
+        'Order forms due at drop-off. Uniform required.',
+        'Please send in your contribution Friday morning. Cash only.',
+        'Sign up for a slot through the portal. The book fair runs all week. '
+        'Bring $5 for the raffle.',
+    ]
+    for desc in cases:
+        off = _text('Row', desc)
+        _on()
+        on = _text('Row', desc)
+        os.environ.pop(FLAG, None)
+        off_core = off.rstrip('…').strip()
+        # OFF renders a single chosen sentence; it must survive ON whole.
+        assert off_core and off_core in on, (desc, off, on)
+
+
+def test_multiple_actionable_sentences_keep_source_order_among_themselves():
+    _on()
+    desc = ('Pay the $25 lab fee through the portal. The unit covers simple '
+            'machines and the egg drop. RSVP for the showcase by Tuesday.')
+    out = _text('Science night', desc)
+    assert out.index('Pay the $25 lab fee') < out.index('RSVP for the showcase'), out
+
+
+def test_actionable_fragment_is_still_not_hoisted():
+    """Hoisting is for closed sentences only — an unterminated actionable tail
+    stays in place (and is still not deleted)."""
+    _on()
+    desc = 'The annual fall carnival is on the front lawn this Saturday. RSVP'
+    out = _text('Fall carnival', desc)
+    assert out.startswith('The annual fall carnival'), out
+    assert 'RSVP' in out, out
+
+
+# ---------------------------------------------------------------------------
+# FACT_PRESERVING_TRUNCATION interaction (that flag is ON in prod — the
+# fidelity flip ships this the moment it happens, so it is pinned here)
+# ---------------------------------------------------------------------------
+
+_FILLER_NO_FACTS = (
+    'The gym renovation wrapped up over the summer and the new bleachers '
+    'seat the whole lower school comfortably for assemblies and '
+    'performances all year long.')
+
+
+def test_fpt_never_stretches_the_line_for_a_fact_in_filler():
+    """With fidelity ON + FPT ON, a date sitting deep in trailing FILLER must
+    not extend the line toward FPT's 260 hard cap (measured pre-fix: 258-char
+    lines vs a 142 max under OFF). The extension may reach only to the end of
+    the hoisted actionable region; filler past 180 is cut, with the ellipsis
+    saying so."""
+    os.environ[FPT] = '1'
+    _on()
+    desc = (f'Sign up by Monday. {_FILLER_NO_FACTS} The room was repainted '
+            'on May 12, 2026 by the parent volunteers.')
+    out = _text('Sign-ups', desc)
+    assert 'May 12, 2026' not in out, out
+    assert len(out) <= 181, (len(out), out)
+    assert out.endswith('…'), out
+
+
+def test_fpt_still_finishes_the_last_actionable_facts_own_sentence():
+    """The case FPT exists for, preserved under fidelity: when the ACTIONABLE
+    region itself runs past 180 and ends on a $ amount, the line extends to
+    keep that amount instead of amputating it — bounded by the actionable
+    region's end (and FPT's own 260 ceiling), never by filler."""
+    os.environ[FPT] = '1'
+    _on()
+    desc = ('Return the signed permission slip to the front office by Friday '
+            'morning at the latest. '
+            'Register for the after-school session through the parent portal '
+            'this week. '
+            'Bring a check for the equipment deposit of $45.')
+    assert len(desc) > 180
+    out = _text('After-school', desc)
+    assert '$45' in out, out
+    assert len(out.rstrip('…')) > 180, (len(out), out)
+    assert len(out) <= 261, (len(out), out)
+
+
+def test_fpt_off_path_unchanged_by_fidelity_code():
+    """Fidelity OFF + FPT ON is the live prod combination today; it must go
+    through the identical single-argument FPT call (byte-identity for this
+    combination is also pinned corpus-wide in the measurement run)."""
+    os.environ[FPT] = '1'
+    desc = 'Order forms due at drop-off. Uniform required.'
+    assert _text('Picture Day', desc) == 'Order forms due at drop-off.'
+
+
+# ---------------------------------------------------------------------------
 # DEFECT 2 — honorifics and street abbreviations
 # ---------------------------------------------------------------------------
 
@@ -223,6 +347,82 @@ def test_on_keeps_the_honorific_attached_to_the_name(abbrev, desc, name):
     _on()
     out = _text('Curriculum Night', desc)
     assert name in out, out
+
+
+def test_dedup_pass_off_pins_second_honorific_deleted():
+    """The OTHER half of the honorific defect (review 2026-08-03): the
+    unflagged fleet-wide dedup pass (`dedup_repeated_sentences`) runs AFTER
+    composition, splits after every period, keys the bare "Ms." chunk, and
+    deletes the SECOND honorific as a "duplicate". OFF = today's bytes, so
+    this pins the defect."""
+    from description_hygiene import dedup_repeated_sentences
+    text = ('Ms. Alvarez will cover the year in math and reading. '
+            'Ms. Chen will cover the science units.')
+    out = dedup_repeated_sentences(text)
+    assert 'Ms. Alvarez' in out
+    assert 'Ms. Chen' not in out, out          # the defect, pinned
+    assert 'Chen will cover the science units.' in out
+
+
+def test_dedup_pass_on_keeps_both_honorifics():
+    _on()
+    from description_hygiene import dedup_repeated_sentences
+    text = ('Ms. Alvarez will cover the year in math and reading. '
+            'Ms. Chen will cover the science units.')
+    assert dedup_repeated_sentences(text) == text
+
+
+def test_dedup_pass_on_still_removes_a_real_repeat():
+    """The abbreviation carve-out must not weaken the dedup it exists inside:
+    an exact repeated sentence still collapses, honorifics intact."""
+    _on()
+    from description_hygiene import dedup_repeated_sentences
+    text = ('Dr. Patel will be on campus Thursday. Bring the consent form. '
+            'Bring the consent form.')
+    out = dedup_repeated_sentences(text)
+    assert out.count('Bring the consent form.') == 1, out
+    assert 'Dr. Patel' in out
+
+
+def test_cross_field_suppress_off_pins_the_same_defect():
+    """Third instance of the identical class: the cross-field repeat
+    suppressor. When BOTH fields carry an honorific, `text`'s bare "Ms."
+    chunk keys equal to `others`' bare "Ms." chunk and is deleted."""
+    from description_hygiene import suppress_sentences_present_in
+    out = suppress_sentences_present_in(
+        'Ms. Alvarez has the sign-up sheet.',
+        ['Ms. Chen will collect the forms.'])
+    assert 'Ms. Alvarez' not in out, out       # the defect, pinned
+    assert 'Alvarez has the sign-up sheet.' in out
+
+
+def test_cross_field_suppress_on_keeps_both_honorifics():
+    _on()
+    from description_hygiene import suppress_sentences_present_in
+    text = 'Ms. Alvarez has the sign-up sheet.'
+    assert suppress_sentences_present_in(
+        text, ['Ms. Chen will collect the forms.']) == text
+
+
+def test_cross_field_suppress_on_still_removes_a_real_cross_repeat():
+    _on()
+    from description_hygiene import suppress_sentences_present_in
+    out = suppress_sentences_present_in(
+        'Dr. Patel will be on campus. Bring the consent form to homeroom.',
+        ['Bring the consent form to homeroom.'])
+    assert 'Bring the consent form' not in out, out
+    assert 'Dr. Patel will be on campus.' in out
+
+
+def test_second_honorific_survives_through_the_render_path():
+    """End to end through _v2_why_subtitle, which runs the dedup pass after
+    composition — the upstream splitter fix alone did not cover this."""
+    desc = ('Ms. Alvarez will cover the year in math and reading. '
+            'Ms. Chen will cover the science units.')
+    assert 'Ms. Chen' not in _text('Curriculum Night', desc)  # OFF: the defect
+    _on()
+    out = _text('Curriculum Night', desc)
+    assert 'Ms. Alvarez' in out and 'Ms. Chen' in out, out
 
 
 def test_on_keeps_a_single_letter_initial_attached():
@@ -274,6 +474,34 @@ def test_is_sentence_shaped_is_shape_not_length():
         assert is_sentence_shaped(s), s
     for s in ('RSVP', 'No transportation provi', 'Please', '', '   '):
         assert not is_sentence_shaped(s), s
+
+
+def test_a_trailing_url_closes_a_sentence():
+    """Writers omit the period after a link to keep it clean; link-final
+    sentences ("Register at <url>") are peak-actionable school mail and must
+    be hoistable. All four shapes from the prod corpus."""
+    for s in ('Book via https://www.example-hotel.com/',
+              'Register at https://league.example.com/events',
+              'Sign up at beverlyhillspediatrics.com/classes/movement-classes/',
+              'Details at www.example.org'):
+        assert is_sentence_shaped(s), s
+    # A bare word or ordinary prose tail still does not close.
+    for s in ('RSVP', 'see the newsletter for details'):
+        assert not is_sentence_shaped(s), s
+
+
+def test_url_final_register_sentence_is_recovered_and_leads():
+    """Corpus row class (6 of the 8 first-composition losses): the
+    registration link sentence has no terminal period, was classed a fragment,
+    and was cut behind filler. It must render — and lead, since it is
+    actionable."""
+    _on()
+    desc = ('Saturday clinics run by the high school coaching staff for ages '
+            'four through twelve with times to be announced by each coach. '
+            'Clinics run Saturdays through October. '
+            'Register at https://league.example.com/events')
+    out = _text('Baseball clinics', desc)
+    assert out.startswith('Register at https://league.example.com/events'), out
 
 
 # ---------------------------------------------------------------------------

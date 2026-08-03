@@ -12,11 +12,21 @@ already unescaped) and returns plain text. Never raises: the caller keeps the
 original string on any exception.
 """
 
+import os
 import re
 
 __all__ = ['dedup_repeated_sentences', 'suppress_sentences_present_in',
            'title_restatement_norm', 'restates_title',
            'split_sentences', 'is_sentence_shaped']
+
+
+def _sentence_fidelity_enabled() -> bool:
+    """Same flag as digest_sender._desc_sentence_fidelity_enabled (read here
+    directly so this module keeps importing nothing from digest_sender).
+    Gates the abbreviation-awareness added to `dedup_repeated_sentences` —
+    see that function. Read at call time; OFF = byte-identical."""
+    v = (os.environ.get('DESC_SENTENCE_FIDELITY') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
 
 
 # A sentence splitter that keeps the terminator with the sentence so we can
@@ -58,6 +68,17 @@ _TRAILING_ABBREV_RE = re.compile(r'([A-Za-z]+)\.["\')\]]?\s*$')
 # A sentence CLOSES. Anything that does not close is a trailing fragment
 # (the tail the splitter could not terminate: "... this Saturday. RSVP").
 _SENTENCE_CLOSE_RE = re.compile(r'[.!?…]["\')\]]?\s*$')
+
+# A URL is also a terminator. Writers deliberately omit the period after a
+# link so the link stays clean, and link-final sentences are among the most
+# actionable in school mail ("Register at https://…", "Sign up at
+# example.com/classes/…"). Without this, every such sentence reads as a
+# fragment and can never lead — measured on the prod corpus: 6 of the 8 rows
+# where the first composition lost a sentence OFF displayed were exactly this
+# shape. Structural test, no TLD vocabulary: an explicit scheme/www, or a
+# domain-with-path (dot followed later by a slash) in the final token.
+_URL_TAIL_RE = re.compile(
+    r'(?:https?://\S+|www\.\S+|[^\s/]+\.[^\s/]+/\S*)$')
 
 
 def _ends_with_abbreviation(chunk) -> bool:
@@ -102,11 +123,13 @@ def is_sentence_shaped(s) -> bool:
     The test is SHAPE, never length. "Wear cleats." / "Cash only." /
     "No nut products." close with a terminal stop and are real, load-bearing
     school-email content; "RSVP" (the tail the splitter could not terminate)
-    does not close and is a fragment. Callers use this to decide what may LEAD
+    does not close and is a fragment. A trailing URL also closes ("Register at
+    https://…" — see _URL_TAIL_RE). Callers use this to decide what may LEAD
     a rendered line — a fragment is never chosen as the lead, and is never
     deleted either.
     """
-    return bool(_SENTENCE_CLOSE_RE.search((s or '').strip()))
+    t = (s or '').strip()
+    return bool(_SENTENCE_CLOSE_RE.search(t) or _URL_TAIL_RE.search(t))
 
 
 def _normalize_sentence(s: str) -> str:
@@ -125,10 +148,22 @@ def dedup_repeated_sentences(text):
     PURE-ADDITIVE SAFE: two sentences are "the same" only when their normalized
     forms (whitespace/case/trailing-.!? folded) are byte-equal. Distinct
     sentences are always kept. Never rewrites a kept sentence. Fail-open.
+
+    DESC_SENTENCE_FIDELITY (default OFF): this function's own splitter breaks
+    after EVERY period, so "Ms. Alvarez will cover math... Ms. Chen will cover
+    science" splits into chunks including two bare "Ms." chunks — the second
+    keys as a DUPLICATE of the first and is deleted, rendering "...Chen will
+    cover science" with the second honorific gone. (This runs unflagged,
+    fleet-wide, AFTER the flagged composition pass, so without this gate the
+    honorific fix upstream only protected the FIRST honorific per
+    description.) When the flag is ON, a chunk whose final period is an
+    abbreviation period is never given a dedup key — it can neither be
+    removed as a repeat nor swallow a later chunk. OFF = byte-identical.
     """
     try:
         if not text or not isinstance(text, str):
             return text
+        fidelity = _sentence_fidelity_enabled()
         parts = [p for p in _SENT_SPLIT_RE.split(text) if p is not None]
         # Rebuild only when there is an actual repeat, so the no-repeat case is
         # byte-identical to the input (no re-spacing, no punctuation shuffle).
@@ -138,6 +173,11 @@ def dedup_repeated_sentences(text):
         for p in parts:
             stripped = p.strip()
             if not stripped:
+                continue
+            if fidelity and _ends_with_abbreviation(stripped):
+                # An abbreviation chunk ("Ms.", "...79th St.") is not a
+                # sentence; it is half of one. It gets no dedup key.
+                kept.append(stripped)
                 continue
             key = _normalize_sentence(stripped)
             if not key:
@@ -293,16 +333,26 @@ def suppress_sentences_present_in(text, others, threshold: float = 0.85):
     SAME row, so nothing net-new is lost. Preserves first-seen order and the
     original casing/punctuation of the sentences it keeps. Fail-open: returns the
     original text on any error or if it would remove everything.
+
+    DESC_SENTENCE_FIDELITY (default OFF): same abbreviation guard as
+    `dedup_repeated_sentences`, same reason — when both fields carry an
+    honorific, the bare "Ms." chunk in `text` keys equal to the bare "Ms."
+    chunk from `others` and is deleted, beheading the second name. ON, an
+    abbreviation chunk gets no key on either side. OFF = byte-identical.
     """
     try:
         if not text or not isinstance(text, str):
             return text
+        fidelity = _sentence_fidelity_enabled()
         other_keys = []
         for o in (others or []):
             if not isinstance(o, str):
                 continue
             for part in _SENT_SPLIT_RE.split(o):
-                k = _normalize_sentence((part or '').strip())
+                stripped_o = (part or '').strip()
+                if fidelity and _ends_with_abbreviation(stripped_o):
+                    continue
+                k = _normalize_sentence(stripped_o)
                 if k:
                     other_keys.append(k)
         if not other_keys:
@@ -313,6 +363,9 @@ def suppress_sentences_present_in(text, others, threshold: float = 0.85):
         for p in parts:
             stripped = p.strip()
             if not stripped:
+                continue
+            if fidelity and _ends_with_abbreviation(stripped):
+                kept.append(stripped)
                 continue
             key = _normalize_sentence(stripped)
             if key and any(_high_similarity(key, ok) for ok in other_keys):
