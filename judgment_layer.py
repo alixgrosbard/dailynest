@@ -470,6 +470,117 @@ SELF_SUFFICIENT — does the item stand on its own?
 Output the JSON object and nothing else."""
 
 
+# ---------------------------------------------------------------------------
+# JUDGE_RELEVANCE_RAILS_ENABLED — the root fix for the judge over-drop incident
+# (2026-08-02). The participant floor (judge_consumer) is the rescue net for
+# items carrying one of its 5 signals; these rails fix the GENERATOR so the
+# wrong drops stop being minted at all. Three drop rules above over-fire:
+#   1. the bare week/session-marker rule fires on any title CONTAINING a
+#      marker even with a named activity attached;
+#   2. the JOIN/ACQUIRE rule drops registration for the family's OWN program
+#      (its premise is right for a camp advertising to strangers, wrong for
+#      a "register for the fall" from the program the child is already in);
+#   3. the "adult or personal" bullet has nothing distinguishing a
+#      parent-ADDRESSED kid item from a parent's OWN item, and nearly every
+#      kid-activity email is addressed to the parent (the registrant).
+# The rails are appended to the system prompt ONLY when the flag is on, via
+# active_judge_prompt(). Everything that sends or fingerprints the judge
+# prompt goes through active_judge_prompt(), so the verdict-cache
+# prompt-version hash changes when and only when the rails are active —
+# cached rail-less verdicts are never served under the rail prompt and vice
+# versa. OFF (default) = byte-identical prompt, unchanged hash, old cache
+# entries stay valid. Rollback: unset JUDGE_RELEVANCE_RAILS_ENABLED.
+# Same concept as attribution_rules.marketing_drop_decision's "keep when a
+# household token matches" guard, expressed in prompt language.
+
+JUDGE_RELEVANCE_RAILS = """\
+RELEVANCE RAILS — corrections to the drop rules above. When a rail conflicts
+with a drop rule, THE RAIL WINS. These exist because the drop rules above,
+read literally, delete real family obligations.
+
+RAIL 1 — REGISTRATION / ENROLLMENT / SCHEDULE CONTENT WITH A FAMILY TIE SHOWS.
+The JOIN/ACQUIRE drop is for a COLD CATALOG: a program with NO tie to this
+family, advertising to strangers. It is NOT a rule against the words
+"register" / "enroll" / "sign up" / "buy" — those words alone are NEVER the
+reason to drop. A registration, enrollment, re-enrollment, tryout, season
+start, or required purchase SHOWS when there is ANY family co-signal:
+  - a roster child is named, or the org is a school / camp / activity on the
+    roster;
+  - the item is a CONTINUATION of a program the family is plausibly already
+    in — a next-session / fall-session / next-season registration of a
+    current program, an ongoing league's season beginning, a tryout in the
+    family's own pipeline (a "register for the fall" from your OWN program is
+    an obligation, not an ad — this rail supersedes the "EVEN to your OWN
+    child's current camp/school" sentence in the drop rule);
+  - the email reads OPERATIONAL, not promotional — a specific assigned
+    session / week / location, "your child" / "your registration" language, a
+    coach / instructor / organizer writing directly, logistics or equipment
+    required to participate (a required pass, uniform, or gear purchase);
+  - a dated deadline that exists FOR THIS FAMILY (an enrollment window
+    closing for a program the family uses, a class the child attends
+    starting or ending).
+The roster's school/camp fields are free text and often incomplete — "this
+org is not on the roster" is NOT by itself a reason to drop (same principle
+as show (d)). When you cannot tell whether it is the family's own program or
+a cold catalog, SHOW — most registration mail in a parent's inbox concerns
+programs the family actually uses, and a wrong show costs a glance while a
+wrong drop costs the obligation. DROP only when it is unmistakably a cold
+catalog: mass marketing from a program with no roster fit and no sign of an
+existing relationship — a venue's promo blast, a discount / promo code, a
+"book your daughter's party" to a family with no matching child.
+
+RAIL 2 — A WEEK / SESSION MARKER DROPS ONLY WHEN IT IS THE ENTIRE TITLE.
+The schedule-marker drop applies ONLY when the bare marker is the whole
+content: "Week 3 ends", "Session 2 begins". If ANY named activity, theme,
+program, event, or milestone appears anywhere in the title — "Week Start -
+Explorers: Woodworking", "Cheers and Tears - Last Day of Camp (Week 8 End)",
+"Flag Football League Season Begins" — judge the NAMED thing, which shows.
+CONTAINING a week / session / season word never makes a title a bare marker.
+
+RAIL 3 — THE PARENT IS THE ADDRESSEE; THE CHILD IS THE SUBJECT.
+Nearly ALL kid mail is addressed to the parent: the parent is the registrant,
+the payer, the account holder, the one who RSVPs. Being addressed to the
+parent NEVER makes an item "adult or personal". An item is adult / personal
+ONLY when the parent (or another adult) is the SUBJECT of the thing itself:
+the parent's own class, workout, or hobby; their own party, dinner, or
+tickets; their own errand or purchase for themselves; their own PROFESSION —
+a professional CE / training / continuing-education webinar is the PARENT'S
+item even when its TOPIC is children (a "Trauma and the Brain (Live CE)" or
+CBT-strategies CE credit is a clinician's continuing education: drop). A
+political fundraiser, an adult bar / restaurant event, and a general-news
+briefing remain drops. If the thing that happens is done BY or FOR a child,
+it is kid content no matter who it is addressed to."""
+
+_RAILS_ANCHOR = "Output the JSON object and nothing else."
+
+
+def relevance_rails_enabled() -> bool:
+    """JUDGE_RELEVANCE_RAILS_ENABLED — default OFF, read at call time so a
+    Render env flip takes effect on the next judge call, no redeploy."""
+    try:
+        return (os.environ.get("JUDGE_RELEVANCE_RAILS_ENABLED", "") or "") \
+            .strip().lower() in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open OFF (base prompt)
+        return False
+
+
+def active_judge_prompt() -> str:
+    """The system prompt actually sent to the model — THE single source for
+    both model calls (real + shadow) and for judge_prompt_version(), so the
+    verdict-cache hash always fingerprints the exact bytes sent. Reads the
+    module global at call time (a monkeypatched/edited prompt is picked up
+    immediately, matching judge_prompt_version's contract). OFF =
+    byte-identical to JUDGE_SYSTEM_PROMPT."""
+    base = JUDGE_SYSTEM_PROMPT
+    if not relevance_rails_enabled():
+        return base
+    if _RAILS_ANCHOR in base:
+        # Insert the rails just before the final output instruction.
+        return base.replace(_RAILS_ANCHOR,
+                            JUDGE_RELEVANCE_RAILS + "\n\n" + _RAILS_ANCHOR)
+    return base + "\n\n" + JUDGE_RELEVANCE_RAILS
+
+
 def _kid_lines(kids):
     """Render the roster the model reasons against. Plain, factual, no rules."""
     if not kids:
@@ -649,9 +760,11 @@ def parse_judge_response(raw_text: str, kids: list) -> dict:
 #     response. Key = sha256(schema | model | prompt-version | full user
 #     message). The user message embeds title/description/kid-roster/date, so
 #     ANY change to the item or the roster is a different key; the
-#     prompt-version salt is a hash of JUDGE_SYSTEM_PROMPT, so any prompt edit
-#     invalidates the whole cache automatically (the enrichment preamble rides
-#     inside the user message, so its edits invalidate too). We store the RAW
+#     prompt-version salt is a hash of active_judge_prompt() — the exact
+#     system bytes sent, i.e. JUDGE_SYSTEM_PROMPT plus the relevance rails
+#     when JUDGE_RELEVANCE_RAILS_ENABLED is on — so any prompt edit OR a rails
+#     flag flip invalidates the whole cache automatically (the enrichment
+#     preamble rides inside the user message, so its edits invalidate too). We store the RAW
 #     model text and re-run parse_judge_response on every hit — parser/safety-
 #     net improvements keep applying to cached verdicts.
 #
@@ -728,15 +841,28 @@ def judge_prompt_version() -> str:
     """Fingerprint of the judge system prompt. Part of every cache key, so ANY
     prompt edit changes every key and the whole cache self-invalidates — no
     manual version bump to forget. Reads the module global at call time so a
-    monkeypatched/edited prompt is picked up immediately."""
+    monkeypatched/edited prompt is picked up immediately.
+
+    Hashes active_judge_prompt() — the exact bytes sent to the model —
+    NOT the base constant. So flipping JUDGE_RELEVANCE_RAILS_ENABLED changes
+    the hash (rail-less cached verdicts are never served under the rail
+    prompt), and flipping it back restores the old hash (pre-rail cache
+    entries become valid again, which is correct because the prompt is
+    byte-identical again)."""
+    return _prompt_fingerprint(active_judge_prompt())
+
+
+def _prompt_fingerprint(text: str) -> str:
     try:
-        return hashlib.sha256(JUDGE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
     except Exception:  # noqa: BLE001
         return "unknown"
 
 
-def _judge_input_hash(model: str, user_message: str) -> str:
-    basis = "|".join((_CACHE_SCHEMA_V, model or "", judge_prompt_version(),
+def _judge_input_hash(model: str, user_message: str,
+                      prompt_version: str = None) -> str:
+    basis = "|".join((_CACHE_SCHEMA_V, model or "",
+                      prompt_version or judge_prompt_version(),
                       user_message or ""))
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
@@ -760,16 +886,22 @@ def _shadow_should_sample() -> bool:
 
 
 def _run_haiku_shadow(client, model: str, user_message: str,
-                      sonnet_text: str, kids: list, user_id=None) -> None:
+                      sonnet_text: str, kids: list, user_id=None,
+                      system_prompt: str = None) -> None:
     """Measurement only. Calls the shadow model with the IDENTICAL prompt,
     parses both responses through the same safety net, records agreement to
-    judge_shadow_results. Never raises; never alters the returned verdict."""
+    judge_shadow_results. Never raises; never alters the returned verdict.
+    ``system_prompt`` is the exact system text the real call used (passed
+    through so the shadow stays identical even across a mid-flight flag
+    flip); defaults to active_judge_prompt()."""
     try:
         if not _shadow_should_sample():
             return
         smodel = shadow_model()
         resp = client.messages.create(
-            model=smodel, max_tokens=700, system=JUDGE_SYSTEM_PROMPT,
+            model=smodel, max_tokens=700,
+            system=(system_prompt if system_prompt is not None
+                    else active_judge_prompt()),
             messages=[{"role": "user", "content": user_message}])
         try:
             from claude_usage import log as _log_claude
@@ -816,10 +948,16 @@ def _judge_model_text(client, model: str, user_message: str, caller: str,
     both read at call time; with both off this is exactly the old inline call.
     Exceptions from the REAL model call propagate to the caller (which already
     fail-opens to the safe verdict); cache/shadow errors never do."""
+    # Resolve the system prompt ONCE per call: the cache key (via
+    # judge_prompt_version inside _judge_input_hash), the real model call, and
+    # the shadow all see the same bytes even if the rails flag flips mid-call.
+    sys_prompt = active_judge_prompt()
+    prompt_v = _prompt_fingerprint(sys_prompt)
     cache_key = None
     if verdict_cache_enabled():
         try:
-            cache_key = _judge_input_hash(model, user_message)
+            cache_key = _judge_input_hash(model, user_message,
+                                          prompt_version=prompt_v)
             from database import Database
             row = Database().get_judge_cached_verdict(cache_key)
             if row and (row.get("raw_response") or "").strip():
@@ -834,7 +972,7 @@ def _judge_model_text(client, model: str, user_message: str, caller: str,
     resp = client.messages.create(
         model=model,
         max_tokens=700,
-        system=JUDGE_SYSTEM_PROMPT,
+        system=sys_prompt,
         messages=[{"role": "user", "content": user_message}],
     )
     try:
@@ -848,13 +986,14 @@ def _judge_model_text(client, model: str, user_message: str, caller: str,
             from database import Database
             Database().put_judge_cached_verdict(
                 input_hash=cache_key, model=model,
-                prompt_version=judge_prompt_version(),
+                prompt_version=prompt_v,
                 raw_response=text, verdict_json=_extract_json_object(text))
         except Exception as e:  # noqa: BLE001 — store failure never hurts
             print(f"[judge-cache] store failed (non-fatal): {e}")
     if haiku_shadow_enabled():
         _run_haiku_shadow(client, model, user_message, text,
-                          kids or [], user_id=user_id)
+                          kids or [], user_id=user_id,
+                          system_prompt=sys_prompt)
     return text
 
 

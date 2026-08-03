@@ -34590,6 +34590,14 @@ _KNOWN_FLAGS = (
     # (judgment_layer.py; report at /admin/judge-shadow/report).
     ('JUDGE_VERDICT_CACHE_ENABLED', 'bool', None),
     ('JUDGE_HAIKU_SHADOW_ENABLED', 'bool', None),
+    # Root fix for the judge over-drop incident (2026-08-02): appends the
+    # three relevance rails (family-co-signal registration, whole-title
+    # week-marker, parent-addressee-vs-subject) to the judge system prompt
+    # (judgment_layer.active_judge_prompt). Default OFF = byte-identical
+    # prompt. Not chained: the prompt-version hash covers the cache
+    # interaction by itself. Validate via /admin/judge/dry-run-live off/on
+    # A/B before flipping.
+    ('JUDGE_RELEVANCE_RAILS_ENABLED', 'bool', None),
     # Registered 2026-08-02. These six are the flags that decide whether the
     # judge HIDES customer content, and until now none of them was readable
     # here — /admin/flags could not answer "is the judge enforcing?", which is
