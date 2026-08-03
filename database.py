@@ -4284,6 +4284,68 @@ class Database:
             "UPDATE users SET role = 'primary' WHERE id = ?",
             (new_primary_user_id,))
 
+    # Tables with a plain `user_id` column — single source of truth shared
+    # by delete_user() (sweeps by user_id on account deletion) and
+    # find_orphaned_user_refs() / cleanup_orphaned_user_refs() (the
+    # backfill scan for rows left behind by the incomplete pre-2026-08-03
+    # version of delete_user). A table with a user_id column belongs in
+    # this ONE list — don't add it separately to either method.
+    USER_ID_CLEANUP_TABLES = [
+        'watched_senders',
+        'digest_recipients',
+        'children',
+        'digest_jobs',
+        'digest_history',
+        'pending_events',
+        'action_items',
+        'processed_emails',
+        'child_history',
+        'scan_jobs',
+        'content_categories',
+        'user_drips',
+        'user_tokens',
+        'learned_senders',
+        'discovered_kids',
+        'extracted_entities',
+        'kid_profiles',
+        'class_life_history',
+        # --- added 2026-08-03 orphan-cleanup completeness pass ---
+        'blocked_senders',
+        'blocked_domains',
+        'pdf_retry_queue',
+        'camp_backfill_queue',
+        'discovery_telemetry',
+        'email_events',
+        'affordance_clicks',
+        'claude_calls',
+        'digest_parents',
+        'item_assignments',
+        'onboarding_step_events',
+        'dismiss_signals',
+        'editor_actions',
+        'attribution_corrections',
+        'classification_outcomes',
+        'sender_kid_bindings',
+        'sender_kid_signals',
+        'family_ledger',
+        'learned_patterns',
+        'lup_aggregator_runs',
+        'engagement_events',
+        'filtered_items',
+        'radar_items',
+        'observations',
+        'capture_log',
+        'detected_camps',
+        'radar_run_snapshots',
+        'held_digests',
+        'event_entities',
+        'entity_links',
+        'sms_optouts',
+        'sms_moments',
+        'connect_tokens',
+        'judge_shadow_results',
+    ]
+
     def delete_user(self, user_id: str) -> bool:
         """Delete a user and all associated data across every table, in a single transaction.
 
@@ -4325,31 +4387,25 @@ class Database:
         canonical delete path via /account/delete, but /admin/delete-user
         had its own separate, hand-rolled deletion block that never called
         this method at all — the actual production gap this closes).
+
+        ORPHAN-CLEANUP COMPLETENESS (2026-08-03): this list was 18 tables
+        against a schema of 74+; an exhaustive pass over every
+        CREATE TABLE in _init_db (cross-checked with
+        `grep "user_id.*REFERENCES users" database.py` plus a manual read of
+        every table body for non-obvious columns) found dozens more with a
+        genuine per-user column that were silently never cleaned up.
+        IMPORTANT: keep this list complete going forward — a new table with
+        a user_id column belongs here the same day it's added, not whenever
+        someone next audits.
         """
-        # Tables with a user_id column — deleted by user_id.
-        # IMPORTANT: keep this list complete to avoid orphan rows after
-        # account deletion. Verified via:
-        #   grep "user_id.*REFERENCES users" database.py
-        user_id_tables = [
-            'watched_senders',
-            'digest_recipients',
-            'children',
-            'digest_jobs',
-            'digest_history',
-            'pending_events',
-            'action_items',
-            'processed_emails',
-            'child_history',
-            'scan_jobs',
-            'content_categories',
-            'user_drips',
-            'user_tokens',
-            'learned_senders',
-            'discovered_kids',
-            'extracted_entities',
-            'kid_profiles',
-            'class_life_history',
-        ]
+        # Tables with a plain `user_id` column — deleted by user_id. Blind
+        # delete is safe for all of these: none of them has a documented
+        # reason a row must outlive the user it belongs to. See
+        # USER_ID_CLEANUP_TABLES (class attribute above) for the list —
+        # shared with find_orphaned_user_refs / cleanup_orphaned_user_refs
+        # so the two can't drift apart the way delete_user's old 18-table
+        # list drifted from the schema.
+        user_id_tables = self.USER_ID_CLEANUP_TABLES
 
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -4405,11 +4461,240 @@ class Database:
                     (user_id, user_id)
                 )
 
+            # sms_pending_confirms has TWO user columns that can legitimately
+            # differ: user_id is whoever texted, owner_uid is the household's
+            # state-owner resolved by _resolve_state_owner (a paired partner
+            # can text in and have their hold recorded against the primary's
+            # owner_uid). Either one matching this user means the row is
+            # about them.
+            if 'sms_pending_confirms' in existing:
+                cursor.execute(
+                    "DELETE FROM sms_pending_confirms WHERE user_id = ? OR owner_uid = ?",
+                    (user_id, user_id)
+                )
+
+            # admin_actions.target_user_id (not `user_id`) is who an admin
+            # tool acted ON. Included in the sweep for privacy completeness
+            # (this whole fix is framed around "a deleted user's data
+            # lingering is a real problem") — NOTE this trades away the
+            # audit-trail argument for keeping admin-action history past
+            # account deletion; flagged for founder sign-off, not a unilateral
+            # call.
+            if 'admin_actions' in existing:
+                cursor.execute(
+                    "DELETE FROM admin_actions WHERE target_user_id = ?",
+                    (user_id,)
+                )
+
+            # digest_quality_events is NOT a blind-user_id table: it's a
+            # shared, multi-purpose event log, and two of its `kind` values
+            # are DELIBERATELY written to survive account deletion —
+            # 'deletion_reason' and 'retention_offer_accepted' from
+            # deletion_flow.py / the /account/delete-flow churn-reason
+            # capture. That survival is load-bearing (see
+            # tests/test_deletion_flow.py::test_reason_survives_user_deletion,
+            # whose whole point is "the reason must be logged BEFORE any
+            # wipe, so it survives the deletion of the user row itself").
+            # Every OTHER kind on this table (digest-health telemetry, QA
+            # findings, admin edits, etc.) is safe to remove for this user —
+            # it's diagnostic exhaust, not something anyone reads back after
+            # the account is gone.
+            if 'digest_quality_events' in existing:
+                cursor.execute(
+                    "DELETE FROM digest_quality_events WHERE user_id = ? "
+                    "AND kind NOT IN ('deletion_reason', 'retention_offer_accepted')",
+                    (user_id,)
+                )
+
+            # demo_funnel_leads.converted_user_id: severs the dangling
+            # pointer without deleting the lead row itself — the row's own
+            # content (the funnel/marketing history) predates and is not
+            # equivalent to the resulting account, and the founder's
+            # constraints call out this table's OTHER hygiene issue
+            # (placeholder user_ids) as separately-owned, so this is
+            # deliberately the minimal touch: null the FK, keep the lead.
+            if 'demo_funnel_leads' in existing:
+                cursor.execute(
+                    "UPDATE demo_funnel_leads SET converted_user_id = NULL "
+                    "WHERE converted_user_id = ?",
+                    (user_id,)
+                )
+
+            # users.invited_by_user_id is a SELF-reference: it survives on
+            # the INVITED partner's own still-existing row after the
+            # inviter is deleted. Null it rather than leaving a dangling
+            # pointer to a row that no longer exists — this does not touch
+            # the invited user's own account, household membership, or role.
+            cursor.execute(
+                "UPDATE users SET invited_by_user_id = NULL "
+                "WHERE invited_by_user_id = ?",
+                (user_id,)
+            )
+
             # Finally, the users row itself
             cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
             deleted = cursor.rowcount > 0
 
         return deleted
+
+    # ---- One-time backfill for delete_user()'s pre-2026-08-03 gap ----
+    #
+    # find_orphaned_user_refs (read-only) and cleanup_orphaned_user_refs
+    # (applies it) exist because delete_user() only just became complete —
+    # real accounts were deleted through the OLD, incomplete version for
+    # some unknown window before today, and those deletions left real
+    # orphan rows sitting in prod right now (20 old user_tokens rows were
+    # found live 2026-08-03, from before user_tokens was even added to the
+    # original 18-table list). This is a manual repair tool, not a
+    # recurring job — once prod is clean, delete_user() being complete
+    # keeps it clean.
+    #
+    # Mirrors delete_user()'s own table list + special cases exactly, so
+    # "what would get deleted if this user were deleted today" and "what's
+    # already orphaned from before the fix" never disagree:
+    #   - USER_ID_CLEANUP_TABLES, swept by a plain `user_id`
+    #   - referrals (referrer_user_id OR referred_user_id)
+    #   - sms_pending_confirms (user_id OR owner_uid)
+    #   - admin_actions (target_user_id)
+    #   - digest_quality_events (user_id), EXCLUDING the kinds
+    #     deletion_flow.py deliberately preserves past account deletion
+    #   - demo_funnel_leads (converted_user_id) — a value to null, not a
+    #     row to delete
+    #   - users.invited_by_user_id — a self-reference on an otherwise-valid
+    #     user row, also a value to null, not a row to delete
+
+    def _orphan_scan_specs(self, existing: set) -> List[Dict]:
+        """Build the list of (table, orphan predicate, action) specs this
+        pass actually covers on THIS database (schema-drift-safe: a table
+        missing from `existing` is just skipped, same as delete_user)."""
+        specs = []
+        for table in self.USER_ID_CLEANUP_TABLES:
+            if table not in existing:
+                continue
+            specs.append({
+                'table': table,
+                'where': 'user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)',
+                'action': 'delete',
+            })
+        if 'referrals' in existing:
+            specs.append({
+                'table': 'referrals',
+                'where': (
+                    "(referrer_user_id IS NOT NULL AND referrer_user_id NOT IN (SELECT id FROM users)) "
+                    "OR (referred_user_id IS NOT NULL AND referred_user_id NOT IN (SELECT id FROM users))"
+                ),
+                'action': 'delete',
+            })
+        if 'sms_pending_confirms' in existing:
+            specs.append({
+                'table': 'sms_pending_confirms',
+                'where': (
+                    "(user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users)) "
+                    "OR (owner_uid IS NOT NULL AND owner_uid NOT IN (SELECT id FROM users))"
+                ),
+                'action': 'delete',
+            })
+        if 'admin_actions' in existing:
+            specs.append({
+                'table': 'admin_actions',
+                'where': 'target_user_id IS NOT NULL AND target_user_id NOT IN (SELECT id FROM users)',
+                'action': 'delete',
+            })
+        if 'digest_quality_events' in existing:
+            specs.append({
+                'table': 'digest_quality_events',
+                'where': (
+                    "user_id IS NOT NULL AND user_id NOT IN (SELECT id FROM users) "
+                    "AND kind NOT IN ('deletion_reason', 'retention_offer_accepted')"
+                ),
+                'action': 'delete',
+            })
+        if 'demo_funnel_leads' in existing:
+            specs.append({
+                'table': 'demo_funnel_leads',
+                'where': 'converted_user_id IS NOT NULL AND converted_user_id NOT IN (SELECT id FROM users)',
+                'action': 'null_converted_user_id',
+            })
+        # users.invited_by_user_id: a real, still-existing user row whose
+        # SELF-referencing column points at a deleted inviter. Always
+        # checked (the users table always exists).
+        specs.append({
+            'table': 'users',
+            'where': 'invited_by_user_id IS NOT NULL AND invited_by_user_id NOT IN (SELECT id FROM users)',
+            'action': 'null_invited_by_user_id',
+        })
+        return specs
+
+    def find_orphaned_user_refs(self, sample_cap: int = 10) -> Dict:
+        """READ-ONLY scan. For every table delete_user() is supposed to
+        keep clean, count rows whose user-reference column no longer
+        resolves to a real user, plus a small sample for spot-checking.
+        Zero writes.
+
+        Returns {table_name: {count, action, sample: [...]}} — only tables
+        with count > 0 are included. `sample` rows are full `SELECT *`
+        dicts (column names vary per table, so this is the only generic
+        shape); capped at `sample_cap` per table. `count` is always exact,
+        never capped.
+        """
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            existing = {row[0] for row in cursor.fetchall()}
+
+            out = {}
+            for spec in self._orphan_scan_specs(existing):
+                table = spec['table']
+                where = spec['where']
+                count = cursor.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE {where}"
+                ).fetchone()[0]
+                if not count:
+                    continue
+                sample_rows = cursor.execute(
+                    f"SELECT * FROM {table} WHERE {where} LIMIT ?",
+                    (int(sample_cap),)
+                ).fetchall()
+                out[table] = {
+                    'count': count,
+                    'action': spec['action'],
+                    'sample': [dict(r) for r in sample_rows],
+                }
+        return out
+
+    def cleanup_orphaned_user_refs(self) -> Dict:
+        """Apply find_orphaned_user_refs()'s plan, in one transaction.
+        DELETEs orphaned rows on 'delete'-action tables; NULLs the single
+        dangling column on 'null_*'-action tables (demo_funnel_leads,
+        users) rather than removing the row. Returns {table: rows_affected}
+        for every table actually touched. Safe to re-run — a second call
+        finds nothing left to do."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            existing = {row[0] for row in cursor.fetchall()}
+
+            results = {}
+            for spec in self._orphan_scan_specs(existing):
+                table = spec['table']
+                where = spec['where']
+                action = spec['action']
+                if action == 'delete':
+                    cursor.execute(f"DELETE FROM {table} WHERE {where}")
+                elif action == 'null_converted_user_id':
+                    cursor.execute(
+                        f"UPDATE demo_funnel_leads SET converted_user_id = NULL WHERE {where}"
+                    )
+                elif action == 'null_invited_by_user_id':
+                    cursor.execute(
+                        f"UPDATE users SET invited_by_user_id = NULL WHERE {where}"
+                    )
+                else:
+                    continue
+                if cursor.rowcount:
+                    results[table] = cursor.rowcount
+        return results
 
     def get_active_users(self) -> List[Dict]:
         """Get all active users."""

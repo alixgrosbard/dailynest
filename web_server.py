@@ -18849,6 +18849,60 @@ def admin_repair_orphaned_households():
     }
 
 
+@app.route('/admin/cleanup-orphaned-user-refs')
+def admin_cleanup_orphaned_user_refs():
+    """ONE-TIME REPAIR TOOL (2026-08-03): database.py:delete_user was
+    missing dozens of user-referencing tables/columns for an unknown window
+    before today's completeness fix (see delete_user's docstring for the
+    full list). Real accounts deleted through the incomplete version left
+    real orphan rows in prod — e.g. 20 old user_tokens rows found live
+    2026-08-03. This endpoint finds (and, on request, removes) every such
+    row across every table delete_user() now covers.
+
+    Same dry-run-first house pattern as /admin/repair-orphaned-households:
+    default is a read-only scan, zero writes. Pass &execute=1 to apply.
+    Safe to re-run — once prod is clean this reports nothing to do, and
+    delete_user() being complete now keeps it that way going forward.
+
+    Usage:
+      /admin/cleanup-orphaned-user-refs?key=...              -> dry run
+      /admin/cleanup-orphaned-user-refs?key=...&sample=25     -> dry run, wider per-table sample
+      /admin/cleanup-orphaned-user-refs?key=...&execute=1      -> apply
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+    db = Database()
+
+    if not execute:
+        try:
+            sample_cap = int(request.args.get('sample') or 10)
+        except (TypeError, ValueError):
+            sample_cap = 10
+        findings = db.find_orphaned_user_refs(sample_cap=sample_cap)
+        return {
+            'ok': True,
+            'execute': False,
+            'orphaned_table_count': len(findings),
+            'total_orphaned_rows': sum(v['count'] for v in findings.values()),
+            'tables': findings,
+        }
+
+    results = db.cleanup_orphaned_user_refs()
+    return {
+        'ok': True,
+        'execute': True,
+        'tables_touched': len(results),
+        'rows_affected': sum(results.values()),
+        'results': results,
+    }
+
+
 @app.route('/admin/lup/send-heads-up')
 def admin_lup_send_heads_up():
     """One-off branded send for the LUP feature heads-up announcement.

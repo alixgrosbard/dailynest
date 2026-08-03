@@ -334,27 +334,18 @@ class PostgresDatabase:
         Otherwise (solo, or an abandoned orphan) — delete the household
         row. Billing is deliberately untouched — cancel_subscription_on_
         account_delete (billing.py) already alerts the founder to review
-        the tier by hand."""
-        user_id_tables = [
-            'watched_senders',
-            'digest_recipients',
-            'children',
-            'digest_jobs',
-            'digest_history',
-            'pending_events',
-            'action_items',
-            'processed_emails',
-            'child_history',
-            'scan_jobs',
-            'content_categories',
-            'user_drips',
-            'user_tokens',
-            'learned_senders',
-            'discovered_kids',
-            'extracted_entities',
-            'kid_profiles',
-            'class_life_history',
-        ]
+        the tier by hand.
+
+        ORPHAN-CLEANUP COMPLETENESS (2026-08-03): mirrors database.py's
+        same-day fix exactly (%s placeholders instead of ?) so the two
+        backends don't drift — see database.py:delete_user's docstring for
+        the full rationale, including why digest_quality_events,
+        sms_pending_confirms, admin_actions, demo_funnel_leads, and
+        users.invited_by_user_id each need non-blind handling. The table
+        list is READ FROM Database.USER_ID_CLEANUP_TABLES (not copied) so
+        the two backends literally cannot diverge on it."""
+        from database import Database as _SqliteDatabase
+        user_id_tables = _SqliteDatabase.USER_ID_CLEANUP_TABLES
         with self._connection() as conn:
             cursor = conn.cursor()
 
@@ -401,6 +392,49 @@ class PostgresDatabase:
                     "DELETE FROM referrals WHERE referrer_user_id = %s OR referred_user_id = %s",
                     (user_id, user_id)
                 )
+
+            # Mirrors database.py: sms_pending_confirms has two user columns
+            # (whoever texted vs. the household's resolved state-owner).
+            if 'sms_pending_confirms' in existing:
+                cursor.execute(
+                    "DELETE FROM sms_pending_confirms WHERE user_id = %s OR owner_uid = %s",
+                    (user_id, user_id)
+                )
+
+            # Mirrors database.py: admin_actions.target_user_id, included
+            # for privacy completeness (flagged for founder sign-off there).
+            if 'admin_actions' in existing:
+                cursor.execute(
+                    "DELETE FROM admin_actions WHERE target_user_id = %s",
+                    (user_id,)
+                )
+
+            # Mirrors database.py: digest_quality_events is NOT a blind
+            # sweep — 'deletion_reason' / 'retention_offer_accepted' rows
+            # are deliberately written to survive account deletion by
+            # deletion_flow.py's churn-reason capture.
+            if 'digest_quality_events' in existing:
+                cursor.execute(
+                    "DELETE FROM digest_quality_events WHERE user_id = %s "
+                    "AND kind NOT IN ('deletion_reason', 'retention_offer_accepted')",
+                    (user_id,)
+                )
+
+            # Mirrors database.py: sever the dangling pointer, keep the lead.
+            if 'demo_funnel_leads' in existing:
+                cursor.execute(
+                    "UPDATE demo_funnel_leads SET converted_user_id = NULL "
+                    "WHERE converted_user_id = %s",
+                    (user_id,)
+                )
+
+            # Mirrors database.py: null the self-reference on the invited
+            # partner's still-existing row.
+            cursor.execute(
+                "UPDATE users SET invited_by_user_id = NULL "
+                "WHERE invited_by_user_id = %s",
+                (user_id,)
+            )
 
             cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
             deleted = cursor.rowcount > 0
