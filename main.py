@@ -3496,9 +3496,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # the admission list to actions only — see
                 # family_filters.noise_guard_lists.
                 try:
-                    _fn_on = os.environ.get('FAMILY_NOISE_FILTER', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+                    # Both gates now live in family_filters (one home), so
+                    # /admin/flags resolves them by CALLING the real gate
+                    # rather than modelling it. Parse is unchanged.
+                    from family_filters import (family_noise_filter_enabled,
+                                                family_noise_llm_enabled)
+                    _fn_on = family_noise_filter_enabled()
                     if _fn_on:
-                        _fn_llm = os.environ.get('FAMILY_NOISE_LLM', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+                        _fn_llm = family_noise_llm_enabled()
                         from family_filters import (apply_family_noise_guard,
                                                     noise_guard_lists)
                         # Admission list lives in family_filters (one list, one

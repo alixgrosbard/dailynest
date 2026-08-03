@@ -267,6 +267,59 @@ def test_date_provenance_scope_matches_the_real_gate(client, monkeypatch):
     assert dp.provenance_enabled(outside) is False
 
 
+
+def test_provenance_scope_cannot_drift_from_the_gate(client, monkeypatch):
+    """DRIFT GUARD (2026-08-03). date_provenance.provenance_scope() re-parses
+    DATE_PROVENANCE_ENABLED instead of sharing provenance_enabled()'s parse, so
+    the two are two copies of one rule and can drift apart. The parity test
+    above compares both against a HARDCODED table of six values, which means a
+    token added to one function and not the other passes it: adding 'enabled'
+    to provenance_enabled's truthy list leaves that test green while
+    /admin/flags reports 'allowlist' for a value that actually enables the
+    fleet.
+
+    This one derives truth FROM the gate instead of from a table. A scope name
+    is a CLAIM about what provenance_enabled() does for an allowlisted user and
+    for a stranger; check the claim against the function, across the whole
+    vocabulary an env var realistically holds. Any token either function learns
+    (or forgets) alone shows up here.
+
+    The durable fix is for provenance_scope() to be the single parser and
+    provenance_enabled() to call it, but that edits a live gate; this pins the
+    invariant meanwhile so the drift cannot ship silently."""
+    import date_provenance as dp
+    inside = sorted(dp.DATE_PROVENANCE_ALLOWLIST)[0]
+    outside = 'nobody-at-all@example.com'
+    # What each scope name PROMISES, as (allowlisted_user, stranger).
+    PROMISE = {'off': (False, False),
+               'fleet': (True, True),
+               'allowlist': (True, False)}
+    vocab = [None, '1', 'true', 'yes', 'on', 'ON', ' 1 ', 'TRUE', 'True',
+             'enabled', 'enable', 'y', 't',
+             '0', 'false', 'no', 'off', 'OFF', 'False', 'disabled', 'n',
+             '', '  ', 'banana', '2', '-1', 'null']
+    broken = []
+    for raw in vocab:
+        if raw is None:
+            monkeypatch.delenv('DATE_PROVENANCE_ENABLED', raising=False)
+        else:
+            monkeypatch.setenv('DATE_PROVENANCE_ENABLED', raw)
+        scope = dp.provenance_scope()
+        assert scope in PROMISE, (raw, scope)
+        actual = (dp.provenance_enabled(inside), dp.provenance_enabled(outside))
+        if actual != PROMISE[scope]:
+            broken.append((raw, scope, PROMISE[scope], actual))
+        # and the endpoint must report the same scope the module resolved
+        reported = _flags(client, monkeypatch)['DATE_PROVENANCE_ENABLED']
+        assert reported['value'] == scope, (raw, scope, reported)
+    monkeypatch.delenv('DATE_PROVENANCE_ENABLED', raising=False)
+    assert not broken, (
+        'provenance_scope() and provenance_enabled() disagree -- they are two '
+        'copies of one parse and one of them has drifted. '
+        '(env, scope_said, scope_promises(inside,outside), gate_actually) = '
+        + repr(broken))
+
+
 # ------------------------------------- newly registered content-hiding flags
 
 def test_newly_registered_flags_report_their_code_semantics(client, monkeypatch):

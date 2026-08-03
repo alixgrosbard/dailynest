@@ -1314,6 +1314,47 @@ def _noise_guard_events_exempt() -> bool:
             .strip().lower() in ('1', 'true', 'yes', 'on'))
 
 
+def family_noise_filter_enabled() -> bool:
+    """Is the family-noise guard running at all? DEFAULT ON.
+
+    Extracted verbatim from the inline read that lived at main.py (2026-08-03)
+    so the gate has ONE home and /admin/flags can resolve it by CALLING this
+    instead of modelling it. It was registered 'killsw' before that, which
+    reports `raw not in ('0','false','no','off')` and therefore claimed the
+    guard was RUNNING for an empty or misspelled value ('', ' ', 'garbage',
+    '2') where this read returns False. Reporting a content filter as on while
+    it is off is the failure mode the registry exists to prevent.
+
+    NOTE the idiom, which is neither of the other two in the codebase: the
+    default lives in the `.get()` (so unset reads '1' = ON), but the
+    comparison is the default-OFF truthy list (so any non-canonical value is
+    OFF). Do not "tidy" this into env_flag(default_on=True) -- that would
+    change the gate for garbage values, turning a silently-disabled filter
+    into a silently-enabled one. Behavior here is unchanged on purpose."""
+    return os.environ.get('FAMILY_NOISE_FILTER', '1').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def family_noise_llm_enabled() -> bool:
+    """The MODEL CALL inside the family-noise guard. DEFAULT ON. Same idiom,
+    same reason, same non-change as family_noise_filter_enabled(); this one
+    only matters when that one is on."""
+    return os.environ.get('FAMILY_NOISE_LLM', '1').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def family_noise_scope() -> str:
+    """READ-ONLY reporting helper for /admin/flags. 'on' / 'off', resolved by
+    calling the real gate so the registry can never drift from it. Changes
+    nothing: no caller of the guard uses this."""
+    return 'on' if family_noise_filter_enabled() else 'off'
+
+
+def family_noise_llm_scope() -> str:
+    """READ-ONLY reporting helper for /admin/flags. See family_noise_scope."""
+    return 'on' if family_noise_llm_enabled() else 'off'
+
+
 def noise_guard_lists() -> Tuple[Tuple[str, str, bool], ...]:
     """The admission list, honoring NOISE_GUARD_EVENTS_EXEMPT. Read at call
     time so a Render flip takes effect on the next digest, no redeploy.
