@@ -34428,11 +34428,15 @@ _KNOWN_FLAGS = (
     ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
-    # grade-mismatch guard, age-band repair (2026-08-03, measured against 107
-    # rows hidden as grade_mismatch over 30 days / 16 users; 47% of them were
-    # AGE bands read as grade bands — "Ages 6-10" -> grades 6..10, excluding
-    # the 1st grader the program is for). One rule: an explicit age qualifier
-    # adjacent to a numeric range disqualifies it from being a grade range.
+    # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
+    # measured against 107 rows hidden as grade_mismatch over 30 days / 16
+    # users). Each is its own one-flip rollback; neither is chained.
+    #   GRADE_AGE_QUALIFIER_VETO — 47% of that 107 were AGE bands read as
+    #     grade bands ("Ages 6-10" -> grades 6..10, excluding the 1st grader
+    #     the program is for). One rule: an explicit age qualifier adjacent to
+    #     a numeric range disqualifies it from being a grade range.
+    #   GRADE_STALENESS_ABSTAIN — the guard never hides when the kid's grade is
+    #     stale + unconfirmed. Keep-only; it can never introduce a hide.
     # GRADE_AGE_VETO_ENABLED is the older, narrower age veto and shipped
     # 2026-06-27 WITHOUT a registry entry, so /admin/flags could not report it.
     # Registered here alongside its successor. Neither veto contains the other
@@ -34440,6 +34444,7 @@ _KNOWN_FLAGS = (
     # is when flipping GRADE_AGE_QUALIFIER_VETO. Retirement candidate.
     ('GRADE_AGE_VETO_ENABLED', 'bool', None),
     ('GRADE_AGE_QUALIFIER_VETO', 'bool', None),
+    ('GRADE_STALENESS_ABSTAIN', 'bool', None),
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
     ('CAMP_WIDE_KIDS', 'bool', None),
     ('SHARED_CAMP_FANOUT', 'bool', None),

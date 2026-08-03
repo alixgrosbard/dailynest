@@ -745,6 +745,111 @@ def resolve_grade_to_single_kid(grade_token, kid_grades):
     return None  # ambiguous
 
 
+# ---- FIX 2: abstain on a STALE, UNCONFIRMED grade (2026-08-03) ----
+# Measured three-way replay of the same 107 hidden rows through the real guard
+# with real child records: stale-as-stored -> 94 stay hidden; stale + 1 bump ->
+# 80 stay hidden (rescues 14 but NEWLY hides 7, concentrated on the Pre-K/K
+# cohort where a repeated year is most common); ABSTAIN -> 0 stay hidden.
+# Abstain strictly dominates because it is KEEP-ONLY: it can never introduce a
+# hide, whatever the staleness predicate turns out to catch.
+#
+# Do NOT reintroduce "bump the grade by one and re-judge". The hypothesis that
+# a higher grade is more exclusionary on range-shaped items was REFUTED:
+# _all_grades_in_title("Grades 3-8") expands to the whole set and matching is a
+# set intersection, so an item spanning both the stale and the bumped grade
+# matches either way.
+#
+# The school year rolls at Aug 20, the same boundary the dashboard's
+# grade-advance prompt uses (web_server._grade_advance_prompts). A kid's grade
+# is FRESH when the newest provenance stamp we hold for it lands on or after
+# that boundary, and CONFIRMED when the parent's own grade_confirmed_at does.
+_SCHOOL_YEAR_START = (8, 20)
+
+# Provenance for "when was this kid's grade last known good", newest wins:
+#   grade_confirmed_at — the parent said so (Settings edit, or answering the
+#                        September prompt either way). This is CONFIRMATION.
+#   grade_advanced_at  — the September batch bumped it for the new year. Makes
+#                        the value current-year by construction, but it is our
+#                        guess, not hers, so it is freshness without confirmation.
+#   created_at         — the row was written, i.e. the grade was typed then.
+_GRADE_FRESHNESS_STAMPS = ('grade_confirmed_at', 'grade_advanced_at', 'created_at')
+
+
+def _parse_stamp(raw):
+    """Parse a SQLite/ISO timestamp to a datetime, or None. Accepts
+    'YYYY-MM-DD HH:MM:SS', ISO 'YYYY-MM-DDTHH:MM:SS...', and bare dates."""
+    from datetime import datetime as _dt
+    s = str(raw or '').strip()
+    if not s:
+        return None
+    s = s.replace('T', ' ')
+    for fmt, width in (('%Y-%m-%d %H:%M:%S', 19), ('%Y-%m-%d', 10)):
+        try:
+            return _dt.strptime(s[:width], fmt)
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def school_year_start(now=None):
+    """Start of the school year `now` falls in (Aug 20 boundary)."""
+    from datetime import datetime as _dt
+    now = now or _dt.now()
+    m, d = _SCHOOL_YEAR_START
+    year = now.year if (now.month, now.day) >= (m, d) else now.year - 1
+    return _dt(year, m, d)
+
+
+def stale_unconfirmed_kid_names(children, now=None) -> set:
+    """Lowercased names of the kids whose stored grade is STALE (no provenance
+    stamp inside the current school year) AND UNCONFIRMED (the parent has not
+    stamped grade_confirmed_at inside it either).
+
+    A child dict with no parseable stamp at all — a plain-string children list,
+    a synthetic record, a row written before the columns existed — counts as
+    stale. That is the fail-open direction: the only consequence of being in
+    this set is that the grade-mismatch guard KEEPS the item.
+
+    Pure + deterministic; `now` is injectable for tests. Reads no env: the flag
+    is read once, inside apply_grade_mismatch_guard."""
+    out = set()
+    try:
+        start = school_year_start(now)
+        for c in (children or []):
+            if isinstance(c, str):
+                nm, stamps = c, {}
+            elif isinstance(c, dict):
+                nm, stamps = (c.get('name') or ''), c
+            else:
+                continue
+            nm = (nm or '').strip().lower()
+            if not nm:
+                continue
+            confirmed = _parse_stamp(stamps.get('grade_confirmed_at'))
+            if confirmed is not None and confirmed >= start:
+                continue  # parent confirmed this season — full strength
+            newest = None
+            for key in _GRADE_FRESHNESS_STAMPS:
+                dt = _parse_stamp(stamps.get(key))
+                if dt is not None and (newest is None or dt > newest):
+                    newest = dt
+            if newest is not None and newest >= start:
+                continue  # grade value dates from this school year — not stale
+            out.add(nm)
+    except Exception as e:
+        print(f"[grade-staleness] scan failed, no abstain (non-fatal): {e}")
+        return set()
+    return out
+
+
+def _staleness_abstain_enabled() -> bool:
+    """Stale-grade abstain (2026-08-03). DEFAULT OFF — flip on with
+    GRADE_STALENESS_ABSTAIN=1/true/yes/on. Read at call time. OFF is
+    byte-identical: the guard drops the stale set on the floor."""
+    return os.environ.get('GRADE_STALENESS_ABSTAIN', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def _named_failopen_enabled() -> bool:
     """Named-kid grade fail-open (Area 1, 2026-06-04). ON by default; flip off
     without a redeploy with GRADE_GUARD_NAMED_FAILOPEN=0/false/no/off. Read at
@@ -761,6 +866,7 @@ def apply_grade_mismatch_guard(
     item_kind: str = 'event',
     kid_grades: Optional[Dict[str, str]] = None,
     kid_schools: Optional[Dict[str, str]] = None,
+    stale_grade_kids: Optional[Iterable[str]] = None,
 ):
     """When an item's title (events) or task (actions) names a grade
     that doesn't match ANY registered grade, FILTER THE ITEM OUT of
@@ -787,6 +893,17 @@ def apply_grade_mismatch_guard(
     Items tagged 'Family' / unattributed, or to a kid with no grade on record,
     keep the union behavior. kid_grades=None reproduces the old behavior
     exactly (backward-compatible).
+
+    stale_grade_kids is the set of kid names (any case) whose stored grade is
+    stale + unconfirmed — build it with stale_unconfirmed_kid_names(children).
+    Honored ONLY when GRADE_STALENESS_ABSTAIN is on; otherwise it is ignored
+    and behavior is byte-identical. When honored, the guard hides an item only
+    if that item is attributed to exactly ONE registered kid whose grade the
+    parent has confirmed this school year. Everything else — an item tagged to
+    a stale kid, tagged 'Family', unattributed, tagged to multiple kids, or
+    tagged to a name we don't recognize — ABSTAINS (keeps), because those are
+    all judged against a grade (or a union of grades) we have no current
+    evidence for. Keep-only: this branch can never hide anything.
 
     item_kind controls which field carries the title text:
       'event'         -> item['title']
@@ -828,6 +945,13 @@ def apply_grade_mismatch_guard(
             if name and tok:
                 norm_kid_grades[name] = tok
     named_failopen = _named_failopen_enabled()
+
+    # Stale-grade abstain (2026-08-03). One flag read, at call time; OFF drops
+    # the caller's set on the floor so the guard is byte-identical.
+    stale_kids: set = set()
+    if stale_grade_kids and _staleness_abstain_enabled():
+        stale_kids = {(n or '').strip().lower() for n in stale_grade_kids if n}
+        stale_kids.discard('')
 
     # Sibling-rescue map: every registered kid's DISPLAY name -> rescue token.
     # Uses the rescue normalizer (parses legacy -1/-2 ints too) so pre-K and
@@ -899,6 +1023,24 @@ def apply_grade_mismatch_guard(
                        for p in _parts):
                     kept.append(it)
                     continue
+
+        # Stale-grade abstain. Hiding requires CURRENT evidence about exactly
+        # the kid the item is about: one registered kid, whose grade the parent
+        # confirmed this school year. Anything else is judged against a grade
+        # (or a union) we can't stand behind, so we keep. Placed after the
+        # effective-grade resolution so it covers BOTH the explicit-grade path
+        # and the school-level (division) path below.
+        if stale_kids:
+            _attr = (it.get('child_name') or it.get('child') or '').strip().lower()
+            _parts = [p.strip() for p in _attr.split(',') if p.strip()]
+            _one_confirmed_kid = (
+                len(_parts) == 1
+                and _parts[0] in norm_kid_grades
+                and _parts[0] not in stale_kids
+            )
+            if not _one_confirmed_kid:
+                kept.append(it)
+                continue
 
         grades_named = _all_grades_in_title(title)
         if not grades_named:
