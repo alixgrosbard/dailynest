@@ -332,6 +332,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
 
         inserted = 0
         skipped = 0
+        since_last_commit = 0
         skip_reasons = defaultdict(int)
 
         identity_col = identity_cols.get(table)
@@ -379,6 +380,18 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                 pcur.execute(insert_sql, row)
                 pcur.execute("RELEASE SAVEPOINT row_sp")
                 inserted += 1
+                since_last_commit += 1
+                if since_last_commit >= batch_size:
+                    # A single transaction holding a SAVEPOINT for every one
+                    # of a big table's rows can exhaust Postgres's shared
+                    # lock table ("out of shared memory... increase
+                    # max_locks_per_transaction") long before hitting any row
+                    # limit -- seen in practice on a 155k-row table.
+                    # Committing periodically bounds the locks any one
+                    # transaction holds, and also shrinks how much work a
+                    # dropped connection could lose.
+                    pconn.commit()
+                    since_last_commit = 0
             except CONNECTION_FATAL_ERRORS as e:
                 # The socket itself is gone -- issuing ROLLBACK TO SAVEPOINT
                 # on a dead connection just raises a second, more confusing
