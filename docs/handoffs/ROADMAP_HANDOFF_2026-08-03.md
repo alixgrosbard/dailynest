@@ -43,10 +43,13 @@ show costs a glance; a wrong drop costs the obligation and the customer.
    everything about her kids' lives — every form, deadline, first day, change.
    She stops checking her inbox in fear. That feeling is the product.
 
-3. **September must be perfect.** Back-to-school is when the product proves
-   itself or dies: registrations, phase-ins, supply lists, first days, all at
-   once. Every decision weighs against "does this make September digests
-   right?"
+3. **Back-to-school must be perfect, and it has ALREADY STARTED.** Target
+   geos include districts that start in AUGUST (LA, DC-area, much of the
+   suburban South and West); NYC runs into early September. So the make-or-
+   break window is NOW through mid-September, not "next month." Registrations,
+   phase-ins, supply lists, first days are landing in customer inboxes today.
+   There is no runway left — every fix ships into the season, which is why
+   proof gates and reversibility matter as much as speed.
 
 4. **Never miss anything real.** The cardinal sin is silent loss — an item
    deleted, hidden without recovery, or invisible through a side door. When
