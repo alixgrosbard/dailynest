@@ -239,6 +239,52 @@ def _topological_order(tables: list, fks: list) -> list:
     return order
 
 
+def _diagnose_connection_loss(database_url: str) -> dict:
+    """Best-effort: on a CONNECTION_FATAL_ERRORS, the connection that just
+    died can't tell us anything more, so open a fresh short-lived one and
+    snapshot pg_stat_activity / pg_locks -- whatever concurrent activity
+    caused a lock-table exhaustion is otherwise gone by the time a human
+    goes looking. Never let a diagnostic failure mask the original error:
+    any exception here is caught and returned as a note, not raised."""
+    try:
+        dconn = _pg_connect(database_url)
+        dconn.autocommit = True
+        dcur = dconn.cursor()
+        dcur.execute("SHOW max_locks_per_transaction")
+        max_locks = dcur.fetchone()[0]
+        dcur.execute("SHOW max_connections")
+        max_conns = dcur.fetchone()[0]
+        dcur.execute(
+            "SELECT pid, state, "
+            "extract(epoch from now() - xact_start) AS xact_age_seconds, "
+            "extract(epoch from now() - query_start) AS query_age_seconds, "
+            "left(query, 80) "
+            "FROM pg_stat_activity WHERE datname = current_database()"
+        )
+        sessions = [
+            {'pid': r[0], 'state': r[1], 'xact_age_seconds': r[2],
+             'query_age_seconds': r[3], 'query': r[4]}
+            for r in dcur.fetchall()
+        ]
+        dcur.execute("SELECT count(*) FROM pg_locks")
+        total_locks = dcur.fetchone()[0]
+        dcur.execute(
+            "SELECT relation::regclass::text, count(*) FROM pg_locks "
+            "WHERE relation IS NOT NULL GROUP BY relation ORDER BY count(*) DESC LIMIT 10"
+        )
+        locks_by_relation = [{'relation': r[0], 'count': r[1]} for r in dcur.fetchall()]
+        dconn.close()
+        return {
+            'max_locks_per_transaction': max_locks,
+            'max_connections': max_conns,
+            'sessions': sessions,
+            'total_locks': total_locks,
+            'top_locked_relations': locks_by_relation,
+        }
+    except Exception as e:
+        return {'diagnostic_connection_failed': str(e)}
+
+
 def _load_valid_keys(sconn: sqlite3.Connection, table: str, column: str) -> set:
     try:
         cur = sconn.execute(f"SELECT {column} FROM {table}")
@@ -407,6 +453,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                     'skip_reasons': dict(skip_reasons),
                     'incomplete_connection_lost': True,
                 }
+                report['connection_loss_diagnostics'] = _diagnose_connection_loss(database_url)
                 raise BackfillFatalError(
                     f"lost the Postgres connection mid-table ({table}: "
                     f"{inserted}/{source_count} inserted before the drop): {e}",
