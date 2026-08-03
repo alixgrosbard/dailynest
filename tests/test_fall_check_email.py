@@ -21,6 +21,8 @@ os.environ.setdefault('SECRET_KEY', 'test')
 from email_service import (
     build_fall_check_email, FALL_CHECK_SUBJECT, FALL_CHECK_INTRO,
     build_fall_check_no_kids_email, FALL_CHECK_NO_KIDS_SUBJECT,
+    FALL_CHECK_NO_KIDS_CALLOUT, FALL_CHECK_SMS_CARD_TITLE,
+    FALL_CHECK_SMS_CARD_BODY,
     FALL_CHECK_EDIT_URL, FALL_CHECK_SMS_URL, FALL_CHECK_ADD_CHILD_URL,
 )
 
@@ -388,11 +390,44 @@ class TestNoKidsVariant:
             assert 'is starting' not in blob
             assert "confirm we have your kids right" not in blob
 
-    def test_primary_cta_is_add_a_child(self):
+    def test_primary_cta_points_at_add_a_child(self):
         _s, html, text = build_fall_check_no_kids_email('Priya')
         assert FALL_CHECK_ADD_CHILD_URL in html
         assert FALL_CHECK_ADD_CHILD_URL in text
-        assert 'Add your kids' in text
+
+    def test_primary_button_says_go_to_dashboard(self):
+        # Founder rewording 2026-08-03: button label changed from "Add your
+        # kids" to "Go to Dashboard"; same destination.
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert 'Go to Dashboard' in html
+        assert 'Go to Dashboard' in text
+
+    def test_add_your_kids_sentence_is_its_own_boxed_callout(self):
+        # Founder direction 2026-08-03: pulled out of the intro paragraph
+        # into its own bordered box, matching the capability-card style.
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert FALL_CHECK_NO_KIDS_CALLOUT in html
+        assert FALL_CHECK_NO_KIDS_CALLOUT in text
+        # The intro paragraph itself no longer carries this sentence.
+        intro_only = html.split('Hi Priya,')[1].split(
+            'border-left')[0]
+        assert 'Add your kids' not in intro_only
+
+    def test_button_appears_before_the_text_us_callout(self):
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        for blob in (html, text):
+            button_pos = blob.index('Go to Dashboard')
+            sms_pos = blob.index('Text us')
+            assert button_pos < sms_pos
+
+    def test_sms_card_text_matches_the_has_kids_version(self):
+        # "The text copy should be the same as the original version"
+        # (2026-08-03): the no-kids SMS card must use the identical
+        # title/body as build_fall_check_email's card, not its own wording.
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert FALL_CHECK_SMS_CARD_TITLE in html
+        assert FALL_CHECK_SMS_CARD_BODY in html
+        assert FALL_CHECK_SMS_CARD_BODY in text
 
     def test_sms_card_present_upload_card_absent(self):
         # Uploading a calendar has no kid to attribute it to yet.

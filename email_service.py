@@ -2069,7 +2069,8 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
                               closing_line: str = None,
                               cta_label: str = None,
                               cta_url: str = None,
-                              extras_html: str = '') -> str:
+                              extras_html: str = '',
+                              hide_bottom_cta: bool = False) -> str:
     """Branded shell mirroring _build_reauth_rescue_html (cream bg, Fraunces
     two-tone headline, blue pill CTA to Settings, unsubscribe footer). No
     preview card / pricing line. No em-dashes.
@@ -2077,7 +2078,11 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
     headline_lead / headline_em / intro_line default to the September
     grade-advance copy; the early fall-check email passes its own so both
     emails share this shell without duplicating chrome. closing_line /
-    cta_label / cta_url likewise default to the Settings copy."""
+    cta_label / cta_url likewise default to the Settings copy.
+
+    hide_bottom_cta (default False, every existing caller unaffected):
+    when True, the fixed-position button at the bottom is omitted, so a
+    caller can place its own CTA earlier inside extras_html instead."""
     base_url = 'https://dailynest.io'
     safe_first = first_name or 'there'
     closing_line = closing_line or \
@@ -2095,6 +2100,14 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
         'line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">'
         + intro_line_2 + '</p>'
     ) if intro_line_2 else ''
+    bottom_cta_html = '' if hide_bottom_cta else (
+        '<div style="margin:8px 0 30px 0;">'
+        '<a href="' + cta_url + '" style="display:inline-block;'
+        'background:#4A7AE5;color:white;font-family:Nunito,sans-serif;'
+        'font-size:14px;font-weight:700;padding:13px 28px;'
+        'border-radius:100px;text-decoration:none;letter-spacing:0.2px;">'
+        + cta_label + '</a></div>'
+    )
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2147,11 +2160,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
           {closing_line}
         </p>
 
-        <div style="margin:8px 0 30px 0;">
-          <a href="{cta_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
-            {cta_label}
-          </a>
-        </div>
+        {bottom_cta_html}
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
 
@@ -2178,12 +2187,16 @@ def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
                               closing_line: str = None,
                               extras_text: str = '',
                               cta_label_text: str = None,
-                              cta_url: str = None) -> str:
+                              cta_url: str = None,
+                              hide_bottom_cta: bool = False) -> str:
     """Plain-text fallback for the grade-advance email. No em-dashes.
 
     `intro` defaults to the September grade-advance opener; the early
     fall-check email passes its own. `intro_2` is an optional second
-    paragraph (empty string = no-op, byte-identical to before)."""
+    paragraph (empty string = no-op, byte-identical to before).
+    `hide_bottom_cta` (default False, every existing caller unaffected):
+    when True, the fixed bottom "label: url" line is omitted, so a caller
+    can place its own CTA earlier inside extras_text instead."""
     safe_first = first_name or 'there'
     if intro is None:
         intro = _grade_advance_intro(bool(text_lines))
@@ -2204,8 +2217,9 @@ def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
     parts.append(closing_line or
                  "If anything's off, just reply to this email or fix it in Settings.")
     parts.append("")
-    parts.append(f"{cta_label_text or 'Open Settings'}: {cta_url or settings_url}")
-    parts.append("")
+    if not hide_bottom_cta:
+        parts.append(f"{cta_label_text or 'Open Settings'}: {cta_url or settings_url}")
+        parts.append("")
     parts.append("--")
     parts.append("DailyNest")
     parts.append(
@@ -2430,12 +2444,40 @@ FALL_CHECK_NO_KIDS_SUBJECT = "Add your kids before the school email avalanche hi
 FALL_CHECK_NO_KIDS_INTRO = (
     "Believe it or not, summer is almost over, and the back-to-school email "
     "avalanche is about to start. Right now there is nobody on your account "
-    "for us to watch for, so nothing is landing in your digest. Add your "
-    "kids and we will start reading their school email for you.")
+    "for us to watch for, so nothing is landing in your digest.")
+
+FALL_CHECK_NO_KIDS_CALLOUT = (
+    "Add your kids and we will start reading their school email for you.")
 
 FALL_CHECK_NO_KIDS_CLOSING = (
     "Takes about a minute per kid: name, school, grade. Reply to this "
     "email if you would rather we help you set it up.")
+
+
+def _fall_check_callout_html(sentence: str) -> str:
+    """A single sentence set apart in its own bordered box, same coral
+    left-rule as the capability cards but no title/CTA of its own. Used
+    when a sentence needs to read as a standalone callout rather than
+    trailing off the end of a paragraph."""
+    return (
+        '<div style="border-left:3px solid #E8726A;padding:10px 0 10px 16px;'
+        'margin:0 0 20px 0;">'
+        '<p style="font-family:Nunito,sans-serif;font-size:15px;'
+        'font-weight:700;color:#1a1a1f;line-height:1.5;margin:0;">'
+        + sentence + '</p></div>')
+
+
+def _fall_check_button_html(label: str, url: str) -> str:
+    """Same blue pill button the shared shell renders at the bottom, built
+    standalone so a caller can place it anywhere inside extras_html instead
+    (paired with hide_bottom_cta=True on the shell call)."""
+    return (
+        '<div style="margin:8px 0 26px 0;">'
+        '<a href="' + url + '" style="display:inline-block;'
+        'background:#4A7AE5;color:white;font-family:Nunito,sans-serif;'
+        'font-size:14px;font-weight:700;padding:13px 28px;'
+        'border-radius:100px;text-decoration:none;letter-spacing:0.2px;">'
+        + label + '</a></div>')
 
 
 def build_fall_check_no_kids_email(first_name: str) -> tuple:
@@ -2447,28 +2489,37 @@ def build_fall_check_no_kids_email(first_name: str) -> tuple:
     empty kid block, because there is nothing to confirm and the ask is
     different (add, not verify).
 
-    Leads with adding a child rather than the SMS feature, because a family
-    with no kids registered gets zero value from every other part of the
-    product until this is done. SMS is still named, since it applies
-    regardless of whether kids are added yet. No upload-calendar card: with
-    no kid to attribute a calendar to, that card would be confusing here.
+    Layout per founder direction (2026-08-03): the 'add your kids' ask is
+    its own boxed callout, not the tail of the intro paragraph. The primary
+    button reads 'Go to Dashboard' (same /settings/children#add-child
+    target as before, relabeled) and sits above the SMS callout rather than
+    at the very bottom. The SMS card uses the SAME title/body as the
+    has-kids email's card (FALL_CHECK_SMS_CARD_TITLE/BODY) rather than its
+    own separate wording, per 'the text copy should be the same as the
+    original version.' No upload-calendar card: with no kid to attribute a
+    calendar to, that card would be confusing here.
 
     Returns (subject, html, text), matching build_fall_check_email's
     contract so the admin endpoint can preview or send either variant
     through the same code path."""
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else 'there'
+    dashboard_label = 'Go to Dashboard'
+    button_html = _fall_check_button_html(
+        dashboard_label + ' &rarr;', FALL_CHECK_ADD_CHILD_URL)
+    callout_html = _fall_check_callout_html(FALL_CHECK_NO_KIDS_CALLOUT)
     sms_card_html = _fall_check_card_html(
-        'Get a text the night before',
-        "Once your kids are added, we will text you the evening before "
-        "something needs you: a form, an early dismissal, a spirit day. "
-        "You can text us things too.",
-        FALL_CHECK_SMS_URL, 'Set up on your dashboard', badge='New')
-    sms_card_text = (
-        "New: get a text the night before. Once your kids are added, we "
-        "will text you the evening before something needs you: a form, an "
-        "early dismissal, a spirit day. You can text us things too. Set it "
-        "up on your dashboard: " + FALL_CHECK_SMS_URL)
+        FALL_CHECK_SMS_CARD_TITLE, FALL_CHECK_SMS_CARD_BODY,
+        FALL_CHECK_SMS_URL, 'Opt in on your dashboard', badge='New')
+    extras_html = button_html + callout_html + sms_card_html
+
+    button_text = dashboard_label + ': ' + FALL_CHECK_ADD_CHILD_URL
+    sms_text = (
+        FALL_CHECK_SMS_CARD_TITLE + '\n' + FALL_CHECK_SMS_CARD_BODY
+        + ' Opt in on your dashboard: ' + FALL_CHECK_SMS_URL)
+    extras_text = (
+        button_text + "\n\n" + FALL_CHECK_NO_KIDS_CALLOUT + "\n\n" + sms_text)
+
     html = _build_grade_advance_html(
         safe_first, '', '',
         GRADE_ADVANCE_SETTINGS_URL,
@@ -2476,17 +2527,15 @@ def build_fall_check_no_kids_email(first_name: str) -> tuple:
         headline_em="Add your kids before the emails start.",
         intro_line=FALL_CHECK_NO_KIDS_INTRO,
         closing_line=FALL_CHECK_NO_KIDS_CLOSING,
-        cta_label='Add your kids &rarr;',
-        cta_url=FALL_CHECK_ADD_CHILD_URL,
-        extras_html=sms_card_html,
+        hide_bottom_cta=True,
+        extras_html=extras_html,
     )
     text = _build_grade_advance_text(
         safe_first, [], '',
         GRADE_ADVANCE_SETTINGS_URL, intro=FALL_CHECK_NO_KIDS_INTRO,
         closing_line=FALL_CHECK_NO_KIDS_CLOSING,
-        extras_text=sms_card_text,
-        cta_label_text='Add your kids',
-        cta_url=FALL_CHECK_ADD_CHILD_URL)
+        extras_text=extras_text,
+        hide_bottom_cta=True)
     return FALL_CHECK_NO_KIDS_SUBJECT, html, text
 
 
