@@ -743,118 +743,6 @@ _SCHOOL_COMMERCE_RE = re.compile(
 )
 
 
-# ---- MARKETING-EXPIRY: dated OFFER expiry (2026-08-03, EXPIRY_OFFER_SIGNAL) -
-# The class ("Save $20 ... expires 8/2"): promo copy whose only strong tell is a
-# deadline stamped on the OFFER. Corpus-measured before building (90d, 152
-# "expir*" rows, hand-classified): 113 pure promo / 16 program-registration-
-# with-discount / 15 real obligations / 5 security codes / 3 held credits. The
-# feared misfires ("registration expires", "waiver expires", "pass expires")
-# occur ZERO times — real obligations use the UNDATED form ("Download Seesaw
-# journal archive ... before it expires", "Renew Safe Sport Training before it
-# expires"), so a bare "expir*" rule would newly hide 14 live real items and is
-# forbidden. The dated form "expires <date>" matches 42 rows: 31 pure promo,
-# 7 program-reg-with-discount, 2 security codes, 1 held credit, 1 already-
-# hidden real obligation.
-#
-# ONE general discriminator, not a phrase list: expiry attached to something the
-# family ALREADY HOLDS (a credit / account balance, a booking or quote, a
-# verification code, a downloadable archive, a certification / training) is a
-# REAL obligation — never promo. Expiry attached to an OFFER the family does
-# not yet hold (a discount, coupon, sale, promo code, deal) is promo. Exactly
-# those two concept families; held wins over offer (bias-to-keep), and no
-# evidence of either -> no signal (bias-to-keep again).
-#
-# REGISTRATION CARVE-OUT (hub decision, final): a registration/enrollment ask
-# ("Register for Summer Session using code SUMMER10 — discount expires July 5")
-# is a REGISTRATION first — a discount rider never turns a kid-program
-# registration into promo (North Star: registration content shows). When the
-# text is a registration/enrollment ask, this signal does not apply at all.
-#
-# DATE FORM REQUIRED: "expires in 10 minutes" (security codes) is relative
-# time, not a date — it never matches, so 2FA codes are out of scope naturally.
-#
-# Because is_promotional_content returns True on ONE strong signal with no
-# second opinion downstream, all three carve-outs live INSIDE the signal.
-# Flag EXPIRY_OFFER_SIGNAL, default OFF, read at call time; OFF = byte-identical.
-
-_EXPIRY_DATE_FORM = (
-    r'(?:'
-    r'\d{1,2}\s*/\s*\d{1,2}(?:\s*/\s*\d{2,4})?'      # 7/13, 7/13/26, 7/13/2026
-    r'|\d{4}-\d{2}-\d{2}'                            # 2026-09-30
-    r'|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?'
-    r'|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?'
-    r'|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b' # September 30, Sept. 5th
-    r')'
-)
-
-# "expires 7/13", "expires on September 30", "expiring July 5", "expire on ..."
-# The date form must follow the verb directly (optionally via "on"/":") — that
-# adjacency is what excludes relative time ("expires in 10 minutes").
-_DATED_EXPIRY_RE = re.compile(
-    r'\bexpir(?:es?|ing)\b[:\s]*(?:on\s+)?' + _EXPIRY_DATE_FORM,
-    re.IGNORECASE,
-)
-
-# HELD-THING concept family: the expiring thing already belongs to the family.
-# Bare "code" is deliberately NOT here (it would shield "promo code"); only a
-# verification-flavored code is a held thing.
-_EXPIRY_HELD_RE = re.compile(
-    r'\bcredits?\b|\bbalance\b'                              # credit / balance
-    r'|\bbookings?\b|\breservations?\b|\bquotes?\b'          # booking / quote
-    r'|\b(?:verification|security|access|login|sign[\s-]?in|confirmation'
-    r'|one[\s-]?time|2fa|authentication)\s+code\b|\bpasscode\b'
-    r'|\bdownloads?\b|\bdownloadable\b|\barchives?\b'        # downloadable archive
-    r'|\bcertifications?\b|\bcertificates?\b|\btrainings?\b'
-    r'|\blicenses?\b|\bcredentials?\b',                      # certification/training
-    re.IGNORECASE,
-)
-
-# OFFER concept family: the expiring thing is a pitch the family does not hold.
-_EXPIRY_OFFER_RE = re.compile(
-    r'\bdiscounts?\b|\bcoupons?\b|\bpromos?\b|\bsales?\b|\boffers?\b|\bdeals?\b'
-    r'|\bsavings?\b|\bsave\b'
-    r'|\d{1,3}\s*%|\$\s?\d+(?:\.\d{1,2})?\s*off\b',
-    re.IGNORECASE,
-)
-
-# Registration/enrollment-ask vocabulary. No existing text-level helper covers
-# this shape (judgment_layer's notion is prose inside a model prompt;
-# camp_detection._STRONG_ENROLLMENT_RE is already-enrolled evidence;
-# _REGISTRATION_PROMO_RE above is the promo-verb OPPOSITE), so the concept is
-# stated here once, as vocabulary of the ask itself.
-_EXPIRY_REGISTRATION_RE = re.compile(
-    r'\bregist(?:er|ration)\b|\bre-?enroll(?:ment)?\b|\benroll(?:ment|ing)?\b'
-    r'|\bsign[\s-]?ups?\b|\btryouts?\b',
-    re.IGNORECASE,
-)
-
-
-def _expiry_offer_signal_enabled() -> bool:
-    """EXPIRY_OFFER_SIGNAL, read at call time (Render flip, no redeploy)."""
-    return os.environ.get('EXPIRY_OFFER_SIGNAL', '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-
-
-def is_dated_offer_expiry(text) -> bool:
-    """True when `text` carries a DATED expiry attached to an OFFER the family
-    does not hold. Held-thing evidence anywhere in the text vetoes (a credit,
-    balance, booking/quote, verification code, downloadable archive,
-    certification/training is a REAL obligation); a registration/enrollment ask
-    is exempt entirely (hub decision — a discount rider never turns a kid-program
-    registration into promo); no offer evidence -> no signal. Pure +
-    deterministic; the caller owns the flag."""
-    t = str(text or '')
-    if not t.strip():
-        return False
-    if not _DATED_EXPIRY_RE.search(t):
-        return False
-    if _EXPIRY_REGISTRATION_RE.search(t):
-        return False        # a registration ask is a registration first
-    if _EXPIRY_HELD_RE.search(t):
-        return False        # the family already holds the expiring thing
-    return bool(_EXPIRY_OFFER_RE.search(t))
-
-
 def _promo_text_of(item: Dict, item_kind: str) -> str:
     """Title + a short slice of the description, the surface the promo test
     reads. Description is included because the giveaway phrasing ("Use code
@@ -882,11 +770,6 @@ def is_promotional_content(text) -> bool:
     if _SCHOOL_COMMERCE_RE.search(t):
         return False
     if _PROMO_CONTENT_STRONG_RE.search(t):
-        return True
-    # MARKETING-EXPIRY strong signal (EXPIRY_OFFER_SIGNAL, default OFF; OFF =
-    # byte-identical). Carve-outs (registration ask, held thing, date form)
-    # live inside is_dated_offer_expiry because one strong signal decides.
-    if _expiry_offer_signal_enabled() and is_dated_offer_expiry(t):
         return True
     weak = sum(1 for rx in _PROMO_CONTENT_WEAK_RES if rx.search(t))
     return weak >= 2

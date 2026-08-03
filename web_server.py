@@ -34527,14 +34527,6 @@ _KNOWN_FLAGS = (
     # fine-print opener list to the protasis grammar. One destination, a to-do;
     # hides nothing, and a row loses only a date the source email cannot support.
     ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
-    # MARKETING-EXPIRY strong promo signal (family_filters.is_dated_offer_expiry,
-    # 2026-08-03): a DATED expiry attached to an OFFER the family does not hold
-    # counts as a strong promo signal in is_promotional_content. Held things
-    # (credit/balance, booking/quote, verification code, downloadable archive,
-    # certification/training) veto; a registration/enrollment ask is exempt
-    # entirely; relative expiry ("in 10 minutes") never matches. Corpus-backed
-    # (90d, 152 rows). Default OFF = byte-identical.
-    ('EXPIRY_OFFER_SIGNAL', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),
