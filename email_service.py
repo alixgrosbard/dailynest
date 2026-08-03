@@ -2197,6 +2197,7 @@ def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
         parts.append("")
     if unknown_para_text:
         parts.append(unknown_para_text)
+        parts.append("")
     if extras_text:
         parts.append(extras_text)
         parts.append("")
