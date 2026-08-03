@@ -183,7 +183,11 @@ def test_html_uses_the_shared_branded_shell():
                                             'every day', '7 AM')
     html = email['html_body']
     assert '#FDF8F3' in html                      # cream page
-    assert 'logo-horizontal.svg' in html          # the brand-kit wordmark
+    # The brand-kit wordmark, as a PNG: this is an EMAIL, and Gmail does not
+    # render SVG in email. See tests/test_email_logo_is_png.py for the scan
+    # that keeps every email surface on the raster.
+    assert 'logo-horizontal-336.png' in html
+    assert 'logo-horizontal.svg' not in html
     assert 'Fraunces' in html and 'Nunito' in html
 
 

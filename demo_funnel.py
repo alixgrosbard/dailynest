@@ -48,7 +48,9 @@ COLOR_LILY = ('#F6E0DD', '#6E2C28')   # bg, text — kid pill
 COLOR_ETHAN = ('#DDE6F0', '#2C4A6E')
 COLOR_FAMILY = ('#E8E4DC', '#5A4A3A')
 
-LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal.svg'
+# PNG, not SVG: this is an email shell and Gmail does not render SVG in email.
+# Generated from logo-horizontal.svg by scripts/build_logo_png.py.
+LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
 
 DEFAULT_BASE_URL = os.environ.get('PUBLIC_BASE_URL', 'https://dailynest.io')
 
@@ -512,7 +514,7 @@ def build_briefing_html(briefing_num: int, lead: Dict,
 <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
 <tr><td class="dn-pad" style="padding:0 28px;">
 
-  <div style="margin:0 0 24px 0;line-height:0;">
+  <div style="margin:0 0 24px 0;">
     <img src="{LOGO_URL}" alt="DailyNest" width="168" height="44"
          style="display:block;width:168px;height:auto;max-width:168px;" />
   </div>

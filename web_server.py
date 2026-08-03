@@ -17913,8 +17913,8 @@ def _build_waitlist_launch_preview(first_name: str):
   <tr><td align="center" style="padding:48px 16px;">
     <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td style="padding:0 28px;">
-        <div style="margin:0 0 36px 0;line-height:0;">
-          <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest" width="168" style="display:block;width:168px;height:auto;" />
+        <div style="margin:0 0 36px 0;">
+          <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" alt="DailyNest" width="168" style="display:block;width:168px;height:auto;" />
         </div>
         <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">We're live</div>
         <h1 style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:36px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.7px;">
@@ -18190,8 +18190,8 @@ def _build_rescue_email_html(first_name: str, base_url: str,
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -18819,8 +18819,8 @@ def admin_send_waitlist_launch():
     <table role=\"presentation\" class=\"dn-container\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:560px;max-width:100%;\">
       <tr><td class=\"dn-pad\" style=\"padding:0 28px;\">
 
-        <div style=\"margin:0 0 36px 0;line-height:0;\">
-          <img src=\"https://dailynest.io/static/brand/logo-horizontal.svg\" alt=\"DailyNest\"
+        <div style=\"margin:0 0 36px 0;\">
+          <img src=\"https://dailynest.io/static/brand/logo-horizontal-336.png\" alt=\"DailyNest\"
                width=\"168\" height=\"44\"
                style=\"display:block;width:168px;height:auto;max-width:168px;\" />
         </div>
@@ -19031,8 +19031,8 @@ def admin_send_waitlist_postlaunch():
     <table role=\"presentation\" class=\"dn-container\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:560px;max-width:100%;\">
       <tr><td class=\"dn-pad\" style=\"padding:0 28px;\">
 
-        <div style=\"margin:0 0 36px 0;line-height:0;\">
-          <img src=\"https://dailynest.io/static/brand/logo-horizontal.svg\" alt=\"DailyNest\"
+        <div style=\"margin:0 0 36px 0;\">
+          <img src=\"https://dailynest.io/static/brand/logo-horizontal-336.png\" alt=\"DailyNest\"
                width=\"168\" height=\"44\"
                style=\"display:block;width:168px;height:auto;max-width:168px;\" />
         </div>
