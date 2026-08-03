@@ -81,9 +81,61 @@ accounts for every one of these 19 rows (they were already being skipped, just f
 
 ---
 
-## Rehearsal execute — pending
+## Rehearsal execute — three attempts, three real bugs found, root cause of the third unconfirmed
 
-Not yet run. Per Condition 3, this needs a founder-triggered quiet window outside the
-6:30-8:30 AM/PM ET digest-send windows. Once Alix triggers it, this section gets the row-count
-parity report, the skip log diff against the dry run's prediction, and both databases
-enumerated by the same queries per the charter's Checkpoint 2 definition.
+Alix ran `--execute` against `dailynest_dev_pg` three times on 2026-08-03, each in an
+Alix-triggered window. Each attempt surfaced a genuine bug in the backfill script, fixed and
+pushed to `main` between attempts. None of these are data-integrity problems — SQLite (the
+source) is opened read-only and was never at risk; each finding is about the script's own
+robustness against a multi-hour, ~490k-row run.
+
+**Attempt 1 — dropped connection double-faults the whole run.** Died with `psycopg2.
+OperationalError: SSL SYSCALL error: EOF detected` mid-table, then crashed a SECOND time
+inside its own exception handler trying `ROLLBACK TO SAVEPOINT` on the now-dead connection
+(`psycopg2.InterfaceError: cursor already closed`) — an unhandled top-level traceback either
+way, no partial report written. Fix (`2880ea7`, cherry-picked to main as `2d1dc11`): split
+per-row errors into `CONNECTION_FATAL_ERRORS` (OperationalError/InterfaceError — the socket
+itself is gone, stop the run cleanly and write a partial report) versus ordinary per-row
+errors (unaffected, still go through the existing SAVEPOINT-rollback-and-continue path).
+Added resumability: since each table commits as one transaction, a retry now detects a
+table that's already fully migrated (dest count >= source count) and skips it instead of
+re-attempting inserts that would all fail as duplicates. Also fixed a latent, unrelated bug
+surfaced while building the local test case: `_topological_order` was given every FK in the
+full Postgres schema rather than just edges between tables this run actually backfills, so a
+Postgres-only table's FK to a common table raised a `KeyError`. All three confirmed locally
+against real Postgres before pushing (see commit body for exact test evidence).
+
+**Attempt 2 — one giant transaction per table exhausts the lock table.** Got past the
+connection-drop bug cleanly (no double-fault), then failed on `claude_calls` (155,215 rows):
+`out of shared memory... increase max_locks_per_transaction`. `batch_size` was already a
+`run_backfill()` parameter (default 500) but never wired in — one SAVEPOINT per row inside a
+single uncommitted transaction across a table that size outgrows Postgres's lock table long
+before any row-count limit. Fix (`07c1db6`, cherry-picked as `3e3f310`... pushed to main):
+commit every `batch_size` rows, not just once at table end. Tested locally: a table
+pre-seeded with a partial prior commit (simulating a batch that landed before an
+interruption) re-runs cleanly through the existing duplicate-key handling, no new crash
+surface.
+
+**Attempt 3 — same table, same error, but NOT the same cause.** Failed on `claude_calls`
+again, this time with `0/155,392 inserted` — meaning it died on essentially the very first
+row, before even one batch of 500 could accumulate. This rules out the batch-commit fix as
+the explanation for attempt 3's failure specifically (that fix addresses accumulation WITHIN
+a transaction, and there was no accumulation yet). `claude_calls` has no foreign keys and
+only 3 lightweight indexes (`pg_constraint`/`pg_indexes` checked directly) — a single insert
+there needing a meaningful share of a 6,592-slot lock pool (`max_locks_per_transaction=64` x
+`max_connections=103`) is implausible on its own. Points at something concurrent on the
+server at that exact moment, not `claude_calls` itself. Tried to reproduce locally via a real
+`pg_terminate_backend` kill mid-run against a 400k-row table; local Postgres is fast enough
+that the race window was missed both times. **Root cause not confirmed as of this writing.**
+
+Rather than keep guessing, added `_diagnose_connection_loss()` (`f1d907c`, pushed as
+`bef533f`): on any `CONNECTION_FATAL_ERRORS`, opens a fresh connection (the dead one can't be
+queried) and snapshots `pg_stat_activity` (all sessions, ages, in-flight queries), total
+`pg_locks` count, and the top locked relations, into the report. Verified directly against
+real Postgres that the function returns sensible data without erroring. If attempt 4 fails
+the same way, the report will show who else was connected and what they were doing —
+converting an unconfirmed hypothesis into either a confirmed cause or a ruled-out one.
+
+**Status:** paused. Alix is holding further deploys/attempts for a later window. Nothing
+here blocks the pause — SQLite remains untouched and authoritative regardless of how many
+rehearsal attempts happen.
