@@ -2711,6 +2711,14 @@ def count_invented_name_attributions(parsed_data, known_children,
 EVIDENCE_NAMED_IN_SOURCE = 'named_in_source'
 EVIDENCE_SINGLE_KID = 'single_kid_household'
 EVIDENCE_ENROLLED_PROGRAM = 'enrolled_program'
+# RELATIONSHIP LEDGER (2026-08-03): the tagged kid is bound to this email's
+# org in family_ledger (one historical receipt/waiver naming the kid). Sits
+# with named_in_source/enrolled_program ABOVE 'inferred' — a ledger label is
+# grounded in a real historical email, not a sender prior, so the planned
+# "strip low-evidence inferred" cleanup can proceed without stripping these.
+# Only stamped when the caller passes ledger entries (flag lives at the
+# caller); absent entries = byte-identical classification.
+EVIDENCE_LEDGER_BINDING = 'ledger_binding'
 EVIDENCE_USER_BINDING = 'user_binding'
 EVIDENCE_INFERRED = 'inferred'
 
@@ -2730,7 +2738,8 @@ def _evidence_source_text(it, source_lookup):
 
 
 def classify_attribution_evidence(it, first_names, children, source_lookup,
-                                  user_bindings, single_kid):
+                                  user_bindings, single_kid,
+                                  ledger_entries=None):
     """The evidence class for ONE settled item. Returns one of the EVIDENCE_*
     constants, or None when the item names no kid at all (Family/Unknown/blank —
     the bar already handles those via the Unknown path, so there's nothing to
@@ -2777,6 +2786,32 @@ def classify_attribution_evidence(it, first_names, children, source_lookup,
             for k in cur_kids):
         return EVIDENCE_ENROLLED_PROGRAM
 
+    # 3.5. LEDGER BINDING — the email's org is in the household's Relationship
+    #    Ledger and every tagged kid is bound to it there (a real historical
+    #    receipt/waiver named the kid). Only runs when the caller passed
+    #    ledger entries (the LEDGER_KID_ATTRIBUTION flag lives at the caller),
+    #    so legacy calls are byte-identical. Sits between enrolled_program and
+    #    user_binding per the build spec.
+    if ledger_entries:
+        try:
+            import family_ledger as _fl
+            _title = (it.get('title') or it.get('task')
+                      or it.get('change') or it.get('item') or '')
+            _matched = _fl.ledger_orgs_for_email(
+                ledger_entries, sender, subject, _title)
+            _bound = set()
+            for _m in _matched:
+                for _k in _fl.kids_bound_to_org(ledger_entries,
+                                                _m.get('org_key')):
+                    _bound.add(_k.split()[0].lower())
+                    _bound.add(_k.lower())
+            if _bound and all(
+                    (k.split()[0].lower() in _bound or k.lower() in _bound)
+                    for k in cur_kids):
+                return EVIDENCE_LEDGER_BINDING
+        except Exception:
+            pass  # fail-open to the remaining classes
+
     # 4. USER BINDING — the parent has explicitly corrected this sender's domain
     #    to (one of) the tagged kid(s). Authoritative even without an in-email
     #    name. Auto-inferred bindings are excluded upstream (correction-only map).
@@ -2799,7 +2834,7 @@ def classify_attribution_evidence(it, first_names, children, source_lookup,
 
 
 def stamp_attribution_evidence(parsed_data, known_children, source_lookup=None,
-                               user_bindings=None):
+                               user_bindings=None, ledger_entries=None):
     """Stamp '_attribution_evidence' on every attributed item (events,
     action_items, items_to_bring, schedule_changes, coming_up) AFTER attribution
     settles. Fills the pending_events/action_items.attribution_evidence column on
@@ -2830,7 +2865,8 @@ def stamp_attribution_evidence(parsed_data, known_children, source_lookup=None,
                 try:
                     ev = classify_attribution_evidence(
                         it, first_names, children, source_lookup,
-                        user_bindings, single_kid)
+                        user_bindings, single_kid,
+                        ledger_entries=ledger_entries)
                 except Exception:
                     ev = None
                 if ev:

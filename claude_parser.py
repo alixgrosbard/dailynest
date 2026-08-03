@@ -5975,9 +5975,30 @@ class ClaudeParser:
                             self.user_id) or {}
                 except Exception as _bind_e:
                     print(f"[evidence-bar] binding fetch skipped (non-fatal): {_bind_e}")
+                # RELATIONSHIP LEDGER consumer 2 (LEDGER_KID_ATTRIBUTION,
+                # default OFF): pass the household's ledger entries so a kid
+                # bound to this email's org in family_ledger stamps
+                # 'ledger_binding' (above 'inferred') instead of reading as a
+                # sender-prior guess. No entries passed = byte-identical
+                # classification. Fail-open.
+                _ev_ledger = None
+                try:
+                    def _lk_on(name):
+                        return (os.environ.get(name) or '').strip().lower() \
+                            in ('1', 'true', 'yes', 'on')
+                    if (_lk_on('LEDGER_ENABLED')
+                            and _lk_on('LEDGER_KID_ATTRIBUTION')
+                            and self.db and self.user_id and hasattr(
+                                self.db, 'get_ledger_entries_for_user')):
+                        _ev_ledger = self.db.get_ledger_entries_for_user(
+                            self.user_id) or None
+                except Exception as _fl_e:
+                    print(f"[evidence-bar] ledger fetch skipped (non-fatal): "
+                          f"{_fl_e}")
                 _ev_tally = stamp_attribution_evidence(
                     all_results, self.known_children or [],
-                    source_lookup=_ev_lookup, user_bindings=_ev_bindings)
+                    source_lookup=_ev_lookup, user_bindings=_ev_bindings,
+                    ledger_entries=_ev_ledger)
                 if _ev_tally:
                     print(f"[evidence-bar] stamped: {_ev_tally}")
             except Exception as _ev_e:

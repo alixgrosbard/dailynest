@@ -1609,8 +1609,15 @@ Return ONLY the JSON, no other text."""
                     # (recoverable) instead of bypassing them — this is the Art
                     # Farm / MyGym leak. 'registered' (the family's actual enrolled
                     # camp) is precise and never yields.
+                    # LEDGER_BEATS_MARKETING (consumer 3): a household-ledger
+                    # org never yields to the marketing tiers — the family
+                    # provably transacts with it, so its 'Week 1 Start' mail
+                    # is logistics, not spam. Fail-open (exempt=False keeps
+                    # today's guard).
                     if (_camp_marketing_guard_enabled()
                             and _camp_why in ('sender', 'logistics')
+                            and not self._ledger_org_exempt(
+                                sender, email.get('subject', '') or '')
                             and self._is_camp_shaped_marketing(
                                 sender, email.get('subject', '') or '',
                                 email.get('snippet', '') or '')):
@@ -1736,7 +1743,13 @@ Return ONLY the JSON, no other text."""
                 _mk_text = re.sub(
                     r'[^a-z0-9]', '',
                     f"{email.get('subject') or ''} {email.get('snippet') or ''}".lower())
-                if _mkt_drop(sender, _mk_text, getattr(self, '_enrolled_tokens', set())):
+                if _mkt_drop(sender, _mk_text,
+                             getattr(self, '_enrolled_tokens', set())) \
+                        and not self._ledger_org_exempt(
+                            sender, email.get('subject', '') or ''):
+                    # (LEDGER_BEATS_MARKETING: a ledger org is exempt from
+                    # the strict marketing drop — same rationale as the camp
+                    # guard exemption above. OFF = byte-identical.)
                     print(
                         f"[Scanner] tier=marketing_strict user={(self.user_id or '')[:8]} "
                         f"sender={sender[:60]!r} "
@@ -2166,6 +2179,38 @@ Return ONLY the JSON, no other text."""
         'theartfarms.com', 'mygym.com', 'thelittlegym.com', 'mmanewyorkcity.com',
     })
 
+    def _ledger_org_exempt(self, sender: str, subject: str = '') -> bool:
+        """RELATIONSHIP LEDGER consumer 3 (LEDGER_BEATS_MARKETING, default
+        OFF): True iff this email's org is in the household's Ledger with an
+        ENROLLMENT-GRADE row — the family provably transacts with it, so the
+        marketing guards must not fire (ledger membership beats sender-shape
+        heuristics; the general form of the Heather/Art Farm pair). Entries
+        are cached per scan. Fail-open False = guards behave as today."""
+        try:
+            if not _ledger_beats_marketing_enabled():
+                return False
+            if not self.db or not self.user_id:
+                return False
+            entries = getattr(self, '_ledger_enrolled_entries', None)
+            if entries is None:
+                entries = []
+                if hasattr(self.db, 'get_ledger_entries_for_user'):
+                    import family_ledger as _fl
+                    entries = [
+                        e for e in (self.db.get_ledger_entries_for_user(
+                            self.user_id) or [])
+                        if (e.get('evidence_kind') or '')
+                        in _fl.ENROLLMENT_GRADE_KINDS]
+                self._ledger_enrolled_entries = entries
+            if not entries:
+                return False
+            import family_ledger as _fl
+            return bool(_fl.ledger_orgs_for_email(
+                entries, sender or '', subject or '', ''))
+        except Exception as e:
+            print(f"[Scanner] ledger exemption check failed (non-fatal): {e}")
+            return False
+
     @staticmethod
     def _is_camp_shaped_marketing(sender: str, subject: str, snippet: str) -> bool:
         """True iff this camp-shaped email is actually MARKETING/promotional. Three
@@ -2178,9 +2223,24 @@ Return ONLY the JSON, no other text."""
         include as before). The guard never yields a registered/detected camp, so a
         vendor that is also a real camp stays protected for enrolled families."""
         snd = (sender or '').lower()
-        for dom in SmartScanner._CAMP_MARKETING_VENDOR_DOMAINS:
-            if dom in snd:
-                return True
+        # GATED RETIREMENT of the vendor-domain list (ledger build, 2026-08-03).
+        # The spec deletes _CAMP_MARKETING_VENDOR_DOMAINS outright, but with
+        # the ledger OFF nothing else catches the clean-titled vendor blast
+        # ('Week 1 Start, Theme: Time Machine' — no promo vocabulary, not on
+        # the general marketing list), so deleting it would regress the OFF
+        # state. Instead: the list is consulted ONLY while
+        # LEDGER_BEATS_MARKETING is off. When the flag is ON, ledger
+        # membership is the authority — an enrolled family's org is exempted
+        # at the call site (the conditional-venue fix this list's own comment
+        # worries about), the founder's named negative case ('Register for
+        # Summer Camp' solicitations) stays caught by the promo/registration
+        # detectors below, and the clean-titled residue is the judge's
+        # semantic call. Delete the frozenset for real once the ON state has
+        # a proven broadcast detector.
+        if not _ledger_beats_marketing_enabled():
+            for dom in SmartScanner._CAMP_MARKETING_VENDOR_DOMAINS:
+                if dom in snd:
+                    return True
         try:
             from attribution_rules import is_marketing_sender
             if is_marketing_sender(sender):

@@ -262,3 +262,188 @@ class TestAugmentChildren:
                     "evidence_kind": "payment", "kid_name": "Lucie"}]
         fl.augment_children_with_ledger(children, entries)
         assert children[0]["activities"] == []
+
+
+# ---------------------------------------------------------------------------
+# Consumer 2 — render context + the 'ledger_binding' evidence stamp
+# ---------------------------------------------------------------------------
+
+class TestDigestContextAugmentation:
+    def _sender(self, db, uid):
+        import digest_sender as dsm
+        ds = dsm.DigestSender.__new__(dsm.DigestSender)
+        ds.db = db
+        ds.user_id = uid
+        return ds
+
+    def test_flag_chaining(self, monkeypatch):
+        import digest_sender as dsm
+        assert dsm._ledger_kid_attribution_enabled() is False
+        monkeypatch.setenv("LEDGER_KID_ATTRIBUTION", "1")
+        assert dsm._ledger_kid_attribution_enabled() is False
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        assert dsm._ledger_kid_attribution_enabled() is True
+
+    def test_off_context_unaugmented(self, db, founder):
+        _seed_miss_rachel(db, founder)
+        ds = self._sender(db, founder)
+        children, _, _ = ds._v2_enrollment_context()
+        for c in children:
+            assert "Dance with Miss Rachel" not in (c.get("activities") or [])
+
+    def test_on_context_augments_lucie(self, db, founder, monkeypatch):
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        monkeypatch.setenv("LEDGER_KID_ATTRIBUTION", "1")
+        _seed_miss_rachel(db, founder)
+        ds = self._sender(db, founder)
+        children, _, _ = ds._v2_enrollment_context()
+        lucie = next(c for c in children
+                     if str(c.get("name") or "").startswith("Lucie"))
+        jack = next(c for c in children
+                    if str(c.get("name") or "").startswith("Jack"))
+        assert "Dance with Miss Rachel" in (lucie.get("activities") or [])
+        assert "Dance with Miss Rachel" not in (jack.get("activities") or [])
+
+
+class TestLedgerBindingStamp:
+    FIRSTS = [("lucie", "Lucie"), ("jack", "Jack")]
+    ENTRIES = [{"org_key": "n:dance-rachel",
+                "org_name": "Dance with Miss Rachel",
+                "evidence_kind": "payment", "kid_name": "Lucie"}]
+    ITEM = {"child": "Lucie",
+            "title": "Dance with Miss Rachel - UWS Fall Session",
+            "source_sender": "hello@studio-mailer.com",
+            "source_subject": "Fall Session"}
+
+    def test_stamps_ledger_binding_when_entries_passed(self):
+        from attribution_rules import (classify_attribution_evidence,
+                                       EVIDENCE_LEDGER_BINDING)
+        got = classify_attribution_evidence(
+            dict(self.ITEM), self.FIRSTS, [], None, {}, False,
+            ledger_entries=self.ENTRIES)
+        assert got == EVIDENCE_LEDGER_BINDING
+
+    def test_no_entries_byte_identical_inferred(self):
+        from attribution_rules import (classify_attribution_evidence,
+                                       EVIDENCE_INFERRED)
+        got = classify_attribution_evidence(
+            dict(self.ITEM), self.FIRSTS, [], None, {}, False)
+        assert got == EVIDENCE_INFERRED
+
+    def test_unbound_kid_not_stamped(self):
+        # Jack tagged, but the ledger binds only Lucie -> no ledger stamp.
+        from attribution_rules import (classify_attribution_evidence,
+                                       EVIDENCE_LEDGER_BINDING)
+        item = dict(self.ITEM, child="Jack")
+        got = classify_attribution_evidence(
+            item, self.FIRSTS, [], None, {}, False,
+            ledger_entries=self.ENTRIES)
+        assert got != EVIDENCE_LEDGER_BINDING
+
+    def test_named_in_source_still_wins(self):
+        # The stamp sits BELOW named_in_source: a kid literally named in the
+        # source keeps the strongest class.
+        from attribution_rules import (classify_attribution_evidence,
+                                       EVIDENCE_NAMED_IN_SOURCE)
+        item = dict(self.ITEM,
+                    source_subject="Lucie's Fall Session confirmation")
+        got = classify_attribution_evidence(
+            item, self.FIRSTS, [], None, {}, False,
+            ledger_entries=self.ENTRIES)
+        assert got == EVIDENCE_NAMED_IN_SOURCE
+
+
+# ---------------------------------------------------------------------------
+# Consumer 3 — ledger beats marketing (and the GATED vendor-list retirement)
+# ---------------------------------------------------------------------------
+
+class TestLedgerBeatsMarketing:
+    def _scanner(self, db, uid):
+        import smart_scanner as ssm
+        sc = ssm.SmartScanner.__new__(ssm.SmartScanner)
+        sc.db = db
+        sc.user_id = uid
+        return sc
+
+    def test_flag_chaining(self, monkeypatch):
+        import smart_scanner as ssm
+        assert ssm._ledger_beats_marketing_enabled() is False
+        monkeypatch.setenv("LEDGER_BEATS_MARKETING", "1")
+        assert ssm._ledger_beats_marketing_enabled() is False
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        assert ssm._ledger_beats_marketing_enabled() is True
+
+    def test_off_vendor_list_still_live(self):
+        # THE OFF STATE MUST NOT REGRESS: with the ledger dark, the scoped
+        # vendor list still catches the clean-titled leak it exists for.
+        from smart_scanner import SmartScanner
+        assert SmartScanner._is_camp_shaped_marketing(
+            "noreply@email.theartfarms.com",
+            "Week 1 Start, Theme: Time Machine", "See you at camp!") is True
+
+    def test_on_art_farm_solicitation_stays_marketing(self, monkeypatch):
+        # HEATHER x ART FARM with the flag ON and the vendor list retired:
+        # the founder's named negative case ('Register for Summer Camp')
+        # stays caught by the ORDINARY promo/registration detectors — this
+        # is what proves the gated retirement safe in the ON state.
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        monkeypatch.setenv("LEDGER_BEATS_MARKETING", "1")
+        from smart_scanner import SmartScanner
+        assert SmartScanner._is_camp_shaped_marketing(
+            "hello@theartfarms.com",
+            "Register for Summer Camp — spots filling!",
+            "Limited spots, sign up today") is True
+
+    def test_exempt_false_without_ledger_entry(self, db, monkeypatch):
+        # Heather: no Art Farm evidence -> no exemption -> guards fire.
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        monkeypatch.setenv("LEDGER_BEATS_MARKETING", "1")
+        uid = db.create_user("heather2@example.com", "google-h2")
+        sc = self._scanner(db, uid)
+        assert sc._ledger_org_exempt(
+            "hello@theartfarms.com", "Register for Summer Camp") is False
+
+    def test_exempt_true_for_enrolled_org(self, db, monkeypatch):
+        # The conditional-venue fix: a family that PAID MyGym gets MyGym's
+        # mail even though mygym.com sat on the old vendor list.
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        monkeypatch.setenv("LEDGER_BEATS_MARKETING", "1")
+        uid = db.create_user("mygymfam@example.com", "google-mg")
+        db.add_ledger_evidence(
+            user_id=uid, org_key="d:mygym.com", evidence_kind="payment",
+            org_domain="mygym.com", evidence_email_id="g-pay-1")
+        sc = self._scanner(db, uid)
+        assert sc._ledger_org_exempt(
+            "camp@mygym.com", "Summer Camp: Space Explorers") is True
+
+    def test_mention_only_org_not_exempt(self, db, monkeypatch):
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        monkeypatch.setenv("LEDGER_BEATS_MARKETING", "1")
+        uid = db.create_user("mentionfam@example.com", "google-mn")
+        db.add_ledger_evidence(
+            user_id=uid, org_key="d:mygym.com", evidence_kind="mention",
+            org_domain="mygym.com", evidence_email_id="g-m-1")
+        sc = self._scanner(db, uid)
+        assert sc._ledger_org_exempt("camp@mygym.com", "promo") is False
+
+    def test_exempt_false_when_flag_off_even_with_entry(self, db):
+        uid = db.create_user("offfam@example.com", "google-off")
+        db.add_ledger_evidence(
+            user_id=uid, org_key="d:mygym.com", evidence_kind="payment",
+            org_domain="mygym.com", evidence_email_id="g-p-2")
+        sc = self._scanner(db, uid)
+        assert sc._ledger_org_exempt("camp@mygym.com", "anything") is False
+
+    def test_exempt_fail_open_on_db_error(self, monkeypatch):
+        monkeypatch.setenv("LEDGER_ENABLED", "1")
+        monkeypatch.setenv("LEDGER_BEATS_MARKETING", "1")
+        import smart_scanner as ssm
+
+        class _BoomDB:
+            def get_ledger_entries_for_user(self, uid):
+                raise RuntimeError("boom")
+
+        sc = ssm.SmartScanner.__new__(ssm.SmartScanner)
+        sc.db = _BoomDB()
+        sc.user_id = "u1"
+        assert sc._ledger_org_exempt("camp@mygym.com", "x") is False
