@@ -22097,6 +22097,47 @@ def admin_blog_draft_next():
         return {'error': f'Blog draft failed: {e}'}, 500
 
 
+@app.route('/admin/blog/publish', methods=['GET', 'POST'])
+def admin_blog_publish():
+    """
+    Approve & Publish: takes a single Approved row from the Blog Posts
+    Notion database and commits a new blog_posts.py entry to main via the
+    GitHub API. Deploy stays manual — a commit here is not live until the
+    next Render Manual Deploy.
+
+    Staggering: refuses to publish (unless force=1) if the last publish
+    was under blog_publisher.MIN_DAYS_BETWEEN_PUBLISHES days ago.
+
+    Usage:
+      ?key=...&page_id=...              -> dry run (default, no writes)
+      ?key=...&page_id=...&execute=1    -> publish for real
+      ?key=...&page_id=...&execute=1&force=1  -> bypass the stagger cooldown
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    page_id = (request.values.get('page_id') or '').strip()
+    if not page_id:
+        return {'error': 'missing required param: page_id'}, 400
+
+    execute = (request.values.get('execute') or '').strip() in ('1', 'true', 'yes')
+    force = (request.values.get('force') or '').strip() in ('1', 'true', 'yes')
+
+    try:
+        import blog_publisher
+        if not execute:
+            return blog_publisher.preview_publish(page_id), 200
+        result = blog_publisher.publish_post(page_id, force=force)
+        status_code = 200 if result.get('status') == 'published' else 400
+        return result, status_code
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Publish failed: {e}'}, 500
+
+
 @app.route('/admin/blog/debug')
 def admin_blog_debug():
     """
