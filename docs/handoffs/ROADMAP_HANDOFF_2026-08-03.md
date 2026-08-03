@@ -61,6 +61,26 @@ row THE SAME SESSION (What / Date / Type / Status / Commit / Theme / AI Summary
 completion, a Backlog row for anything named-but-deferred. If it touched the
 product and isn't in Notion, it didn't ship.
 
+## NO PATCHES — we are building a better brain
+
+Founder's standing directive, said in her own words twice today ("I don't want
+another patch"). The failure mode this codebase keeps paying for is the patch
+tower: a phrase list for this week's bug, an allowlist for that customer, an
+N+1th scanner tier. Every one of those makes the system dumber and harder to
+change. The goal is the opposite: fewer, more general rules that UNDERSTAND —
+deadline-vs-occurrence instead of a "save the date" phrase list; a relationship
+ledger instead of per-sender special cases; grammar instead of an opener
+vocabulary.
+
+Operating test for every fix: **does the rule count go DOWN or stay flat?**
+Tonight's save-the-date fix removed three narrow rules and added one general
+one. That is the standard. If a fix needs a new keyword list, a hardcoded name,
+a domain allowlist, or a special case for one customer — stop, find the class,
+fix the class. The CONVERGENCE_PLAN moratorium (no new scanner
+tier/filter/guard without deleting one) is the enforcement mechanism; this is
+the reason behind it. When a builder's report says "no special case was
+forced on me," that is the success signal.
+
 ## The North Star (founder's words, in session memory as `north-star-never-filter-plausible-kid-content`)
 
 "You can't filter things out like that when they could obviously apply to my
