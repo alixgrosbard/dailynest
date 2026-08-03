@@ -33,6 +33,12 @@ test_no_unsanctioned_deadline_strip_sites scans the repo and FAILS on a fourth
 site. That scan, and not an adjacency rule, is the mechanism: instance 3 nulls
 the deadline in SQL, so a Python-AST "is parent_actionable set nearby" check
 would not have found it.
+
+SECTION 5 ADDS THE OTHER HALF: MINTS. Everything above concerns a row that
+arrived DATED and had its date taken away. The larger population is rows MINTED
+undated with no parent_actionable at all — 969 of them in prod on 2026-08-03,
+across 45 customers, against the 11 the strip class ever produced. Same silent
+delete, opposite direction. See todo_promotion's UNDATED-MINT INVARIANT block.
 """
 import datetime
 import os
@@ -370,3 +376,194 @@ def test_every_known_strip_pass_routes_through_the_chokepoint():
         assert 'strip_action_deadline(' in src, (
             f'{fn.__module__}.{fn.__name__} no longer routes its deadline strip '
             'through todo_promotion.strip_action_deadline')
+
+
+# --------------------------------------------------------------------------- #
+# 5 — THE OTHER HALF: MINTS, not strips
+#
+# The scan above only ever sees a row that ARRIVED dated and had its date taken
+# away. It is blind to the far larger population: rows MINTED undated with no
+# parent_actionable on them at all. Measured against prod 2026-08-03 — 969 such
+# rows, 45 customers, ~41% real parent obligations — versus the 11 rows the
+# strip class ever produced.
+#
+# WHY THIS IS AN AST SCAN AND NOT A GREP. A text grep for "an action built
+# without parent_actionable" was measured at 29 false positives in 32 hits: the
+# codebase is full of dicts that carry a 'task' key and are READ shapes, not
+# mints (admin diagnostic payloads, QA projections, recall-review rows). The
+# discriminator that separates them cleanly is whether the author WROTE OUT an
+# undated deadline: `'deadline': None` next to `'task'` is an unambiguous
+# declaration that this dict is an undated action item, and no read projection
+# in the repo does that. On the current tree this rule has ZERO hits, so a new
+# one is signal.
+#
+# DELIBERATELY PRECISION-OVER-RECALL. A dict whose deadline is a dynamic
+# expression (`'deadline': item.get('deadline')`) is NOT flagged — it may well
+# be dated, and flagging it is what made the grep useless. Those are covered at
+# runtime instead, by the durable chokepoint inside add_action_item, which is
+# the reason that chokepoint exists.
+# --------------------------------------------------------------------------- #
+
+import ast   # noqa: E402  (kept beside the scan it belongs to)
+
+# Files allowed to write a literal-undated action dict WITHOUT a
+# parent_actionable, and why. Empty on purpose: there is currently no legitimate
+# reason to mint one, and an addition here should be argued in review.
+MINT_SANCTIONED: dict = {}
+
+
+def _const_str_keys(node):
+    """{key_string: value_node} for the constant-string keys of a dict literal."""
+    out = {}
+    for k, v in zip(node.keys, node.values):
+        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+            out[k.value] = v
+    return out
+
+
+def _is_literal_undated(node):
+    return isinstance(node, ast.Constant) and (
+        node.value is None or node.value == '')
+
+
+def _parsed_repo_modules():
+    for path in _repo_py_files():
+        rel = os.path.relpath(path, REPO)
+        try:
+            with open(path, encoding='utf-8') as fh:
+                tree = ast.parse(fh.read())
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            continue
+        yield rel, tree
+
+
+def test_no_action_dict_is_minted_undated_without_parent_actionable():
+    """Scan the repo for a dict literal that declares itself an UNDATED action
+    item (`'task'` + `'deadline': None`) and carries no parent_actionable.
+
+    Such a row renders NOWHERE: on_your_list_member requires
+    parent_actionable == '1', so NULL is treated exactly like a deliberate 0
+    even though nobody decided anything. It is not hidden, carries no
+    hidden_reason, never reaches the recoverable Hidden footer, is excluded
+    from the family timeline, and is then destroyed by cleanup_old_records 30
+    days later. That is the same silent delete the strip half of this file
+    exists to prevent, arrived at from the other direction."""
+    offenders = []
+    for rel, tree in _parsed_repo_modules():
+        if rel in MINT_SANCTIONED:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            keys = _const_str_keys(node)
+            if 'task' not in keys or 'deadline' not in keys:
+                continue
+            if 'parent_actionable' in keys:
+                continue
+            if _is_literal_undated(keys['deadline']):
+                offenders.append(f'{rel}:{node.lineno}')
+
+    assert not offenders, (
+        'Undated action item(s) minted with no parent_actionable. An UNDATED '
+        "action renders only when todo_promotion.on_your_list_member passes it, "
+        "and that requires parent_actionable == '1' — so this row renders "
+        'nowhere, is not hidden, reaches no Hidden footer, and is deleted at 30 '
+        'days with no trace. Set parent_actionable=1 in the literal (see '
+        'claude_parser._recover_pdf_pointers and '
+        'family_filters.apply_conditional_policy_demotion), or call '
+        'todo_promotion.mint_undated_actionable.\n  ' + '\n  '.join(offenders))
+
+
+def test_no_add_action_item_call_mints_undated_without_a_tag():
+    """The call-site half of the same rule. `add_action_item` defaults
+    `deadline=None`, so a call that omits the kwarg (or passes a literal
+    None/'') is definitionally minting an UNDATED row; if it also omits
+    parent_actionable, that row is born unreachable.
+
+    Same precision rule as above: a dynamic deadline expression is not flagged,
+    because it may be dated. Zero hits on the current tree."""
+    offenders = []
+    for rel, tree in _parsed_repo_modules():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fname = getattr(node.func, 'attr', None) or getattr(
+                node.func, 'id', None)
+            if fname != 'add_action_item':
+                continue
+            kwargs = {k.arg: k.value for k in node.keywords if k.arg}
+            if 'parent_actionable' in kwargs:
+                continue
+            if 'deadline' not in kwargs or _is_literal_undated(
+                    kwargs['deadline']):
+                offenders.append(f'{rel}:{node.lineno}')
+
+    assert not offenders, (
+        'add_action_item call(s) minting an UNDATED row with no '
+        'parent_actionable. Pass parent_actionable=1, or pass the deadline the '
+        'row actually has.\n  ' + '\n  '.join(offenders))
+
+
+def test_the_scan_actually_catches_a_violating_mint():
+    """A guard on the guard: the rule above is only worth anything if it FAILS
+    on the shape it claims to catch. Runs the identical predicate over a
+    synthetic module, so a future 'simplification' of the scan that quietly
+    stops matching is caught here rather than in prod."""
+    violating = (
+        "actions.append({\n"
+        "    'task': 'Register for the 2026-2027 Afterschool Program',\n"
+        "    'deadline': None,\n"
+        "    'urgency': 'medium',\n"
+        "    'child': 'Family',\n"
+        "})\n")
+    compliant = violating.replace(
+        "    'urgency': 'medium',\n",
+        "    'urgency': 'medium',\n    'parent_actionable': 1,\n")
+    dated = violating.replace("'deadline': None", "'deadline': '2026-09-01'")
+
+    def _hits(src):
+        found = []
+        for node in ast.walk(ast.parse(src)):
+            if not isinstance(node, ast.Dict):
+                continue
+            keys = _const_str_keys(node)
+            if 'task' not in keys or 'deadline' not in keys:
+                continue
+            if 'parent_actionable' in keys:
+                continue
+            if _is_literal_undated(keys['deadline']):
+                found.append(node.lineno)
+        return found
+
+    assert _hits(violating), 'the scan must flag an untagged undated mint'
+    assert not _hits(compliant), 'a parent_actionable=1 mint must pass'
+    assert not _hits(dated), 'a DATED mint needs no tag and must not be flagged'
+
+
+def test_both_mint_chokepoints_still_do_the_work():
+    """The mirror of test_the_sanctioned_files_actually_still_do_both_operations
+    for the mint half: the in-memory chokepoint (the parser's final pass) and
+    the durable one (both database backends) must still be wired up."""
+    import inspect
+
+    import claude_parser
+    import database
+    import database_pg
+
+    # run_post_extraction_pipeline, not parse_emails: that is the SHARED pass
+    # list production and the september_class_audit replay instrument both run,
+    # so putting the stamp there means the instrument measures what ships.
+    parser_src = inspect.getsource(
+        claude_parser.ClaudeParser.run_post_extraction_pipeline)
+    assert 'mint_undated_actionable' in parser_src, (
+        'the parser pipeline no longer applies the undated-mint invariant to '
+        'its action_items — every untagged undated to-do the model emits goes '
+        'back to rendering nowhere')
+
+    for mod, cls in ((database, database.Database),
+                     (database_pg, database_pg.PostgresDatabase)):
+        src = inspect.getsource(cls.add_action_item)
+        assert 'resolve_minted_parent_actionable' in src, (
+            f'{mod.__name__}.add_action_item lost the durable half of the '
+            'undated-mint invariant; the two backends must not drift on an '
+            'invariant whose failure mode is invisibility')
