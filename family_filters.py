@@ -1276,6 +1276,56 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str,
         return keep_all
 
 
+# --------------------------------------------------------------------------- #
+# ADMISSION LIST — which parsed_data lists this guard is allowed to judge.
+#
+# Hoisted here from the inline literal at main.py's (B3) block so that "can a
+# content-junk verdict be computed for an EVENT?" is DATA a test can read,
+# rather than a tuple buried inside a 2,500-line function. One list, one home:
+# tests/test_noise_guard_events_exempt.py fails if any other file re-inlines it.
+#
+#   (parsed_data key, item_kind passed to the guard, is_event)
+NOISE_GUARD_LISTS = (
+    ('events', 'event', True),
+    ('coming_up', 'event', True),
+    ('action_items', 'action', False),
+    ('items_to_bring', 'action', False),
+)
+
+
+def _noise_guard_events_exempt() -> bool:
+    """NOISE_GUARD_EVENTS_EXEMPT — DEFAULT OFF, read at call time.
+
+    Founder directive: "to-dos are less important than events; we should filter
+    to-dos tighter, but events need to be perfect." This guard's admission test
+    (`_is_family_attributed`, :884) makes attribution failure the sole ticket
+    into a drop cascade, so an event we could not attribute is judged by a junk
+    classifier while the identical event with a resolved kid is exempt. Measured
+    in prod: 737 `family_noise` EVENT hides in 60 days across 49 users, every
+    one still upcoming when hidden ("First day of scouts", "First music class",
+    "Wreck it, Rex! at Hampton Library").
+
+    When ON: `noise_guard_lists()` returns action lists only, so no event ever
+    enters the guard. To-dos are unaffected — the asymmetry is the point.
+
+    OFF (unset) = byte-identical to today. Rollback = unset the env var.
+    """
+    return (os.environ.get('NOISE_GUARD_EVENTS_EXEMPT', '')
+            .strip().lower() in ('1', 'true', 'yes', 'on'))
+
+
+def noise_guard_lists() -> Tuple[Tuple[str, str, bool], ...]:
+    """The admission list, honoring NOISE_GUARD_EVENTS_EXEMPT. Read at call
+    time so a Render flip takes effect on the next digest, no redeploy.
+    Fail-safe: any error returns the full list (today's behavior)."""
+    try:
+        if _noise_guard_events_exempt():
+            return tuple(t for t in NOISE_GUARD_LISTS if not t[2])
+    except Exception:
+        pass
+    return NOISE_GUARD_LISTS
+
+
 def apply_family_noise_guard(
     items: Optional[List[Dict]],
     item_kind: str = 'event',

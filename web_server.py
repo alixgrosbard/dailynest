@@ -35664,6 +35664,19 @@ _KNOWN_FLAGS = (
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
     # in five render-time comparisons (founder directive 2026-07-30)
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
+    # Events leave the family-noise guard (2026-08-03). That guard admits ONLY
+    # rows it could not attribute to a kid (family_filters.
+    # _is_family_attributed, the gate at the top of apply_family_noise_guard's
+    # per-item loop), so failing to name the child is the sole ticket into
+    # that guard's deterministic + LLM junk-drop cascade: 737 event
+    # hides in 60 days across 49 users, every one still upcoming when hidden.
+    # ON = family_filters.noise_guard_lists() returns action lists only, so no
+    # event ever enters the guard. To-dos are deliberately unaffected (founder:
+    # "filter to-dos tighter, events need to be perfect"). NOT chained to
+    # FAMILY_NOISE_FILTER / FAMILY_NOISE_LLM: those two are unregistered
+    # string-default-ON switches read in main.py, so chaining would report an
+    # effective state this endpoint cannot actually resolve.
+    ('NOISE_GUARD_EVENTS_EXEMPT', 'bool', None),
     # conditional POLICY clauses extracted as dated events with invented dates
     # (founder catch 2026-08-02; claude_parser step 6b.25). Generalizes the
     # fine-print opener list to the protasis grammar. One destination, a to-do;
