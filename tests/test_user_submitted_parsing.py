@@ -158,8 +158,12 @@ def test_user_submitted_prefix_survives_to_render(temp_db):
     """The audit flagged this as unverified: the cheap render-side fix
     depends on source_email_id reaching the filter with its prefix."""
     uid = temp_db.create_user('p@example.com', 'g-p', 'P')
+    # Relative deadline: get_open_action_items drops past-deadline rows, so
+    # the original hardcoded '2026-08-01' emptied the result the day after.
+    from datetime import date, timedelta
+    deadline = (date.today() + timedelta(days=30)).isoformat()
     temp_db.add_action_item(item_id='a1', task='Bring cupcakes',
-                            user_id=uid, deadline='2026-08-01',
+                            user_id=uid, deadline=deadline,
                             source_email_id='sms-MM123')
     rows = temp_db.get_open_action_items(uid)
     assert rows

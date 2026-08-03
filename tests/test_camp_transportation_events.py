@@ -103,12 +103,20 @@ def test_anchor_ignores_non_opener_titles():
 def test_anchor_drops_stale_last_year_opener():
     # Wrong-date guard: a last-year opener must NOT win 'earliest per domain'
     # and silently anchor a bus reminder to the wrong day (non-known domain).
+    # Dates are relative to now because the anchor floor itself is relative
+    # (now - 31d): the original hardcoded 2026-07-01 opener went stale in
+    # August 2026 and BOTH rows fell below the floor (KeyError, not a guard
+    # test at all).
+    from datetime import datetime, timedelta
+    this_season = (datetime.now() + timedelta(days=14)).strftime('%Y-%m-%d')
+    last_season = (datetime.now() + timedelta(days=14)
+                   - timedelta(days=365)).strftime('%Y-%m-%d')
     evs = [
-        {'title': 'Camp Season Opens', 'start_time': '2025-07-01', 'source_sender': 'office@vega.com'},
-        {'title': 'Week 1 Start', 'start_time': '2026-07-01', 'source_sender': 'office@vega.com'},
+        {'title': 'Camp Season Opens', 'start_time': last_season, 'source_sender': 'office@vega.com'},
+        {'title': 'Week 1 Start', 'start_time': this_season, 'source_sender': 'office@vega.com'},
     ]
     a = _build_camp_anchors(KIDS, evs)
-    assert a['vega.com']['date'] == '2026-07-01'  # 2025 row dropped by the floor
+    assert a['vega.com']['date'] == this_season  # last-season row dropped by the floor
 
 
 def test_known_camp_anchor_present_without_any_opener():

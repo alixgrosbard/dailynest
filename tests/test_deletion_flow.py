@@ -397,7 +397,11 @@ def test_retention_trial_user_extends_trial_365d(temp_db, monkeypatch):
     full year from max(now, current trial end)."""
     from datetime import datetime, timedelta
     uid = _make_user(temp_db, email='trial@example.com', gid='g-df-trial')
-    base = datetime(2026, 8, 1, 12, 0, 0)
+    # Relative-future on purpose: the code extends from max(now, trial end),
+    # so a hardcoded base goes stale the day the calendar passes it (the
+    # original datetime(2026, 8, 1, ...) failed on 2026-08-02 because `now`
+    # started winning the max).
+    base = datetime.now().replace(microsecond=0) + timedelta(days=10)
     temp_db.update_user_billing(uid, trial_ends_at=base.isoformat())
 
     deletion_flow.apply_retention_coupon(uid, db=temp_db)

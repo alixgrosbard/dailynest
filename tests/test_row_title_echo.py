@@ -24,6 +24,7 @@ Flag: ROW_TITLE_ECHO_SUPPRESS (default OFF, read at call time).
 import os
 import re
 import sys
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -68,13 +69,23 @@ def _echo_count(html, text):
                if title_restatement_norm(ln) == key)
 
 
+def _stevie_date():
+    """A date safely in the future, computed relative to now: the fixture
+    originally hardcoded the incident's real 2026-08-02, which on 2026-08-02
+    itself rendered a 'Today' eyebrow (and a past date after that), breaking
+    the date-eyebrow assertion below. 7+ days out always renders the
+    weekday form ('Sun, Aug 2' style) from _v2_format_date."""
+    return datetime.now() + timedelta(days=7)
+
+
 def _stevie_twins():
     """The real shape: two same-titled twins, EMPTY descriptions, one tagged to
     a kid and one to Family — exactly what the merge pass sees."""
+    iso = _stevie_date().strftime('%Y-%m-%d')
     return [
-        {'title': STEVIE, 'date': '2026-08-02 10:00', 'child': 'Family',
+        {'title': STEVIE, 'date': f'{iso} 10:00', 'child': 'Family',
          'description': ''},
-        {'title': STEVIE, 'date': '2026-08-02', 'child': 'Jack',
+        {'title': STEVIE, 'date': iso, 'child': 'Jack',
          'description': ''},
     ]
 
@@ -269,9 +280,11 @@ def test_folded_line_that_extends_the_title_survives(flag_on):
 def test_row_never_renders_empty_when_every_folded_line_is_suppressed(flag_on):
     surv = select_survivor(_stevie_twins())
     html = _sender()._v2_render_event_row(surv)
+    d = _stevie_date()
+    expected_date = f"{d.strftime('%b')} {d.day}"  # '%a, %b %-d' tail
     assert html.strip(), 'the row must still render'
     assert 'Birthday Party at Mohawk Day Camp' in html, 'title survives'
-    assert 'Sun, Aug 2' in html or 'Aug 2' in html, 'date eyebrow survives'
+    assert expected_date in html, 'date eyebrow survives'
     assert '+ Calendar' in html, 'affordances survive'
 
 
