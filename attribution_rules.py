@@ -259,6 +259,25 @@ _MARKETING_DOMAINS = (
                                  # Founder-accepted base-wide block (2026-06-07) despite the
                                  # parks-and-rec collision risk; conditional guard keeps an
                                  # enrolled-token rec email.
+    # PET-CARE businesses (2026-08-03, allison.hamilton33 fleet audit). Dog
+    # boarding/daycare franchises use vocabulary IDENTICAL to a kids' day
+    # camp — "camp", "camp report", "daycare", "book your stay", even
+    # "Camp Counselor" for their staff. The scanner's positive camp tiers
+    # therefore admit them, and the parser then attributes the resulting
+    # items to a roster child: Camp Bow Wow Alpharetta's "The Camp Report
+    # for August" produced four action items ("vote for us in Best of
+    # Georgia", "refer a friend with a dog", "book boarding early") all
+    # stamped with a 7-year-old's name and evidence 'named_in_source'.
+    # This is a CLASS, not one sender — Camp Bow Wow alone is a ~200-
+    # location franchise, and every customer with a dog is exposed. Listed
+    # here rather than as a new scanner rule (rule moratorium): these are
+    # commercial senders, which is exactly what this list is for.
+    # Conditional, so an enrolled-token email would still survive.
+    'campbowwow.com',
+    'dogtopia.com',
+    'petsmart.com',
+    'petco.com',
+    'bestfriendspetcare.com',
     # Sports / media
     'news.mlb.com',
     'mail.nfl.com',
