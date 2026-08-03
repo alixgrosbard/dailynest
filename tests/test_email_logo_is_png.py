@@ -48,18 +48,59 @@ EMAIL_BUILDERS = {
 }
 
 # web_server.py serves BOTH email bodies and browser HTML from string literals,
-# so the allowlist has to be finer than "this file". These markers identify the
-# four surfaces a browser renders, where the SVG is correct and sharper. A new
-# web page that wants the SVG must be added here deliberately, in the diff.
+# so the allowlist has to be finer than "this file". It is keyed on WHERE the
+# reference lives -- the name of the top-level function or module constant that
+# encloses it -- not on what the line looks like.
+#
+# It was content-keyed until 2026-08-03, and that let the scan be bypassed: a
+# NEW EMAIL shell that copy-pasted the browser one-liner verbatim matched an
+# allowlist marker and sailed through. Only the count assertion below caught it,
+# and its message blamed the wrong thing ("the browser pages changed") for what
+# was really "a new email is shipping an SVG". A marker describes a string; a
+# symbol name describes a surface, and the surface is what the rule is about.
+#
+# Adding a genuinely new BROWSER page means adding its symbol here, in the diff,
+# on purpose.
 WEB_SVG_ALLOWED = {
-    'web_server.py': (
+    'web_server.py': {
         # /mothers-day sample-list unsubscribe confirmation page
-        '<a href="/"><img class="logo" src="/static/brand/logo-horizontal.svg"',
-        # the three signed attribution pages (who's got it / edit / updated)
-        '<img src="https://dailynest.io/static/brand/logo-horizontal.svg" '
-        'alt="DailyNest">',
-    ),
+        'mothers_day_stop',
+        # the three signed attribution pages (who's got it / edit / updated),
+        # which live in module-level HTML template constants rather than in the
+        # route functions that render them.
+        'PICKER_PAGE_TEMPLATE',
+        'EDIT_PAGE_TEMPLATE',
+        'EDIT_SUCCESS_TEMPLATE',
+    },
 }
+
+
+def _owning_symbols(path):
+    """line number -> name of the top-level def/class/assignment that spans it.
+
+    Top-level on purpose: the three browser pages are module constants, not
+    code inside a route, so a def-only walk would report them as belonging to
+    nothing and the allowlist could not name them."""
+    import ast
+    try:
+        tree = ast.parse(open(path, encoding='utf-8').read())
+    except (OSError, SyntaxError):
+        return {}
+    spans = {}
+    for node in tree.body:
+        start = getattr(node, 'lineno', None)
+        end = getattr(node, 'end_lineno', None)
+        if not start or not end:
+            continue
+        name = getattr(node, 'name', None)
+        if name is None and isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = getattr(node, 'targets', None) or [node.target]
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+            name = names[0] if names else None
+        if name:
+            for ln in range(start, end + 1):
+                spans[ln] = name
+    return spans
 
 
 def _repo_py_files():
@@ -72,6 +113,35 @@ def _repo_py_files():
                 yield os.path.join(root, f)
 
 
+def _files_referencing_the_email_png():
+    """Every repo module that emits the email PNG, discovered rather than
+    listed. A hardcoded roster only guards the surfaces that existed when it
+    was written; the next email shell is exactly the one nobody remembers to
+    add to it."""
+    out = []
+    for path in _repo_py_files():
+        try:
+            with open(path, encoding='utf-8') as fh:
+                body = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if any(PNG_REF in ln and not ln.lstrip().startswith('#')
+               for ln in body.splitlines()):
+            out.append(os.path.relpath(path, REPO))
+    return sorted(out)
+
+
+def test_the_derived_email_surface_set_covers_every_known_builder():
+    """The derived set must be a SUPERSET of the hand-maintained roster: if it
+    ever shrinks below EMAIL_BUILDERS, discovery has broken and the scans above
+    are quietly checking less than they claim."""
+    derived = set(_files_referencing_the_email_png())
+    missing = sorted(set(EMAIL_BUILDERS) - derived)
+    assert not missing, (
+        f'discovery missed known email builders: {missing}. The line-height '
+        'scan walks the derived set, so anything it cannot see is unguarded.')
+
+
 # --------------------------------------------------------------------------- #
 # 1 — THE SCAN: no email surface may reintroduce the SVG
 # --------------------------------------------------------------------------- #
@@ -82,31 +152,32 @@ def test_no_email_builder_references_the_svg_logo():
     offenders = []
     for path in _repo_py_files():
         rel = os.path.relpath(path, REPO)
-        allowed = WEB_SVG_ALLOWED.get(rel, ())
+        allowed = WEB_SVG_ALLOWED.get(rel, set())
         try:
             with open(path, encoding='utf-8') as fh:
                 lines = fh.readlines()
         except (OSError, UnicodeDecodeError):
             continue
+        owners = _owning_symbols(path) if allowed else {}
         for n, line in enumerate(lines, 1):
             if SVG_REF not in line:
                 continue
             if line.lstrip().startswith('#'):
                 continue          # a comment naming the source asset is fine
-            # Unescape the \" form used by the nested-quote email literals so
-            # one marker matches both spellings.
-            flat = line.replace('\\"', '"')
-            if any(marker in flat for marker in allowed):
+            owner = owners.get(n)
+            if owner in allowed:
                 continue
-            offenders.append(f'{rel}:{n}: {line.strip()[:110]}')
+            where = f' (in {owner})' if owner else ''
+            offenders.append(f'{rel}:{n}{where}: {line.strip()[:110]}')
 
     assert not offenders, (
         'Email logo regressed to SVG. Gmail does not render SVG in email, and '
         'every customer is a Gmail user (signup is Google OAuth) — the logo '
         'would come through as a blank gap. Use '
         f'{PNG_REF} instead (generated from the SVG by '
-        'scripts/build_logo_png.py). If the site really is a WEB page, add its '
-        'marker to WEB_SVG_ALLOWED with a reason.\n  ' + '\n  '.join(offenders))
+        'scripts/build_logo_png.py). If the site really is a WEB page, add the '
+        'enclosing symbol named above to WEB_SVG_ALLOWED with a reason.\n  '
+        + '\n  '.join(offenders))
 
 
 def test_every_email_builder_references_the_png():
@@ -143,9 +214,16 @@ _LOGO_CONTAINER_RE = re.compile(
 
 def test_logo_container_has_no_line_height_zero():
     """The durability half of the fix. `line-height:0` on a logo container is
-    what turned a broken image into an unreportable blank gap for months."""
+    what turned a broken image into an unreportable blank gap for months.
+
+    The file set is DERIVED, not listed. Until 2026-08-03 this walked the
+    EMAIL_BUILDERS keys, so a brand-new email module could carry the PNG and
+    `line-height:0` together and pass silently -- the one shape that puts the
+    original bug straight back. Referencing the email PNG is what makes a file
+    an email surface, so that is the membership test.
+    """
     offenders = []
-    for rel in EMAIL_BUILDERS:
+    for rel in _files_referencing_the_email_png():
         with open(os.path.join(REPO, rel), encoding='utf-8') as fh:
             lines = fh.readlines()
         for n, line in enumerate(lines, 1):
