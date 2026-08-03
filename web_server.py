@@ -8522,6 +8522,133 @@ def admin_september_sim():
     }, 202
 
 
+# ---------------------------------------------------------------------------
+# THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1 — MEASURE).
+# One driver module (weekly_number.py) pools several CONSENTING accounts into
+# a single Monday number and emails it to the founder. This endpoint is the
+# key gate + the 202/daemon-thread plumbing; all the behaviour lives in the
+# module. Master flag WEEKLY_NUMBER_ENABLED is default OFF, so nothing here
+# runs until it is flipped.
+# ---------------------------------------------------------------------------
+_WEEKLY_NUMBER_LOCK = threading.Lock()
+
+
+def _run_weekly_number_job():
+    """Daemon-thread body. Never raises out of the thread; always releases the
+    lock so a crashed run does not wedge every future Monday."""
+    try:
+        import weekly_number
+        report = weekly_number.run_weekly_number()
+        print(f"[weekly-number] done: {report.get('subject')} "
+              f"(sent={report.get('sent')})")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"[weekly-number] FAILED: {type(e).__name__}: {e}")
+    finally:
+        try:
+            _WEEKLY_NUMBER_LOCK.release()
+        except RuntimeError:
+            pass
+
+
+@app.route('/admin/weekly-number/run')
+def admin_weekly_number_run():
+    """Run the weekly number instrument (convergence plan Phase 1).
+
+    Key-gated, fail-closed. Triggered by the dailynest-weekly-number Render
+    cron on Monday at 05:30 UTC (01:30 ET), inside the measured quiet window.
+
+      Trigger:  /admin/weekly-number/run?key=...
+      Status:   /admin/weekly-number/run?key=...&status=1
+      Preview:  /admin/weekly-number/run?key=...&preview=1
+                (renders the email from the LAST COMPLETE snapshot — copy
+                 review must never cost a real run)
+
+    Reads only. The underlying sim is read-only against customer state and
+    sends nothing (see sim_september.py's SAFETY CONTRACT).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import weekly_number
+
+    db = Database()
+
+    # status/preview are READ-ONLY against already-computed, already-paid-for
+    # snapshots, so they bypass the master flag on purpose: flipping
+    # WEEKLY_NUMBER_ENABLED off must not also block reading data that already
+    # exists. Only the actual run-triggering path below is gated by it.
+    if request.args.get('status'):
+        snap = db.get_latest_weekly_number_snapshot()
+        if not snap:
+            return {'status': 'none',
+                    'message': 'no weekly-number runs recorded'}, 200
+        snap.pop('detail_json', None)
+        return {'status': 'ok', 'snapshot': snap}, 200
+
+    if request.args.get('preview'):
+        snap = db.get_latest_weekly_number_snapshot(complete_only=True)
+        if not snap:
+            return {'status': 'none',
+                    'message': 'no complete snapshot to preview'}, 200
+        import json as _json
+        try:
+            report = _json.loads(snap.get('detail_json') or '{}')
+        except Exception as e:
+            return {'error': f'could not parse snapshot detail: {e}'}, 500
+        prev = db.get_previous_weekly_number_snapshot(
+            snap.get('window_label') or weekly_number.DEFAULT_WINDOW,
+            snap.get('created_at') or '')
+        subject, html, _text = weekly_number.build_report_email(report, prev)
+        if request.args.get('json'):
+            return {'status': 'preview', 'subject': subject,
+                    'snapshot_id': snap.get('id')}, 200
+        return Response(f'<!-- subject: {subject} -->\n{html}',
+                        mimetype='text/html')
+
+    if not weekly_number.weekly_number_enabled():
+        return {'status': 'skipped', 'reason': 'WEEKLY_NUMBER_ENABLED off'}, 200
+
+    if not _WEEKLY_NUMBER_LOCK.acquire(blocking=False):
+        return {'status': 'busy',
+                'reason': 'a weekly-number run is already in flight'}, 409
+
+    # Everything from here through Thread.start() must release the lock on
+    # ANY exception — otherwise a failure in this narrow window (e.g. thread
+    # exhaustion, a resolve_* bug) leaves the lock held for the process
+    # lifetime and every future Monday run silently 409s forever. Once the
+    # thread actually starts, ITS finally block owns the release.
+    try:
+        accounts, refused, skipped = weekly_number.resolve_accounts(db=db)
+        window_label = weekly_number.DEFAULT_WINDOW
+        start, end = weekly_number.resolve_window(window_label)
+
+        threading.Thread(target=_run_weekly_number_job, daemon=True,
+                         name='weekly-number').start()
+    except Exception as e:
+        _WEEKLY_NUMBER_LOCK.release()
+        return {'status': 'error',
+                'reason': f'{type(e).__name__}: {e}'}, 500
+
+    return {
+        'status': 'accepted',
+        'accounts': accounts,
+        'refused': refused,
+        'skipped': skipped,
+        'window': {'label': window_label, 'start': start,
+                   'end_exclusive': end},
+        'max_emails': weekly_number.configured_max_emails(),
+        'runs_per_account': weekly_number.configured_runs(),
+        'budget_min': weekly_number.configured_budget_min(),
+        'send_enabled': weekly_number.weekly_number_send_enabled(),
+        'shadow': not weekly_number.weekly_number_send_enabled(),
+        'poll': '/admin/weekly-number/run?key=...&status=1',
+    }, 202
+
+
 def _run_class_audit_job(user_id, start_date, end_date, max_emails,
                          result_path, runs=1):
     """Daemon-thread body for the September class audit (brief B8). Never
@@ -37465,6 +37592,17 @@ _KNOWN_FLAGS = (
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
     ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
     ('LEDGER_MAX_CLASSIFY_PER_RUN', 'int', None),
+    # THE WEEKLY NUMBER (convergence plan Phase 1). Master switch, default OFF:
+    # off, nothing in weekly_number.py runs at all and /admin/weekly-number/run
+    # returns a skip. SEND is CHAINED because sending genuinely requires both —
+    # with SEND off the run still happens and still persists a snapshot (the
+    # proving week), it just emails nobody. WEEKLY_NUMBER_ACCOUNTS is a string
+    # with no matching kind here, so it is deliberately unregistered and is
+    # echoed in the 202 response + the report footer instead.
+    ('WEEKLY_NUMBER_ENABLED', 'bool', None),
+    ('WEEKLY_NUMBER_SEND_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
+    ('WEEKLY_NUMBER_MAX_EMAILS', 'int', None),
+    ('WEEKLY_NUMBER_RUNS', 'int', None),
     # First-digest camp/school coverage gate (founder directive 2026-08-03,
     # after a hand audit caught real attribution bugs on two brand-new
     # signups). Default OFF. Graduates digest_qa_checks.check_camp_coverage
@@ -37474,6 +37612,7 @@ _KNOWN_FLAGS = (
     # when DIGEST_GATE_STRICT is also on; otherwise it sends + alerts the
     # founder like any other major finding. See digest_safety_gate.py.
     ('FIRST_DIGEST_COVERAGE_GATE_ENABLED', 'bool', None),
+    ('WEEKLY_NUMBER_BUDGET_MIN', 'int', None),
 )
 
 

@@ -2399,6 +2399,85 @@ class Database:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_briefing_snapshots_created ON briefing_snapshots(created_at DESC)")
 
+            # THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1). One row per
+            # weekly instrument run, so the Monday report can show a real trend
+            # instead of a single-week point estimate. The row is INSERTed at
+            # run START with run_status='running' and UPDATEd to 'complete' at
+            # the end: manual overnight deploys are the standing deploy policy,
+            # so a restart inside the Monday 05:30 UTC slot would otherwise
+            # leave no row, no email, and no signal that a run was ever
+            # attempted. No UNIQUE on week_of — a re-run is a new row, and
+            # "last week" is the newest COMPLETE row for the same window_label.
+            #
+            # OPS NOTE for whoever writes this feature's Notion Production Log
+            # row: a Recurrence-check SQL of the natural shape ("SELECT count(*)
+            # FROM weekly_number_snapshots WHERE run_status='complete' AND
+            # quotable=0" or similar "alert on unhealthy state") returns 0 rows
+            # on an EMPTY table, which the regression-checks runner reads as
+            # healthy — except the inverse polarity ("alert if no complete row
+            # exists yet") returns 1 on an empty table and will fire a false
+            # alert every day of the proving week, before WEEKLY_NUMBER_ENABLED
+            # is even flipped on and before the first snapshot exists. DO NOT
+            # publish that check to the regression-checks system until the
+            # first complete snapshot row actually exists — verify with
+            # `SELECT count(*) FROM weekly_number_snapshots WHERE
+            # run_status='complete'` first.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS weekly_number_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    run_status TEXT,
+                    completed_at TIMESTAMP,
+                    week_of TEXT,
+                    window_label TEXT,
+                    window_start TEXT,
+                    window_end TEXT,
+                    accounts_requested INTEGER,
+                    accounts_ok INTEGER,
+                    accounts_failed INTEGER,
+                    accounts_insufficient INTEGER,
+                    accounts_truncated INTEGER,
+                    accounts_skipped INTEGER,
+                    should_have_items INTEGER,
+                    recall_numerator REAL,
+                    recall REAL,
+                    precision_ REAL,
+                    item_hits INTEGER,
+                    surfaced_items INTEGER,
+                    tray_items INTEGER,
+                    tray_rate REAL,
+                    tray_rate_exceeded INTEGER,
+                    missed_event INTEGER,
+                    wrong_date INTEGER,
+                    wrong_kid INTEGER,
+                    missed_task INTEGER,
+                    extra_item INTEGER,
+                    demoted_to_tray INTEGER,
+                    unplaceable_items INTEGER,
+                    emails_in_window INTEGER,
+                    emails_examined INTEGER,
+                    emails_captured INTEGER,
+                    emails_graded INTEGER,
+                    bodies_truncated INTEGER,
+                    capture_sampled INTEGER,
+                    capture_with_items INTEGER,
+                    capture_est_lost INTEGER,
+                    quotable INTEGER,
+                    shadow INTEGER,
+                    runs_per_account INTEGER,
+                    max_emails INTEGER,
+                    grader_model TEXT,
+                    grader_fallback INTEGER,
+                    grader_tokens_in INTEGER,
+                    grader_tokens_out INTEGER,
+                    grading_cost_cents INTEGER,
+                    detail_json TEXT
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_weekly_number_week "
+                "ON weekly_number_snapshots(window_label, created_at DESC)")
+
             # Chief of Staff: content pipeline event log (drafted / approved / scheduled / etc.)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS draft_events (
@@ -15253,6 +15332,104 @@ class Database:
                 "SELECT * FROM briefing_snapshots ORDER BY created_at DESC LIMIT 1"
             )
             row = cursor.fetchone()
+            return dict(row) if row else None
+
+    # ============ THE WEEKLY NUMBER (convergence plan Phase 1) ============
+
+    # Whitelist of writable columns. Explicit so a caller typo raises here
+    # instead of silently dropping a metric out of the trend.
+    _WEEKLY_NUMBER_COLUMNS = (
+        'run_status', 'completed_at', 'week_of', 'window_label',
+        'window_start', 'window_end', 'accounts_requested', 'accounts_ok',
+        'accounts_failed', 'accounts_insufficient', 'accounts_truncated',
+        'accounts_skipped', 'should_have_items', 'recall_numerator', 'recall',
+        'precision_', 'item_hits', 'surfaced_items', 'tray_items', 'tray_rate',
+        'tray_rate_exceeded', 'missed_event', 'wrong_date', 'wrong_kid',
+        'missed_task', 'extra_item', 'demoted_to_tray', 'unplaceable_items',
+        'emails_in_window', 'emails_examined', 'emails_captured',
+        'emails_graded', 'bodies_truncated', 'capture_sampled',
+        'capture_with_items', 'capture_est_lost', 'quotable', 'shadow',
+        'runs_per_account', 'max_emails', 'grader_model', 'grader_fallback',
+        'grader_tokens_in', 'grader_tokens_out', 'grading_cost_cents',
+        'detail_json',
+    )
+
+    def save_weekly_number_snapshot(self, **fields) -> int:
+        """INSERT a weekly-number snapshot row and return its rowid. Called at
+        run START with run_status='running' so an aborted run (mid-run deploy
+        restart) still leaves a visible record."""
+        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
+        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
+        if unknown:
+            raise ValueError(
+                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if not cols:
+                cursor.execute(
+                    "INSERT INTO weekly_number_snapshots (run_status) "
+                    "VALUES ('running')")
+                return cursor.lastrowid
+            cursor.execute(
+                f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
+                f"VALUES ({', '.join('?' for _ in cols)})",
+                tuple(fields[c] for c in cols),
+            )
+            return cursor.lastrowid
+
+    def finish_weekly_number_snapshot(self, snapshot_id: int, **fields) -> bool:
+        """UPDATE a snapshot row at the end of a run (normally to
+        run_status='complete' with the pooled metrics)."""
+        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
+        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
+        if unknown:
+            raise ValueError(
+                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
+        if not cols:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE weekly_number_snapshots SET "
+                f"{', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
+                tuple(fields[c] for c in cols) + (snapshot_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_previous_weekly_number_snapshot(self, window_label: str,
+                                            before: str) -> Optional[Dict]:
+        """The newest COMPLETE snapshot for this window label whose created_at
+        precedes `before` (this run's start). Same-label only: two windows are
+        two different measurements and must never be differenced."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM weekly_number_snapshots "
+                "WHERE window_label = ? AND run_status = 'complete' "
+                "AND created_at < ? ORDER BY created_at DESC LIMIT 1",
+                (window_label, before),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_latest_weekly_number_snapshot(self,
+                                          window_label: str = None,
+                                          complete_only: bool = False
+                                          ) -> Optional[Dict]:
+        """Newest snapshot row (any status by default, so ?status=1 can see a
+        'running' or aborted run)."""
+        sql = "SELECT * FROM weekly_number_snapshots"
+        clauses, params = [], []
+        if window_label:
+            clauses.append("window_label = ?")
+            params.append(window_label)
+        if complete_only:
+            clauses.append("run_status = 'complete'")
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC, id DESC LIMIT 1"
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(sql, tuple(params)).fetchone()
             return dict(row) if row else None
 
     # ============ HOUSEHOLDS ============

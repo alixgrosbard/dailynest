@@ -271,3 +271,40 @@ services:
         sync: false
       - key: PYTHON_VERSION
         value: 3.11.6
+
+  # THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1 — MEASURE).
+  # Pools the consenting accounts (weekly_number.CONSENTED_ACCOUNTS) through
+  # the September simulator and emails the founder one Monday report: recall
+  # and precision WITH their raw item counts, the failure-class breakdown, the
+  # tray rate, the capture audit, and the per-account table. Read-only against
+  # customer state; sends nothing to customers.
+  #
+  # Monday 05:30 UTC = 01:30 ET. Quiet window measured 2026-08-03 from the live
+  # users table: latest digest send is 01:00 UTC (21:00 ET), earliest morning
+  # send 10:00 UTC. Other crons: digest-QA grades at 07:30 UTC, LUP 03:00,
+  # sender-bindings + marketing-learn 04:00, briefing hourly at :05.
+  #
+  # NOT A GUARANTEE: the 90-minute WEEKLY_NUMBER_BUDGET_MIN and the 07:00 UTC
+  # hard stop (weekly_number.py:_default_hard_stop_utc) are both checked ONLY
+  # BETWEEN accounts, not within one — nothing bounds a single account's
+  # wall-clock. A slow third account can still be running well past 07:00 UTC
+  # and collide with the 07:30 grader. Treat this as "budgeted, not bounded"
+  # until a genuine per-account wall-clock cutoff is added.
+  #
+  # Gated by WEEKLY_NUMBER_ENABLED (default OFF) on the WEB service — until
+  # that is set, this cron fires and the endpoint returns a 200 skip.
+  # NEW service — create manually via "+ New service". This yaml block alone
+  # ships NOTHING; Render only auto-updates services that already exist.
+  - type: cron
+    name: dailynest-weekly-number
+    runtime: python
+    schedule: "30 5 * * 1"
+    buildCommand: pip install requests
+    startCommand: python cron_weekly_number.py
+    envVars:
+      - key: WEEKLY_NUMBER_TRIGGER_URL
+        value: https://dailynest.io/admin/weekly-number/run
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
