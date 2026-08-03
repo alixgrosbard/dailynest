@@ -34962,6 +34962,18 @@ _KNOWN_FLAGS = (
     # fine-print opener list to the protasis grammar. One destination, a to-do;
     # hides nothing, and a row loses only a date the source email cannot support.
     ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
+    # Parent-local anchor day for the two durable read-filters
+    # (database.get_week_ahead_events / get_open_action_items, whose SQL
+    # anchors on date('now') = the server's UTC day). Gates the digest call
+    # sites in main.py PLUS the last-resort Today safety net in
+    # digest_sender._v2_today_safety_net (which compares parent-local but was
+    # reading server-anchored, so it was blind in exactly the evening window);
+    # the DB parameter defaults to date('now'), so OFF is byte-identical.
+    # Exposure grows from 1 user to ~20 on 2026-11-01 with no deploy, when the
+    # ET rollover moves 20:00 -> 19:00 and the 7 PM ET cohort crosses it.
+    # Known flag-ON divergence (cosmetic, declared): see
+    # time_utils.user_local_as_of_enabled's docstring.
+    ('USER_LOCAL_AS_OF', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),

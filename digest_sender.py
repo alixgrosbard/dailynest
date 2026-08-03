@@ -19090,9 +19090,35 @@ class DigestSender:
                             except Exception:
                                 pass
 
-            ev = [e for e in (self.db.get_week_ahead_events(self.user_id) or [])
+            # USER_LOCAL_AS_OF (default OFF): anchor the durable reads on the
+            # SAME parent-local day this net compares against. `today_str` is
+            # already _v2_now_local()'s day (see the call site), while the
+            # getters' default anchor is the server's UTC day — so in the
+            # evening window (post-UTC-rollover, pre-local-midnight) the SQL
+            # lower bound is already TOMORROW and both reads return zero
+            # today-dated rows: the LAST-RESORT net is structurally blind in
+            # exactly the window it exists for. Flag ON passes today_str as
+            # the anchor (one source of truth, no second clock read); OFF ->
+            # None -> byte-identical.
+            try:
+                from time_utils import user_local_as_of_enabled as _ulao
+                _tsn_as_of = today_str if _ulao() else None
+            except Exception:
+                _tsn_as_of = None
+            if _tsn_as_of:
+                _ev_rows = self.db.get_week_ahead_events(
+                    self.user_id, as_of=_tsn_as_of) or []
+                _ac_rows = self.db.get_open_action_items(
+                    self.user_id, as_of=_tsn_as_of) or []
+            else:
+                # OFF keeps the exact legacy call shape (no kwarg), so
+                # duck-typed test doubles without an as_of parameter stay
+                # valid and OFF stays byte-identical in every sense.
+                _ev_rows = self.db.get_week_ahead_events(self.user_id) or []
+                _ac_rows = self.db.get_open_action_items(self.user_id) or []
+            ev = [e for e in _ev_rows
                   if (e.get('start_time') or '')[:10] == today_str]
-            ac = [a for a in (self.db.get_open_action_items(self.user_id) or [])
+            ac = [a for a in _ac_rows
                   if (a.get('deadline') or '')[:10] == today_str]
 
             # Respect EXPLICIT sender blocks (a user choice that is filtered at

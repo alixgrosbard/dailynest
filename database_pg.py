@@ -1907,7 +1907,7 @@ class PostgresDatabase:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
         """Get all upcoming pending events for a user (next 60 days).
         Deduplicates events with similar titles on the same date, and
         filters out events for children the user has not added.
@@ -1919,19 +1919,27 @@ class PostgresDatabase:
         and end_time are both TEXT columns, and Postgres won't compare text
         to date/timestamp without an explicit cast (unlike SQLite's dynamic
         typing, which does the comparison as plain strings either way).
+
+        `as_of` mirrors database.py's parameter of the same name (the
+        parent-local anchor day; NULL = the UTC server day, byte-identical to
+        the pre-parameter behavior). Kept in signature parity deliberately:
+        the digest call sites pass `as_of=`, so a backend cutover with only
+        the SQLite side updated would raise TypeError on every digest.
         """
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
                 """SELECT * FROM pending_events
                    WHERE user_id = %s
-                   AND (start_time >= (NOW() AT TIME ZONE 'UTC')::date::text
-                        OR end_time >= (NOW() AT TIME ZONE 'UTC')::date::text)
-                   AND start_time < ((NOW() AT TIME ZONE 'UTC')::date + 61)::text
+                   AND (start_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text
+                        OR end_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text)
+                   AND start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + 61)::text
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
-                (user_id,)
+                (user_id, _as_of, _as_of, _as_of)
             )
             rows = [dict(row) for row in cursor.fetchall()]
 
@@ -2496,10 +2504,16 @@ class PostgresDatabase:
 
     def get_open_action_items(self, user_id: str, horizon_days: int = 61,
                               overdue_grace_days: int = 0,
-                              undated_recent_days: int = 30) -> List[Dict]:
+                              undated_recent_days: int = 30,
+                              as_of: str = None) -> List[Dict]:
         """Durable OPEN action items for the holistic briefing, analogous to
         get_week_ahead_events (events). Same §2.4 UTC-anchored translation
-        as get_open_decisions."""
+        as get_open_decisions.
+
+        `as_of` mirrors database.py's parameter of the same name — parent-local
+        anchor day, NULL = the UTC server day (byte-identical to before)."""
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
         rows: List[Dict] = []
         try:
             with self._connection() as conn:
@@ -2513,12 +2527,12 @@ class PostgresDatabase:
                          AND (
                            (deadline IS NOT NULL AND deadline != ''
                             AND date(substr(deadline, 1, 10)) IS NOT NULL
-                            AND date(substr(deadline, 1, 10)) >= (NOW() AT TIME ZONE 'UTC')::date + %s::interval
-                            AND date(substr(deadline, 1, 10)) <= (NOW() AT TIME ZONE 'UTC')::date + %s::interval)
+                            AND date(substr(deadline, 1, 10)) >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + %s::interval
+                            AND date(substr(deadline, 1, 10)) <= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + %s::interval)
                            OR
                            ((deadline IS NULL OR deadline = ''
                              OR date(substr(deadline, 1, 10)) IS NULL)
-                            AND date(substr(created_at::text, 1, 10)) >= (NOW() AT TIME ZONE 'UTC')::date + %s::interval)
+                            AND date(substr(created_at::text, 1, 10)) >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + %s::interval)
                          )
                        ORDER BY
                          CASE WHEN deadline IS NOT NULL
@@ -2527,9 +2541,9 @@ class PostgresDatabase:
                          date(substr(deadline, 1, 10)) ASC,
                          created_at DESC""",
                     (user_id,
-                     f'-{int(overdue_grace_days)} days',
-                     f'+{int(horizon_days)} days',
-                     f'-{int(undated_recent_days)} days'))
+                     _as_of, f'-{int(overdue_grace_days)} days',
+                     _as_of, f'+{int(horizon_days)} days',
+                     _as_of, f'-{int(undated_recent_days)} days'))
                 rows = [dict(r) for r in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_open_action_items failed: {e}")
