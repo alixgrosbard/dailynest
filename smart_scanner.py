@@ -315,6 +315,18 @@ def _camp_marketing_guard_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _self_forward_requires_self_recipient() -> bool:
+    """Default-OFF flag (2026-08-03). ON = the self-forward whitelist admits a
+    SENT/self-sender email only when it was addressed to the parent herself
+    (or a DailyNest intake address), not merely because its subject starts
+    'Fwd:'. Forwarding a work thread to a colleague lands in SENT with a
+    'Fwd:' subject too, and was being treated as an explicit hand-off --
+    nine clinical work to-dos reached the founder's kid digest that way.
+    Read at call time so a Render flip is immediate; OFF is byte-identical."""
+    return (os.environ.get('SELF_FORWARD_REQUIRES_SELF_RECIPIENT', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _ledger_flag_on(name: str) -> bool:
     return (os.environ.get(name, '') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
@@ -2444,9 +2456,45 @@ Return ONLY the JSON, no other text."""
             # SENT/self reasons are overridden; DailyNest/ParentOS brand markers
             # and dev-preview markers still exclude (those are our own sends
             # regardless of a Fwd: prefix).
+            #
+            # SELF_FORWARD_REQUIRES_SELF_RECIPIENT (2026-08-03, default OFF).
+            # A 'Fwd:' subject ALONE was the entire test, and that is not what
+            # a hand-off looks like. Forwarding a work thread to a COLLEAGUE
+            # also lands in SENT with a 'Fwd:' subject, so ordinary work mail
+            # was admitted with the same explicit-hand-off privilege as a
+            # school flyer. Measured on the founder's own account 2026-08-03:
+            # 'Fwd: DMHA Prep And Clinical Framing' produced NINE clinical
+            # work to-dos in a kid digest, plus 'Fwd: TriNetX'. The hole opened
+            # 2026-07-18 with this whitelist; it went unnoticed until she began
+            # forwarding work mail on 2026-07-28.
+            #
+            # The fix narrows the EXISTING rule rather than adding a new one:
+            # a forward is a hand-off only when she addressed it to HERSELF
+            # (or to a DailyNest intake address). Forwarding to a colleague is
+            # her job, not a submission. OFF = the old subject-only test, so
+            # the OFF path is byte-identical.
             is_self_forward = bool(
                 _re_fwd_prefix.match(subject_raw.strip())
             )
+            # `self_email` is required: without it we cannot tell a hand-off
+            # from work mail, and the safe answer is the OLD behavior (admit),
+            # never a silent drop of a real flyer. _self_email_normalized()
+            # genuinely can fail -- it needs a user_id lookup.
+            if (is_self_forward and _self_forward_requires_self_recipient()
+                    and self_email):
+                _to_raw = (email.get('to') or '')
+                _to_l = _to_raw.lower()
+                _addressed_to_self = bool(
+                    self_email and self._normalize_email(_to_raw) == self_email
+                ) or (bool(self_email) and self_email in _to_l)
+                _addressed_to_intake = ('dailynest.io' in _to_l
+                                        or 'dailynest.com' in _to_l)
+                if not (_addressed_to_self or _addressed_to_intake):
+                    is_self_forward = False
+                    print(
+                        f"[Scanner] self-forward NOT a hand-off "
+                        f"(to={_to_raw[:60]!r}): {subject_raw[:60]!r}"
+                    )
 
             reason = None
             if 'dailynest' in subject_lower or 'daily nest' in subject_lower:

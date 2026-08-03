@@ -159,6 +159,11 @@ class GmailClient:
             subject = ''
             sender = ''
             date = ''
+            # `To` is carried so the scanner can tell a real hand-off (a parent
+            # forwarding a flyer TO HERSELF) from ordinary work mail she
+            # forwarded to a colleague, which also lands in SENT with a 'Fwd:'
+            # subject. Without a recipient there is no way to distinguish them.
+            recipient = ''
 
             for header in headers:
                 name = header.get('name', '').lower()
@@ -168,6 +173,8 @@ class GmailClient:
                     sender = header.get('value', '')
                 elif name == 'date':
                     date = header.get('value', '')
+                elif name == 'to':
+                    recipient = header.get('value', '')
 
             # Extract body and any PDF / .ics attachments
             payload = message.get('payload', {})
@@ -255,6 +262,7 @@ class GmailClient:
                 'threadId': message.get('threadId', ''),
                 'subject': subject,
                 'sender': sender,
+                'to': recipient,
                 'date': date,
                 'body': body,
                 # Raw HTML for the enrolled-newsletter link-follow seam

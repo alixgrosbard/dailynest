@@ -37295,6 +37295,11 @@ _KNOWN_FLAGS = (
     # idiom (`... .strip().lower() in ('1','true','yes','on')`) = 'bool'.
     ('LEARNED_MARKETING_ENABLED', 'bool', None),   # attribution_rules:333
     ('CAMP_MARKETING_GUARD', 'bool', None),        # smart_scanner:314
+    # A 'Fwd:' subject alone was the whole test for "she handed this to us",
+    # so work mail forwarded to a COLLEAGUE (also SENT, also 'Fwd:') was
+    # admitted as an explicit hand-off. ON = the forward must be addressed to
+    # herself or a DailyNest intake address. smart_scanner:318.
+    ('SELF_FORWARD_REQUIRES_SELF_RECIPIENT', 'bool', None),
     ('COMMUNITY_SCHOOL_DEMOTE', 'bool', None),     # attribution_rules:906
     # INVERTED SENSE, like CRM_EMAILS_PAUSED above: the var is default-OFF, so
     # 'on' here means the logistics fold is DISABLED and those actions render
@@ -37354,6 +37359,23 @@ _KNOWN_FLAGS = (
     # clean result on those pairs proves nothing.
     ('BACKFILL_PROVENANCE_CARRY', 'bool', None),
     ('BACKFILL_TITLE_PARITY', 'bool', None),
+    # Undated-to-do survival pair (2026-08-03). Both are the plain default-OFF
+    # truthy idiom (env_flag(..., default_on=False)) at their single read
+    # sites, so both are 'bool'. Registered LATE, and that is the point: they
+    # shipped unregistered in the same session whose whole theme was that an
+    # unregistered flag lets absence be misread as "off" on /admin/flags.
+    #   PRESERVE_UNREACHABLE_ACTIONS  database.cleanup_old_records (+ the
+    #     Postgres twin): the 30-day DELETE stops destroying undated rows that
+    #     were never shown to the customer and never hidden with a reason.
+    #     Provably zero customer-visible change -- those rows render nowhere
+    #     today, so preserving them alters no digest. Safe to flip alone.
+    #   UNDATED_ACTION_MINT_INVARIANT  todo_promotion: the durable mint
+    #     chokepoint stops minting undated actions unreachable. This one is a
+    #     fleet-wide SURFACE EXPANSION (todo_surface is fleet-wide), so it must
+    #     NOT be flipped without a shadow-count measurement first -- a sampled
+    #     100 was only ~41% real obligations.
+    ('PRESERVE_UNREACHABLE_ACTIONS', 'bool', None),
+    ('UNDATED_ACTION_MINT_INVARIANT', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
