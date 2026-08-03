@@ -12619,15 +12619,24 @@ class Database:
            alert admin. No further retries.
 
         Per-trigger threshold preserved: initial_scan / billing_success /
-        onboarding get 30 min before considered stuck (those legitimately
-        run longer than daily digests on school-heavy inboxes). Other
-        triggers use max_age_minutes (default 10).
+        onboarding / connect_attach / onboarding_no_card get 30 min before
+        considered stuck (those legitimately run longer than daily digests
+        on school-heavy inboxes -- all four of connect_attach, onboarding,
+        onboarding_no_card, and billing_success are _fire_first_digest_async
+        call sites running the identical 30-day backfill + first-send
+        pipeline as initial_scan; connect_attach and onboarding_no_card were
+        missing from this list until 2026-08-03, which caused a real
+        duplicate first-digest send via connect_attach: the original job
+        was still genuinely running at 10min, got retried as "stuck", then
+        both the original and the retry completed and each sent a real
+        email). Other triggers use max_age_minutes (default 10).
 
         Returns: list of dicts representing jobs that need a retry spawn.
         Each dict: {user_id, trigger_source, original_job_id, retry_count}.
         Empty list when no retries needed.
         """
-        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
+        SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
+                        'connect_attach', 'onboarding_no_card')
         slow_age_minutes = 30
         success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
 

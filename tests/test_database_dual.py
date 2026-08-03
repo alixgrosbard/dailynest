@@ -1255,6 +1255,45 @@ def test_expire_stale_digest_jobs_respects_slow_trigger_threshold(db):
     assert job['status'] == 'running'  # not yet stale under the 30-min slow threshold
 
 
+def test_expire_stale_digest_jobs_connect_attach_gets_slow_threshold(db):
+    """Real prod bug, 2026-08-03: connect_attach runs the identical 30-day
+    backfill + first-send pipeline as initial_scan but was missing from
+    SLOW_TRIGGERS, so a legitimately-still-running 14-minute connect_attach
+    job got retried as 'stuck' at the 10-minute default -- both the
+    original and the spawned retry then completed and each sent a real
+    digest, duplicating a brand-new user's first email. A job 20 minutes
+    old must not be touched yet, same as initial_scan."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="connect_attach")
+    _set_digest_job_created_at(
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'running'
+
+
+def test_expire_stale_digest_jobs_onboarding_no_card_gets_slow_threshold(db):
+    """Same class as the connect_attach case above (dn-principal review,
+    2026-08-03): onboarding_no_card is the CARD_FREE_TRIAL_ENABLED path's
+    _fire_first_digest_async call site, running the identical 30-day
+    backfill + first-send pipeline. Also missing from SLOW_TRIGGERS -- would
+    duplicate-send the moment that flag is flipped on. A job 20 minutes old
+    must not be touched yet, same as initial_scan/connect_attach."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="onboarding_no_card")
+    _set_digest_job_created_at(
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'running'
+
+
 def test_count_paused_digest_jobs_today(db):
     user1 = _make_user(db)
     user2 = _make_user(db)
