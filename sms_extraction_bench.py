@@ -286,10 +286,17 @@ def _titles(parsed: dict) -> list:
 
 
 def _diagnose(expected, raw_dates, final_dates) -> str:
-    """Name WHERE a date was lost, so the next fix targets the right layer."""
+    """Name WHERE a date was lost, so the next fix targets the right layer.
+
+    raw_dates is None only when the raw capture itself never ran/failed;
+    an empty LIST [] means the raw call succeeded and the model genuinely
+    returned nothing -- a real, diagnosable "MODEL UNDER-EXTRACTED" case,
+    not an unknown one (bug found 2026-08-03: `not raw_dates` treated a
+    real empty list the same as a failed capture, always reporting
+    "unknown" for a hard zero-extraction case)."""
     if not expected:
         return 'n/a'
-    if not raw_dates or (raw_dates and str(raw_dates[0]).startswith(
+    if raw_dates is None or (raw_dates and str(raw_dates[0]).startswith(
             'raw-capture-failed')):
         return 'unknown (raw capture unavailable)'
     missing_final = [d for d in expected if d not in (final_dates or [])]
@@ -382,11 +389,18 @@ def run_bench(db, user, only=None, parser_factory=None,
         # "the model returned 4 and a guard dropped 2" look identical in
         # the final output (consultant, 2026-07-28). _parse_batch is the
         # model's own answer before the post-extraction guard stack runs.
-        raw_dates, raw_items = None, None
+        raw_dates, raw_items, raw_model_response = None, None, None
         try:
             raw = parser._parse_batch([email]) or {}
             raw_dates = sorted(set(_extracted_dates(raw)))
             raw_items = _count_items(raw)
+            # On a hard zero, surface the model's actual raw text (bench
+            # 2026-08-03) -- a zero-item result is otherwise
+            # indistinguishable between "the model confidently said
+            # nothing applies" and "JSON parse failed silently."
+            if raw_items == 0:
+                raw_model_response = getattr(
+                    parser, '_last_user_submitted_raw', None)
         except Exception as e:                        # noqa: BLE001
             raw_dates = [f'raw-capture-failed: {type(e).__name__}']
 
@@ -416,6 +430,7 @@ def run_bench(db, user, only=None, parser_factory=None,
             'event_dates': sorted(set(_bucket_dates(parsed, 'events'))),
             'action_dates': sorted(set(_bucket_dates(parsed, 'action_items'))),
             'titles': _titles(parsed),
+            'raw_model_response': raw_model_response,
             # The diagnosis: if raw has the date and final doesn't, a GUARD
             # dropped it. If raw is missing it too, the MODEL under-extracted
             # and no guard change can help.

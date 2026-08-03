@@ -6816,6 +6816,14 @@ Return ONLY this JSON shape, no other text:
         except Exception:
             pass
         response_text = response.content[0].text.strip()
+        # Diagnostic-only side channel (bench 2026-08-03): a zero-item
+        # result is otherwise indistinguishable between "the model said
+        # nothing applies" and "JSON parse failed" -- both silently return
+        # the same empty dict. Cheap, harmless, read by the bench only.
+        self._last_user_submitted_raw = {
+            'stop_reason': getattr(response, 'stop_reason', None),
+            'text': response_text[:1500],
+        }
         if response_text.startswith('```'):
             lines = response_text.split('\n')
             end_idx = -1
@@ -6831,6 +6839,7 @@ Return ONLY this JSON shape, no other text:
             parsed = json.loads(response_text)
         except json.JSONDecodeError as e:
             print(f"    [parser] user_submitted JSON parse failed: {e}")
+            self._last_user_submitted_raw['parse_error'] = str(e)
             parsed = {}
         return {k: (parsed.get(k) or []) for k in
                 ('events', 'action_items', 'schedule_changes',
