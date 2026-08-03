@@ -22,7 +22,8 @@ from email_service import (
     build_fall_check_email, FALL_CHECK_SUBJECT, FALL_CHECK_INTRO,
     build_fall_check_no_kids_email, FALL_CHECK_NO_KIDS_SUBJECT,
     FALL_CHECK_NO_KIDS_CALLOUT, FALL_CHECK_SMS_CARD_TITLE,
-    FALL_CHECK_SMS_CARD_BODY,
+    FALL_CHECK_SMS_CARD_BODY, FALL_CHECK_UPLOAD_CARD_TITLE,
+    FALL_CHECK_UPLOAD_CARD_BODY, FALL_CHECK_UPLOAD_URL,
     FALL_CHECK_EDIT_URL, FALL_CHECK_SMS_URL, FALL_CHECK_ADD_CHILD_URL,
 )
 
@@ -420,6 +421,29 @@ class TestNoKidsVariant:
             sms_pos = blob.index('Text us')
             assert button_pos < sms_pos
 
+    def test_callout_appears_before_the_button(self):
+        # Founder correction 2026-08-03 (same day as the first pass): the
+        # bolded "Add your kids" callout comes BEFORE the button, not after.
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        for blob in (html, text):
+            callout_pos = blob.index(FALL_CHECK_NO_KIDS_CALLOUT)
+            button_pos = blob.index('Go to Dashboard')
+            assert callout_pos < button_pos
+
+    def test_reply_to_email_footnote_directly_under_button(self):
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert 'or reply to this email' in html
+        assert 'font-style:italic' in html
+        # Directly under the button, before the next section starts.
+        button_pos = html.index('Go to Dashboard')
+        footnote_pos = html.index('or reply to this email')
+        sms_pos = html.index('Text us')
+        assert button_pos < footnote_pos < sms_pos
+        # Text version: the line right after the button's URL line.
+        button_line = [l for l in text.split('\n') if 'Go to Dashboard' in l][0]
+        idx = text.split('\n').index(button_line)
+        assert text.split('\n')[idx + 1] == 'or reply to this email'
+
     def test_sms_card_text_matches_the_has_kids_version(self):
         # "The text copy should be the same as the original version"
         # (2026-08-03): the no-kids SMS card must use the identical
@@ -429,12 +453,17 @@ class TestNoKidsVariant:
         assert FALL_CHECK_SMS_CARD_BODY in html
         assert FALL_CHECK_SMS_CARD_BODY in text
 
-    def test_sms_card_present_upload_card_absent(self):
-        # Uploading a calendar has no kid to attribute it to yet.
+    def test_upload_card_present_and_matches_has_kids_version(self):
+        # Founder correction 2026-08-03: the first version of this variant
+        # left Upload out deliberately (no kid to attribute a file to);
+        # founder asked for it back, same wording as the has-kids email.
         _s, html, text = build_fall_check_no_kids_email('Priya')
         assert FALL_CHECK_SMS_URL in html
-        assert 'Upload the calendar they never emailed you' not in html
-        assert 'Upload the calendar they never emailed you' not in text
+        assert FALL_CHECK_UPLOAD_CARD_TITLE in html
+        assert FALL_CHECK_UPLOAD_CARD_BODY in html
+        assert FALL_CHECK_UPLOAD_CARD_TITLE in text
+        assert FALL_CHECK_UPLOAD_URL in html
+        assert FALL_CHECK_UPLOAD_URL in text
 
     def test_greets_by_first_name(self):
         _s, _h, text = build_fall_check_no_kids_email('Priya Patel')

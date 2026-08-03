@@ -2364,6 +2364,12 @@ FALL_CHECK_SMS_CARD_BODY = (
     "screenshot of the parent WhatsApp thread, or anything else you "
     "don't want to forget, and it lands in your digest.")
 
+FALL_CHECK_UPLOAD_CARD_TITLE = 'Upload the calendar they never emailed you'
+FALL_CHECK_UPLOAD_CARD_BODY = (
+    "The paper year-at-a-glance from the folder. The class list PDF. "
+    "The sports schedule. Send us the file and every date in it "
+    "lands in your digest.")
+
 
 def _fall_check_extras_html() -> str:
     """SMS card first (the thing being highlighted this send), upload
@@ -2376,10 +2382,7 @@ def _fall_check_extras_html() -> str:
             FALL_CHECK_SMS_CARD_TITLE, FALL_CHECK_SMS_CARD_BODY,
             FALL_CHECK_SMS_URL, 'Opt in on your dashboard', badge='New')
         + _fall_check_card_html(
-            'Upload the calendar they never emailed you',
-            "The paper year-at-a-glance from the folder. The class list PDF. "
-            "The sports schedule. Send us the file and every date in it "
-            "lands in your digest.",
+            FALL_CHECK_UPLOAD_CARD_TITLE, FALL_CHECK_UPLOAD_CARD_BODY,
             FALL_CHECK_UPLOAD_URL, 'Upload a document'))
 
 
@@ -2467,17 +2470,27 @@ def _fall_check_callout_html(sentence: str) -> str:
         + sentence + '</p></div>')
 
 
-def _fall_check_button_html(label: str, url: str) -> str:
+def _fall_check_button_html(label: str, url: str, footnote: str = '') -> str:
     """Same blue pill button the shared shell renders at the bottom, built
     standalone so a caller can place it anywhere inside extras_html instead
-    (paired with hide_bottom_cta=True on the shell call)."""
+    (paired with hide_bottom_cta=True on the shell call). Optional italic
+    footnote line directly beneath it (e.g. 'or reply to this email').
+    No negative margins — those render inconsistently across email
+    clients, so spacing is carried entirely by the footnote paragraph's
+    own bottom margin when one is present."""
+    btn_margin_bottom = '10px' if footnote else '26px'
+    footnote_html = (
+        '<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+        'font-size:14px;color:#8a8a94;margin:0 0 26px 0;">'
+        + footnote + '</p>'
+    ) if footnote else ''
     return (
-        '<div style="margin:8px 0 26px 0;">'
+        '<div style="margin:8px 0 ' + btn_margin_bottom + ' 0;">'
         '<a href="' + url + '" style="display:inline-block;'
         'background:#4A7AE5;color:white;font-family:Nunito,sans-serif;'
         'font-size:14px;font-weight:700;padding:13px 28px;'
         'border-radius:100px;text-decoration:none;letter-spacing:0.2px;">'
-        + label + '</a></div>')
+        + label + '</a></div>' + footnote_html)
 
 
 def build_fall_check_no_kids_email(first_name: str) -> tuple:
@@ -2489,15 +2502,16 @@ def build_fall_check_no_kids_email(first_name: str) -> tuple:
     empty kid block, because there is nothing to confirm and the ask is
     different (add, not verify).
 
-    Layout per founder direction (2026-08-03): the 'add your kids' ask is
-    its own boxed callout, not the tail of the intro paragraph. The primary
-    button reads 'Go to Dashboard' (same /settings/children#add-child
-    target as before, relabeled) and sits above the SMS callout rather than
-    at the very bottom. The SMS card uses the SAME title/body as the
-    has-kids email's card (FALL_CHECK_SMS_CARD_TITLE/BODY) rather than its
-    own separate wording, per 'the text copy should be the same as the
-    original version.' No upload-calendar card: with no kid to attribute a
-    calendar to, that card would be confusing here.
+    Layout per founder direction (2026-08-03, then corrected same day): the
+    'add your kids' ask is its own bold boxed callout, not the tail of the
+    intro paragraph, and comes FIRST. The 'Go to Dashboard' button (same
+    /settings/children#add-child target, relabeled) sits right after the
+    callout, with an italic 'or reply to this email' line directly beneath
+    it. Both the SMS and Upload cards use the SAME title/body as the
+    has-kids email (FALL_CHECK_SMS_CARD_*/FALL_CHECK_UPLOAD_CARD_*) rather
+    than separate wording, per 'the text copy should be the same as the
+    original version' — this now includes Upload, which the first version
+    of this variant deliberately left out and the founder asked back in.
 
     Returns (subject, html, text), matching build_fall_check_email's
     contract so the admin endpoint can preview or send either variant
@@ -2505,20 +2519,30 @@ def build_fall_check_no_kids_email(first_name: str) -> tuple:
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else 'there'
     dashboard_label = 'Go to Dashboard'
-    button_html = _fall_check_button_html(
-        dashboard_label + ' &rarr;', FALL_CHECK_ADD_CHILD_URL)
     callout_html = _fall_check_callout_html(FALL_CHECK_NO_KIDS_CALLOUT)
+    button_html = _fall_check_button_html(
+        dashboard_label + ' &rarr;', FALL_CHECK_ADD_CHILD_URL,
+        footnote='or reply to this email')
     sms_card_html = _fall_check_card_html(
         FALL_CHECK_SMS_CARD_TITLE, FALL_CHECK_SMS_CARD_BODY,
         FALL_CHECK_SMS_URL, 'Opt in on your dashboard', badge='New')
-    extras_html = button_html + callout_html + sms_card_html
+    upload_card_html = _fall_check_card_html(
+        FALL_CHECK_UPLOAD_CARD_TITLE, FALL_CHECK_UPLOAD_CARD_BODY,
+        FALL_CHECK_UPLOAD_URL, 'Upload a document')
+    extras_html = callout_html + button_html + sms_card_html + upload_card_html
 
-    button_text = dashboard_label + ': ' + FALL_CHECK_ADD_CHILD_URL
+    button_text = (
+        dashboard_label + ': ' + FALL_CHECK_ADD_CHILD_URL
+        + '\nor reply to this email')
     sms_text = (
         FALL_CHECK_SMS_CARD_TITLE + '\n' + FALL_CHECK_SMS_CARD_BODY
         + ' Opt in on your dashboard: ' + FALL_CHECK_SMS_URL)
+    upload_text = (
+        FALL_CHECK_UPLOAD_CARD_TITLE + '\n' + FALL_CHECK_UPLOAD_CARD_BODY
+        + ' Upload a document: ' + FALL_CHECK_UPLOAD_URL)
     extras_text = (
-        button_text + "\n\n" + FALL_CHECK_NO_KIDS_CALLOUT + "\n\n" + sms_text)
+        FALL_CHECK_NO_KIDS_CALLOUT + "\n\n" + button_text + "\n\n"
+        + sms_text + "\n\n" + upload_text)
 
     html = _build_grade_advance_html(
         safe_first, '', '',
