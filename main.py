@@ -1458,7 +1458,11 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     # USER_LOCAL_AS_OF (default OFF): anchor the durable reads on the PARENT's
     # local day, not the server's UTC day (`tz` is the same value `now` above
     # was built from). OFF -> None -> the getters keep using date('now'),
-    # byte-identical.
+    # byte-identical. NOTE: this path is NOT a customer send today — the only
+    # automated caller of generate_holistic_briefing is gated on
+    # HOLISTIC_AB_EMAILS, which is empty (paused 2026-05-31), so this reaches
+    # admin endpoints only. Gated anyway: same defect class, and the gate keeps
+    # it correct if the A/B ever resumes.
     _as_of = _user_local_as_of(tz)
     events = db.get_week_ahead_events(user_id, as_of=_as_of) or []  # dismissed-excluded, deduped, child-filtered, chrono
     roster = []

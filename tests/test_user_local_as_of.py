@@ -329,6 +329,12 @@ def test_user_local_as_of_fails_open_on_a_broken_timezone(monkeypatch):
 @pytest.mark.parametrize('bad', [
     '', '   ', 'TBD', '2026-08', 'garbage', 'now', '+1 day',
     '2026-13-01', '2026-02-31', 'yyyy-mm-dd', 0, [], {},
+    # Far-future years overflow SQLite's date arithmetic: date('9999-11-01',
+    # '+61 days') is NULL (past 9999-12-31), which NULLs the upper bound and
+    # drops the ENTIRE result set — measured: as_of='9999-10-31' returns rows,
+    # '9999-11-01' returns zero. SQLite-only (Postgres computes 10000-01-01
+    # fine); normalize_as_of clamps the year on both backends for parity.
+    '9999-11-01', '9999-12-31', '9001-01-01', '1899-12-31',
 ])
 def test_malformed_as_of_falls_back_to_the_server_day(temp_db, bad):
     """A bad value must NOT become a NULL comparison — in SQL that would make
@@ -349,6 +355,11 @@ def test_normalize_as_of_accepts_the_shapes_callers_actually_produce():
     assert time_utils.normalize_as_of(date(2026, 11, 1)) == '2026-11-01'
     assert time_utils.normalize_as_of(datetime(2026, 11, 1, 19, 0)) == '2026-11-01'
     assert time_utils.normalize_as_of(None) is None
+    # Year-clamp boundaries: inside passes, outside falls back (see the
+    # far-future cases in the malformed parametrize above).
+    assert time_utils.normalize_as_of('9000-12-31') == '9000-12-31'
+    assert time_utils.normalize_as_of('1900-01-01') == '1900-01-01'
+    assert time_utils.normalize_as_of('9001-01-01') is None
 
 
 @pytest.mark.parametrize('hostile', [
@@ -388,7 +399,96 @@ def test_as_of_is_not_interpolated_into_the_sql_text():
 
 
 # --------------------------------------------------------------------------
-# 6. Signature parity with the Postgres twin
+# 6. The LAST-RESORT Today safety net is anchored too (review fix 1)
+# --------------------------------------------------------------------------
+# _v2_today_safety_net's contract: "a stored, ACTIVE, today-dated event or
+# action must never be missing from Today." It compares against a PARENT-LOCAL
+# today_str, but its durable reads used the getters' server-day default — so in
+# the evening window the SQL lower bound was already tomorrow and the net
+# force-added nothing (0/0/0), structurally blind in exactly the window the
+# flag exists for. Reproduced and pinned against the REAL Database.
+
+def _net_sender(db, uid):
+    from digest_sender import DigestSender
+    s = DigestSender.__new__(DigestSender)
+    s.db = db
+    s.user_id = uid
+    return s
+
+
+_NET_EMPTY = ([], [], [], [], [], [], [])
+
+
+def _seed_parents_today(temp_db, uid):
+    """One event + one to-do dated the PARENT's today = server day - 1."""
+    eid, iid = str(uuid.uuid4()), str(uuid.uuid4())
+    temp_db.add_pending_event(event_id=eid, title='Evening recital',
+                              start_time=_d(-1), user_id=uid,
+                              source_email_id='e-net')
+    temp_db.add_action_item(item_id=iid, task='Bring the recital costume',
+                            user_id=uid, deadline=_d(-1),
+                            source_email_id='a-net')
+    return eid, iid
+
+
+def test_safety_net_blind_in_evening_window_with_flag_off(temp_db, monkeypatch):
+    """The defect, pinned: flag OFF, server a day ahead -> net rescues nothing."""
+    monkeypatch.delenv('USER_LOCAL_AS_OF', raising=False)
+    uid = _mk_user(temp_db, 'net-off@x.com')
+    _seed_parents_today(temp_db, uid)
+    s = _net_sender(temp_db, uid)
+    te, ta, added = s._v2_today_safety_net(_d(-1), [], [], _NET_EMPTY)
+    assert added == 0 and te == [] and ta == []
+
+
+def test_safety_net_rescues_in_evening_window_with_flag_on(temp_db, monkeypatch):
+    monkeypatch.setenv('USER_LOCAL_AS_OF', '1')
+    uid = _mk_user(temp_db, 'net-on@x.com')
+    _seed_parents_today(temp_db, uid)
+    s = _net_sender(temp_db, uid)
+    te, ta, added = s._v2_today_safety_net(_d(-1), [], [], _NET_EMPTY)
+    assert added == 2
+    assert [e['title'] for e in te] == ['Evening recital']
+    assert [a['task'] for a in ta] == ['Bring the recital costume']
+
+
+def test_safety_net_flag_on_is_noop_outside_the_window(temp_db, monkeypatch):
+    """When parent day == server day (most of the day), ON changes nothing:
+    the anchor equals the default and the same rows come back."""
+    monkeypatch.setenv('USER_LOCAL_AS_OF', '1')
+    uid = _mk_user(temp_db, 'net-same@x.com')
+    eid = str(uuid.uuid4())
+    temp_db.add_pending_event(event_id=eid, title='Same-day event',
+                              start_time=_d(0), user_id=uid,
+                              source_email_id='e-same')
+    s = _net_sender(temp_db, uid)
+    te, _ta, added = s._v2_today_safety_net(_d(0), [], [], _NET_EMPTY)
+    assert added == 1 and te[0]['title'] == 'Same-day event'
+
+
+def test_safety_net_flag_off_keeps_legacy_call_shape(monkeypatch):
+    """OFF must call the getters WITHOUT the as_of kwarg — duck-typed doubles
+    (and the pre-change contract) depend on the exact legacy shape."""
+    monkeypatch.delenv('USER_LOCAL_AS_OF', raising=False)
+
+    class LegacyOnlyDB:
+        def get_week_ahead_events(self, uid):  # no as_of on purpose
+            return [{'event_id': 'x', 'title': 'Legacy event',
+                     'child_name': 'Family', 'start_time': '2026-08-02'}]
+
+        def get_open_action_items(self, uid):  # no as_of on purpose
+            return []
+
+        def get_user_children(self, uid):
+            return []
+
+    s = _net_sender(LegacyOnlyDB(), 'u1')
+    te, _ta, added = s._v2_today_safety_net('2026-08-02', [], [], _NET_EMPTY)
+    assert added == 1 and te[0]['title'] == 'Legacy event'
+
+
+# --------------------------------------------------------------------------
+# 7. Signature parity with the Postgres twin
 # --------------------------------------------------------------------------
 
 def test_postgres_twin_accepts_as_of():

@@ -74,6 +74,15 @@ def normalize_as_of(value):
         y, m, d = s.split('-')
         if not (y.isdigit() and m.isdigit() and d.isdigit()):
             return None
+        # Year clamp: SQLite's date() computes NULL past 9999-12-31, so
+        # date('9999-11-01', '+61 days') is NULL and the upper bound NULLs —
+        # dropping the ENTIRE result set, the exact blackout this validator
+        # exists to prevent (measured: 9999-10-31 returns rows, 9999-11-01
+        # returns zero). Postgres computes 10000-01-01 fine; the clamp is for
+        # the SQLite backend, applied to both for parity. 1900..9000 is far
+        # wider than any real "today" and far narrower than the overflow.
+        if not (1900 <= int(y) <= 9000):
+            return None
         # Rejects 2026-02-31 / 2026-13-01 and friends.
         _date(int(y), int(m), int(d))
         return s
@@ -97,6 +106,16 @@ def user_local_as_of_enabled():
     OFF = every gated call site passes None and the getters keep using
     `date('now')`, byte-identical to today. Read at call time, so a Render env
     flip takes effect on the next digest run with no redeploy.
+
+    KNOWN DIVERGENCE AT FLAG-ON (declared, accepted): the semantic-
+    reconciliation input in main.py (the `_todos =
+    db.get_open_action_items(user_id)` feed to semantic_reconciliation, its
+    own flag/allowlist) deliberately stays on the server day. In the evening
+    window a to-do due TODAY is then invisible to the nest-fold, so it renders
+    as a standalone Today row instead of nested under its event. Cosmetic
+    (fewer nest groups, never a missing row — a missing durable to-do can only
+    produce fewer folds), and founder-allowlist-only. If it ever grates, gate
+    that read too.
     """
     return (os.environ.get('USER_LOCAL_AS_OF', '') or '').strip().lower() in (
         '1', 'true', 'yes', 'on',
