@@ -315,6 +315,36 @@ def _camp_marketing_guard_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _ledger_flag_on(name: str) -> bool:
+    return (os.environ.get(name, '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _ledger_write_enabled() -> bool:
+    """RELATIONSHIP LEDGER writer gate (default OFF): scan-time evidence
+    classification. Chained to the LEDGER_ENABLED master, matching the
+    /admin/flags registry, so one switch kills everything ledger. Read at
+    call time; fail-open False (= no writes, byte-identical scan)."""
+    try:
+        return _ledger_flag_on('LEDGER_ENABLED') \
+            and _ledger_flag_on('LEDGER_WRITE_ENABLED')
+    except Exception:
+        return False
+
+
+def _ledger_beats_marketing_enabled() -> bool:
+    """RELATIONSHIP LEDGER consumer-3 gate (default OFF): an org in this
+    household's Ledger is exempt from the scanner marketing guards, and the
+    scoped _CAMP_MARKETING_VENDOR_DOMAINS list stops being consulted (the
+    gated retirement — see _is_camp_shaped_marketing). Chained to
+    LEDGER_ENABLED. Read at call time; fail-open False (= today's guards)."""
+    try:
+        return _ledger_flag_on('LEDGER_ENABLED') \
+            and _ledger_flag_on('LEDGER_BEATS_MARKETING')
+    except Exception:
+        return False
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -565,6 +595,20 @@ class SmartScanner:
                 # pipeline. Worst case we miss this batch's signals and
                 # the next scan picks them up (idempotent).
                 print(f"[SmartScanner] signal extraction batch failed (non-fatal): {e}")
+
+            # RELATIONSHIP LEDGER evidence tagging (LEDGER_ENABLED +
+            # LEDGER_WRITE_ENABLED, default OFF). Rides the same bodies-
+            # already-in-memory pass as the signal extraction above; same
+            # fail-open discipline for the PIPELINE (an error never blocks
+            # the digest), but fail-CLOSED for WRITES (an unparseable
+            # verdict writes nothing — the Ledger grants permission by
+            # un-suppressing marketing, so a bad grant re-opens the class
+            # those rules exist to close). See family_ledger.py.
+            try:
+                if _ledger_write_enabled() and self.db and self.user_id:
+                    self._ledger_tag_evidence(kid_emails)
+            except Exception as e:
+                print(f"[SmartScanner] ledger tagging failed (non-fatal): {e}")
 
         return kid_emails
 
@@ -2154,6 +2198,100 @@ Return ONLY the JSON, no other text."""
         except Exception:
             pass
         return False
+
+    # Evidence classifier model: the cheap tier by default — the classifier
+    # answers ONE yes/no-shaped question per email on a 1200-char budget.
+    # Env-overridable (LEDGER_CLASSIFY_MODEL) like JUDGE_SHADOW_MODEL.
+    LEDGER_CLASSIFY_MODEL_DEFAULT = 'claude-haiku-4-5-20251001'
+
+    def _ledger_tag_evidence(self, kid_emails):
+        """Classify this scan's kid emails as relationship EVIDENCE and append
+        the high-confidence enrollment-grade verdicts to family_ledger.
+
+        Cost control is the semantics, not a budget: an org with an unrevoked
+        enrollment-grade row is never asked about again ("one proof,
+        permanent"); LEDGER_MAX_CLASSIFY_PER_RUN (default 25) is the backstop.
+        kid_name is only ever written from a literal registered-name match in
+        the email text (family_ledger.kid_names_confirmed_in_text) — the
+        model's kid_names output alone never becomes a row. Caller wraps this
+        in a non-fatal try; writes are additionally idempotent via the dedup
+        index, so a re-scan cannot duplicate."""
+        import family_ledger as fl
+        entries = self.db.get_ledger_entries_for_user(self.user_id) or []
+        enrolled_keys = {
+            e.get('org_key') for e in entries
+            if (e.get('evidence_kind') or '') in fl.ENROLLMENT_GRADE_KINDS}
+        try:
+            cap = int((os.environ.get('LEDGER_MAX_CLASSIFY_PER_RUN', '')
+                       or '').strip() or 25)
+        except (TypeError, ValueError):
+            cap = 25
+        cap = max(1, min(cap, 200))
+        candidates = []
+        for em in (kid_emails or []):
+            if not isinstance(em, dict):
+                continue
+            keyinfo = fl.org_key_for(em.get('sender') or '', None)
+            if keyinfo and keyinfo[0] in enrolled_keys:
+                continue        # family tie already proven — never re-ask
+            candidates.append(em)
+            if len(candidates) >= cap:
+                break
+        if not candidates:
+            return
+
+        model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '') or '').strip() \
+            or self.LEDGER_CLASSIFY_MODEL_DEFAULT
+
+        def _llm(prompt_text):
+            response = self.client.messages.create(
+                model=model, max_tokens=1500,
+                messages=[{"role": "user", "content": prompt_text}])
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(response, caller='family_ledger.classify',
+                            model=model, user_id=self.user_id)
+            except Exception:
+                pass
+            return response.content[0].text
+
+        verdicts = fl.classify_evidence(candidates, _llm)
+        try:
+            children = self.db.get_user_children(self.user_id) or []
+        except Exception:
+            children = []
+        written = 0
+        for em, v in zip(candidates, verdicts):
+            v = v or {}
+            kind = v.get('kind') or 'none'
+            if kind not in fl.ENROLLMENT_GRADE_KINDS:
+                continue        # 'none' / anything unrecognized writes nothing
+            if (v.get('confidence') or '') != 'high':
+                continue        # only high is stored
+            keyinfo = fl.org_key_for(em.get('sender') or '',
+                                     v.get('org_name') or None)
+            if not keyinfo:
+                continue        # no identifiable org -> no row (by design)
+            org_key, org_domain, org_name = keyinfo
+            text = (f"{em.get('subject') or ''}\n"
+                    f"{em.get('body') or em.get('snippet') or ''}")
+            kids = fl.kid_names_confirmed_in_text(
+                v.get('kid_names') or [], children, text)
+            for kid in (kids or [None]):
+                if self.db.add_ledger_evidence(
+                        user_id=self.user_id, org_key=org_key,
+                        evidence_kind=kind, org_domain=org_domain,
+                        org_name=org_name,
+                        evidence_email_id=em.get('id') or None,
+                        evidence_subject=(em.get('subject') or '')[:300],
+                        evidence_sender=(em.get('sender') or '')[:300],
+                        evidence_date=em.get('date'),
+                        kid_name=kid, source='scan'):
+                    written += 1
+            enrolled_keys.add(org_key)
+        if written:
+            print(f"[SmartScanner] ledger: wrote {written} evidence row(s) "
+                  f"from {len(candidates)} classified email(s)")
 
     @staticmethod
     def _normalize_email(addr: str) -> str:
