@@ -566,6 +566,136 @@ def strip_action_deadline(item, reason=None) -> bool:
         return False
 
 
+# ===========================================================================
+# THE UNDATED-MINT INVARIANT (2026-08-03) — the OTHER half of the block above.
+#
+# The strip invariant closed the case where a row ARRIVES dated and a pass
+# removes its date. It never covered the case where a row is MINTED undated in
+# the first place, and that half is much larger. Measured against prod on
+# 2026-08-03: 969 action_items rows were undated, not done, not dismissed, NOT
+# hidden, and parent_actionable != 1 (948 NULL, 21 an explicit 0) across 45
+# customers. on_your_list_member requires parent_actionable == '1', so every one
+# of them rendered NOWHERE: no digest row, no Hidden footer, no hidden_reason,
+# no count, and /api/history passes exclude_undated_actions=True so they are off
+# the family timeline too. Roughly HALF of every undated to-do the system
+# produces. 41% of a sampled 100 were real parent obligations (school health-form
+# portals, 2026-27 enrollment, camp balances); 88% of sampled customers had at
+# least one.
+#
+# WHY THE ROW HAS NO TAG. parent_actionable is the MODEL's field. The shared
+# inbox prompt asks for it, and the model simply omits it on a large minority of
+# items (948 of the 969 were NULL, only 21 a deliberate 0). The SMS dedicated
+# prompt (claude_parser._build_user_submitted_prompt) does not carry the field in
+# its action_items schema at ALL, so every undated to-do a parent TEXTS US is
+# born untagged. items_to_bring has no such field by construction.
+#
+# ABSENCE IS NOT A VERDICT, and that distinction is the whole rule:
+#   parent_actionable = 1    -> the tagger said the parent is the actor. Renders.
+#   parent_actionable = 0    -> the tagger said she is NOT. A real decision; the
+#                               rubric sets 0 for FYIs, teacher-actor tasks and
+#                               save-the-dates, and overriding it would float
+#                               teacher noise onto the to-do surface.
+#   parent_actionable = NULL -> NOBODY DECIDED. The renderer nevertheless treats
+#                               it exactly like a 0. That is the defect.
+# So this helper fills the ABSENCE only and never overwrites a 0 — the same line
+# database.repair_availability_actionable already draws ("never overwrite a
+# deliberate 0"). It covers 948 of the 969 rows.
+#
+# NOT A SILVER BULLET, stated plainly because the founder has to weigh it: the
+# junk in this pile has ALREADY passed every parse-time filter, so turning the
+# rows on does not hand them to those filters a second time. Measured on the 62
+# JUNK specimens: attribution_rules.is_marketing_sender caught 0, and
+# family_filters.is_promotional_content caught 10 (16% combined, and zero false
+# positives on 100 real rows). The judge cannot backstop it either while
+# JUDGE_RENDER_SHADOW is on. Steady state, per user per day: ~0.29 real
+# obligations recovered against ~0.15 uncaught junk surfaced.
+#
+# ONE CHOKEPOINT, TWO ENDS, mirroring the strip invariant exactly:
+#   * IN-MEMORY (parsed rows, pre-persist): this function, called once at the
+#     end of claude_parser.run_post_extraction_pipeline — the SHARED pass list
+#     production and the september_class_audit replay instrument both run, so
+#     the instrument keeps measuring what ships. The in-memory dict is what the
+#     CURRENT digest renders, so a durable-only fix would delay every row by a
+#     day and leave the stored row disagreeing with the sent email.
+#   * DURABLE (stored rows): database.add_action_item / its database_pg twin
+#     apply the same rule inside the INSERT, which is what covers the producers
+#     that never go through parse_emails — the items_to_bring persist loops, the
+#     forward-in/SMS ingest, the initial scan, the reparse endpoint.
+# tests/test_deadline_strip_invariant.py scans the repo for both halves.
+# ===========================================================================
+
+def undated_mint_invariant_enabled():
+    """Is the undated-mint invariant ON? UNDATED_ACTION_MINT_INVARIANT, default
+    OFF, read at CALL TIME so a Render flip takes effect on the next parse with
+    no redeploy. OFF = byte-identical to today. Fail-open -> False (today's
+    behavior)."""
+    try:
+        from user_config import env_flag
+        return env_flag('UNDATED_ACTION_MINT_INVARIANT', default_on=False)
+    except Exception:
+        return False
+
+
+def mint_undated_actionable(item) -> bool:
+    """Stamp parent_actionable=1 on an action item that is being MINTED UNDATED
+    with no parent_actionable decision on it. Returns True when the stamp was
+    actually applied.
+
+    Fills an ABSENCE only. A row that already carries 1 or 0 (in any of the
+    shapes the pipeline uses: int, str, bool-ish) is left exactly as it is — a 0
+    is the tagger's real verdict and this is not the place to overturn it.
+    A row that carries a deadline is left alone: dated rows render regardless of
+    this column, so widening them would buy nothing and change bytes.
+
+    Gate-checked inside (UNDATED_ACTION_MINT_INVARIANT), so every caller is a
+    one-line call and the flag has exactly one reader. Fully fail-open: a
+    malformed row, or any error, leaves ``item`` untouched and returns False."""
+    try:
+        if not isinstance(item, dict):
+            return False
+        if not undated_mint_invariant_enabled():
+            return False
+        if str(item.get('deadline') or '').strip():
+            return False
+        pa = item.get('parent_actionable')
+        if pa is not None and str(pa).strip() != '':
+            return False
+        item['parent_actionable'] = 1
+        # Transient marker (no column, never persisted). It exists so a future
+        # render-side policy can treat "reachable because we stamped it" as a
+        # distinct, tighter class from "reachable because the model said so" —
+        # the founder's 2026-08-03 direction is that to-dos should be filtered
+        # TIGHTER than events, and this flag's job is to make rows filterable,
+        # not to make them survive.
+        item['_undated_mint_stamped'] = True
+        return True
+    except Exception:
+        return False
+
+
+def resolve_minted_parent_actionable(deadline, parent_actionable):
+    """The DURABLE end of the mint invariant, as a pure function so both
+    database backends share one rule and tests can pin it without a DB.
+
+    Returns the parent_actionable value to STORE. When the row is being written
+    UNDATED with no decision on the column (None / '' / an unrecognized value),
+    returns 1; otherwise returns ``parent_actionable`` unchanged, so an explicit
+    0 and every dated row are byte-identical to today.
+
+    Gate-checked inside. Fail-open: any error returns ``parent_actionable``."""
+    try:
+        if str(deadline or '').strip():
+            return parent_actionable
+        if parent_actionable is not None and \
+                str(parent_actionable).strip() != '':
+            return parent_actionable
+        if not undated_mint_invariant_enabled():
+            return parent_actionable
+        return 1
+    except Exception:
+        return parent_actionable
+
+
 def _norm(s):
     return re.sub(r'\s+', ' ', (s or '').strip().lower())
 

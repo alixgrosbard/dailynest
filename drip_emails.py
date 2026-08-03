@@ -209,8 +209,8 @@ def _branded_shell(content_html: str, unsubscribe_url: str = None) -> str:
 <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
 <tr><td class="dn-pad" style="padding:0 28px;">
 
-<div style="margin:0 0 36px 0;line-height:0;">
-  <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest" width="168" height="44"
+<div style="margin:0 0 36px 0;">
+  <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" alt="DailyNest" width="168" height="44"
        style="display:block;width:168px;height:auto;max-width:168px;" />
 </div>
 

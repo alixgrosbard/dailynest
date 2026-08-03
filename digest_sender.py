@@ -632,14 +632,30 @@ def _split_camp_logistics(text: str) -> 'list[str]':
          the '&' after 'St.' is not a capital, so no split).
 
     Returns a de-duplicated, stripped list of non-empty lines. Callers decide
-    whether >= 2 lines warrants a bullet render."""
+    whether >= 2 lines warrants a bullet render.
+
+    DESC_SENTENCE_FIDELITY (default OFF): rule 2's capital/digit lookahead does
+    NOT save "Ms. Alvarez" (the following word IS capitalised), so this splitter
+    breaks honorifics into a 3-char bullet exactly like the description path
+    did. ON, the inner split is delegated to the ONE shared splitter
+    (description_hygiene.split_sentences), which re-joins abbreviation periods.
+    OFF is the shipped regex, byte-identical."""
     out: list = []
     seen: set = set()
+    _fidelity = _desc_sentence_fidelity_enabled()
     for chunk in re.split(r'\n+', text or ''):
         chunk = chunk.strip()
         if not chunk:
             continue
-        for sent in re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk):
+        if _fidelity:
+            try:
+                from description_hygiene import split_sentences as _split_sents
+                _pieces = _split_sents(chunk)
+            except Exception:
+                _pieces = re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk)
+        else:
+            _pieces = re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk)
+        for sent in _pieces:
             sent = sent.strip()
             if not sent:
                 continue
@@ -2068,6 +2084,43 @@ def _fact_preserving_truncation_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _desc_sentence_fidelity_enabled() -> bool:
+    """DESC_SENTENCE_FIDELITY — DEFAULT OFF. Two silent content-loss defects in
+    the description/detail line, one root cause: the render-time sentence split
+    at `_v2_why_subtitle` filtered its sentences by LENGTH (`>= 25` chars).
+
+    1. SHORT SENTENCES WERE DELETED. In school mail, sentences under 25
+       characters are the most actionable content there is: "Uniform required."
+       "Cash only." "Wear school t-shirt." "No nut products." "Bring $5."
+       Paired with a longer sentence, the short one vanished and the long one
+       rendered alone, so the row LOOKED complete — no ellipsis, no gap, no
+       signal. (A description that was ONLY a short sentence survived by
+       accident, via the `_sents[0] if _sents else desc` fallback, which is why
+       nobody caught it.)
+    2. HONORIFICS WERE STRIPPED. The same splitter broke after "Ms." /
+       "Dr." / "St." because the next character is a capital; the 3-char
+       remnant then failed the length test and was dropped, turning
+       "Ms. Alvarez will cover..." into "Alvarez will cover...".
+
+    When ON, three things change and all three only ever SHOW MORE:
+      - one shared splitter (`description_hygiene.split_sentences`) that treats
+        an abbreviation-period as a non-boundary, so honorifics survive;
+      - the arbitrary length floor is replaced by a SHAPE test
+        (`description_hygiene.is_sentence_shaped`) whose only job is to keep a
+        trailing fragment from being CHOSEN as the lead — it never deletes;
+      - the actionable sentence still LEADS, but the remaining sentences are
+        appended after it instead of being discarded, so the 180-char cap (not
+        an invisible filter) is the only thing that can shorten the line.
+
+    `_split_camp_logistics` shares the same splitter under the same flag, since
+    the honorific break is the same defect on the camp-bullet path.
+
+    Read at call time. OFF = byte-identical to today.
+    """
+    v = (os.environ.get('DESC_SENTENCE_FIDELITY') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _row_title_echo_suppress_enabled() -> bool:
     """ROW_TITLE_ECHO_SUPPRESS — DEFAULT OFF. Mistakes-ledger M2: Becky's
     Stevie-party row rendered its own title a second time as the muted 12px
@@ -2707,6 +2760,27 @@ def _unknown_pillless_enforced(force: bool = False) -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _pill_evidence_bar_retired() -> bool:
+    """PILL_EVIDENCE_BAR retirement (2026-08-03). The 238-row QA hand-read
+    measured 71.4% of 'inferred' pills CORRECT, and kid labels are now rescue
+    credentials, so the blanket inferred=>pill-less demotion is a visibility
+    regression, not a precision win. Its narrow, measured replacement — same
+    founder policy ("a pill is a claim requiring evidence") without the 71%
+    cost — is ADULT_GUESS_UNLABEL in judge_consumer (blank a guessed label
+    only when the judge rules the SUBJECT is an adult). Retirement is keyed
+    to the replacement's own effective state so it is one switch and the
+    founder call stays open: while ADULT_GUESS_UNLABEL is dark (prod today)
+    this returns False and every byte behaves exactly as before; when the
+    replacement arms, the blanket bar goes inert (never demotes, even if its
+    env var or preview force is set) while the shadow counter in
+    _v2_resolve_pill keeps instrumenting. Fail-open False (not retired)."""
+    try:
+        from judge_consumer import adult_guess_unlabel_enabled
+        return bool(adult_guess_unlabel_enabled())
+    except Exception:
+        return False
+
+
 def _pill_evidence_bar_enabled() -> bool:
     """PILL_EVIDENCE_BAR — a pill is a claim requiring evidence (founder policy
     2026-07-08). When ON, an item whose attribution_evidence is 'inferred' (a
@@ -2724,6 +2798,8 @@ def _pill_evidence_bar_enabled() -> bool:
     needs no redeploy. ON only when the prerequisite is on AND the env var is
     truthy. When OFF, the resolver still SHADOW-COUNTS would-be demotions so the
     flip's blast radius is measurable from a day of data before flipping."""
+    if _pill_evidence_bar_retired():
+        return False
     if not _unknown_pillless_enforced():
         return False
     v = (os.environ.get('PILL_EVIDENCE_BAR') or '').strip().lower()
@@ -2746,6 +2822,22 @@ def _enrollment_pill_enabled() -> bool:
     measurable from a day of real sends before flipping."""
     v = (os.environ.get('ENROLLMENT_PILL_ENABLED') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
+
+
+def _ledger_kid_attribution_enabled() -> bool:
+    """RELATIONSHIP LEDGER consumer 2 (default OFF): ledger-bound org names
+    augment the roster handed to enrollment_attribution.resolve_enrolled_kids,
+    so a generic row from a ledger org with exactly ONE bound kid gets that
+    kid's name (Miss Rachel -> Lucie, off one historical billing email).
+    Chained to the LEDGER_ENABLED master, matching the /admin/flags registry.
+    Read at call time; fail-open False; OFF = byte-identical render."""
+    try:
+        def _on(name):
+            return (os.environ.get(name) or '').strip().lower() \
+                in ('1', 'true', 'yes', 'on')
+        return _on('LEDGER_ENABLED') and _on('LEDGER_KID_ATTRIBUTION')
+    except Exception:
+        return False
 
 
 # Deterministic title cleanup, applied at render time by
@@ -6376,11 +6468,57 @@ class DigestSender:
         """S5: the date-provenance guard strips a GUESSED date (_date_stripped)
         rather than show a fabricated day. This renders those items in a visible
         'Date to confirm' section so they never silently vanish. Returns '' when
-        there are none — dormant unless the guard is active (founder-gated)."""
+        there are none — dormant unless the guard is active (founder-gated).
+
+        UNDATED_EVENT_PERSIST (default OFF) adds `_undated_carryover`: the same
+        class of row, persisted with start_time='' and resurfaced from
+        pending_events by main.py for 30 days (cleanup_old_records' own
+        tombstone cutoff). Before that flag this block was a ONE-DIGEST
+        guarantee — the item rendered once, was never persisted, and a parent
+        who didn't open that digest never saw it again. OFF, the carryover
+        list is always empty and this renders exactly as before."""
         try:
             items = [e for e in (parsed_data.get('events') or [])
                      if isinstance(e, dict) and e.get('_date_stripped')
                      and not e.get('dismissed_at') and not e.get('hidden_at')]
+            # Carried-over rows, deduped against anything freshly stripped in
+            # THIS run so a re-parse can't render the same item twice. Key on
+            # event_id FIRST when present -- main.py stamps every persisted
+            # event with its row id, and two emails about the same session
+            # with slightly reworded titles are the same event_id but would
+            # NOT collide on a title-only key (redteam finding #5: double
+            # render). Title normalization is the fallback for the rare row
+            # with no id yet, using the same normalizer pending_events' unique
+            # dedup index is built on rather than a fourth private one.
+            from database import _normalize_event_title as _nt
+            def _dedup_keys(e):
+                keys = set()
+                eid = e.get('event_id')
+                if eid:
+                    keys.add(('id', eid))
+                # main.py's persist path defaults an empty title to 'Event'
+                # before writing the row, so the same day-0 item can reach
+                # this function once from the parser (title '') and once
+                # from get_week_ahead_events (title 'Event') with no shared
+                # id yet. Match main.py's fallback here so both land on the
+                # same title key (redteam finding #3: day-0 double render).
+                title = _nt((e.get('title') or '').strip() or 'Event')
+                if title:
+                    keys.add(('title', title))
+                return keys
+            _seen = set()
+            for e in items:
+                _seen |= _dedup_keys(e)
+            for e in (parsed_data.get('_undated_carryover') or []):
+                if not isinstance(e, dict):
+                    continue
+                if e.get('dismissed_at') or e.get('hidden_at'):
+                    continue
+                _k = _dedup_keys(e)
+                if _k & _seen:
+                    continue
+                _seen |= _k
+                items.append(e)
             if not items:
                 return ''
             # NEW VARIANT (brief item 10 cool-gray cleanup): swap the cool
@@ -6410,6 +6548,19 @@ class DigestSender:
                     url = signed_email_url(self.base_url, self.user_id, gid)
                     link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
                             f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')
+                # A carried-over row (has a real event_id -- it's a
+                # pending_events row, not a same-run parser dict) can resurface
+                # for up to 30 days with no way to act on it otherwise. Give it
+                # the same Dismiss affordance every other event row gets
+                # (redteam finding: a persistent nag with no way to say "stop").
+                eid = e.get('event_id')
+                if (eid and getattr(self, 'user_id', None) and self._dismiss_enabled()
+                        and self._dismiss_eligible(e)):
+                    dismiss_url = signed_dismiss_url(self.base_url, self.user_id, eid)
+                    if dismiss_url:
+                        link += (f' &nbsp;<a href="{dismiss_url}" style="color:{_c_link};'
+                                 'font-size:11px;text-decoration:underline;'
+                                 'letter-spacing:0.3px;">Dismiss</a>')
                 rows.append(
                     '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                     f'Helvetica,Arial,sans-serif;font-size:14px;color:{_c_title};'
@@ -9102,6 +9253,27 @@ class DigestSender:
         except Exception as e:
             print(f"[enrollment-pill] context load skipped (non-fatal): {e}")
             children, profiles, bindings = [], {}, {}
+        # RELATIONSHIP LEDGER consumer 2 (LEDGER_KID_ATTRIBUTION, default
+        # OFF): augment each kid's roster values with the org names of ledger
+        # orgs bound to EXACTLY that kid, so resolve_enrolled_kids — which
+        # already refuses to touch a row carrying a real name, and already
+        # abstains on ambiguity — can name the kid on a ledger org's generic
+        # mail. No new matcher; family_ledger.augment_children_with_ledger
+        # enforces enrollment-confirmed + single-bound-kid. Fail-open to the
+        # unaugmented roster; OFF = byte-identical.
+        try:
+            if (children and _ledger_kid_attribution_enabled()
+                    and self.db and self.user_id
+                    and hasattr(self.db, 'get_ledger_entries_for_user')):
+                import family_ledger as _fl
+                _lentries = self.db.get_ledger_entries_for_user(
+                    self.user_id) or []
+                if _lentries:
+                    children = _fl.augment_children_with_ledger(
+                        children, _lentries)
+        except Exception as _fle:
+            print(f"[enrollment-pill] ledger augment skipped (non-fatal): "
+                  f"{_fle}")
         self._enrollment_ctx_cache = (children, profiles, bindings)
         return self._enrollment_ctx_cache
 
@@ -9169,6 +9341,27 @@ class DigestSender:
         # This is the same `child or child_name` fallback used throughout the
         # renderer. Byte-identical when `child` is set.
         raw = (item.get('child') or item.get('child_name') or '').strip()
+        # ADULT_GUESS_UNLABEL (default OFF, judge_consumer): the judge ruled an
+        # ADULT is the subject of this row and the row's kid label is a guess
+        # ('inferred'), so the PILL is suppressed here — at the one chokepoint
+        # that decides the printed label — while child/child_name keep the real
+        # value everywhere else. That separation is load-bearing: blanking the
+        # stored keys instead corrupted the permanent kid timeline
+        # (save_history_items) and silently deleted a sibling's row via the
+        # 'family' dedup bucket (_v2_drop_dup_family). Treated exactly like a
+        # stored 'Unknown', so it reuses the LIVE BLANK_ATTRIBUTION /
+        # UNKNOWN_PILLLESS org-forced pill-less path — no new render behavior.
+        # Gated on the flag as well as the marker, so a stale marker can never
+        # move bytes when the flag is off. Fail-open: any error keeps the pill.
+        try:
+            if item.get('_attribution_unlabeled') and raw:
+                from judge_consumer import adult_guess_unlabel_enabled as _agu
+                if _agu():
+                    print(f"[adult-unlabel] pill suppressed child={raw!r} "
+                          f"(label retained on the row)")
+                    raw = 'Unknown'
+        except Exception as _au_e:
+            print(f"[adult-unlabel] pill branch skipped (non-fatal): {_au_e}")
         # UNKNOWN_LABEL_BLANK_ENABLED: the literal stored marker 'Unknown' is a
         # real (if absent) signal, distinct from a truly blank attribution —
         # see _unknown_label_blank_enabled for why that distinction matters.
@@ -9262,7 +9455,8 @@ class DigestSender:
                 # _force_unknown_pillless preview, so previewing plain 2b never
                 # accidentally demotes inferred kid pills). The force attribute
                 # is inert until an admin preview sets it.
-                bar_force = getattr(self, '_force_pill_evidence_bar', False)
+                bar_force = (getattr(self, '_force_pill_evidence_bar', False)
+                             and not _pill_evidence_bar_retired())
                 if _pill_evidence_bar_enabled() or (
                         bar_force and _unknown_pillless_enforced(force=True)):
                     demoted = self._v2_demote_inferred_pillless(item, title)
@@ -9427,7 +9621,28 @@ class DigestSender:
                 # email's own description, so it asserts nothing new and can't
                 # hallucinate. Falls back to the first sentence when no actionable
                 # marker exists, so non-actionable items render exactly as before.
-                _sents = [s.strip() for s in _re.split(r'(?<=[.!?])\s+', desc) if len(s.strip()) >= 25]
+                # DESC_SENTENCE_FIDELITY (default OFF, read at call time).
+                # OFF keeps the shipped `>= 25` length floor VERBATIM. ON
+                # replaces it with the shared abbreviation-aware splitter plus a
+                # SHAPE test, and stops the lead-selection from throwing the
+                # other sentences away. See _desc_sentence_fidelity_enabled for
+                # the two defects and the specimens.
+                _fidelity = _desc_sentence_fidelity_enabled()
+                if _fidelity:
+                    try:
+                        from description_hygiene import (
+                            split_sentences as _split_sents,
+                            is_sentence_shaped as _is_sent)
+                        _parts = _split_sents(desc)
+                    except Exception:
+                        _fidelity, _parts = False, []
+                if _fidelity:
+                    # Only a closed sentence may LEAD. A trailing fragment
+                    # ("... this Saturday. RSVP") still renders in place — it is
+                    # never deleted — it just cannot be hoisted to the front.
+                    _sents = [s for s in _parts if _is_sent(s)]
+                else:
+                    _sents = [s.strip() for s in _re.split(r'(?<=[.!?])\s+', desc) if len(s.strip()) >= 25]
                 _act = _re.compile(
                     r'\$\s?\d|\bdue\b|\bdeadline\b|\brsvp\b|\bregister\b|\bsign[\s-]?up\b'
                     r'|\bbring\b|\bpermission slip\b|\bdeposit\b|\bpay(?:ment)?\b'
@@ -9436,7 +9651,30 @@ class DigestSender:
                 _lead = next((s for s in _sents if _act.search(s)), None)
                 # Word-boundary cut + ellipsis — the flat [:180] slice shipped
                 # dangling fragments like "...the arts and re" (2026-06-10 QA).
-                _lead_text = (_lead or (_sents[0] if _sents else desc)).strip()
+                if _fidelity:
+                    # EVERY actionable sentence LEADS (source order among
+                    # them), then everything else follows in source order,
+                    # instead of the rest being DISCARDED. Hoisting only the
+                    # FIRST actionable sentence was reviewed and rejected
+                    # (2026-08-03): with strict source order after one lead,
+                    # long filler got budget ahead of a SECOND actionable
+                    # sentence — "Register by Friday. <picnic prose> Bring $40
+                    # cash for the bus deposit." rendered the prose and lost
+                    # the $40 line that the OFF path displayed. Grouping all
+                    # actionable sentences at the front puts every deadline /
+                    # amount / bring-item inside the cap before any filler.
+                    # Only closed sentences are hoisted — a fragment still
+                    # renders in place, it just cannot lead. The same 180-char
+                    # cap then applies to the whole line, so the only thing
+                    # that can shorten a description is the cap — which says
+                    # so with an ellipsis. Nothing disappears without a signal.
+                    _hoist = [i for i in range(len(_parts))
+                              if _is_sent(_parts[i]) and _act.search(_parts[i])]
+                    _rest = [i for i in range(len(_parts)) if i not in _hoist]
+                    _lead_text = ' '.join(
+                        _parts[i] for i in (_hoist + _rest)).strip() or desc
+                else:
+                    _lead_text = (_lead or (_sents[0] if _sents else desc)).strip()
                 # FIX 3 (default OFF): on the actionable-lead path, keep the
                 # deadline/amount the sentence was selected FOR instead of
                 # amputating it at 180 chars. Fail-open to the plain cut.
@@ -9447,7 +9685,29 @@ class DigestSender:
                 # ellipsis, since a truncated description SHOULD say so.
                 if _lead and _fact_preserving_truncation_enabled():
                     try:
-                        why = truncate_preserving_fact(_lead_text, 180)
+                        if _fidelity:
+                            # DELIBERATE INTERACTION (review 2026-08-03, and
+                            # FACT_PRESERVING_TRUNCATION is ON in prod): with
+                            # fidelity ON, _lead_text is the WHOLE description,
+                            # so FPT's default hard_cap=260 would extend the
+                            # line to chase a date sitting in FILLER 250 chars
+                            # downstream — measured 258-char lines against a
+                            # 142-char max under OFF. FPT's purpose is "don't
+                            # amputate the fact the sentence was SELECTED for",
+                            # and under fidelity every selected (actionable)
+                            # sentence is already hoisted to the front. So the
+                            # extension may reach ONLY to the end of that
+                            # hoisted actionable region (still ceilinged by
+                            # FPT's own 260): a multi-actionable line may run
+                            # past 180 to finish its last deadline/amount, but
+                            # a fact in trailing filler never stretches the
+                            # line — the cap cuts there and says so.
+                            _hcap = max(180, min(260, len(' '.join(
+                                _parts[i] for i in _hoist))))
+                            why = truncate_preserving_fact(
+                                _lead_text, 180, hard_cap=_hcap)
+                        else:
+                            why = truncate_preserving_fact(_lead_text, 180)
                     except Exception:
                         why = truncate_clean(_lead_text, 180)
                 else:
@@ -18971,9 +19231,35 @@ class DigestSender:
                             except Exception:
                                 pass
 
-            ev = [e for e in (self.db.get_week_ahead_events(self.user_id) or [])
+            # USER_LOCAL_AS_OF (default OFF): anchor the durable reads on the
+            # SAME parent-local day this net compares against. `today_str` is
+            # already _v2_now_local()'s day (see the call site), while the
+            # getters' default anchor is the server's UTC day — so in the
+            # evening window (post-UTC-rollover, pre-local-midnight) the SQL
+            # lower bound is already TOMORROW and both reads return zero
+            # today-dated rows: the LAST-RESORT net is structurally blind in
+            # exactly the window it exists for. Flag ON passes today_str as
+            # the anchor (one source of truth, no second clock read); OFF ->
+            # None -> byte-identical.
+            try:
+                from time_utils import user_local_as_of_enabled as _ulao
+                _tsn_as_of = today_str if _ulao() else None
+            except Exception:
+                _tsn_as_of = None
+            if _tsn_as_of:
+                _ev_rows = self.db.get_week_ahead_events(
+                    self.user_id, as_of=_tsn_as_of) or []
+                _ac_rows = self.db.get_open_action_items(
+                    self.user_id, as_of=_tsn_as_of) or []
+            else:
+                # OFF keeps the exact legacy call shape (no kwarg), so
+                # duck-typed test doubles without an as_of parameter stay
+                # valid and OFF stays byte-identical in every sense.
+                _ev_rows = self.db.get_week_ahead_events(self.user_id) or []
+                _ac_rows = self.db.get_open_action_items(self.user_id) or []
+            ev = [e for e in _ev_rows
                   if (e.get('start_time') or '')[:10] == today_str]
-            ac = [a for a in (self.db.get_open_action_items(self.user_id) or [])
+            ac = [a for a in _ac_rows
                   if (a.get('deadline') or '')[:10] == today_str]
 
             # Respect EXPLICIT sender blocks (a user choice that is filtered at
@@ -18999,9 +19285,11 @@ class DigestSender:
                 pass
 
             try:
-                from grade_utils import apply_grade_mismatch_guard
+                from grade_utils import (apply_grade_mismatch_guard,
+                                         stale_unconfirmed_kid_names)
                 rg, kg = [], {}
-                for c in (self.db.get_user_children(self.user_id) or []):
+                _kids = self.db.get_user_children(self.user_id) or []
+                for c in _kids:
                     g = (c.get('current_grade') or '').strip()
                     if not g and c.get('grade') not in (None, ''):
                         g = str(c.get('grade')).strip()
@@ -19010,9 +19298,17 @@ class DigestSender:
                         rg.append(g)
                         if nm:
                             kg[nm] = g
+                # Kids whose stored grade predates this school year and whom the
+                # parent hasn't confirmed for it. Honored only under
+                # GRADE_STALENESS_ABSTAIN; keep-only when it is.
+                _stale = stale_unconfirmed_kid_names(_kids)
                 if rg:
-                    ev, _ = apply_grade_mismatch_guard(ev, rg, item_kind='event', kid_grades=kg)
-                    ac, _ = apply_grade_mismatch_guard(ac, rg, item_kind='action', kid_grades=kg)
+                    ev, _ = apply_grade_mismatch_guard(
+                        ev, rg, item_kind='event', kid_grades=kg,
+                        stale_grade_kids=_stale)
+                    ac, _ = apply_grade_mismatch_guard(
+                        ac, rg, item_kind='action', kid_grades=kg,
+                        stale_grade_kids=_stale)
             except Exception as _ge:
                 print(f"[today safety-net] grade guard skipped: {_ge}")
 
@@ -21709,14 +22005,28 @@ class DigestSender:
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;"><tr><td align="center" style="padding:40px 16px;">\n'
             '<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">\n'
             '<tr><td class="dn-pad" style="padding:0 28px;">\n'
-            # Brand-kit Default horizontal lockup (logo-horizontal.svg).
-            # See static/brand/BRAND.md — labeled "Default. Web, email,
-            # nav bars." Width sized to 168px (~aspect 3.8:1 = 44px tall).
-            # SVG renders cleanly in Gmail, Apple Mail, and most modern
-            # email clients. Alt text falls back gracefully on Outlook
-            # desktop where SVG isn't supported.
-            '<div style="margin:0 0 36px 0;line-height:0;">\n'
-            '  <img src="https://dailynest.io/static/brand/logo-horizontal.svg" '
+            # Brand-kit Default horizontal lockup, PNG raster.
+            # See static/brand/BRAND.md. Width sized to 168px (~aspect
+            # 3.8:1 = 44px tall); the file is 336x88 so it stays crisp on
+            # 2x displays.
+            #
+            # PNG, NOT SVG, and this is an email-only rule: Gmail does not
+            # render SVG in email, and every customer is a Gmail user by
+            # construction (signup is Google OAuth). PNG renders in every
+            # client that renders SVG plus the ones that don't, so it is
+            # the strictly safer format here. The WEB surfaces keep the
+            # SVG (browsers render it fine and it is sharper).
+            # The raster is generated FROM logo-horizontal.svg by
+            # scripts/build_logo_png.py so the two cannot drift; re-run it
+            # after any brand refresh.
+            #
+            # No line-height:0 on the container: with a display:block img
+            # it does nothing on success, but on a failed load it collapses
+            # the alt text to a silent blank gap instead of showing
+            # "DailyNest". That is how the SVG problem went unreported for
+            # months.
+            '<div style="margin:0 0 36px 0;">\n'
+            '  <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" '
             'alt="DailyNest" width="168" height="44" '
             'style="display:block;width:168px;height:auto;max-width:168px;" />\n'
             '</div>\n'

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 import pytz
-from time_utils import today_iso
+from time_utils import today_iso, user_local_as_of_enabled
 
 from database import Database
 from gmail_client import GmailClient
@@ -32,6 +32,37 @@ from claude_parser import ClaudeParser
 from calendar_client import CalendarClient
 from digest_sender import DigestSender
 from smart_scanner import SmartScanner
+
+
+def _user_local_as_of(tz_name, now=None):
+    """The `as_of` day to hand the durable read-filters
+    (db.get_week_ahead_events / db.get_open_action_items), or None.
+
+    Those queries anchor on SQLite's `date('now')`, which on Render is the UTC
+    day. UTC is never BEHIND a US timezone, so from the UTC rollover in the
+    parent's zone (20:00 ET in August; 19:00 ET from 2026-11-01, which is when
+    the whole 7 PM ET cohort crosses the line) until her local midnight, every
+    event and to-do dated TODAY is filtered out in SQL — before the renderer's
+    correct per-user bucketing can see it, and with no Hidden-footer entry,
+    because the row is never selected. One-directional: it can only drop.
+
+    Returns None (= keep today's server-clock behavior, byte-identical) when
+    USER_LOCAL_AS_OF is off or the local day can't be computed. Uses the
+    existing tz mechanism (time_utils.today_iso, the same helper the pipeline
+    already anchors its parent-local "today" on) rather than adding a second
+    way to compute a user-local date.
+
+    `now` is an optional injected instant (test-only; no call site passes it),
+    which is what makes the evening boundary observable without waiting for
+    20:00 ET.
+    """
+    try:
+        if not user_local_as_of_enabled():
+            return None
+        return today_iso(tz_name, now) or None
+    except Exception as e:  # fail-open: never raise into the pipeline
+        print(f"[Digest] user-local as_of unavailable, using server day: {e}")
+        return None
 
 
 # A3 — pre-send distribution sanity check thresholds.
@@ -1424,7 +1455,16 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     # impossible to truncate a near-term kid row) + a SEPARATE, tightly-budgeted
     # EXCERPTS block keyed by roster index, + the durable OPEN TASKS block.
     kid_names = {(c.get('name') or '').strip().lower() for c in children}
-    events = db.get_week_ahead_events(user_id) or []  # dismissed-excluded, deduped, child-filtered, chrono
+    # USER_LOCAL_AS_OF (default OFF): anchor the durable reads on the PARENT's
+    # local day, not the server's UTC day (`tz` is the same value `now` above
+    # was built from). OFF -> None -> the getters keep using date('now'),
+    # byte-identical. NOTE: this path is NOT a customer send today — the only
+    # automated caller of generate_holistic_briefing is gated on
+    # HOLISTIC_AB_EMAILS, which is empty (paused 2026-05-31), so this reaches
+    # admin endpoints only. Gated anyway: same defect class, and the gate keeps
+    # it correct if the A/B ever resumes.
+    _as_of = _user_local_as_of(tz)
+    events = db.get_week_ahead_events(user_id, as_of=_as_of) or []  # dismissed-excluded, deduped, child-filtered, chrono
     roster = []
     _excerpt_cands = []  # (priority, n, source_email_id)
     for n, ev in enumerate(events):
@@ -1467,7 +1507,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     excerpts_json = _json.dumps(excerpts, separators=(',', ':'))[:9000]
     # Durable OPEN tasks — never fed to the new system before, so deadline-bound
     # to-dos (e.g. a recital costume) had no path in.
-    _open_tasks = db.get_open_action_items(user_id) or []
+    _open_tasks = db.get_open_action_items(user_id, as_of=_as_of) or []
     tasks = []
     for _i, a in enumerate(_open_tasks):
         _tc = a.get('child_name') or 'Family'
@@ -1612,6 +1652,59 @@ def _date_auth_of(ev):
         return _date_authority(ev if isinstance(ev, dict) else {})
     except Exception:
         return None
+
+
+def _undated_event_persist_enabled() -> bool:
+    """UNDATED_EVENT_PERSIST (default OFF) — see
+    database.undated_event_persist_enabled for the full class writeup. Read at
+    call time; fail-open to OFF (today's behavior) so a bad import can never
+    change what gets persisted."""
+    try:
+        from database import undated_event_persist_enabled
+        return undated_event_persist_enabled()
+    except Exception:
+        return False
+
+
+def _log_date_stripped_events(db, user_id, user_email, parsed_data):
+    """HALF C — the durable counter for the date-stripped class.
+
+    There was NO counter for this at all: date_provenance.py and main.py never
+    called log_quality_event, so guard-stripped events had been happening
+    fleet-wide with zero measurement (the hub had to proxy it off dateless
+    child_history rows). One write point instead of four, because all FOUR
+    producers converge on the same in-memory shape — a dict in
+    parsed_data['events'] / ['_hidden_events'] carrying `_date_stripped`:
+
+      (a) date_provenance.strip_guessed_dates            (DATE_PROVENANCE_ENABLED)
+      (b) date_provenance.demote_implausible_session_dates (SESSION_START_WEEKEND_ABSTAIN)
+      (c) claude_parser._strip_fabricated_transport_dates  (ungated, fleet-wide)
+      (d) claude_parser wrong-session guard                (CAMP_SESSION_SAFE_DATE)
+
+    Each stamps `_date_stripped_by` so `detail` names the producer. Runs
+    UNGATED and BEFORE the persist loop on purpose: we have to be able to size
+    the class from the DB while UNDATED_EVENT_PERSIST is still off, which is
+    the whole point of shipping a counter. Pure write, no output effect,
+    fail-soft."""
+    try:
+        rows = []
+        for _key in ('events', '_hidden_events'):
+            for _e in (parsed_data.get(_key) or []):
+                if isinstance(_e, dict) and _e.get('_date_stripped'):
+                    rows.append((_key, _e))
+        for _key, _e in rows:
+            producer = (_e.get('_date_stripped_by') or 'unknown').strip()
+            title = ((_e.get('title') or '') or 'Event').strip()[:120]
+            db.log_quality_event(
+                user_id=user_id, user_email=user_email,
+                kind='date_stripped',
+                detail=f'{producer}|{_key}|{title}',
+                severity=None)
+        if rows:
+            print(f"[date-stripped] uid={user_id} count={len(rows)} "
+                  f"persist_flag={'on' if _undated_event_persist_enabled() else 'off'}")
+    except Exception as e:                            # noqa: BLE001 — fail-soft
+        print(f"[date-stripped] counter skipped (non-fatal): {e}")
 
 
 def _is_reauth_error(exc) -> bool:
@@ -2266,7 +2359,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             _todo_surface_on = bool(force_todo_surface)
         if _todo_list_on or _todo_surface_on:
             try:
-                _durable_open = db.get_open_action_items(user_id) or []
+                # USER_LOCAL_AS_OF (default OFF): parent-local anchor day, so a
+                # to-do due TODAY isn't read as overdue on an evening digest.
+                # This getter's overdue grace is 0 by founder rule, so nothing
+                # else absorbs the skew. OFF -> None -> byte-identical.
+                _durable_open = db.get_open_action_items(
+                    user_id, as_of=_user_local_as_of(user_tz)) or []
                 if _todo_surface_on and not _todo_list_on:
                     # Dated rows always resurface. Undated rows resurface ONLY
                     # when they pass the SHARED 'On your list' membership test
@@ -2313,11 +2411,35 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # save_history_items below, leaving pending_events orphans
         # whose affordance buttons silently dropped at render time.
         today_str_persist = today_iso(user_tz)  # V11: parent-local day, not server UTC
+        # HALF C: durable counter for the date-stripped class (ungated,
+        # measurement-only, fail-soft). Must run BEFORE the persist loop so it
+        # counts what the guards produced, not what survived persistence.
+        _log_date_stripped_events(db, user_id, user_email, parsed_data)
         for event in parsed_data.get('events', []) or []:
             try:
                 e_date = (event.get('date') or '').strip()
-                if not e_date or e_date[:10] < today_str_persist:
+                # UNDATED_EVENT_PERSIST — verbatim port of the shape
+                # forward_in.py:575-586 already ships. A guard-stripped event
+                # (date_provenance.strip_guessed_dates /
+                # demote_implausible_session_dates /
+                # claude_parser._mark_event_date_to_confirm) carries
+                # _date_stripped with an emptied date. It must SURVIVE as an
+                # undated pending_events row (start_time='' -> the digest's
+                # "Date to confirm" surface), not be dropped by the empty-date
+                # skip below — without a row it has no event_id, can't reach
+                # the Hidden footer, can't be un-hidden, and can never re-enter
+                # a later digest, because the source email is already in
+                # processed_emails and is never re-parsed. Any OTHER empty-date
+                # event (one that never had a date) still skips exactly as
+                # before, and a real past date still skips. Flag OFF never
+                # takes the branch, so behavior is byte-identical.
+                date_stripped = (bool(event.get('_date_stripped'))
+                                 and _undated_event_persist_enabled())
+                if not e_date and not date_stripped:
                     continue
+                if e_date and e_date[:10] < today_str_persist:
+                    continue
+                start_time = '' if date_stripped else e_date
                 title = (event.get('title') or '').strip() or 'Event'
                 memory_type = (event.get('memory_type') or 'durable').strip().lower()
                 if memory_type not in ('durable', 'milestone', 'transactional'):
@@ -2325,7 +2447,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 persisted_id = db.add_pending_event(
                     event_id=str(uuid.uuid4()),
                     title=title,
-                    start_time=e_date,
+                    start_time=start_time,
                     end_time=event.get('end_date'),
                     description=event.get('description') or '',
                     all_day=event.get('all_day', True),
@@ -2341,6 +2463,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     event_group_id=event.get('event_group_id'),
                     date_authority=_date_auth_of(event),
                     attribution_evidence=event.get('_attribution_evidence'),
+                    date_stripped=date_stripped,
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -2377,8 +2500,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         for h_event in parsed_data.get('_hidden_events', []) or []:
             try:
                 e_date = (h_event.get('date') or '').strip()
-                if not e_date or e_date[:10] < today_str_persist:
+                # Same UNDATED_EVENT_PERSIST gate as the visible-events loop
+                # above. Leaving it out would keep guard-stripped events out of
+                # the Hidden footer entirely — the one surface that makes a
+                # wrong hide recoverable.
+                date_stripped = (bool(h_event.get('_date_stripped'))
+                                 and _undated_event_persist_enabled())
+                if not e_date and not date_stripped:
                     continue
+                if e_date and e_date[:10] < today_str_persist:
+                    continue
+                start_time = '' if date_stripped else e_date
                 title = (h_event.get('title') or '').strip() or 'Event'
                 memory_type = (h_event.get('memory_type') or 'durable').strip().lower()
                 if memory_type not in ('durable', 'milestone', 'transactional'):
@@ -2386,7 +2518,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 persisted_id = db.add_pending_event(
                     event_id=str(uuid.uuid4()),
                     title=title,
-                    start_time=e_date,
+                    start_time=start_time,
                     end_time=h_event.get('end_date'),
                     description=h_event.get('description') or '',
                     all_day=h_event.get('all_day', True),
@@ -2402,6 +2534,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     event_group_id=h_event.get('event_group_id'),
                     date_authority=_date_auth_of(h_event),
                     attribution_evidence=h_event.get('_attribution_evidence'),
+                    date_stripped=date_stripped,
                 )
                 if persisted_id:
                     reason = h_event.get('_filter_reason') or 'unknown'
@@ -2609,8 +2742,39 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             )
 
         # Fetch upcoming events from pending_events for "Coming Up" section
+        parsed_data.setdefault('_undated_carryover', [])
         try:
-            upcoming = db.get_week_ahead_events(user_id)
+            # USER_LOCAL_AS_OF (default OFF): the Coming Up source. This is the
+            # load-bearing one — it filters BEFORE the renderer, so the
+            # renderer's correct per-user bucketing cannot rescue a row this
+            # already dropped. OFF -> None -> byte-identical.
+            upcoming = db.get_week_ahead_events(
+                user_id, as_of=_user_local_as_of(user_tz))
+            # UNDATED_EVENT_PERSIST render half. get_week_ahead_events now also
+            # returns guard-stripped rows (start_time='' AND date_stripped=1)
+            # for 30 days (matching cleanup_old_records' own tombstone cutoff,
+            # so there's no dead zone between "still carried" and "tombstoned
+            # into the Hidden footer"). They must NOT ride the Coming Up path
+            # — every pass below (dup-vs-today by date, cultural collapse, the
+            # near/far cap) keys off a date these rows deliberately don't
+            # have, and the renderer would have to invent a day for them. So
+            # they are split off HERE, before any of it, into their own key
+            # that only _v2_render_undated_block reads. That gives them the
+            # SAME "Date to confirm" surface a freshly-stripped event gets on
+            # day 0, which is the whole point: one digest becomes every
+            # digest for 30 days.
+            # OFF, the query returns no such rows and this is a no-op.
+            _undated_carryover = []
+            if _undated_event_persist_enabled():
+                _undated_carryover = [
+                    e for e in upcoming
+                    if not (e.get('start_time') or '').strip()]
+                if _undated_carryover:
+                    upcoming = [e for e in upcoming
+                                if (e.get('start_time') or '').strip()]
+                    print(f"[undated-carryover] uid={user_id} "
+                          f"resurfaced={len(_undated_carryover)}")
+            parsed_data['_undated_carryover'] = _undated_carryover
             # Build per-date sets of normalized titles + word-sets for today's
             # events so we can suppress fuzzy duplicates in Coming Up. The old
             # version used strict-string match, which let "VV's 8th Birthday
@@ -3229,7 +3393,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # already prevents the common false drops that fed this.
                 try:
                     if _reg_grades:
-                        from grade_utils import apply_grade_mismatch_guard
+                        from grade_utils import (apply_grade_mismatch_guard,
+                                                 stale_unconfirmed_kid_names)
+                        # Kids whose stored grade predates this school year and
+                        # whom the parent hasn't confirmed for it. Honored only
+                        # under GRADE_STALENESS_ABSTAIN; keep-only when it is.
+                        _stale_kids = stale_unconfirmed_kid_names(_children)
                         for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
                                             ('action_items', 'action'),
                                             ('items_to_bring', 'action')):
@@ -3237,7 +3406,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             if isinstance(_lst, list) and _lst:
                                 _kept, _ = apply_grade_mismatch_guard(
                                     _lst, _reg_grades, item_kind=_kind,
-                                    kid_grades=_kid_grades)
+                                    kid_grades=_kid_grades,
+                                    stale_grade_kids=_stale_kids)
                                 parsed_data[_key] = _kept
                 except Exception as _e:
                     print(f"[canonical] grade guard skipped (non-fatal): {_e}")
@@ -3322,16 +3492,24 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # KEPT (can't be made recoverable, so never silently dropped).
                 # Two env kill-switches read at call time: FAMILY_NOISE_FILTER
                 # (whole step) and FAMILY_NOISE_LLM (the model call only).
+                # Plus NOISE_GUARD_EVENTS_EXEMPT (default OFF), which narrows
+                # the admission list to actions only — see
+                # family_filters.noise_guard_lists.
                 try:
-                    _fn_on = os.environ.get('FAMILY_NOISE_FILTER', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+                    # Both gates now live in family_filters (one home), so
+                    # /admin/flags resolves them by CALLING the real gate
+                    # rather than modelling it. Parse is unchanged.
+                    from family_filters import (family_noise_filter_enabled,
+                                                family_noise_llm_enabled)
+                    _fn_on = family_noise_filter_enabled()
                     if _fn_on:
-                        _fn_llm = os.environ.get('FAMILY_NOISE_LLM', '1').strip().lower() in ('1', 'true', 'yes', 'on')
-                        from family_filters import apply_family_noise_guard
-                        for _key, _kind, _is_event in (
-                            ('events', 'event', True), ('coming_up', 'event', True),
-                            ('action_items', 'action', False),
-                            ('items_to_bring', 'action', False),
-                        ):
+                        _fn_llm = family_noise_llm_enabled()
+                        from family_filters import (apply_family_noise_guard,
+                                                    noise_guard_lists)
+                        # Admission list lives in family_filters (one list, one
+                        # home) and honors NOISE_GUARD_EVENTS_EXEMPT, default
+                        # OFF: ON removes events from this guard entirely.
+                        for _key, _kind, _is_event in noise_guard_lists():
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
                                 _kept, _noise = apply_family_noise_guard(
@@ -3349,6 +3527,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                                         else:
                                             db.mark_action_hidden(user_id, _pid, 'family_noise')
                                         _hid += 1
+                                        # Measurement (2026-08-02): which PATH produced
+                                        # this drop — the deterministic cascade or the
+                                        # residue LLM. Both write the same
+                                        # hidden_reason 'family_noise' (matched EXACTLY
+                                        # at database._reason_is_floored, so a
+                                        # sub-reason would break that check), which left
+                                        # the FAMILY_NOISE_SUBJECT_RULE blast radius
+                                        # unsizeable. Fail-soft; never affects the send.
+                                        try:
+                                            db.log_quality_event(
+                                                user_id=user_id,
+                                                user_email=user.get('email'),
+                                                kind='family_noise_path',
+                                                detail=(_it.get('_family_noise_path')
+                                                        or 'unknown'))
+                                        except Exception:
+                                            pass
                                     except Exception as _mh:
                                         _kept.append(_it)  # mark failed → keep so nothing is lost
                                         print(f"[canonical] family-noise mark_hidden failed for {_pid}: {_mh}")
@@ -3884,7 +4079,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # family-noise, marketing, membership-org, legal). Reuse the
                 # exact surface the recoverable Hidden footer reads (25h window),
                 # so this covers every hide reason, not just the dropped-id sets.
-                # marketing_sender rows are already excluded by the query.
+                # marketing_sender EVENTS join this haystack only when
+                # MARKETING_EVENTS_IN_HIDDEN_FOOTER is on; marketing actions
+                # never do. Direction is conservative either way: a bigger
+                # haystack can only CLEAR an ungrounded summary, never add one.
                 _pfg_hidden_texts = []
                 try:
                     from datetime import datetime as _pfg_dt, timedelta as _pfg_td
@@ -4807,7 +5005,11 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             raise ValueError("No recipients configured")
 
         # Get upcoming events from the database (next 7 days)
-        events = db.get_week_ahead_events(user_id)
+        # USER_LOCAL_AS_OF (default OFF): same parent-local anchor as the daily
+        # digest. This is a scheduled customer send too (scheduler.py), so the
+        # identical evening-window drop applies. OFF -> None -> byte-identical.
+        events = db.get_week_ahead_events(
+            user_id, as_of=_user_local_as_of(user_tz))
         print(f"[WeekAhead] Found {len(events)} upcoming events for user {user.get('email')}")
 
         # Re-scan recent emails to find action items with upcoming deadlines

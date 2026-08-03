@@ -880,7 +880,9 @@ def _start_scheduler():
             )
             if _scripts_dir not in _sys.path:
                 _sys.path.insert(0, _scripts_dir)
-            from backfill_pending_events_from_child_history import find_orphans
+            from backfill_pending_events_from_child_history import (
+                find_orphans, orphan_event_kwargs
+            )
 
             started = _dt.now()
             stats = {
@@ -896,28 +898,23 @@ def _start_scheduler():
                 )
                 stats['orphans_found'] = len(orphans)
                 for o in orphans:
-                    mtype = (o.get('memory_type') or 'durable').strip().lower()
-                    if mtype not in ('durable', 'milestone', 'transactional', 'schedule_change'):
-                        mtype = 'durable'
-                    item_date = (o.get('item_date') or '').strip()
-                    title = (o.get('title') or '').strip() or 'Event'
-                    if not item_date:
+                    # Shared mapper (same module as find_orphans) keeps
+                    # this cron and the script in lockstep on every
+                    # kwarg — provenance carry (BACKFILL_PROVENANCE_CARRY,
+                    # read at call time inside the mapper), kid
+                    # inheritance, memory_type fallback. Do NOT inline
+                    # the kwargs here again; that inlining is how both
+                    # callers drifted into hardcoding source_sender=None
+                    # after child_history gained the column.
+                    kwargs = orphan_event_kwargs(o)
+                    if kwargs is None:
                         continue
+                    title = kwargs['title']
                     new_id = str(_uuid.uuid4())
                     try:
                         returned_id = db.add_pending_event(
                             event_id=new_id,
-                            title=title,
-                            start_time=item_date,
-                            end_time=None,
-                            description=(o.get('detail') or '').strip(),
-                            all_day=True,
-                            child_name=o.get('child_name'),
-                            source_email_id=(o.get('source_email_id') or ''),
-                            source_subject=None,
-                            source_sender=None,
-                            user_id=o['user_id'],
-                            memory_type=mtype,
+                            **kwargs,
                         )
                         if returned_id == new_id:
                             stats['inserted'] += 1
@@ -3564,6 +3561,282 @@ def grade_check_email_link(action, child_id):
                            child_name=child_name)
 
 
+def _grade_ask_fixup_rows(db, user_id: str, base_url: str, child_id: str,
+                          mint_ts: int) -> list:
+    """Correction row for the ONE kid named in the token — never the whole
+    household.
+
+    It used to render every kid of the parent, which quietly escalated a
+    single ask token into a household-wide rewrite capability (one token for
+    Eleanor minted 36 fix links across 3 kids, and disclosed every sibling's
+    stored grade on a page reachable by anyone holding the link). A token
+    that says "Eleanor" gets Eleanor.
+
+    mint_ts is the ORIGINAL ask token's mint time, carried into the fix
+    tokens so the 30-day TTL is a real ceiling. Minting with ts=now here
+    made the window infinitely renewable: tapping a 29-day-old link handed
+    back a fresh 30-day token, forever."""
+    import grade_ask as ga
+    c = next((x for x in (db.get_user_children(user_id) or [])
+              if str(x.get('id')) == str(child_id)), None)
+    if not c:
+        return []
+    cname = (c.get('name') or '').strip()
+    if not cname:
+        return []
+    gint = c.get('grade')
+    return [{
+        # Display-cased: stored names carry whatever casing the parent
+        # typed ("Scarlett jablow"); the stored value is never touched.
+        'name': ga.display_first_name(cname),
+        'grade_int': gint,
+        'grade_label': (GRADE_LABEL_BY_INT.get(gint, '')
+                        if gint is not None else ''),
+        'links': [
+            {'label': ga.GRADE_KEY_LABELS[k],
+             'grade_int': 0 if k == 'K' else int(k),
+             # Raw (not html_escaped): Jinja autoescapes these on render.
+             'url': ga.signed_grade_set_url(
+                 base_url, user_id, c['id'], k, mode='fix', ts=mint_ts)}
+            for k in ga.GRADE_KEYS
+        ],
+    }]
+
+
+# Public grade-route rate limit. One gunicorn worker serves live ad traffic;
+# an accepted WRITE is a DB write plus a ~20KB render, and even the read-only
+# GET is 3 queries plus a full render, so an unbounded loop by anyone holding
+# a link is a cheap way to occupy the worker (review note 2026-08-03: the
+# first cut guarded only the POST while its own comment named the GET
+# threat). Keyed by (kind, user_id, child_id): a real parent needs a handful
+# of taps, not forty; the view budget is looser because a scanner walking
+# all 13 pills is legitimate traffic that must not lock the parent out.
+# Checked with .get() BEFORE any bucket is created, so a REFUSED request
+# allocates nothing (the allocate-on-refusal leak pattern from the SMS
+# handoff). Process-local and best-effort by design.
+_GRADE_ROUTE_MAX_PER_KID_HOUR = {'write': 12, 'view': 60}
+_GRADE_ROUTE_MAX_PER_PROCESS_HOUR = 600
+_grade_route_hits = {}
+_grade_route_process_hits = []
+
+
+def _grade_route_allowed(user_id: str, child_id: str, kind: str = 'write',
+                         now: float = None) -> bool:
+    """True if this (parent, kid) may make another public grade request."""
+    import time as _t
+    now = now or _t.time()
+    cutoff = now - 3600
+    per_kid_cap = _GRADE_ROUTE_MAX_PER_KID_HOUR.get(kind, 12)
+    # Global backstop first — checked before anything is allocated.
+    recent_global = [t for t in _grade_route_process_hits if t > cutoff]
+    if len(recent_global) >= _GRADE_ROUTE_MAX_PER_PROCESS_HOUR:
+        _grade_route_process_hits[:] = recent_global
+        return False
+    key = f"{kind}:{user_id}:{child_id}"
+    recent = [t for t in _grade_route_hits.get(key, []) if t > cutoff]
+    if len(recent) >= per_kid_cap:
+        _grade_route_hits[key] = recent
+        return False
+    # Granted — only now do we allocate.
+    recent.append(now)
+    _grade_route_hits[key] = recent
+    recent_global.append(now)
+    _grade_route_process_hits[:] = recent_global
+    return True
+
+
+def _grade_set_resolve(child_id):
+    """Shared validation for both halves of the grade-set flow. Returns
+    (ctx, error_response). Exactly one is non-None."""
+    import grade_ask as ga
+    src = request.form if request.method == 'POST' else request.args
+    user_id = (src.get('u') or '').strip()
+    grade_key = (src.get('g') or '').strip()
+    mode = (src.get('m') or '').strip()
+    ts = (src.get('ts') or '').strip()
+    token = (src.get('t') or '').strip()
+
+    def _fail(msg, code):
+        return None, (render_template('grade_ask_done.html', ok=False,
+                                      message=msg), code)
+
+    if not ga.verify_grade_set_token(user_id, child_id, grade_key, mode,
+                                     ts, token):
+        return _fail("That link has expired or isn't valid anymore.", 400)
+
+    db = Database()
+    if not db.verify_ownership('children', child_id, user_id):
+        return _fail("We couldn't find that child.", 404)
+
+    # A cancelled/deactivated account's link must not keep writing.
+    user = db.get_user(user_id)
+    if not user or not user.get('is_active'):
+        return _fail("That account is no longer active.", 404)
+
+    # Shared normalization with /admin/set-child-grade — never duplicated.
+    gint, gtext = _admin_grade_to_fields(grade_key.lower())
+    if gint is None or not (0 <= gint <= 12):
+        return _fail("That grade isn't one we recognize.", 400)
+
+    child = next((c for c in (db.get_user_children(user_id) or [])
+                  if str(c.get('id')) == str(child_id)), None)
+    if not child:
+        return _fail("We couldn't find that child.", 404)
+
+    return {
+        'db': db, 'user_id': user_id, 'child': child, 'mode': mode,
+        'grade_key': grade_key, 'gint': gint, 'gtext': gtext,
+        'token': token, 'ts': ts,
+        'child_first': ga.display_first_name(child.get('name')) or 'Your kid',
+        'existing': child.get('grade'),
+    }, None
+
+
+@app.route('/grade/set/<child_id>', methods=['GET', 'POST'])
+def grade_set_email_link(child_id):
+    """Grade set from the grade-ask EMAIL (no login required) — roadmap
+    item 3, 2026-08-03.
+
+    TWO STEPS, and the split is a security requirement, not a UX choice.
+    GET renders a confirm page; the button on it POSTs; only the POST
+    writes. The first cut wrote on GET, which meant any link-follower
+    holding the email could set a grade — and Flask auto-adds HEAD to a
+    bare @app.route, so even a HEAD prefetch wrote. That is not
+    theoretical: Outlook/M365 Safe Links, corporate mail gateways, and the
+    link unfurlers in Messages/Slack/WhatsApp all fetch hrefs, and this
+    product actively encourages forwarding to a co-parent.
+
+    The damage was sticky, which is what made it blocking. A scanner
+    walking all 13 pills would set the FIRST one (K, document order) and
+    stamp grade_confirmed_at. Then three things followed: the parent's real
+    tap was refused by the ask-mode guard (the guard defending the
+    scanner's value against the parent), apply_grade_mismatch_guard went
+    live against a grade nobody chose and started hiding her real school
+    mail, and plan_grade_advance_for_child skipped that kid for 305 days
+    with reason 'parent_confirmed_this_season'. A scanner tap was being
+    recorded as a parental confirmation.
+
+    So: scanners don't POST and don't run JS. A human still taps once in
+    the email and once on the confirm page. The sibling route
+    grade_check_email_link has the same hazard documented and is safe only
+    because both of ITS actions are idempotent; this one writes, so it
+    needs the extra step.
+
+    The token HMAC binds (user_id, child_id, grade_key, mode, mint-ts) so a
+    leaked link touches exactly one (kid, grade) pair for one parent, and
+    expires after 30 days. Verification failures land on a friendly page.
+
+    mode 'ask' (email links) vs 'fix' (minted on the confirm page): both
+    now require the POST, so both are human-confirmed. The conflict case
+    (stored grade differs from the tapped one) is not silently refused any
+    more — the confirm page STATES what we have and what the tap would
+    change it to, and the human decides. A later human tap therefore wins
+    over an earlier one, which is the right precedence and was inverted
+    before.
+
+    Writes through db.update_child with BOTH grade fields (same contract as
+    /admin/set-child-grade via _admin_grade_to_fields: INTEGER displays,
+    current_grade TEXT filters). stamp_grade_confirmed is applied ONLY on
+    the POST — see the comment at the write.
+    """
+    # HEAD never reaches the write path (belt to the POST's braces): Flask
+    # auto-adds HEAD to GET routes, and a HEAD that mutates is the purest
+    # form of this bug.
+    if request.method == 'HEAD':
+        return '', 200
+
+    ctx, err = _grade_set_resolve(child_id)
+    if err:
+        return err
+
+    if request.method == 'GET':
+        # READ-ONLY. No write, no stamp, nothing a prefetch can trigger.
+        # Still rate-limited (looser 'view' budget): 3 queries + a full
+        # render per hit on the single worker.
+        if not _grade_route_allowed(ctx['user_id'], child_id, kind='view'):
+            return render_template(
+                'grade_ask_done.html', ok=False,
+                message="That's a lot of taps at once. Try again shortly."), 429
+        return render_template(
+            'grade_ask_confirm.html',
+            child_name=ctx['child_first'],
+            grade_label=GRADE_LABEL_BY_INT.get(ctx['gint'], ''),
+            existing_label=(GRADE_LABEL_BY_INT.get(ctx['existing'], '')
+                            if ctx['existing'] is not None else ''),
+            changes_existing=(ctx['existing'] is not None
+                              and ctx['existing'] != ctx['gint']),
+            already_set=(ctx['existing'] == ctx['gint']),
+            child_id=child_id, u=ctx['user_id'], g=ctx['grade_key'],
+            m=ctx['mode'], ts=ctx['ts'], t=ctx['token'])
+
+    db = ctx['db']
+    if not _grade_route_allowed(ctx['user_id'], child_id, kind='write'):
+        return render_template(
+            'grade_ask_done.html', ok=False,
+            message="That's a lot of changes at once. Try again shortly."), 429
+
+    try:
+        # stamp_grade_confirmed=True is correct HERE and only here. The
+        # stamp suppresses the September auto-advance for 305 days, so it
+        # must mean "a human stated this kid's FALL grade". A POST from the
+        # confirm page is exactly that. It is deliberately NOT applied on
+        # the GET, which anything can fetch. And it IS applied rather than
+        # skipped, because the email asks for the FALL grade: without the
+        # stamp, September would bump the value she just gave us by one and
+        # re-introduce the double-advance bug from the other direction.
+        db.update_child(child_id, grade=ctx['gint'],
+                        current_grade=ctx['gtext'],
+                        stamp_grade_confirmed=True)
+        # SAME-VALUE confirmation must stamp too (review S1). update_child's
+        # stamp is change-gated on purpose (a no-op Settings edit must not
+        # over-stamp), so the already-set branch's "Yes, that's right" tap
+        # recorded NOTHING — and the sequence that makes this live is real:
+        # an admin fills a cohort kid's grade via /admin/set-child-grade
+        # WITHOUT &confirm_season=1 (its default, no stamp), the parent
+        # taps the same grade from the email, and with no stamp the next
+        # September batch bumps the kid a grade high for the year. A
+        # same-value HUMAN confirmation is exactly what the stamp means, so
+        # stamp it explicitly via dismiss_grade_prompt — the existing
+        # documented "stamp grade_confirmed_at without changing the grade"
+        # write path (shared with /grade-check confirm), not a new one.
+        if ctx['existing'] == ctx['gint']:
+            db.dismiss_grade_prompt(child_id)
+    except Exception as e:
+        print(f"[grade-ask] set failed child={str(child_id)[:8]}: "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return render_template(
+            'grade_ask_done.html', ok=False,
+            message="Something went wrong on our end."), 500
+
+    base_url = request.url_root.rstrip('/')
+    # Fix links carry the ORIGINAL mint ts so the 30-day TTL is a real
+    # ceiling rather than a renewable window.
+    try:
+        mint_ts = int(ctx['ts'])
+    except (TypeError, ValueError):
+        mint_ts = None
+    return render_template(
+        'grade_ask_done.html', ok=True, blocked=False,
+        child_name=ctx['child_first'],
+        grade_label=GRADE_LABEL_BY_INT.get(ctx['gint'], ''),
+        existing_label='',
+        fixup_rows=_grade_ask_fixup_rows(db, ctx['user_id'], base_url,
+                                         child_id, mint_ts))
+
+
+@app.route('/grade-prompt/dismiss', methods=['POST'])
+@onboarding_required
+def grade_prompt_dismiss():
+    """Dismiss the dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED).
+    Permanent per-user stamp, mirrors kids_nudge_dismissed_at semantics."""
+    db = Database()
+    try:
+        db.mark_grade_prompt_dismissed(session['user_id'])
+    except Exception as e:
+        print(f"[grade-prompt] dismiss failed: {e!r}")
+    return redirect(url_for('dashboard'))
+
+
 @app.route('/texting', methods=['GET', 'POST'])
 def texting_beta_signup():
     """Standalone opt-in page for the texting beta (public, no login).
@@ -4608,6 +4881,35 @@ def dashboard():
             print(f"[SMS-beta] contact-card check failed: {_e!r}")
         session.pop('sms_optin_just_saved', None)
 
+        # ---- GRADE PROMPT CARD (2026-08-03, roadmap item 3) -------------
+        # GRADE_PROMPT_CARD_ENABLED, default OFF, read at call time. For a
+        # parent with grade-missing kids: a small dismissable card with the
+        # same one-tap grade row the ask email carries, inline (session
+        # auth — the taps POST to settings_set_child_grade, no token).
+        # Dismissal is the per-user grade_prompt_dismissed_at stamp.
+        # OFF = grade_prompt_kids stays [] and the template renders nothing.
+        grade_prompt_kids = []
+        grade_pill_options = []
+        try:
+            import grade_ask as _ga
+            if (_ga.grade_prompt_card_enabled()
+                    and not user.get('grade_prompt_dismissed_at')):
+                for _c in _ga.kids_missing_grade(children):
+                    _nm = _ga.display_first_name(_c.get('name'))
+                    if _nm:
+                        grade_prompt_kids.append(
+                            {'id': _c.get('id'),
+                             'first_name': _nm})
+                if grade_prompt_kids:
+                    grade_pill_options = [
+                        (0 if _k == 'K' else int(_k),
+                         _ga.GRADE_KEY_LABELS[_k])
+                        for _k in _ga.GRADE_KEYS]
+        except Exception as e:
+            print(f"[grade-prompt] card derivation failed: {e}")
+            grade_prompt_kids = []
+            grade_pill_options = []
+
         # ---- KIDS-FIRST LAYOUT (2026-08-02) -----------------------------
         # DASHBOARD_KIDS_LAYOUT_ENABLED + one-email allowlist (see
         # _kids_layout_enabled_for above). Reuses every kwarg already built
@@ -4675,6 +4977,8 @@ def dashboard():
                                   hidden_this_week=hidden_this_week,
                                   lup_watching=lup_watching,
                                   pause_until_label=pause_until_label,
+                                  grade_prompt_kids=grade_prompt_kids,
+                                  grade_pill_options=grade_pill_options,
                                   unsure_count=unsure_count)
 
         return render_template('home_v4.html',
@@ -4721,6 +5025,8 @@ def dashboard():
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
                               pause_until_label=pause_until_label,
+                              grade_prompt_kids=grade_prompt_kids,
+                              grade_pill_options=grade_pill_options,
                               unsure_count=unsure_count)
 
     # SMS beta pill (open beta 2026-07-18): offer opt-in on the dashboard
@@ -5904,12 +6210,35 @@ def settings_set_child_grade(child_id):
         return redirect(url_for('settings_children'))
     grade = _parse_grade_field(request.form.get('grade'))
     if grade is not None:
+        # Write BOTH grade fields (review S2, 2026-08-03). This route wrote
+        # only the INTEGER, but two consumers or-chain `current_grade or
+        # grade` and lose grade==0 (judge_consumer + digest_sender's QC
+        # gate; attribution_rules carries the standing warning) — so a
+        # Kindergartener whose grade arrived through this route was
+        # invisible to the judge and QC, the exact inertness the grade
+        # collection exists to end. current_grade derives from the same
+        # mapping the admin route and auto-advance use
+        # (database._grade_int_to_current_grade_text_full mirrors
+        # _admin_grade_to_fields); -3 maps to None, correctly writing no
+        # guard token for a not-in-school-yet kid.
+        #
         # stamp_grade_confirmed: a parent setting the grade here is an
         # affirmative confirmation for the season, so the September
         # auto-advance batch skips this kid (double-advance guard). Stamps
         # only when the grade actually changes.
-        db.update_child(child_id, grade=grade, stamp_grade_confirmed=True)
+        from database import _grade_int_to_current_grade_text_full
+        gtext = _grade_int_to_current_grade_text_full(grade)
+        update_kwargs = {'grade': grade}
+        if gtext is not None:
+            update_kwargs['current_grade'] = gtext
+        db.update_child(child_id, stamp_grade_confirmed=True, **update_kwargs)
         flash("Grade saved.", 'success')
+    # The dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED) posts
+    # here with return_to=dashboard so a one-tap grade doesn't yank the
+    # parent off her home screen. Fixed destination names only — never a
+    # caller-supplied URL.
+    if (request.form.get('return_to') or '').strip() == 'dashboard':
+        return redirect(url_for('dashboard'))
     return redirect(url_for('settings_children'))
 
 
@@ -10909,7 +11238,10 @@ def hidden_items_review_route():
     db = Database()
     # Wide window so the page shows everything currently hidden, not just
     # the last digest cycle. get_hidden_items_for_user_since already filters
-    # out dismissed + marketing_sender rows.
+    # out dismissed rows, and marketing_sender rows unless
+    # MARKETING_EVENTS_IN_HIDDEN_FOOTER is on (events only; actions always
+    # excluded). NOTE the window here is 365 days, not the footer's 25 hours --
+    # with that flag on, this page shows a year of marketing-hidden events.
     from datetime import datetime as _dt, timedelta as _td
     since_iso = (_dt.now() - _td(days=365)).strftime('%Y-%m-%d %H:%M:%S')
     try:
@@ -16599,6 +16931,9 @@ def admin_repair_availability_actionable():
 
 
 _JUDGE_DRYRUN_JOBS = {}
+# Same best-effort in-memory job store for the item-1 railed-judge replay over
+# the still-hidden judge_relevance ACTION rows.
+_JUDGE_REPLAY_JOBS = {}
 
 
 @app.route('/admin/judge/dry-run')
@@ -16755,6 +17090,115 @@ def admin_judge_dry_run():
                     'poll': f'/admin/judge/dry-run?key=...&job={token}'}), 202
 
 
+# ---------------------------------------------------------------------------
+# A/B GATE INSTRUMENTATION for /admin/judge/dry-run-live (2026-08-03).
+# All READ-ONLY. These exist because the item-1 rails gate, as first written,
+# structurally could not see the population it was authorizing:
+#   * both item queries carry `hidden_at IS NULL`, so the still-hidden
+#     `judge_relevance` rows the rails exist to RESCUE were invisible to it;
+#   * selection is `ORDER BY created_at DESC LIMIT ?`, and an env save + a
+#     deploy sit between the two arms, so new mail pushes older rows out and
+#     the arm-to-arm diff mixes the rails effect with sample drift;
+#   * `maybe_real_dropped` fires on ANY kid label, and a large minority of kid
+#     labels are `inferred` guesses — so the metric partly measures our own
+#     attribution error rather than the judge's.
+# ---------------------------------------------------------------------------
+
+# attribution_evidence values that mean the kid label is GROUNDED in something
+# we can point at. 'inferred' (a guess) and NULL (legacy row, parsed before the
+# column shipped) are NOT grounded. The gate's unwaivable hand-inspection floor
+# ("every show->drop row with a grounded kid attribution is read individually")
+# is defined on exactly this set.
+JUDGE_GROUNDED_EVIDENCE = frozenset({
+    'named_in_source', 'enrolled_program', 'user_binding',
+    'single_kid_household'})
+
+
+def _judge_evidence_grounded(evidence) -> bool:
+    """True iff this row's kid label is evidenced rather than guessed."""
+    return (evidence or '').strip().lower() in JUDGE_GROUNDED_EVIDENCE
+
+
+def _judge_parse_pinned_ids(raw, cap=2000):
+    """Parse `&ids=` into an ordered, de-duplicated list of (kind, id) pairs.
+
+    Accepts `event:<id>` / `action:<id>` (the `kind:id` key this endpoint emits
+    per row) and a bare `<id>`, which is looked up in BOTH tables. Order and
+    first-wins de-duplication are preserved so a pasted arm-1 id list replays in
+    the same order. Returns (pairs, requested_keys); `kind` is None for a bare
+    id. Capped so a pasted list can never make the job unbounded."""
+    pairs, seen, requested = [], set(), []
+    for tok in (raw or '').replace('\n', ',').replace(' ', ',').split(','):
+        tok = tok.strip()
+        if not tok:
+            continue
+        kind, rid = None, tok
+        if ':' in tok:
+            pre, rest = tok.split(':', 1)
+            pre, rest = pre.strip().lower(), rest.strip()
+            if pre in ('event', 'events', 'e') and rest:
+                kind, rid = 'event', rest
+            elif pre in ('action', 'actions', 'a') and rest:
+                kind, rid = 'action', rest
+        if not rid:
+            continue
+        key = f'{kind}:{rid}' if kind else rid
+        if key in seen:
+            continue
+        seen.add(key)
+        pairs.append((kind, rid))
+        requested.append(key)
+        if len(pairs) >= cap:
+            break
+    return pairs, requested
+
+
+def _judge_id_chunks(seq, n=400):
+    """Chunk an id list so the `IN (...)` placeholder count stays well under
+    SQLite's per-statement variable limit."""
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+def _judge_sweep_may_write(execute, cohort, relevance) -> bool:
+    """LAYER 2 write guard for the retroactive sweep, extracted so the layer
+    that actually holds the line is independently testable. Layer 1 is the
+    route-level 400 on `&execute=1` + any read-only param; if that refusal is
+    ever bypassed or regressed, THIS is what keeps a hidden-cohort row (or a
+    non-drop verdict) from reaching `mark_event_hidden`/`mark_action_hidden`.
+    Fail-closed: anything not exactly (execute, live, drop) is not writable."""
+    return bool(execute) and cohort == 'live' and relevance == 'drop'
+
+
+def _judge_new_agg():
+    """One aggregate bucket. The first block is the ORIGINAL shape (unchanged
+    keys, unchanged meanings); the second is the A/B gate instrumentation."""
+    return {
+        'items': 0, 'show': 0, 'compress': 0, 'drop': 0,
+        'blank': 0, 'sensitive': 0, 'maybe_real_dropped': 0,
+        'enriched': 0,
+        # EXECUTE-mode counters (0 in read-only runs).
+        'hidden': 0, 'skipped_maybe_real': 0, 'hide_errors': 0,
+        'hide_noop': 0,
+        # --- A/B gate instrumentation (additive) ---
+        # maybe_real_dropped split by whether the kid label is EVIDENCED.
+        # Only the grounded half is an independent signal of realness.
+        'maybe_real_dropped_grounded': 0,
+        'maybe_real_dropped_guessed': 0,
+        # Drops carrying a grounded kid label: the hand-inspection floor.
+        'drop_grounded_kid': 0,
+        # Rows the judge SHOWS while taking the kid name off them. Rail 3
+        # moves `audience`, judgment_layer blanks attribution on a
+        # parent/adult audience, and ADULT_GUESS_UNLABEL is chained to the
+        # rails flag — so the rails flip is ALSO the unlabel flip. Diffing
+        # this count (and, on the id join, these rows) between the arms is
+        # how the second customer-visible behavior gets measured.
+        'shown_name_lost': 0,
+        'shown_audience_nonkid': 0,
+        'by_audience': {},
+    }
+
+
 @app.route('/admin/judge/dry-run-live')
 def admin_judge_dry_run_live():
     """READ-ONLY: run the judge over users' LIVE digest items (pending_events +
@@ -16775,6 +17219,34 @@ def admin_judge_dry_run_live():
       /admin/judge/dry-run-live?key=...&sample=30[&limit=25]         -> N busiest active users
       /admin/judge/dry-run-live?key=...&all=1[&limit=40]             -> ALL active users w/ items
       /admin/judge/dry-run-live?key=...&job=<token>                  -> poll
+
+    A/B GATE INSTRUMENTATION (all READ-ONLY, all additive; omitting them is
+    behaviorally identical to before they existed):
+      &include_hidden=1  ALSO walk the rows currently hidden with reason
+                         'judge_relevance' (dismissed_at NULL, done=0),
+                         reported as a SEPARATE cohort — `hidden_aggregate` +
+                         `per_user[].hidden_cohort`. NEVER merged into the live
+                         totals: they answer different questions ("what does the
+                         judge do to what she sees" vs "how many of the hidden
+                         rows would it now rescue"). The `show` count of that
+                         cohort is both the rails' recall proof and the sizing
+                         input for the still-hidden replay.
+      &ids=<csv>         PINNED REPLAY. Walk EXACTLY these rows instead of the
+                         newest-first window. Accepts the `kind:id` keys this
+                         endpoint emits (`event:abc,action:def`) or bare ids
+                         (looked up in both tables). `limit` does not apply.
+                         Arm 1 emits `ids_walked`; paste it into arm 2 so the
+                         two arms walk the same sample across the env save +
+                         deploy that must sit between them. `pinned.not_found`
+                         / `not_found_pct` IS the join loss — above ~10% the run
+                         is not a clean A/B.
+      Every row also carries `key` ("kind:id", the join key),
+      `attribution_evidence` + `attribution_grounded` (is the kid label
+      evidenced or guessed — `maybe_real_dropped` fires on ANY kid label, so
+      without this it partly measures our own attribution error),
+      `participant_reason` (the deterministic participation floor signal), and
+      `name_lost` (SHOWN, but the kid name came off).
+      &execute=1 is REFUSED in combination with either new param.
 
     RETROACTIVE CLEANUP (writes — recoverable-hide the judge's drops):
       add &execute=1 to any target above. It HIDES (reason 'judge_relevance',
@@ -16818,6 +17290,25 @@ def admin_judge_dry_run_live():
     include_maybe_real = (request.args.get('include_maybe_real') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
+    # ---- A/B gate instrumentation params (READ-ONLY) -----------------------
+    include_hidden = (request.args.get('include_hidden') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+    # PRESENCE of the param, not its parse result. An `&ids=` whose shell
+    # variable expanded EMPTY must 400 with `&execute=1`, not silently fall
+    # through to the original unpinned selection and run a fleet-shaped
+    # retroactive hide sweep the operator thought was a pinned dry-run.
+    ids_present = request.args.get('ids') is not None
+    pinned_pairs, pinned_requested = _judge_parse_pinned_ids(
+        request.args.get('ids') or '')
+    # The instrumentation is for measuring, never for sweeping. Refused rather
+    # than silently ignored so nobody can believe a pinned/hidden-cohort run
+    # also cleaned something up: a hidden-cohort row is ALREADY hidden, and
+    # re-hiding it (or hiding an explicitly pasted id list) is not a thing this
+    # endpoint should be able to do by accident.
+    if execute and (include_hidden or ids_present):
+        return {'error': 'read-only params: &include_hidden / &ids cannot be '
+                         'combined with &execute=1'}, 400
+
     import sqlite3 as _sq
     db = Database()
 
@@ -16828,6 +17319,22 @@ def admin_judge_dry_run_live():
     sample = request.args.get('sample')
     all_active = (request.args.get('all') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
+    # &all= / &sample= pick users by LIVE item count. Under &include_hidden a
+    # user whose judge_relevance hides are the whole reason to look at her must
+    # not be dropped from the target set for having no live items, so the
+    # count widens to match what the run will actually walk. Empty string (and
+    # therefore an untouched query) in the default case.
+    _hidden_terms = ("""
+                     + (SELECT COUNT(*) FROM pending_events pe2
+                         WHERE pe2.user_id = u.id AND pe2.dismissed_at IS NULL
+                           AND pe2.hidden_at IS NOT NULL
+                           AND pe2.hidden_reason = 'judge_relevance')
+                     + (SELECT COUNT(*) FROM action_items ai2
+                         WHERE ai2.user_id = u.id AND ai2.done = 0
+                           AND ai2.dismissed_at IS NULL
+                           AND ai2.hidden_at IS NOT NULL
+                           AND ai2.hidden_reason = 'judge_relevance')
+""" if include_hidden else "")
     if all_active:
         # FLEET scope: every active user that has at least one live item.
         # Used for the one-time retroactive sweep. Ordered busiest-first so an
@@ -16836,7 +17343,7 @@ def admin_judge_dry_run_live():
         with db._connection() as conn:
             conn.row_factory = _sq.Row
             rows = conn.execute(
-                """
+                f"""
                 SELECT u.id AS uid, u.email AS email,
                        (SELECT COUNT(*) FROM pending_events pe
                          WHERE pe.user_id = u.id AND pe.dismissed_at IS NULL
@@ -16844,6 +17351,7 @@ def admin_judge_dry_run_live():
                      + (SELECT COUNT(*) FROM action_items ai
                          WHERE ai.user_id = u.id AND ai.done = 0
                            AND ai.dismissed_at IS NULL AND ai.hidden_at IS NULL)
+                       {_hidden_terms}
                        AS n_items
                   FROM users u
                  WHERE u.is_active = 1
@@ -16871,7 +17379,7 @@ def admin_judge_dry_run_live():
         with db._connection() as conn:
             conn.row_factory = _sq.Row
             rows = conn.execute(
-                """
+                f"""
                 SELECT u.id AS uid, u.email AS email,
                        (SELECT COUNT(*) FROM pending_events pe
                          WHERE pe.user_id = u.id AND pe.dismissed_at IS NULL
@@ -16879,6 +17387,7 @@ def admin_judge_dry_run_live():
                      + (SELECT COUNT(*) FROM action_items ai
                          WHERE ai.user_id = u.id AND ai.done = 0
                            AND ai.dismissed_at IS NULL AND ai.hidden_at IS NULL)
+                       {_hidden_terms}
                        AS n_items
                   FROM users u
                  WHERE u.is_active = 1
@@ -16900,12 +17409,15 @@ def admin_judge_dry_run_live():
         'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
         'mode': ('EXECUTE (recoverable-hide drops)' if execute else 'read-only'),
         'include_maybe_real': include_maybe_real,
+        'include_hidden': include_hidden,
+        'pinned_ids_requested': len(pinned_requested),
         'users_total': len(target_uids), 'users_done': 0}
 
     def _run(app_context, targets, lim):
         with app_context:
             try:
                 import judgment_layer as _jl
+                import judge_consumer as _jc
                 import yaml as _yaml
                 import anthropic as _an
                 model = (_yaml.safe_load(open('config.yaml')).get(
@@ -16924,12 +17436,13 @@ def admin_judge_dry_run_live():
                     return bool(d and len(d) >= 8)
 
                 per_user = []
-                agg = {'items': 0, 'show': 0, 'compress': 0, 'drop': 0,
-                       'blank': 0, 'sensitive': 0, 'maybe_real_dropped': 0,
-                       'enriched': 0,
-                       # EXECUTE-mode counters (0 in read-only runs).
-                       'hidden': 0, 'skipped_maybe_real': 0, 'hide_errors': 0,
-                       'hide_noop': 0}
+                agg = _judge_new_agg()
+                # SEPARATE bucket for the hidden cohort. Never merged into
+                # `agg` — the two cohorts answer different questions, and the
+                # headline drop-rate must keep meaning what it meant.
+                agg_hidden = _judge_new_agg()
+                ids_walked, ids_walked_hidden = [], []
+                found_keys_all = set()
                 for idx, (uid, addr) in enumerate(targets):
                     kids = []
                     for c in (_db.get_user_children(uid) or []):
@@ -16938,25 +17451,109 @@ def admin_judge_dry_run_live():
                             'grade': str(c.get('grade') or c.get('current_grade') or ''),
                             'school': c.get('school') or '',
                             'camp': c.get('camp') or ''})
-                    items = []
+                    # ---- ITEM SELECTION --------------------------------------
+                    # DEFAULT (no new params) is the original pair of queries,
+                    # unchanged: visible rows only, newest-first, LIMIT lim,
+                    # events then actions. `attribution_evidence` is added to
+                    # the SELECT list but is NEVER fed to the judge (see
+                    # `_judge_row`, which builds its input from named fields),
+                    # so verdicts cannot move. `source_sender` is deliberately
+                    # NOT added to the action query for the same reason —
+                    # widening the judge's input is a behavior change, not
+                    # instrumentation.
+                    _EV_COLS = ("SELECT event_id AS id, title, description, "
+                                "start_time, child_name, source_subject, "
+                                "source_sender, activity_type, "
+                                "attribution_evidence FROM pending_events ")
+                    _AC_COLS = ("SELECT item_id AS id, task AS title, deadline, "
+                                "child_name, source_subject, "
+                                "attribution_evidence FROM action_items ")
+                    _EV_LIVE = "WHERE user_id=? AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    _AC_LIVE = ("WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
+                                "AND hidden_at IS NULL ")
+                    # The still-hidden judge_relevance population, EXACTLY the
+                    # predicate the post-flip replay targets (reason exactly
+                    # 'judge_relevance', so never a ':topic_rematch' child, a
+                    # marketing_sender hide or a parent dismissal).
+                    _EV_HID = ("WHERE user_id=? AND dismissed_at IS NULL "
+                               "AND hidden_at IS NOT NULL "
+                               "AND hidden_reason='judge_relevance' ")
+                    _AC_HID = ("WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
+                               "AND hidden_at IS NOT NULL "
+                               "AND hidden_reason='judge_relevance' ")
+                    items = []   # (kind, row, cohort)
                     with _db._connection() as conn:
                         conn.row_factory = _sq.Row
-                        for r in conn.execute(
-                            "SELECT event_id AS id, title, description, start_time, "
-                            "child_name, source_subject, source_sender, activity_type "
-                            "FROM pending_events WHERE user_id=? AND dismissed_at IS NULL "
-                            "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
-                                (uid, lim)).fetchall():
-                            items.append(('event', dict(r)))
-                        for r in conn.execute(
-                            "SELECT item_id AS id, task AS title, deadline, "
-                            "child_name, source_subject FROM action_items "
-                            "WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
-                            "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
-                                (uid, lim)).fetchall():
-                            items.append(('action', dict(r)))
+
+                        def _collect(sql, params, kind, cohort):
+                            for _r in conn.execute(sql, params).fetchall():
+                                _d = dict(_r)
+                                items.append((kind, _d, cohort))
+                                found_keys_all.add(f"{kind}:{_d.get('id')}")
+
+                        if pinned_pairs:
+                            # PINNED REPLAY: walk exactly these ids, scoped to
+                            # this user (a foreign id simply matches nothing).
+                            # No LIMIT — the id list is capped at parse time.
+                            _ev_ids = [i for (k, i) in pinned_pairs
+                                       if k in (None, 'event')]
+                            _ac_ids = [i for (k, i) in pinned_pairs
+                                       if k in (None, 'action')]
+                            for _c in _judge_id_chunks(_ev_ids):
+                                _ph = ','.join('?' * len(_c))
+                                _collect(_EV_COLS + _EV_LIVE +
+                                         f"AND event_id IN ({_ph}) "
+                                         "ORDER BY created_at DESC",
+                                         (uid, *_c), 'event', 'live')
+                                if include_hidden:
+                                    _collect(_EV_COLS + _EV_HID +
+                                             f"AND event_id IN ({_ph}) "
+                                             "ORDER BY created_at DESC",
+                                             (uid, *_c), 'event', 'hidden')
+                            for _c in _judge_id_chunks(_ac_ids):
+                                _ph = ','.join('?' * len(_c))
+                                _collect(_AC_COLS + _AC_LIVE +
+                                         f"AND item_id IN ({_ph}) "
+                                         "ORDER BY created_at DESC",
+                                         (uid, *_c), 'action', 'live')
+                                if include_hidden:
+                                    _collect(_AC_COLS + _AC_HID +
+                                             f"AND item_id IN ({_ph}) "
+                                             "ORDER BY created_at DESC",
+                                             (uid, *_c), 'action', 'hidden')
+                        else:
+                            _collect(_EV_COLS + _EV_LIVE +
+                                     "ORDER BY created_at DESC LIMIT ?",
+                                     (uid, lim), 'event', 'live')
+                            _collect(_AC_COLS + _AC_LIVE +
+                                     "ORDER BY created_at DESC LIMIT ?",
+                                     (uid, lim), 'action', 'live')
+                            if include_hidden:
+                                _collect(_EV_COLS + _EV_HID +
+                                         "ORDER BY created_at DESC LIMIT ?",
+                                         (uid, lim), 'event', 'hidden')
+                                _collect(_AC_COLS + _AC_HID +
+                                         "ORDER BY created_at DESC LIMIT ?",
+                                         (uid, lim), 'action', 'hidden')
+
+                    # Per-user context for the deterministic participation
+                    # floor signal, computed ONCE per user. Pure regex, no
+                    # model calls. Fail-open to no context.
+                    try:
+                        import judge_consumer as _jc
+                    except Exception:  # noqa: BLE001
+                        _jc = None
+                    _kid_first, _org_names = [], []
+                    try:
+                        _kid_first = [(k.get('name') or '').split()[0]
+                                      for k in kids if (k.get('name') or '').strip()]
+                        if _jc:
+                            _org_names = _jc.family_org_names(kids) or []
+                    except Exception:  # noqa: BLE001
+                        _kid_first, _org_names = [], []
 
                     results = []
+                    results_hidden = []
                     # PHASE 1: judge all of this user's items IN PARALLEL
                     # (2026-06-27) so the dry-run actually completes within the
                     # window; PHASE 2 applies execute/agg SEQUENTIALLY in order.
@@ -16992,7 +17589,12 @@ def admin_judge_dry_run_live():
                             for _f in _cf2.as_completed(_fmap):
                                 _verds[_fmap[_f]] = _f.result()
                     # PHASE 2: execute + collect, sequentially in original order.
-                    for _idx, (kind, row) in enumerate(items):
+                    for _idx, (kind, row, cohort) in enumerate(items):
+                        # The hidden cohort aggregates into its OWN bucket and
+                        # its own result list. Nothing about it can move a live
+                        # number.
+                        _a = agg if cohort == 'live' else agg_hidden
+                        _out = results if cohort == 'live' else results_hidden
                         title = row.get('title') or ''
                         desc = (row.get('description') or row.get('title') or '')
                         date = (row.get('start_time') or row.get('deadline') or '')
@@ -17011,8 +17613,13 @@ def admin_judge_dry_run_live():
                         # relevance=='drop' hides, reason 'judge_relevance', into
                         # the existing recoverable footer. NEVER delete. Skips
                         # maybe_real_dropped unless the operator opts in.
+                        # (the cohort check inside _judge_sweep_may_write is
+                        # belt-and-braces: the route already 400s on
+                        # &execute=1 + &include_hidden/&ids, so a hidden row
+                        # can never reach the sweep even if that 400 slips.)
                         action_taken = None
-                        if execute and v['relevance'] == 'drop':
+                        if _judge_sweep_may_write(execute, cohort,
+                                                  v['relevance']):
                             if maybe_real_dropped and not include_maybe_real:
                                 action_taken = 'skipped_maybe_real'
                                 agg['skipped_maybe_real'] += 1
@@ -17040,8 +17647,61 @@ def admin_judge_dry_run_live():
                                     print(f"[judge-retro] hide failed "
                                           f"{kind}:{row.get('id')}: {_he}")
 
-                        results.append({
+                        # ---- A/B GATE ENRICHMENT (read-only) --------------
+                        # `attribution_evidence` splits the contaminated
+                        # `maybe_real_dropped` oracle: it fires on ANY kid
+                        # label, and a large minority of labels are `inferred`
+                        # guesses, so without this the metric partly measures
+                        # our own attribution error. It also defines the gate's
+                        # unwaivable per-row inspection floor.
+                        _ev = row.get('attribution_evidence') or None
+                        _grounded = bool(bkids) and _judge_evidence_grounded(_ev)
+                        # The deterministic participation-floor signal that
+                        # would protect this row from a drop, or ''. Regex
+                        # only, no model call; fail-open to '' (no signal).
+                        # participant_reason = the LIVE floor read (a guessed
+                        # label still counts, as production does).
+                        # participant_reason_if_guess_refused = the
+                        # counterfactual with a guessed label refused; '' there
+                        # means "nothing but a guess protects this row" -- the
+                        # population the killed GUESS_NOT_A_CREDENTIAL would
+                        # have exposed. Measurement only; drives no behavior.
+                        _preason = ''
+                        _preason_sans = ''
+                        try:
+                            if _jc:
+                                _preason = _jc.participation_reason(
+                                    title, description=desc,
+                                    sender=row.get('source_sender') or '',
+                                    kid_names=_kid_first,
+                                    child_name=row.get('child_name') or '',
+                                    org_names=_org_names) or ''
+                                _preason_sans = _jc.participation_reason(
+                                    title, description=desc,
+                                    sender=row.get('source_sender') or '',
+                                    kid_names=_kid_first,
+                                    child_name=row.get('child_name') or '',
+                                    org_names=_org_names,
+                                    evidence=(row.get('attribution_evidence')
+                                              or '')) or ''
+                        except Exception:  # noqa: BLE001 — reporting only
+                            _preason = _preason_sans = ''
+                        # SHOWN, but the kid name came off. Rail 3 moves
+                        # `audience`; a parent/adult audience blanks
+                        # attribution; ADULT_GUESS_UNLABEL is chained to the
+                        # rails flag. So this is the second customer-visible
+                        # behavior the rails flip carries, and it is invisible
+                        # to a relevance-only diff.
+                        _name_lost = bool(
+                            v['relevance'] == 'show' and bkids
+                            and (v['attribution_blank']
+                                 or not (v['attribution_kids'] or [])))
+
+                        _out.append({
                             'id': row.get('id'), 'before': before,
+                            'evidence': _ev,
+                            'participant_reason': _preason,
+                            'participant_reason_if_guess_refused': _preason_sans,
                             'after': {
                                 'relevance': v['relevance'],
                                 'audience': v['audience'],
@@ -17055,18 +17715,41 @@ def admin_judge_dry_run_live():
                             },
                             'maybe_real_dropped': maybe_real_dropped,
                             'action_taken': action_taken,
+                            # --- join + inspection affordances (additive) ---
+                            'key': f"{kind}:{row.get('id')}",
+                            'cohort': cohort,
+                            'attribution_evidence': _ev,
+                            'attribution_grounded': _grounded,
+                            'participant_reason': _preason,
+                            'participant_reason_if_guess_refused': _preason_sans,
+                            'name_lost': _name_lost,
                         })
-                        agg['items'] += 1
-                        agg[v['relevance']] = agg.get(v['relevance'], 0) + 1
+                        (ids_walked if cohort == 'live'
+                         else ids_walked_hidden).append(
+                            f"{kind}:{row.get('id')}")
+                        _a['items'] += 1
+                        _a[v['relevance']] = _a.get(v['relevance'], 0) + 1
                         if v['attribution_blank']:
-                            agg['blank'] += 1
+                            _a['blank'] += 1
                         if v['privacy_sensitive']:
-                            agg['sensitive'] += 1
+                            _a['sensitive'] += 1
                         if v.get('_enriched'):
-                            agg['enriched'] += 1
+                            _a['enriched'] += 1
                         if maybe_real_dropped:
-                            agg['maybe_real_dropped'] += 1
-                    per_user.append({
+                            _a['maybe_real_dropped'] += 1
+                            _a['maybe_real_dropped_grounded' if _grounded
+                               else 'maybe_real_dropped_guessed'] += 1
+                        if v['relevance'] == 'drop' and _grounded:
+                            _a['drop_grounded_kid'] += 1
+                        if _name_lost:
+                            _a['shown_name_lost'] += 1
+                        if v['relevance'] == 'show' and \
+                                v['audience'] in ('parent', 'adult'):
+                            _a['shown_audience_nonkid'] += 1
+                        _aud = v['audience']
+                        _a['by_audience'][_aud] = \
+                            _a['by_audience'].get(_aud, 0) + 1
+                    _pu = {
                         'user': addr, 'kids': [k['name'] for k in kids],
                         'items_judged': len(results),
                         'drop': sum(1 for r in results if r['after']['relevance'] == 'drop'),
@@ -17075,9 +17758,22 @@ def admin_judge_dry_run_live():
                         'hidden': sum(
                             1 for r in results if r.get('action_taken') == 'hidden'),
                         'results': results,
-                    })
+                    }
+                    if include_hidden:
+                        # SEPARATE, never folded into the numbers above.
+                        _pu['hidden_cohort'] = {
+                            'items_judged': len(results_hidden),
+                            'show': sum(
+                                1 for r in results_hidden
+                                if r['after']['relevance'] == 'show'),
+                            'drop': sum(
+                                1 for r in results_hidden
+                                if r['after']['relevance'] == 'drop'),
+                            'results': results_hidden,
+                        }
+                    per_user.append(_pu)
                     _JUDGE_DRYRUN_JOBS[token]['users_done'] = idx + 1
-                _JUDGE_DRYRUN_JOBS[token] = {
+                _done = {
                     'status': 'done',
                     'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
                     'note': (
@@ -17088,7 +17784,40 @@ def admin_judge_dry_run_live():
                     'include_maybe_real': include_maybe_real,
                     'users_total': len(targets),
                     'aggregate': agg, 'per_user': per_user,
+                    # The join key list, in walk order. Arm 1 emits it; paste it
+                    # into arm 2's &ids= so both arms walk the same sample
+                    # across the env save + deploy between them.
+                    'ids_walked': ids_walked,
+                    'ids_walked_count': len(ids_walked),
                 }
+                if include_hidden:
+                    _done['hidden_aggregate'] = agg_hidden
+                    _done['ids_walked_hidden'] = ids_walked_hidden
+                    _done['hidden_note'] = (
+                        "SEPARATE COHORT: rows currently hidden with reason "
+                        "'judge_relevance' (dismissed_at NULL, done=0). Never "
+                        "merged into `aggregate`. `hidden_aggregate.show` is "
+                        "how many of them the judge would now rescue.")
+                if pinned_requested:
+                    # A bare id counts as found if EITHER table matched it.
+                    _missing = [k for k in pinned_requested
+                                if k not in found_keys_all
+                                and f'event:{k}' not in found_keys_all
+                                and f'action:{k}' not in found_keys_all]
+                    _found_n = len(pinned_requested) - len(_missing)
+                    _done['pinned'] = {
+                        'requested': len(pinned_requested),
+                        'found': _found_n,
+                        'not_found': _missing[:500],
+                        'not_found_count': len(_missing),
+                        'not_found_pct': round(
+                            100.0 * len(_missing) / len(pinned_requested), 2),
+                        'note': ('not_found IS the join loss for this arm '
+                                 '(row dismissed / completed / hidden / '
+                                 'belongs to a user outside the target set). '
+                                 'Above ~10% the run is not a clean A/B.'),
+                    }
+                _JUDGE_DRYRUN_JOBS[token] = _done
             except Exception as e:  # noqa: BLE001
                 import traceback as _tb
                 _JUDGE_DRYRUN_JOBS[token] = {
@@ -17102,6 +17831,478 @@ def admin_judge_dry_run_live():
     return jsonify({'status': 'running', 'job': token,
                     'users_total': len(target_uids),
                     'poll': f'/admin/judge/dry-run-live?key=...&job={token}'}), 202
+
+
+# The "Needs you" block renders an action up to this many days PAST its
+# deadline (digest_sender.py:12164 -> database.get_open_decisions,
+# overdue_grace_days=3). The replay's past-deadline split uses the SAME grace,
+# so "past" here means "beyond anything the digest would still render".
+_REPLAY_OVERDUE_GRACE_DAYS = 3
+
+
+def _replay_strict_verdict(raw_text: str, kids: list):
+    """STRICT verdict read for the replay. Returns the parsed verdict dict, or
+    None when the model's answer is not a usable judgment.
+
+    WHY THIS EXISTS (red-team finding, 2026-08-03): judgment_layer.
+    parse_judge_response fail-opens to relevance='show' on ANY unusable input —
+    empty string, a prose refusal, JSON truncated at max_tokens, a list instead
+    of an object, a missing/None/unknown relevance value — and it does so
+    WITHOUT raising. That default is correct on the live path (never silently
+    drop a real item) and INVERTED here, where 'show' means UN-HIDE. A response
+    truncated mid-string on a verbose reasoning field made the endpoint un-hide
+    two junk rows the model had explicitly judged 'drop', reported as keeps
+    with errors=0, and that un-hide is a ONE-WAY DOOR: unhide_judge_replay_actions
+    stamps user_unhidden_at and mark_action_hidden (database.py:9546) then
+    refuses EVERY future machine hide on that row, for any reason, for the row's
+    life. So the replay must REJECT the default rather than inherit it.
+
+    None routes into the endpoint's existing error path: the row stays hidden,
+    stays in the population, and is re-judged on the next run."""
+    try:
+        import json as _json
+        import judgment_layer as _jl
+        text = (raw_text or '').strip()
+        if not text:
+            return None
+        data = None
+        try:
+            data = _json.loads(_jl._strip_code_fence(text))
+        except Exception:      # noqa: BLE001 — try the prose/fence recovery
+            obj = _jl._extract_json_object(text)
+            if obj:
+                try:
+                    data = _json.loads(obj)
+                except Exception:  # noqa: BLE001
+                    data = None
+        if not isinstance(data, dict):
+            return None
+        # Membership is tested against judgment_layer.RELEVANCE, the SAME tuple
+        # the parser validates against — not a local copy that could drift. A
+        # JSON-shape check alone is NOT sufficient: {"error": "overloaded"} and
+        # {"relevance": null} are both valid JSON objects and both must be
+        # rejected; this membership test is what rejects them.
+        rel = str(data.get('relevance') or '').strip().lower()
+        if rel not in _jl.RELEVANCE:
+            return None
+        # Only now hand it to the real parser, so the calibrated safety net
+        # (attribution floor, privacy labels) still applies to the verdict we
+        # act on. Its relevance normalization cannot disagree with the value
+        # just validated, but re-check rather than assume.
+        v = _jl.parse_judge_response(text, kids)
+        if str(v.get('relevance') or '').strip().lower() != rel:
+            return None
+        return v
+    except Exception as e:     # noqa: BLE001 — unreadable => not a judgment
+        print(f"[judge-replay] strict verdict read failed (non-fatal): {e}")
+        return None
+
+
+@app.route('/admin/judge/replay-hidden-actions')
+def admin_judge_replay_hidden_actions():
+    """ITEM-1 REPLAY (roadmap handoff 2026-08-03): feed the still-hidden
+    no-signal judge_relevance ACTION rows (~585 fleet-wide; sampled 60% real /
+    40% junk, which is why they were never blanket-restored) through the LIVE
+    judge — with the rails on, that is the railed judge — and, on execute,
+    un-hide the keeps. The judge decides each row; nothing is blanket-restored.
+
+    Population predicate (database.get_hidden_judge_relevance_actions — NO
+    lookback window): action_items WHERE hidden_reason='judge_relevance' AND
+    hidden_at IS NOT NULL AND dismissed_at IS NULL AND done=0.
+
+    Every judge call goes through judgment_layer._judge_model_text — the ONE
+    model-call point — so the verdict cache and the Haiku shadow behave exactly
+    as they do on the live path, and the prompt is active_judge_prompt() (there
+    is deliberately NO per-request rails override; the A/B gate design has
+    none). keep = relevance in (show, compress); drop stays hidden. A judge
+    ERROR leaves the row hidden and counts under `errors` — it stays in the
+    population, so a re-run finishes it (un-hiding on an API hiccup would
+    resurrect the 40% junk without a verdict). Un-hidden keeps leave the
+    predicate, so re-runs are naturally resumable.
+
+    MODEL CALLS => backgrounded: daemon thread + job token, poll with &job=
+    (single gunicorn worker; a synchronous ~585-call loop is an outage). The
+    un-hide is db.unhide_judge_replay_actions: all five guards re-checked in
+    the UPDATE's own WHERE (reason still judge_relevance, hidden_at set,
+    dismissed_at NULL, done=0, user match) — a row dismissed or completed
+    mid-job is never resurrected. Un-hide only; nothing is ever deleted.
+
+    PAST-DEADLINE POLICY (explicit, never silent — most of this population is
+    15-30 days old, so many deadlines have already passed): every row is
+    JUDGED regardless of date, and every keep is reported, but keeps are split
+    into `keep_still_relevant` (deadline >= today in the USER'S timezone, or
+    no/unparseable deadline) vs `keep_past_deadline`. Default execute un-hides
+    ONLY the still-relevant keeps; `&include_past=1` also un-hides the
+    past-deadline ones. Why the gate: a past-deadline action is NOT inert —
+    the "Needs you" block renders up to 3 days past deadline
+    (digest_sender.py:12164 -> database.get_open_decisions,
+    overdue_grace_days=3), so a blanket un-hide could resurface stale tasks as
+    overdue; beyond that grace the main path refuses them outright
+    (database.get_open_action_items, overdue_grace_days=0 — founder,
+    2026-06-02). Same directive as the participant-floor recovery's
+    include_past. A past-deadline keep left hidden stays in the population and
+    is re-examined on a later &include_past=1 run.
+
+    The done record reports totals (examined / keep / keep_still_relevant /
+    keep_past_deadline / drop / errors), a per-user rollup, per-row verdicts,
+    and `population_remaining` RE-QUERIED from the DB after the writes
+    (gotcha #1: completion is verified against the DB, never the job's own
+    counters). Because drops, errors and withheld past keeps all stay in the
+    population by design, `population_remaining` floors out well above zero and
+    cannot answer "did it finish?" on its own — so `remaining_judged_by_this_run`,
+    `remaining_unjudged` and the boolean `complete` split that residue. Read
+    `complete` / `remaining_unjudged`, not `population_remaining`.
+
+    Usage:
+      /admin/judge/replay-hidden-actions?key=...              -> dry run, ALL
+      /admin/judge/replay-hidden-actions?key=...&execute=1    -> un-hide keeps
+      /admin/judge/replay-hidden-actions?key=...&job=<token>  -> poll
+      &user=<email>    -> scope to one user (omit = whole population)
+      &limit=N         -> cap rows for a test run (oldest-hide-first)
+      &after=<cursor>  -> resume AFTER a previous run's `next_cursor`
+      &include_past=1  -> also un-hide past-deadline keeps (default: report
+                          them but leave them hidden)
+      &force=1         -> execute even while JUDGE_RELEVANCE_RAILS_ENABLED is off
+
+    PAGINATION: drop / error / withheld-past rows deliberately stay in the
+    population, so a second `&limit=50` run WITHOUT a cursor re-judges the same
+    already-decided rows and never advances (that is what breaks a "test on 50,
+    then widen" rollout). Each done record carries `next_cursor`; pass it as
+    `&after=` to continue past everything this run examined. The cursor is
+    (hidden_at, item_id), not an offset, so rows leaving the population under a
+    concurrent execute cannot shift it.
+
+    Executing while the rails are OFF is refused by default (409): this replay
+    exists to re-judge with the RAILED prompt; the un-railed prompt is the one
+    that hid these rows in the first place. Fail-closed on a missing/wrong
+    ADMIN_KEY."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _JUDGE_REPLAY_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    force = (request.args.get('force') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = int(request.args.get('limit') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    limit = max(0, min(limit, 5000))          # 0 = whole population (default)
+    email = (request.args.get('user') or request.args.get('email')
+             or '').strip().lower()
+    # Opaque resume cursor: "<hidden_at>|<item_id>" from a prior run's
+    # `next_cursor`. Malformed input is ignored (start from the beginning)
+    # rather than 400ing an operator mid-rollout.
+    after_hidden_at, after_id = None, None
+    _after = (request.args.get('after') or '').strip()
+    if _after and '|' in _after:
+        after_hidden_at, after_id = _after.rsplit('|', 1)
+
+    db = Database()
+    scope_uid = None
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'no user for {email}'}, 404
+        scope_uid = u['id']
+
+    import judgment_layer as _jl_gate
+    # Captured ONCE, at job start, and reported from here — never re-read at
+    # the end of the run. The 409 gate below checks the flag once, but
+    # active_judge_prompt() resolves per call inside the thread, so a flip
+    # mid-run would otherwise make the report claim a rails state that did not
+    # hold for the rows it judged. A run is labelled with the state it STARTED
+    # under; a mid-run flip is visible as a mismatch against prompt_version.
+    rails_at_start = _jl_gate.relevance_rails_enabled()
+    try:
+        prompt_version_at_start = _jl_gate.judge_prompt_version()
+    except Exception:  # noqa: BLE001 — reporting only
+        prompt_version_at_start = ''
+    if execute and not force and not rails_at_start:
+        return {'error': 'JUDGE_RELEVANCE_RAILS_ENABLED is off — this replay '
+                         'would re-judge with the un-railed prompt that hid '
+                         'these rows in the first place. Flip the rails on '
+                         'first, or pass &force=1 to override.'}, 409
+
+    population = db.count_hidden_judge_relevance_actions(user_id=scope_uid)
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _JUDGE_REPLAY_JOBS[token] = {
+        'status': 'running', 'email': email or 'ALL', 'execute': execute,
+        'dry_run': not execute, 'include_past': include_past,
+        'limit': limit or 'ALL', 'after': _after or None,
+        'rails_enabled': rails_at_start,
+        'prompt_version': prompt_version_at_start,
+        'population_at_start': population, 'examined': 0}
+
+    def _run(app_context):
+        with app_context:
+            try:
+                import judgment_layer as _jl
+                import yaml as _yaml
+                import anthropic as _an
+                import concurrent.futures as _cf
+                model = (_yaml.safe_load(open('config.yaml')).get(
+                    'claude', {}).get('model')) or 'claude-sonnet-4-6'
+                client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                _db = Database()
+                rows = _db.get_hidden_judge_relevance_actions(
+                    user_id=scope_uid, limit=limit or None,
+                    after_hidden_at=after_hidden_at, after_id=after_id)
+                # Rows come back in (hidden_at, item_id) order; the LAST one is
+                # the resume point for the next window.
+                next_cursor = ''
+                if rows:
+                    _last = rows[-1]
+                    next_cursor = f"{_last.get('hidden_at') or ''}|" \
+                                  f"{_last.get('id') or ''}"
+
+                by_user = {}
+                for r in rows:
+                    by_user.setdefault(r.get('user_id'), []).append(r)
+
+                totals = {'examined': 0, 'keep': 0, 'keep_still_relevant': 0,
+                          'keep_past_deadline': 0, 'drop': 0, 'errors': 0}
+                per_user = {}
+                report_rows = []
+                keeps = []                 # un-hide targets (policy applied)
+                for uid, urows in by_user.items():
+                    try:
+                        uaddr = ((_db.get_user(uid) or {}).get('email')
+                                 or uid or '')
+                    except Exception:  # noqa: BLE001 — label only
+                        uaddr = uid or ''
+                    # Today in the USER'S timezone — the past-deadline split
+                    # must agree with the render queries the user actually
+                    # sees (mirrors _participant_floor_candidates). The
+                    # fallback is America/New_York, never the SERVER date:
+                    # utcnow() is a different calendar day than every US user
+                    # between 00:00 and ~05:00 UTC, which is exactly the
+                    # boundary bug that has bitten date logic here before.
+                    try:
+                        _tz = (_db.get_user(uid) or {}).get('timezone') \
+                            or 'America/New_York'
+                    except Exception:     # noqa: BLE001
+                        _tz = 'America/New_York'
+                    today = ''
+                    for _tzname in (_tz, 'America/New_York'):
+                        try:
+                            import pytz as _pytz
+                            today = datetime.now(
+                                _pytz.timezone(_tzname)).strftime('%Y-%m-%d')
+                            break
+                        except Exception:  # noqa: BLE001 — try the fallback tz
+                            continue
+                    if not today:
+                        # pytz itself unusable: fixed ET offset, still never
+                        # the raw server date.
+                        today = (datetime.utcnow() - timedelta(hours=5)
+                                 ).strftime('%Y-%m-%d')
+                    # A deadline is "past" only when it is beyond what the
+                    # digest would still render (Needs-you grace, 3 days).
+                    _past_cutoff = (
+                        datetime.strptime(today, '%Y-%m-%d')
+                        - timedelta(days=_REPLAY_OVERDUE_GRACE_DAYS)
+                    ).strftime('%Y-%m-%d')
+                    kids = []
+                    try:
+                        for c in (_db.get_user_children(uid) or []):
+                            kids.append({
+                                'name': c.get('name'),
+                                'grade': str(c.get('grade')
+                                             or c.get('current_grade') or ''),
+                                'school': c.get('school') or '',
+                                'camp': c.get('camp') or ''})
+                    except Exception as _ke:  # noqa: BLE001 — thinner context
+                        print(f"[judge-replay] roster load skipped {uid}: {_ke}")
+
+                    def _judge_row(_r):
+                        """Returns a verdict dict, or None on ERROR. None is
+                        deliberate and covers BOTH failure doors, because in
+                        this endpoint a 'show' means an UN-HIDE and that is a
+                        one-way door (see _replay_strict_verdict):
+                          * the EXCEPTION door — judge_entity's internal
+                            fail-open would return 'show' on an API error, so
+                            the model call is made directly;
+                          * the PARSE door — parse_judge_response ALSO
+                            fail-opens to 'show', without raising, on a
+                            truncated/garbled/refusal response, so the raw text
+                            is validated by _replay_strict_verdict first.
+                        Either way the row stays hidden and stays resumable."""
+                        _ein = {'title': _r.get('title') or '', 'sender': '',
+                                'subject': _r.get('subject') or '',
+                                'excerpt': (_r.get('title') or '')[:1000],
+                                'date': str(_r.get('date') or '')[:10]}
+                        try:
+                            text = _jl._judge_model_text(
+                                client, model,
+                                _jl.build_judge_user_message(_ein, kids),
+                                caller='judgment_layer.replay',
+                                user_id=uid, kids=kids)
+                        except Exception as _je:  # noqa: BLE001
+                            print(f"[judge-replay] judge call failed "
+                                  f"action:{_r.get('id')}: {_je}")
+                            return None
+                        v = _replay_strict_verdict(text, kids)
+                        if v is None:
+                            print(f"[judge-replay] unusable verdict "
+                                  f"action:{_r.get('id')} — left hidden: "
+                                  f"{(text or '')[:120]!r}")
+                        return v
+
+                    verds = [None] * len(urows)
+                    _w = max(1, min(6, len(urows)))
+                    with _cf.ThreadPoolExecutor(max_workers=_w) as _ex:
+                        fmap = {_ex.submit(_judge_row, urows[i]): i
+                                for i in range(len(urows))}
+                        for f in _cf.as_completed(fmap):
+                            try:
+                                verds[fmap[f]] = f.result()
+                            except Exception:  # noqa: BLE001 — error = hidden
+                                verds[fmap[f]] = None
+
+                    pu = per_user.setdefault(
+                        uaddr, {'examined': 0, 'keep': 0,
+                                'keep_past_deadline': 0, 'drop': 0,
+                                'errors': 0})
+                    for r, v in zip(urows, verds):
+                        totals['examined'] += 1
+                        pu['examined'] += 1
+                        # Past-deadline split: a parseable deadline older than
+                        # the Needs-you grace cutoff (user tz). No/garbled
+                        # deadline counts as still-relevant (renders only via
+                        # the created-recently undated path, which ages out).
+                        _d = str(r.get('date') or '')[:10]
+                        past = bool(re.match(r'^\d{4}-\d{2}-\d{2}$', _d)
+                                    and _d < _past_cutoff)
+                        if v is None:
+                            totals['errors'] += 1
+                            pu['errors'] += 1
+                            verdict, keep = 'error', False
+                            reason = 'no usable verdict (call failed or ' \
+                                     'unparseable response) — left hidden, ' \
+                                     're-run resumes it'
+                        else:
+                            keep = v.get('relevance') != 'drop'
+                            verdict = v.get('relevance')
+                            reason = v.get('reasoning', '')
+                            if keep:
+                                totals['keep'] += 1
+                                pu['keep'] += 1
+                                if past:
+                                    totals['keep_past_deadline'] += 1
+                                    pu['keep_past_deadline'] += 1
+                                else:
+                                    totals['keep_still_relevant'] += 1
+                            else:
+                                totals['drop'] += 1
+                                pu['drop'] += 1
+                        report_rows.append({
+                            'id': r.get('id'), 'user': uaddr,
+                            'title': r.get('title'), 'kid': r.get('child'),
+                            'deadline': _d, 'past_deadline': past,
+                            'verdict': verdict, 'keep': keep,
+                            'reason': reason})
+                        if keep and (include_past or not past):
+                            keeps.append({'id': r.get('id'), 'user_id': uid,
+                                          'title': r.get('title'),
+                                          'reason': verdict})
+                    _JUDGE_REPLAY_JOBS[token]['examined'] = totals['examined']
+
+                rec = {
+                    'status': 'done', 'email': email or 'ALL',
+                    'execute': execute, 'dry_run': not execute,
+                    'include_past': include_past, 'limit': limit or 'ALL',
+                    'after': _after or None, 'next_cursor': next_cursor,
+                    # Captured at job START (see the route), never re-read here.
+                    'rails_enabled': rails_at_start,
+                    'prompt_version': prompt_version_at_start,
+                    'examined': totals['examined'], 'keep': totals['keep'],
+                    'keep_still_relevant': totals['keep_still_relevant'],
+                    'keep_past_deadline': totals['keep_past_deadline'],
+                    'drop': totals['drop'], 'errors': totals['errors'],
+                    'past_deadline_policy': (
+                        'past-deadline keeps un-hidden too (&include_past=1)'
+                        if include_past else
+                        'past-deadline keeps reported but LEFT HIDDEN — the '
+                        '"Needs you" block renders up to 3 days past deadline '
+                        '(digest_sender.py:12164 -> get_open_decisions '
+                        'grace=3); re-run with &include_past=1 to un-hide '
+                        'them'),
+                    'per_user': per_user,
+                    'population_at_start': population,
+                    'rows': report_rows[:1000],
+                }
+                if execute:
+                    rec['unhide_result'] = _db.unhide_judge_replay_actions(keeps)
+                    rec['unhidden'] = rec['unhide_result'].get('unhidden', 0)
+                else:
+                    rec['will_unhide'] = len(keeps)
+                # Gotcha #1: verify completion against the DB, never the loop
+                # counters — re-query the population AFTER the writes.
+                rec['population_remaining'] = \
+                    _db.count_hidden_judge_relevance_actions(user_id=scope_uid)
+                # population_remaining alone CANNOT answer "did it finish?":
+                # it floors out at (drops + errors + withheld past keeps),
+                # which is a correct, deliberate, non-zero residue. So report
+                # how much of that residue THIS run already decided, and what
+                # is left that it never looked at. `remaining_unjudged` == 0 is
+                # the completion signal; a non-zero value is the work left.
+                _withheld_past = (0 if include_past
+                                  else totals['keep_past_deadline'])
+                _judged_still_hidden = (
+                    totals['drop'] + totals['errors'] + _withheld_past)
+                rec['remaining_judged_by_this_run'] = _judged_still_hidden
+                rec['remaining_unjudged'] = (
+                    max(0, rec['population_remaining'] - _judged_still_hidden)
+                    if rec['population_remaining'] >= 0 else -1)
+                rec['complete'] = (rec['remaining_unjudged'] == 0)
+                rec['population_remaining_breakdown'] = {
+                    'judged_drop_stays_hidden': totals['drop'],
+                    'no_usable_verdict_retry_next_run': totals['errors'],
+                    'past_deadline_withheld': _withheld_past,
+                    'never_examined_by_this_run': rec['remaining_unjudged'],
+                    'note': 'population_remaining is NOT work-left: on a clean '
+                            'run it equals drops + errors + withheld past '
+                            'keeps and never reaches 0. Read `complete` / '
+                            '`never_examined_by_this_run`.',
+                }
+                print(f"[judge-replay] {'EXECUTE' if execute else 'DRY'} "
+                      f"user={email or 'ALL'} examined={totals['examined']} "
+                      f"keep={totals['keep']} drop={totals['drop']} "
+                      f"errors={totals['errors']} "
+                      f"unhidden={rec.get('unhidden', 0)} "
+                      f"population_remaining={rec['population_remaining']} "
+                      f"remaining_unjudged={rec['remaining_unjudged']} "
+                      f"next_cursor={next_cursor or 'none'}")
+                _JUDGE_REPLAY_JOBS[token] = rec
+            except Exception as e:        # noqa: BLE001 — never kill the thread
+                import traceback as _tb
+                _JUDGE_REPLAY_JOBS[token] = {
+                    'status': 'error', 'email': email or 'ALL',
+                    'execute': execute, 'error': str(e),
+                    'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run, args=(app.app_context(),),
+                     daemon=True).start()
+    return jsonify({'status': 'running', 'job': token,
+                    'email': email or 'ALL', 'execute': execute,
+                    'dry_run': not execute,
+                    'population_at_start': population,
+                    'poll': f'/admin/judge/replay-hidden-actions?key=...'
+                            f'&job={token}'}), 202
 
 
 @app.route('/admin/judge/golden-net')
@@ -17921,8 +19122,8 @@ def _build_waitlist_launch_preview(first_name: str):
   <tr><td align="center" style="padding:48px 16px;">
     <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td style="padding:0 28px;">
-        <div style="margin:0 0 36px 0;line-height:0;">
-          <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest" width="168" style="display:block;width:168px;height:auto;" />
+        <div style="margin:0 0 36px 0;">
+          <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" alt="DailyNest" width="168" style="display:block;width:168px;height:auto;" />
         </div>
         <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 16px 0;">We're live</div>
         <h1 style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:36px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.7px;">
@@ -18198,8 +19399,8 @@ def _build_rescue_email_html(first_name: str, base_url: str,
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -18827,8 +20028,8 @@ def admin_send_waitlist_launch():
     <table role=\"presentation\" class=\"dn-container\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:560px;max-width:100%;\">
       <tr><td class=\"dn-pad\" style=\"padding:0 28px;\">
 
-        <div style=\"margin:0 0 36px 0;line-height:0;\">
-          <img src=\"https://dailynest.io/static/brand/logo-horizontal.svg\" alt=\"DailyNest\"
+        <div style=\"margin:0 0 36px 0;\">
+          <img src=\"https://dailynest.io/static/brand/logo-horizontal-336.png\" alt=\"DailyNest\"
                width=\"168\" height=\"44\"
                style=\"display:block;width:168px;height:auto;max-width:168px;\" />
         </div>
@@ -19039,8 +20240,8 @@ def admin_send_waitlist_postlaunch():
     <table role=\"presentation\" class=\"dn-container\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:560px;max-width:100%;\">
       <tr><td class=\"dn-pad\" style=\"padding:0 28px;\">
 
-        <div style=\"margin:0 0 36px 0;line-height:0;\">
-          <img src=\"https://dailynest.io/static/brand/logo-horizontal.svg\" alt=\"DailyNest\"
+        <div style=\"margin:0 0 36px 0;\">
+          <img src=\"https://dailynest.io/static/brand/logo-horizontal-336.png\" alt=\"DailyNest\"
                width=\"168\" height=\"44\"
                style=\"display:block;width:168px;height:auto;max-width:168px;\" />
         </div>
@@ -28683,6 +29884,186 @@ def admin_edit_item():
             'applied': changes, 'old': {k: row_d.get(k) for k in changes}}
 
 
+# ---------------------------------------------------------------------------
+# mode=regrade helpers for /admin/grade-rescue-sweep (2026-08-03).
+#
+# WHY THIS EXISTS: every content filter in this product runs at PARSE time on
+# freshly-extracted items and NEVER re-judges stored rows (apply_grade_mismatch_guard
+# is called from the parse path only, grade_utils.py:~824/~889). So the founder-
+# authorised grade correction (40 kids advanced) fixed the rule going forward and
+# repaired NOTHING already hidden. Anchor: "Nightingale-Bamford Class V: First Day
+# of Middle School" was hidden 2026-06-23 while Devon was recorded in grade 4, and
+# is still hidden now that Devon is correctly in grade 5.
+#
+# THE PROPERTY THAT MATTERS: the candidate list is COMPUTED AT RUN TIME by importing
+# and calling the REAL guard against CURRENT grades. No id list, no snapshot. Three
+# candidate lists were derived by hand and each was wrong in a different way; if the
+# guard changes, this endpoint changes with it for free.
+# ---------------------------------------------------------------------------
+
+# An AGE span in a title ("Ages 2-4", "18-24 months", "(ages 5 and up)"). Same
+# shape the age-vs-grade fix is being simulated with, so both read one class.
+_GRADE_AGE_SPAN_RE = re.compile(
+    r'\b(?:ages?|yrs?|years?\s*old|months?)\s*:?\s*\d{1,2}\s*(?:[-–—]|to|and)?\s*\d{0,2}\+?'
+    r'|\b\d{1,2}\s*[-–—]\s*\d{1,2}\s*(?:months?|yrs?|years?)\b'
+    r'|\(\s*ages?[^)]*\)', re.I)
+
+
+def _grade_age_fix_enabled() -> bool:
+    """Is the age-vs-grade fix LIVE? Layer (b) of the regrade repair is keyed off
+    this and nothing else — no date, no manual edit — so it self-retires the
+    moment the fix ships.
+
+    Resolution order, first hit wins:
+      1. a purpose-built gate on grade_utils, if the concurrent age fix lands one
+         under any of the names below (probe, not invention: it means the layer
+         updates itself with zero edits here);
+      2. today's real age-vs-grade gate, `grade_utils._age_band_veto_enabled`
+         (env `GRADE_AGE_VETO_ENABLED`), which is the only age-band flag that
+         exists in the tree as of 2026-08-03.
+    Fail-closed to False (layer stays ON, age-shaped rows stay excluded) — the
+    conservative direction for a repair that writes.
+    """
+    import grade_utils as _gu
+    for _name in ('age_span_fix_enabled', 'age_grade_fix_enabled',
+                  'age_span_guard_enabled', '_age_span_fix_enabled'):
+        _fn = getattr(_gu, _name, None)
+        if callable(_fn):
+            try:
+                return bool(_fn())
+            except Exception:               # noqa: BLE001
+                return False
+    _fn = getattr(_gu, '_age_band_veto_enabled', None)
+    try:
+        return bool(_fn()) if callable(_fn) else False
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def _grade_title_is_age_shaped(title: str) -> bool:
+    """True when the title carries an AGE span and names no grade independent of
+    it ("Ages 2-4 Art Class" — 2/3/4 are ages, not grades). Reporting/exclusion
+    only; the KEEP/HIDE decision is always the guard's.
+
+    Fail-open FALSE (row stays a candidate, founder sees it in the dry run)."""
+    t = (title or '').strip()
+    if not t or not _GRADE_AGE_SPAN_RE.search(t):
+        return False
+    try:
+        from grade_utils import _all_grades_in_title
+        return not _all_grades_in_title(_GRADE_AGE_SPAN_RE.sub(' ', t))
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def _grade_regrade_judge(entity, kids, user_id, client, model):
+    """Layer (c): ask the JUDGE whether this is adult-audience / droppable.
+
+    We do NOT write an adult detector — judgment_layer.JUDGE_SYSTEM_PROMPT already
+    owns that rule ("An adult-audience item is ALWAYS a drop") and duplicating it
+    would violate the rule moratorium. judge_entity is directly callable and is
+    independent of JUDGE_RENDER_SHADOW (that flag governs whether the RENDER path
+    ACTS on a verdict, not whether the judge may be asked).
+
+    Fail-open by construction: judge_entity catches every exception and returns
+    parse_judge_response("", kids), whose safe default is relevance='show' /
+    audience='kid' — so a model hiccup lets a candidate through to the founder's
+    review rather than silently dropping it from a repair meant to RESTORE
+    content. Kept as its own function so tests can inject a deterministic judge."""
+    import judgment_layer as _jl
+    return _jl.judge_entity(entity, kids, client, model, user_id=user_id)
+
+
+def _grade_regrade_context(kids):
+    """Current-grade context for the guard replay, read at run time from the DB
+    rows (current_grade first, legacy grade as fallback — same precedence the
+    parse path uses). Returns (registered_grades, kid_grades, kid_schools, meta)."""
+    reg, kid_grades, kid_schools, meta = [], {}, {}, {}
+    for c in (kids or []):
+        nm = (c.get('name') or '').strip()
+        g = (c.get('current_grade') or '').strip()
+        if not g and c.get('grade') not in (None, ''):
+            g = str(c.get('grade')).strip()
+        if g:
+            reg.append(g)
+        if nm:
+            kid_schools[nm] = (c.get('school') or '')
+            if g:
+                kid_grades[nm] = g
+            meta[nm.lower()] = {
+                'grade_now': g or '', 'grade_int': c.get('grade'),
+                'grade_advanced_at': c.get('grade_advanced_at') or '',
+                'school': (c.get('school') or '')}
+    return reg, kid_grades, kid_schools, meta
+
+
+def _grade_regrade_why_hidden(child_name, hidden_at, meta):
+    """Founder-readable "why was this hidden then". Derives the grade the guard
+    judged against at hide time from children.grade_advanced_at: if the kid was
+    advanced AFTER the row was hidden, the row was judged against the grade one
+    below today's. Says 'unknown' rather than guessing when we cannot tell."""
+    m = meta.get((child_name or '').strip().lower())
+    if not m:
+        return {'inferred_grade_at_hide': 'unknown',
+                'note': 'attributed name is not a registered kid we can grade'}
+    out = {'grade_now': m.get('grade_now') or 'unknown',
+           'grade_advanced_at': m.get('grade_advanced_at') or '',
+           'inferred_grade_at_hide': 'unknown'}
+    adv = str(m.get('grade_advanced_at') or '')
+    if adv and hidden_at and adv[:19] > str(hidden_at)[:19]:
+        try:
+            from database import _grade_int_to_current_grade_text_full
+            prior = int(m.get('grade_int')) - 1
+            out['inferred_grade_at_hide'] = (
+                _grade_int_to_current_grade_text_full(prior) or str(prior))
+            out['note'] = ('kid advanced after this row was hidden, so the guard '
+                           'judged it against the earlier grade')
+        except (TypeError, ValueError):
+            pass
+    elif not adv:
+        out['note'] = 'no grade_advanced_at stamp — grade at hide time unknown'
+    else:
+        out['note'] = 'grade was already current when this row was hidden'
+    return out
+
+
+def _grade_regrade_why_qualifies(title, kept_item, eff_grades, child_name, meta):
+    """Which rule put the row back in `kept`. REPORTING ONLY — mirrors the guard's
+    ladder for the dry-run text; the decision itself is always the guard's, so a
+    mislabel here can never change what gets repaired."""
+    m = meta.get((child_name or '').strip().lower()) or {}
+    who = f'{child_name or "this kid"} is now {m.get("grade_now") or "unknown"}'
+    try:
+        from grade_utils import (_ALL_SCHOOL_KEEP, _all_grades_in_title,
+                                 _normalize_grade_token)
+        if (kept_item or {}).get('_routing_source') == 'grade_sibling_rescue':
+            return (f'sibling_rescue — a registered sibling is in the grade the '
+                    f'title names; attribution left alone here (run mode=rescue '
+                    f'to reattribute). {who}')
+        if _ALL_SCHOOL_KEEP.search(title or ''):
+            return f'all_school_keep — applies to every grade. {who}'
+        named = sorted(set(_all_grades_in_title(title or '')))
+        if not named:
+            # No grade token: the guard's other lever is the SCHOOL LEVEL check,
+            # which is what hid the anchor row ("...First Day of Middle School"
+            # read as middle while Devon was recorded in a lower-school grade).
+            from grade_utils import title_school_level
+            lvl = title_school_level(title or '')
+            if lvl:
+                return (f'school_level_match — the title reads as {lvl} school '
+                        f'and that now matches. {who}')
+            return f'no_grade_named — the title names no grade at all. {who}'
+        # Normalize the registered grades the same way the guard does before
+        # comparing — raw "5" and the guard's canonical token are not equal.
+        norm_reg = {t for raw in (eff_grades or [])
+                    for t in [_normalize_grade_token(raw)] if t}
+        if set(named) & norm_reg:
+            return f'grade_match — title names {named}. {who}'
+        return f'rising_exception_or_named_kid_failopen. {who}'
+    except Exception:                       # noqa: BLE001
+        return f'guard replay returned KEEP. {who}'
+
+
 @app.route('/admin/grade-rescue-sweep')
 def admin_grade_rescue_sweep():
     """Fleet repair for the sibling-grade hide class (2026-07-18, Lucie pre-K
@@ -28692,8 +30073,24 @@ def admin_grade_rescue_sweep():
     matching kid(s), exactly what grade_utils' sibling rescue now does at
     parse time for new mail. Dismissed rows are never touched.
 
+    TWO REPAIR MODES (&mode=, default `rescue` so the historical behaviour and
+    the historical response shape are byte-identical):
+      rescue  — the original sibling-grade REATTRIBUTION above. Only ever fires
+                when the matching kid differs from the attributed one.
+      regrade — the 2026-08-03 grade-correction repair. A row qualifies when a
+                REPLAY of the LIVE guard against CURRENT grades returns it in
+                `kept`. Attribution is left ALONE; only hidden_* is cleared, and
+                every clear is logged to judge_restore_log first so a bad run
+                replays back.
+      both    — rescue first (it can reattribute), then regrade over what is left.
+
     Usage (dry by default — reports what it would repair):
       /admin/grade-rescue-sweep?key=... [&user=<email>] [&execute=1]
+      /admin/grade-rescue-sweep?key=...&mode=regrade [&user=<email>]
+      /admin/grade-rescue-sweep?key=...&mode=regrade&user=<email>&execute=1
+      ... &include_past=1   also consider rows whose date has passed (default:
+                            upcoming + undated only, which is the basis every
+                            measured count in the spec was taken on)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -28706,6 +30103,11 @@ def admin_grade_rescue_sweep():
     only_email = (request.args.get('user') or '').strip().lower()
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
+    mode = (request.args.get('mode') or 'rescue').strip().lower()
+    if mode not in ('rescue', 'regrade', 'both'):
+        return {'error': 'mode must be rescue|regrade|both'}, 400
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
     db = Database()
     with db._connection() as conn:
         conn.row_factory = sqlite3.Row
@@ -28715,7 +30117,11 @@ def admin_grade_rescue_sweep():
         users = [u for u in users if (u.get('email') or '').lower() == only_email]
     report = []
     total = 0
-    for u in users:
+    # mode=regrade skips the sibling-rescue pass entirely; mode=rescue/both run
+    # it FIRST so anything it reattributes is already unhidden before regrade
+    # re-queries. Written as a loop guard rather than an indent so the original
+    # repair body stays byte-identical and grep-able.
+    for u in (users if mode in ('rescue', 'both') else []):
         uid = u['id']
         kids = db.get_user_children(uid)
         kid_tokens = []
@@ -28789,8 +30195,223 @@ def admin_grade_rescue_sweep():
         if repairs:
             total += len(repairs)
             report.append({'user': u.get('email'), 'repairs': repairs})
-    return {'dry_run': not execute, 'users_affected': len(report),
-            'total_repairs': total, 'report': report}
+    rescue_summary = {'users_affected': len(report), 'total_repairs': total,
+                      'report': report}
+    if mode == 'rescue':
+        # UNCHANGED response shape — this arm must stay byte-identical to the
+        # pre-2026-08-03 endpoint so the build lands inert.
+        return {'dry_run': not execute, **rescue_summary}
+
+    # ------------------------------------------------------------------ regrade
+    from datetime import datetime as _dt, timezone as _tz
+    from grade_utils import apply_grade_mismatch_guard
+    import judge_consumer as _jc
+    today_iso = _dt.now().strftime('%Y-%m-%d')
+    batch_id = 'grade_regrade_' + _dt.now(_tz.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    age_fix_on = _grade_age_fix_enabled()
+    counts = {'scanned': 0, 'excluded_past_dated': 0,
+              'excluded_guard_still_hides': 0,
+              'excluded_age_shaped_pending_fix': 0, 'excluded_judge': 0,
+              'candidates': 0, 'repaired': 0, 'already_clear': 0, 'errors': 0}
+    qualifying, excluded, log_written = [], [], 0
+
+    # One Anthropic client for the whole run. If it cannot be built we still run:
+    # judge_entity fail-opens to the conservative SHOW verdict, so layer (c)
+    # simply stops excluding anything rather than dropping the repair.
+    _client, _model = None, None
+    try:
+        import yaml as _yaml
+        import anthropic as _anthropic
+        _model = (_yaml.safe_load(open("config.yaml"))
+                  .get("claude", {}).get("model")) or "claude-sonnet-4-6"
+        _client = _anthropic.Anthropic(
+            api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+    except Exception as _ce:                # noqa: BLE001
+        print(f"[grade-regrade] judge client unavailable (fail-open): {_ce}")
+
+    for u in users:
+        uid = u['id']
+        kids = db.get_user_children(uid) or []
+        reg, kid_grades, kid_schools, meta = _grade_regrade_context(kids)
+        if not reg:
+            continue                        # no grades on record -> guard no-ops
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            evs = [dict(r) for r in conn.execute(
+                "SELECT event_id AS id, title, child_name, description, "
+                "start_time AS when_, hidden_at, source_sender, source_subject "
+                "FROM pending_events WHERE user_id=? "
+                "AND hidden_reason='grade_mismatch' "
+                "AND hidden_at IS NOT NULL AND dismissed_at IS NULL",
+                (uid,)).fetchall()]
+            acs = [dict(r) for r in conn.execute(
+                # action_items carries no sender/description columns — select
+                # a literal so the row shape matches the event branch.
+                "SELECT item_id AS id, task AS title, child_name, "
+                "deadline AS when_, hidden_at, '' AS source_sender, "
+                "source_subject, '' AS description "
+                "FROM action_items WHERE user_id=? "
+                "AND hidden_reason='grade_mismatch' "
+                "AND hidden_at IS NOT NULL AND dismissed_at IS NULL",
+                (uid,)).fetchall()]
+        kids_ctx = None
+        for kind, rows in (('event', evs), ('action', acs)):
+            for r in rows:
+                counts['scanned'] += 1
+                title = (r.get('title') or '').strip()
+                when_ = str(r.get('when_') or '')[:10]
+                base = {'user': u.get('email'), 'kind': kind, 'id': r['id'],
+                        'kid': r.get('child_name') or '', 'title': title[:120],
+                        'event_date': when_, 'hidden_at': str(r.get('hidden_at') or ''),
+                        'hidden_reason': 'grade_mismatch'}
+                if when_ and when_ < today_iso and not include_past:
+                    counts['excluded_past_dated'] += 1
+                    excluded.append({**base, 'excluded_by': 'past_dated'})
+                    continue
+
+                # ---- LAYER (a): REPLAY THE REAL GUARD against CURRENT grades.
+                # Imported, never reimplemented: if the guard changes, this
+                # changes with it, which is the whole point of the endpoint.
+                title_field = 'title' if kind == 'event' else 'task'
+                probe = {title_field: title, 'child_name': r.get('child_name') or '',
+                         'description': r.get('description') or ''}
+                try:
+                    kept, _filt = apply_grade_mismatch_guard(
+                        [probe], reg, item_kind=kind,
+                        kid_grades=kid_grades, kid_schools=kid_schools)
+                except Exception as _ge:    # noqa: BLE001
+                    counts['errors'] += 1
+                    excluded.append({**base, 'excluded_by': 'guard_error',
+                                     'error': str(_ge)[:160]})
+                    continue
+                if not kept:
+                    counts['excluded_guard_still_hides'] += 1
+                    excluded.append({**base,
+                                     'excluded_by': 'guard_still_hides'})
+                    continue
+
+                # ---- LAYER (b): AGE-SHAPED titles, keyed off the age-vs-grade
+                # fix's OWN FLAG so it self-retires when that fix lands.
+                #
+                # DO NOT OPTIMISE THIS AWAY. A reviewer checking the numbers will
+                # find it changes almost nothing: simulation says 17 of the 18
+                # age-shaped rows still KEEP under the fixed guard, and on the
+                # children's real ages most are genuinely right. That is not the
+                # point. This layer is a PROCESS guarantee, not a correctness
+                # one — it makes the final list get produced ONCE, by the guard
+                # that will actually run, instead of once before the fix and
+                # again after. Deleting it re-opens the derive-it-by-hand loop
+                # that produced three wrong candidate lists.
+                if not age_fix_on and _grade_title_is_age_shaped(title):
+                    counts['excluded_age_shaped_pending_fix'] += 1
+                    excluded.append(
+                        {**base, 'excluded_by': 'age_shaped_pending_fix',
+                         'note': 'title names an AGE span, not a grade; waiting '
+                                 'on the age-vs-grade fix flag'})
+                    continue
+
+                # ---- LAYER (c): ADULT AUDIENCE. Ask the judge; never write a
+                # second adult detector. Live proof this is needed: three
+                # "Senior Aqua Aerobics" rows reach here because "Senior" reads
+                # as a high-school grade token in a 9th/11th-grade household.
+                if kids_ctx is None:
+                    try:
+                        kids_ctx = _jc.build_kids_context(db, uid)
+                    except Exception:       # noqa: BLE001
+                        kids_ctx = []
+                entity = {'title': title,
+                          'sender': r.get('source_sender') or '',
+                          'subject': r.get('source_subject') or '',
+                          'excerpt': (r.get('description') or title)[:1000],
+                          'date': when_}
+                verdict = _grade_regrade_judge(
+                    entity, kids_ctx, uid, _client, _model) or {}
+                if (verdict.get('relevance') == 'drop'
+                        or verdict.get('audience') == 'adult'):
+                    counts['excluded_judge'] += 1
+                    excluded.append(
+                        {**base, 'excluded_by': 'judge',
+                         'judge': {'relevance': verdict.get('relevance'),
+                                   'audience': verdict.get('audience'),
+                                   'reasoning': (verdict.get('reasoning') or '')[:200]}})
+                    continue
+
+                counts['candidates'] += 1
+                qualifying.append({
+                    **base,
+                    'why_hidden_then': _grade_regrade_why_hidden(
+                        r.get('child_name'), r.get('hidden_at'), meta),
+                    'why_qualifies_now': _grade_regrade_why_qualifies(
+                        title, kept[0], reg, r.get('child_name'), meta),
+                })
+                if not execute:
+                    continue
+
+                # ---- REPAIR. Same shape as the judge restore (web_server.py
+                # :20356): log BEFORE the clear, clear ONLY hidden_*, never
+                # dismissed_at, and guard both in the WHERE so a concurrent
+                # dismissal or a re-run cannot be stomped. Idempotent: the SELECT
+                # above cannot see an already-cleared row, and the UPDATE's own
+                # WHERE re-checks, so a second run repairs nothing twice.
+                tbl, idc = (('pending_events', 'event_id') if kind == 'event'
+                            else ('action_items', 'item_id'))
+                try:
+                    with db._connection() as conn:
+                        conn.row_factory = sqlite3.Row
+                        cur = conn.cursor()
+                        cur.execute(
+                            "CREATE TABLE IF NOT EXISTS judge_restore_log ("
+                            "batch_id TEXT, kind TEXT, id TEXT, user_id TEXT, "
+                            "prior_hidden_at TEXT, prior_hidden_reason TEXT, "
+                            "prior_dismissed_at TEXT, restored_at TEXT)")
+                        cur.execute(
+                            f"SELECT hidden_at, hidden_reason, dismissed_at "
+                            f"FROM {tbl} WHERE {idc}=? AND user_id=?",
+                            (r['id'], uid))
+                        prior = cur.fetchone()
+                        if not prior or (prior['hidden_at'] is None
+                                         and prior['hidden_reason'] is None):
+                            counts['already_clear'] += 1
+                            conn.commit()
+                            continue
+                        cur.execute(
+                            "INSERT INTO judge_restore_log VALUES (?,?,?,?,?,?,?,?)",
+                            (batch_id, kind, r['id'], uid,
+                             str(prior['hidden_at']), prior['hidden_reason'],
+                             str(prior['dismissed_at']), _dt.now().isoformat()))
+                        log_written += 1
+                        cur.execute(
+                            f"UPDATE {tbl} SET hidden_at=NULL, hidden_reason=NULL "
+                            f"WHERE {idc}=? AND user_id=? "
+                            f"AND hidden_reason='grade_mismatch' "
+                            f"AND dismissed_at IS NULL", (r['id'], uid))
+                        conn.commit()
+                    counts['repaired'] += 1
+                    db.log_quality_event(
+                        user_id=uid, user_email=u.get('email'),
+                        kind='admin_unhide', severity='info',
+                        detail=_json.dumps({'sweep': 'grade_regrade',
+                                            'batch_id': batch_id, 'kind': kind,
+                                            'id': r['id'],
+                                            'title': title[:80]})[:2000])
+                except Exception as _re:    # noqa: BLE001
+                    counts['errors'] += 1
+                    print(f"[grade-regrade] repair failed (non-fatal) "
+                          f"{kind} {r['id']}: {_re}")
+
+    regrade_summary = {
+        'counts': counts, 'batch_id': batch_id,
+        'age_fix_flag_on': age_fix_on,
+        'judge_client': 'ready' if _client is not None else 'unavailable (fail-open keep)',
+        'include_past': include_past, 'log_written': log_written,
+        'rollback': (f"replay judge_restore_log batch_id='{batch_id}' back onto "
+                     f"hidden_at/hidden_reason"),
+        'qualifying': qualifying, 'excluded': excluded,
+    }
+    out = {'dry_run': not execute, 'mode': mode, 'regrade': regrade_summary}
+    if mode == 'both':
+        out['rescue'] = rescue_summary
+    return out
 
 
 @app.route('/admin/hide-item')
@@ -28849,9 +30470,39 @@ def admin_hide_item():
                 'note': 'add &execute=1 to hide'}
     ok = (db.mark_event_hidden(uid, item_id, reason) if kind == 'event'
           else db.mark_action_hidden(uid, item_id, reason))
+    # &force=1 (2026-08-03): bypass ONLY the user_unhidden_at keep-stamp,
+    # never a real dismissal. Found live: 13 work-content rows on the
+    # founder's own account were un-hideable because an earlier admin
+    # RESTORE sweep had stamped them user_unhidden_at — a machine wrote the
+    # "user kept this" mark, no parent ever tapped Keep, and the stamp then
+    # blocked the account owner's own explicit cleanup request. A founder
+    # asking by row id outranks a machine-stamped keep; a parent's actual
+    # dismissal still refuses. The stamp is cleared as part of the hide so
+    # the row's state is coherent (hidden, not simultaneously "user-kept").
+    forced = False
+    if (not ok
+            and (request.args.get('force') or '').strip().lower()
+            in ('1', 'true', 'yes', 'on')):
+        table = 'pending_events' if kind == 'event' else 'action_items'
+        idcol = 'event_id' if kind == 'event' else 'item_id'
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""UPDATE {table}
+                    SET hidden_at = datetime('now'), hidden_reason = ?,
+                        user_unhidden_at = NULL
+                    WHERE {idcol} = ? AND user_id = ?
+                      AND dismissed_at IS NULL""",
+                (reason, item_id, uid))
+            conn.commit()
+            ok = cur.rowcount > 0
+            forced = bool(ok)
     return {'dry_run': False, 'user': user_email, 'kind': kind,
             'reason': reason, 'row': row_d, 'hidden': bool(ok),
-            'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found')}
+            'forced_past_keep_stamp': forced,
+            'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found'
+                     ' (add &force=1 to override a machine-stamped keep;'
+                     ' a real dismissal still refuses)')}
 
 
 @app.route('/admin/preview-mode')
@@ -29974,6 +31625,156 @@ def admin_family_noise_preview(email):
     }
 
 
+@app.route('/admin/family-noise-replay')
+def admin_family_noise_replay():
+    """DRY-RUN A/B: replay ALREADY-HIDDEN 'family_noise' events through the
+    residue classifier under BOTH prompt states (FAMILY_NOISE_SUBJECT_RULE off
+    and on) and diff. No mutation, no send, no un-hide.
+
+    This is the ONLY thing that can size that flag's blast radius: a prompt
+    change cannot be unit-tested, so the offline tests pin prompt identity and
+    flag plumbing only. The go/no-go read is this endpoint's `flips_to_keep`
+    (the over-drops we intend to recover) against `still_dropped` (the
+    alumni-reunion / golf-dinner / Delta / Amex / IKEA class, which MUST stay
+    dropped).
+
+    Already-hidden rows bypass apply_family_noise_guard's early-exit, so the
+    replay calls deterministic_verdict + the residue classifier DIRECTLY.
+    Deterministic drops are reported separately and are unaffected by the flag
+    (they rest on positive evidence and are untouched by this change).
+
+    Usage: /admin/family-noise-replay?key=...&days=60&limit=120[&user=EMAIL]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        days = max(1, min(90, int(request.args.get('days', '60'))))
+    except Exception:
+        days = 60
+    try:
+        # Capped at 120, not 400: this service is one gunicorn worker with no
+        # request threading (render.yaml: --workers 1 --timeout 600, no
+        # --threads). 400 items is up to 20 sequential Sonnet calls in one
+        # blocking request — several minutes of site-wide stall that completes
+        # rather than timing out, which is worse than a timeout because nothing
+        # alerts on it. Run this in the founder-approved quiet window regardless.
+        limit = max(1, min(120, int(request.args.get('limit', '120'))))
+    except Exception:
+        limit = 120
+    db = Database()
+    uid = None
+    email = (request.args.get('user') or '').strip()
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'User {email} not found'}, 404
+        uid = u['id']
+    rows = db.get_hidden_family_noise_events(days=days, limit=limit, user_id=uid) or []
+    if not rows:
+        return {'days': days, 'rows': 0,
+                'note': 'no hidden family_noise events in this window'}
+
+    from family_filters import (deterministic_verdict, _classify_residue_llm,
+                                build_residue_prompt, is_entertainment_festival_noise,
+                                _is_family_attributed)
+
+    # Mirror BOTH branches apply_family_noise_guard runs before deterministic_verdict,
+    # in the same order, or a row that production would drop unconditionally (the
+    # entertainment/festival fence, attribution-independent) or never even hand to
+    # this filter (a kid-attributed row) can be re-sent to the model here and land
+    # in flips_to_keep — overstating recovery for a row whose verdict this prompt
+    # change can never actually change in production.
+    det_drop, residue = [], []
+    for r in rows:
+        title = (r.get('title') or '')
+        desc = r.get('description') if isinstance(r.get('description'), str) else ''
+        subj = r.get('source_subject') or r.get('source_subject_full') or ''
+        if is_entertainment_festival_noise(title, desc, subj):
+            det_drop.append((r, 'drop'))
+            continue
+        if not _is_family_attributed(r):
+            # Production never routes this row through the noise filter at all;
+            # it isn't residue and it isn't a fence drop, so it belongs in neither
+            # bucket this replay reports on.
+            continue
+        try:
+            v = deterministic_verdict(r, 'event')
+        except Exception:
+            v = 'unsure'
+        (det_drop if v == 'drop' else residue).append((r, v))
+    # 'keep' rows are rows the CURRENT deterministic fences would already spare
+    # — they were hidden by the LLM before a fence was added. Still residue for
+    # reporting purposes, but never re-sent to the model.
+    det_keep = [(r, v) for r, v in residue if v == 'keep']
+    residue = [(r, v) for r, v in residue if v == 'unsure']
+
+    # Explicit per-call prompt-state override, never an os.environ flip: this
+    # process also runs the digest scheduler in threads, so a temporary env
+    # mutation would change a real customer's prompt mid-run.
+    #
+    # Chunked at 40. The classifier answers one '<i>:<keep|drop>' line per item
+    # inside max_tokens=600, and it DISTRUSTS a reply covering under half the
+    # batch (returns keep-all). A single 400-item call would blow that ceiling
+    # and silently report "nothing drops" for both prompts — a replay that
+    # cannot fail is worse than no replay.
+    _CHUNK = 40
+
+    def _verdicts(on: bool):
+        items = [r for r, _ in residue]
+        out = {}
+        for base in range(0, len(items), _CHUNK):
+            part = items[base:base + _CHUNK]
+            v = _classify_residue_llm(part, 'event', subject_rule=on)
+            for j in range(len(part)):
+                out[base + j] = bool(v.get(j, True))
+        return out, build_residue_prompt(items[:1], 'event', subject_rule=on)
+
+    v_off, p_off = _verdicts(False)
+    v_on, p_on = _verdicts(True)
+
+    def _t(r):
+        return ((r.get('title') or '')[:80] + '  ⟨'
+                + str(r.get('source_sender') or '')[:45] + '⟩')
+
+    flips_to_keep, still_dropped, flips_to_drop, kept_by_both = [], [], [], []
+    for i, (r, _) in enumerate(residue):
+        off_keep = bool(v_off.get(i, True))
+        on_keep = bool(v_on.get(i, True))
+        if on_keep and not off_keep:
+            flips_to_keep.append(_t(r))
+        elif not on_keep and not off_keep:
+            still_dropped.append(_t(r))
+        elif not on_keep and off_keep:
+            flips_to_drop.append(_t(r))
+        else:
+            kept_by_both.append(_t(r))
+    return {
+        'days': days, 'user': email or 'ALL',
+        'rows_replayed': len(rows),
+        'prompts_identical': p_off == p_on,
+        'deterministic_drop_unaffected': len(det_drop),
+        'deterministic_keep_now_fenced': len(det_keep),
+        'residue_sent_to_model': len(residue),
+        'flips_to_keep_count': len(flips_to_keep),
+        'still_dropped_count': len(still_dropped),
+        'flips_to_drop_count': len(flips_to_drop),
+        'flips_to_keep': flips_to_keep[:120],
+        'still_dropped': still_dropped[:120],
+        # A row the NEW prompt drops that the old one kept is the alarm case:
+        # this change is only supposed to move drops toward keep.
+        'flips_to_drop': flips_to_drop[:60],
+        'kept_by_both_count': len(kept_by_both),
+        # A large value here means the OFF arm is not reproducing the real
+        # production hide for these rows — i.e. the A/B's own parity check
+        # is failing, and everything else in this response is suspect.
+        'kept_by_both': kept_by_both[:40],
+        'deterministic_drop_sample': [_t(r) for r, _ in det_drop[:40]],
+        'deterministic_keep_sample': [_t(r) for r, _ in det_keep[:40]],
+    }
+
+
 @app.route('/admin/membership-org-preview/<email>')
 def admin_membership_org_preview(email):
     """DRY-RUN: what the membership-org content filter WOULD hide for a user's
@@ -30350,6 +32151,267 @@ def admin_set_child_school(email):
         'input_school': school,
         'before_school': before,
         'after_school': after_match.get('school'),
+    }
+
+
+def _grade_ask_kid_rows(user_id: str, children: list, base_url: str,
+                        ts: int = None) -> list:
+    """Signed 'ask'-mode link rows for each kid MISSING a grade — the
+    payload build_grade_ask_email renders. Per-user HMAC tokens, never the
+    admin key, so the email works logged-out.
+
+    A leaked link proposes exactly one (kid, grade) pair, and cannot write
+    on its own: /grade/set only writes on a POST from its confirm page.
+    The claim that used to sit here ("touches exactly one pair") was false
+    as built, because the landing page then minted fix links for EVERY kid
+    in the household — one Eleanor token yielded 36 links across 3 kids.
+    The fixup surface is now scoped to the kid in the token.
+
+    `ts` (redteam fix, 2026-08-03): without it, every call mints a fresh
+    time.time(), so a rebuild of the SAME email for a retry (after a
+    dropped-connection send whose success is unknown) produces a different
+    signed payload under the SAME Resend idempotency key -- Resend then
+    409s the retry as invalid_idempotent_request, which the route surfaces
+    as a false "email delivered" error, and the parent can never actually
+    be sent to. Callers pass an hour-bucketed timestamp computed ONCE at
+    the top of the route so any retry within the same send attempt (or
+    within the same clock hour) rebuilds byte-identical links -- the
+    payload is genuinely stable, so Resend's own same-key/same-payload
+    dedup does the retry-safety work it was meant to do."""
+    import grade_ask as ga
+    rows = []
+    for c in ga.kids_missing_grade(children):
+        cname = (c.get('name') or '').strip()
+        if not cname:
+            continue
+        rows.append({
+            # Display-cased first name; the stored value is never touched.
+            'name': ga.display_first_name(cname),
+            'child_id': c.get('id'),
+            # html_escaped=True: these go into an email f-string href with
+            # no autoescaping. The template path must NOT use it (Jinja
+            # escapes for us and would double-escape).
+            'links': [(ga.GRADE_KEY_LABELS[k],
+                       ga.signed_grade_set_url(base_url, user_id, c['id'],
+                                               k, mode='ask', ts=ts,
+                                               html_escaped=True))
+                      for k in ga.GRADE_KEYS],
+        })
+    return rows
+
+
+@app.route('/admin/grade-ask-cohort')
+def admin_grade_ask_cohort():
+    """READ-ONLY: the grade-ask cohort — every active user with at least
+    one kid whose grade is NULL (the May-2026 signups from before grade
+    became a required onboarding field). Shows the one-shot sent stamp per
+    parent so the founder can see exactly who has and hasn't been asked.
+
+    Usage: /admin/grade-ask-cohort?key=$ADMIN_KEY
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    rows = []
+    kids_missing_total = 0
+    partial = 0
+    excluded_unsubscribed = 0
+    for u in db.get_active_users():
+        kids = db.get_user_children(u['id']) or []
+        if not kids:
+            continue
+        missing = [c for c in kids if c.get('grade') is None]
+        if not missing:
+            continue
+        # An opted-out parent is NOT in the cohort. get_active_users only
+        # checks is_active, and this email ships a List-Unsubscribe header,
+        # so it presents as marketing — sending it to someone who opted out
+        # would ignore her own opt-out. Same predicate as
+        # get_summer_camp_blast_candidates.
+        if u.get('email_unsubscribed_at'):
+            excluded_unsubscribed += 1
+            continue
+        if len(missing) < len(kids):
+            partial += 1
+        kids_missing_total += len(missing)
+        rows.append({
+            'email': u.get('email'),
+            'user_id': u['id'],
+            'grade_ask_sent_at': u.get('grade_ask_sent_at'),
+            'kids_missing_grade': [
+                {'name': c.get('name'),
+                 'current_grade': c.get('current_grade')}
+                for c in missing],
+            'kids_total': len(kids),
+        })
+    rows.sort(key=lambda r: (r['email'] or ''))
+    return {
+        'parents': len(rows),
+        'kids_missing_grade': kids_missing_total,
+        'partial_households': partial,
+        'excluded_unsubscribed': excluded_unsubscribed,
+        'rows': rows,
+    }
+
+
+@app.route('/admin/preview-grade-ask')
+def admin_preview_grade_ask():
+    """Render the grade-ask email for ONE parent and RETURN the HTML.
+    NEVER sends — this is the founder's copy-approval surface.
+
+    Usage: /admin/preview-grade-ask?key=$ADMIN_KEY&email=parent@x.com
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'missing required param: email'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    children = db.get_user_children(user['id']) or []
+    import time as _time_mod
+    _preview_ts = (int(_time_mod.time()) // 3600) * 3600
+    kid_rows = _grade_ask_kid_rows(user['id'], children,
+                                   'https://dailynest.io', ts=_preview_ts)
+    if not kid_rows:
+        return {'error': f'No kids missing a grade for {email}',
+                'registered_children': [c.get('name') for c in children]}, 400
+    first = ((user.get('display_name') or '').strip().split()[0]
+             if (user.get('display_name') or '').strip()
+             else email.split('@')[0])
+    from email_service import build_grade_ask_email
+    subject, html_body, _text = build_grade_ask_email(first, kid_rows)
+    # Subject surfaced in a header so the preview shows the whole send.
+    resp = Response(html_body, mimetype='text/html')
+    resp.headers['X-DailyNest-Subject'] = subject
+    return resp
+
+
+@app.route('/admin/send-grade-ask')
+def admin_send_grade_ask():
+    """Send the grade-ask email to ONE parent. DRY-RUN BY DEFAULT: without
+    &execute=1 it only reports exactly what would send to whom. With
+    &execute=1 it sends via Resend and stamps users.grade_ask_sent_at
+    (claimed atomically — a parent is never asked twice; a second execute
+    returns 409). Founder-gated on purpose: no cron or drip ever calls
+    this; every send is a deliberate admin request per approved parent.
+
+    Usage: /admin/send-grade-ask?key=$ADMIN_KEY&email=parent@x.com[&execute=1]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'missing required param: email'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    # Opt-out is checked at SEND time, not just in the cohort listing: the
+    # founder can pass any address here directly. This email carries a
+    # List-Unsubscribe header, so it presents as marketing and must honor
+    # the opt-out (same predicate as get_summer_camp_blast_candidates).
+    if user.get('email_unsubscribed_at'):
+        return {'error': f'{email} has unsubscribed from non-digest email',
+                'email_unsubscribed_at': user.get('email_unsubscribed_at')}, 403
+    if not user.get('is_active'):
+        return {'error': f'{email} is not an active account'}, 403
+    children = db.get_user_children(user['id']) or []
+    # Hour-bucketed, not time.time(): a rebuild of this same email (a
+    # retry after a send whose outcome was unknown) must mint the SAME
+    # signed links, or a changed payload under the SAME Resend
+    # idempotency key below 409s as invalid_idempotent_request and the
+    # route would misreport that as a delivered email (redteam finding,
+    # 2026-08-03). An hour bucket survives any realistic retry gap while
+    # keeping ts close enough to real time for the TTL/skew checks.
+    import time as _time_mod
+    _ask_ts = (int(_time_mod.time()) // 3600) * 3600
+    kid_rows = _grade_ask_kid_rows(user['id'], children,
+                                   'https://dailynest.io', ts=_ask_ts)
+    if not kid_rows:
+        return {'error': f'No kids missing a grade for {email}',
+                'registered_children': [c.get('name') for c in children]}, 400
+    first = ((user.get('display_name') or '').strip().split()[0]
+             if (user.get('display_name') or '').strip()
+             else email.split('@')[0])
+    from email_service import build_grade_ask_email, send_grade_ask_email
+    subject, html_body, text_body = build_grade_ask_email(first, kid_rows)
+    already = user.get('grade_ask_sent_at')
+
+    if request.args.get('execute') != '1':
+        return {
+            'mode': 'dry_run',
+            'to': email,
+            'subject': subject,
+            'kids_missing_grade': [r['name'] for r in kid_rows],
+            'grade_ask_sent_at': already,
+            'note': ('add &execute=1 to send this ONE email '
+                     '(refused if grade_ask_sent_at is already set)'),
+        }
+
+    if already:
+        return {'error': 'already sent — a parent is never asked twice',
+                'grade_ask_sent_at': already}, 409
+    # Claim BEFORE sending (atomic WHERE IS NULL) so a double-fired execute
+    # can't send twice.
+    if not db.mark_grade_ask_sent(user['id']):
+        return {'error': 'already sent — a parent is never asked twice'}, 409
+    try:
+        # Idempotency key is derived from the ACTUAL payload (redteam
+        # follow-up, 2026-08-03), not just the user id: the hour-bucketed
+        # ts above makes a same-hour rebuild byte-identical, but a retry
+        # that straddles a clock-hour boundary still changes the payload,
+        # and a changed payload under a user-only key gets a Resend 409
+        # (invalid_idempotent_request) forever rather than sending — the
+        # exact failure this key exists to prevent, just moved to a rarer
+        # trigger. Folding a payload hash into the key removes the class:
+        # same payload -> same key -> Resend's own dedup returns the
+        # original response (an ambiguous connection-drop retry can't
+        # double-send); changed payload -> different key -> Resend just
+        # treats it as a new send, which is correct, since the previous
+        # attempt may never have been delivered. That is what makes the
+        # unconditional release below safe either way. The first design
+        # classified exceptions into pre/post-send and was wrong (review
+        # S3): a Resend duplicate-blocked error subclasses RuntimeError,
+        # so the taxonomy would have released exactly the "customer
+        # already has the email" case it existed to hold.
+        import hashlib as _hashlib_mod
+        _idem_hash = _hashlib_mod.sha256(
+            (subject + '|' + html_body).encode('utf-8')).hexdigest()[:16]
+        send_grade_ask_email(
+            email, subject, html_body, text_body,
+            idempotency_key=f"grade-ask/{user['id']}/{_idem_hash}")
+    except Exception as e:
+        released = False
+        try:
+            with db._connection() as conn:
+                conn.cursor().execute(
+                    "UPDATE users SET grade_ask_sent_at = NULL "
+                    "WHERE id = ?", (user['id'],))
+                conn.commit()
+            released = True
+        except Exception as e2:
+            print(f"[grade-ask] claim release failed: {e2!r}")
+        return {
+            'error': f'send failed: {type(e).__name__}: {e}',
+            'claim_released': released,
+            'note': ('claim released; retry is safe — the stable '
+                     'Idempotency-Key means Resend will not deliver a '
+                     'second copy if the first one actually went out'),
+        }, 500
+    return {
+        'mode': 'sent',
+        'to': email,
+        'subject': subject,
+        'kids_missing_grade': [r['name'] for r in kid_rows],
     }
 
 
@@ -34446,13 +36508,352 @@ def admin_add_event():
             'deduped_to_existing': new_id is None, 'added': payload}
 
 
+# Non-boolean (STRING/ENUM) flags. A three-state switch cannot be reported as
+# a bool without lying about it, so 'enum' entries resolve their live value by
+# calling the REAL gate function in the owning module — never a second copy of
+# the semantics here, which is how a registry starts drifting from the code it
+# claims to describe. Only the RESOLVED value (always a member of `allowed`) is
+# reported, so an arbitrary raw string is still never echoed.
+#   flag -> (module, callable, allowed values, code default, one-line meaning)
+_ENUM_FLAGS = {
+    'JUDGE_SWEEP_SCOPE': (
+        'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
+        'fleet = the after-send judge sweep may hide stored items for EVERY '
+        'user; founder = the sweep_allowlist() cohort only'),
+    # Found by the same audit: registered 'bool' since it shipped, so an unset
+    # value read "off" here while the date strip was running for its cohort.
+    # Three states, not two (off / allowlist / fleet).
+    'DATE_PROVENANCE_ENABLED': (
+        'date_provenance', 'provenance_scope',
+        ('off', 'allowlist', 'fleet'), 'allowlist',
+        'which cohort gets guessed dates stripped off events: off = nobody, '
+        'allowlist = DATE_PROVENANCE_ALLOWLIST only, fleet = every user'),
+    # Two-state, but NEITHER 'bool' nor 'killsw' models them (2026-08-03).
+    # Their read is a third idiom: the default lives in the `.get()` so unset
+    # is ON, but the comparison is the default-OFF truthy list so '' / ' ' /
+    # 'garbage' / '2' are OFF. 'bool' would report OFF while the guard runs;
+    # 'killsw' (how they were registered until now) reported ON for those four
+    # values while the guard was OFF -- a content filter claimed to be running
+    # when it is not. Resolved by calling the real gate instead.
+    'FAMILY_NOISE_FILTER': (
+        'family_filters', 'family_noise_scope', ('on', 'off'), 'on',
+        'the family-noise guard: on = it drops family-noise items from the '
+        'digest, off = nothing is dropped by it'),
+    'FAMILY_NOISE_LLM': (
+        'family_filters', 'family_noise_llm_scope', ('on', 'off'), 'on',
+        'the model call INSIDE the family-noise guard; only meaningful while '
+        'FAMILY_NOISE_FILTER is on'),
+}
+
+
+def _flag_parent_effective(entry) -> bool:
+    """Is the PARENT of a chained flag live?
+
+    'bool'/'killsw' entries carry `effective`; an 'enum' entry carries
+    `effective_value` and never sets `effective`. Reading `effective` on an
+    enum parent therefore returns None, which is falsy, which reported EVERY
+    child of an enum parent as "none (killed by ...)" whatever the parent
+    actually said. Found 2026-08-03 the first time an enum was chained to an
+    enum (FAMILY_NOISE_LLM -> FAMILY_NOISE_FILTER). An unresolved parent
+    (resolver error) is NOT claimed live: better to under-claim than to say a
+    content gate is running when nobody knows."""
+    if 'effective' in entry:
+        return bool(entry.get('effective'))
+    ev = entry.get('effective_value')
+    if not ev:
+        return False
+    return ev != 'off' and not str(ev).startswith('none (')
+
+
+def _enum_flag_state(name, raw_set):
+    """Live state of one 'enum' flag, resolved through the owning module's own
+    gate function. Fail-open: any import/resolve error reports value=None with
+    an `error` string rather than raising into /admin/flags."""
+    mod_name, fn_name, allowed, default, meaning = _ENUM_FLAGS[name]
+    st = {'set': raw_set, 'value': None, 'allowed': list(allowed),
+          'default': default, 'effective_value': None, 'meaning': meaning}
+    try:
+        import importlib
+        val = getattr(importlib.import_module(mod_name), fn_name)()
+        val = str(val)
+        if val not in allowed:                  # never echo a raw value
+            st['error'] = 'resolver returned a value outside `allowed`'
+            return st
+        st['value'] = val
+        st['effective_value'] = val
+    except Exception as e:                  # noqa: BLE001 — read-only route
+        st['error'] = f'unresolved: {type(e).__name__}'
+    return st
+
+
 # Known quality/behavior flags, single registry for /admin/flags. kind:
 #   'bool'   — truthy env check (1/true/yes/on), default OFF unless noted
 #   'killsw' — kill switch: default ON unless set to an off-value
 #   'int'    — numeric with a default
+#   'enum'   — string switch; resolved live via _ENUM_FLAGS (reports
+#              `value`/`effective_value`, never an on/off bool)
 # chain: effective only when the named sibling flag is also effective
 # (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
 # "on" in Render while doing nothing).
+# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) ============
+# The founder-legible audit + seed + revoke endpoints for family_ledger.
+# All pure DB work (no Gmail, no AI) — safe inside the deploy freeze. The
+# lookback (Gmail + classifier) is the SEPARATE /admin/ledger/lookback.
+
+
+@app.route('/admin/ledger/inspect')
+def admin_ledger_inspect():
+    """READ-ONLY: every ledger entry for a user's household, grouped by org,
+    with the evidence subject/sender/kind/kid/date — the "why is this in my
+    ledger" audit surface. Usage: /admin/ledger/inspect?key=...&user=<email>
+    [&include_revoked=1]."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    include_revoked = (request.args.get('include_revoked') or '') in (
+        '1', 'true', 'yes')
+    entries = db.get_ledger_entries_for_user(
+        uid, include_revoked=include_revoked) or []
+    import family_ledger as _fl
+    orgs = {}
+    for e in entries:
+        k = e.get('org_key') or '?'
+        rec = orgs.setdefault(k, {
+            'org_key': k,
+            'org_domain': e.get('org_domain'),
+            'org_name': e.get('org_name'),
+            'family_uses_org': False,
+            'kids': [],
+            'entries': [],
+        })
+        if not rec.get('org_name') and e.get('org_name'):
+            rec['org_name'] = e.get('org_name')
+        if (not e.get('revoked_at')
+                and (e.get('evidence_kind') or '')
+                in _fl.ENROLLMENT_GRADE_KINDS):
+            rec['family_uses_org'] = True
+        kid = (e.get('kid_name') or '').strip()
+        if kid and not e.get('revoked_at') and kid not in rec['kids']:
+            rec['kids'].append(kid)
+        rec['entries'].append({
+            'id': e.get('id'),
+            'kind': e.get('evidence_kind'),
+            'kid': e.get('kid_name'),
+            'subject': e.get('evidence_subject'),
+            'sender': e.get('evidence_sender'),
+            'date': e.get('evidence_date'),
+            'source': e.get('source'),
+            'created_at': e.get('created_at'),
+            'revoked_at': e.get('revoked_at'),
+            'revoked_reason': e.get('revoked_reason'),
+        })
+    return jsonify({
+        'user': email,
+        'total_entries': len(entries),
+        'orgs': sorted(orgs.values(), key=lambda o: o['org_key']),
+        'note': ('family_uses_org=true means >=1 unrevoked enrollment-grade '
+                 'row (payment/registration/waiver/assignment). mention rows '
+                 'only complete kid bindings.'),
+    }), 200
+
+
+@app.route('/admin/ledger/seed')
+def admin_ledger_seed():
+    """FREE seeding (spec 4a): populate the ledger from detected_camps,
+    children.school, and correction-sourced sender_kid_bindings. NO AI, NO
+    Gmail — pure DB reads/writes, bounded, idempotent (dedup index). DRY-RUN
+    by default. Usage:
+      /admin/ledger/seed?key=...&user=<email>[&execute=1]
+      /admin/ledger/seed?key=...&all=1[&execute=1][&limit=N]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    email = (request.args.get('user') or '').strip().lower()
+    all_users = (request.args.get('all') or '') in ('1', 'true', 'yes')
+    if not email and not all_users:
+        return {'error': 'pass &user=<email> or &all=1'}, 400
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 300), 1000))
+    except (TypeError, ValueError):
+        limit = 300
+    db = Database()
+    from family_ledger_seed import seed_ledger_for_user
+    targets = []
+    if email:
+        user = db.get_user_by_email(email)
+        if not user:
+            return {'error': f'no user for {email}'}, 404
+        targets = [(user.get('id') or user.get('user_id'), email)]
+    else:
+        import sqlite3 as _sq
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            targets = [(r['id'], r['email']) for r in conn.execute(
+                "SELECT id, email FROM users "
+                "WHERE (is_active IS NULL OR is_active = 1) "
+                "ORDER BY created_at LIMIT ?", (limit,)).fetchall()]
+    reports = []
+    totals = {'candidates': 0, 'inserted': 0, 'skipped_existing': 0}
+    for uid, uemail in targets:
+        try:
+            rep = seed_ledger_for_user(db, uid, execute=execute)
+            rep['email'] = uemail
+            for k in totals:
+                totals[k] += int(rep.get(k) or 0)
+            # Keep the fleet response readable: per-user rows only for
+            # single-user calls.
+            if all_users:
+                rep.pop('rows', None)
+            reports.append(rep)
+        except Exception as e:  # noqa: BLE001 — one user must not stop a fleet run
+            reports.append({'email': uemail, 'error': str(e)})
+    return jsonify({
+        'mode': 'execute' if execute else 'dry_run',
+        'users': len(targets),
+        'totals': totals,
+        'reports': reports,
+    }), 200
+
+
+_LEDGER_LOOKBACK_JOBS = {}
+
+
+@app.route('/admin/ledger/lookback')
+def admin_ledger_lookback():
+    """Twelve-month relationship lookback for ONE user (spec 4c) — targeted
+    Gmail SEARCH for receipts/confirmations/waivers, classified into ledger
+    evidence. DRY-RUN by default (search + report only; the once-only claim is
+    untouched); &execute=1 hydrates + classifies + writes, exactly once per
+    user. Background daemon thread + job token (single-worker safety — the
+    same pattern as /admin/judge/dry-run). Usage:
+      /admin/ledger/lookback?key=...&user=<email>[&execute=1]  -> {job, poll}
+      /admin/ledger/lookback?key=...&job=<token>               -> poll
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _LEDGER_LOOKBACK_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _LEDGER_LOOKBACK_JOBS[token] = {'status': 'running', 'user': email,
+                                    'mode': 'execute' if execute else 'dry_run'}
+
+    def _run(uid, addr, execute):
+        try:
+            from auth import get_user_credentials
+            from main import _build_gmail_client_from_creds
+            from family_ledger_lookback import lookback_for_user
+            _db = Database()
+            creds = get_user_credentials(uid)
+            if not creds:
+                _LEDGER_LOOKBACK_JOBS[token] = {
+                    'status': 'error', 'user': addr,
+                    'error': 'no OAuth credentials (re-auth needed)'}
+                return
+            gmail_client = _build_gmail_client_from_creds(creds)
+
+            llm = None
+            if execute:
+                import anthropic as _an
+                _model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '')
+                          or '').strip() or 'claude-haiku-4-5-20251001'
+                _client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+
+                def llm(prompt_text):
+                    resp = _client.messages.create(
+                        model=_model, max_tokens=1500,
+                        messages=[{'role': 'user', 'content': prompt_text}])
+                    try:
+                        from claude_usage import log as _log_claude
+                        _log_claude(resp, caller='family_ledger.lookback',
+                                    model=_model, user_id=uid)
+                    except Exception:
+                        pass
+                    return resp.content[0].text
+
+            rep = lookback_for_user(
+                _db, uid, gmail_client=gmail_client, execute=execute,
+                llm_call=llm)
+            rep['status'] = 'done'
+            rep['user'] = addr
+            _LEDGER_LOOKBACK_JOBS[token] = rep
+        except Exception as e:  # noqa: BLE001
+            import traceback as _tb
+            _LEDGER_LOOKBACK_JOBS[token] = {
+                'status': 'error', 'user': addr, 'error': str(e),
+                'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run, args=(uid, email, execute),
+                     daemon=True).start()
+    return jsonify({'status': 'running', 'job': token, 'user': email,
+                    'mode': 'execute' if execute else 'dry_run',
+                    'poll': f'/admin/ledger/lookback?key=...&job={token}'}), 202
+
+
+@app.route('/admin/ledger/revoke')
+def admin_ledger_revoke():
+    """Revoke one ledger evidence row ('permanent until contradicted' —
+    contradiction is a human act; there is NO automatic revoker). Shows the
+    row on dry-run; &execute=1 revokes. Usage:
+      /admin/ledger/revoke?key=...&id=<entry_id>[&reason=...][&execute=1]"""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        entry_id = int(request.args.get('id') or '')
+    except (TypeError, ValueError):
+        return {'error': 'pass &id=<entry_id>'}, 400
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    reason = (request.args.get('reason') or 'admin_revoke').strip()[:200]
+    db = Database()
+    import sqlite3 as _sq
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        row = conn.execute("SELECT * FROM family_ledger WHERE id = ?",
+                           (entry_id,)).fetchone()
+    if not row:
+        return {'error': f'no ledger entry id={entry_id}'}, 404
+    row = dict(row)
+    if not execute:
+        return jsonify({'mode': 'dry_run', 'entry': row,
+                        'note': 'add &execute=1 to revoke'}), 200
+    ok = db.revoke_ledger_entry(entry_id, reason)
+    return jsonify({'mode': 'execute', 'revoked': bool(ok),
+                    'entry_id': entry_id, 'reason': reason}), 200
+
+
 _KNOWN_FLAGS = (
     # extraction / parser
     ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
@@ -34475,7 +36876,24 @@ _KNOWN_FLAGS = (
     ('DEDUP_CROSS_DATE_GUARD', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
-    ('DATE_PROVENANCE_ENABLED', 'bool', None),
+    # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
+    # Was 'bool' until 2026-08-02, which reported "off" for the unset default
+    # while the strip was live for DATE_PROVENANCE_ALLOWLIST.
+    ('DATE_PROVENANCE_ENABLED', 'enum', None),
+    # Default OFF (database.undated_event_persist_enabled). Closes "shown once,
+    # then gone": a guard-stripped event was RENDERED under "Date to confirm"
+    # but never PERSISTED (main.py's persist loop skipped the empty date), so
+    # it had no event_id, could not reach the Hidden footer, and could never
+    # re-enter a later digest. ON, it persists with start_time='' +
+    # date_stripped=1 (the shape forward_in.py:575-586 already shipped),
+    # resurfaces for 30 days (matching cleanup_old_records' own tombstone
+    # cutoff, closing a 21-30 day dead zone found by redteam review), and is
+    # tombstoned into the Hidden footer instead of hard-deleted. Deliberately
+    # NOT chained to DATE_PROVENANCE_ENABLED: three of the four producers are
+    # gated elsewhere and one (claude_parser._strip_fabricated_transport_dates)
+    # is ungated and fleet-wide, so chaining would report "effective: false"
+    # for a storage path that still runs.
+    ('UNDATED_EVENT_PERSIST', 'bool', None),
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.
@@ -34491,8 +36909,44 @@ _KNOWN_FLAGS = (
     # registered kid -> that kid wins over email-level attribution. Family
     # never touched; the ONLY pass allowed to flip a specific label.
     ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
+    # Second branch of the override pass (2026-08-03): the item's own headline
+    # bare-names registered kid(s) that EXCLUDE the labelled kid -> the item's
+    # own text outranks email-level inference (anchor: "Register Charlie
+    # and/or Louie..." labelled Eddie). Chained: the branch only runs when the
+    # pass itself runs (attribution_rules._title_roster_contradiction_enabled).
+    ('TITLE_ROSTER_CONTRADICTION', 'bool', 'TITLE_KID_OVERRIDE_ENABLED'),
+    # Nickname-aware name matching (attribution_rules._registered_first_names):
+    # children.nicknames aliases resolve to the ROSTER kid (Edward -> Eddie)
+    # across the nine _registered_names_in_text / _possessive_or_for_names
+    # consumers. Alias matches require the possessive/"for <name>" frame
+    # (adult-name collision: "Family Funday at Dan & Neha's" vs a son
+    # nicknamed Dan). Default OFF = byte-identical.
+    ('NICKNAME_RESOLVER', 'bool', None),
+    # School matcher abstains when the text names a person who resolves to no
+    # roster kid, and labels the resolved kid when it does (Magnus Health
+    # "Action is required for Edward" was Charlie,Louie + enrolled_program).
+    # NOT chained to NICKNAME_RESOLVER: without it, roster names still
+    # resolve and unresolvable names still abstain (unlabeled beats wrong).
+    ('SCHOOL_MATCH_NAME_AWARE', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
+    # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
+    # measured against 107 rows hidden as grade_mismatch over 30 days / 16
+    # users). Each is its own one-flip rollback; neither is chained.
+    #   GRADE_AGE_QUALIFIER_VETO — 47% of that 107 were AGE bands read as
+    #     grade bands ("Ages 6-10" -> grades 6..10, excluding the 1st grader
+    #     the program is for). One rule: an explicit age qualifier adjacent to
+    #     a numeric range disqualifies it from being a grade range.
+    #   GRADE_STALENESS_ABSTAIN — the guard never hides when the kid's grade is
+    #     stale + unconfirmed. Keep-only; it can never introduce a hide.
+    # GRADE_AGE_VETO_ENABLED is the older, narrower age veto and shipped
+    # 2026-06-27 WITHOUT a registry entry, so /admin/flags could not report it.
+    # Registered here alongside its successor. Neither veto contains the other
+    # and both only ever KEEP, so they are OR'd: leave this one at whatever it
+    # is when flipping GRADE_AGE_QUALIFIER_VETO. Retirement candidate.
+    ('GRADE_AGE_VETO_ENABLED', 'bool', None),
+    ('GRADE_AGE_QUALIFIER_VETO', 'bool', None),
+    ('GRADE_STALENESS_ABSTAIN', 'bool', None),
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
     ('CAMP_WIDE_KIDS', 'bool', None),
     ('SHARED_CAMP_FANOUT', 'bool', None),
@@ -34500,6 +36954,18 @@ _KNOWN_FLAGS = (
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
     ('UNKNOWN_PILLLESS_ENFORCED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
+    # Blanket "inferred evidence => pill-less" (founder policy 2026-07-08,
+    # built and never flipped). Registered 2026-08-03: it was absent from this
+    # list for its entire life, so /admin/flags could not report it at all —
+    # and it now has a RETIREMENT gate, which makes an unreadable state worse.
+    # CROSS-FLAG COUPLING, read this before the rails A/B: digest_sender.
+    # _pill_evidence_bar_retired() makes this flag INERT once
+    # ADULT_GUESS_UNLABEL is effective, and ADULT_GUESS_UNLABEL is itself
+    # chained to JUDGE_RELEVANCE_RAILS_ENABLED. So flipping the rails for
+    # their A/B ALSO retires this bar if ADULT_GUESS_UNLABEL happens to be
+    # set. Check both before the rails flip; the 'effective' column here
+    # reflects only the UNKNOWN_PILLLESS chain, not the retirement.
+    ('PILL_EVIDENCE_BAR', 'bool', 'UNKNOWN_PILLLESS_ENFORCED'),
     # Name the kid from stored enrollment when the row names a program/venue/
     # division/grade. Chained to NOTHING on purpose (see
     # digest_sender._enrollment_pill_enabled).
@@ -34543,6 +37009,13 @@ _KNOWN_FLAGS = (
     # (september_class_audit._phase_in_floor_enabled, 2026-08-02).
     ('CLASS_AUDIT_PHASE_IN_FLOOR', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
+    # Description/detail line: short sentences ("Uniform required.", "Cash
+    # only.") were silently deleted by a >=25-char length floor, and the same
+    # splitter stripped "Ms." / "Dr." / "St." off names. On, one shared
+    # abbreviation-aware splitter + a shape test replace the floor and the
+    # actionable lead no longer discards the other sentences
+    # (digest_sender._desc_sentence_fidelity_enabled, 2026-08-03).
+    ('DESC_SENTENCE_FIDELITY', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     # Deadline-vs-occurrence bucket rule. One rubric (todo_promotion.
     # event_vs_task_rubric) shared by the shared inbox prompt AND the SMS
@@ -34587,11 +37060,43 @@ _KNOWN_FLAGS = (
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
     # in five render-time comparisons (founder directive 2026-07-30)
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
+    # Events leave the family-noise guard (2026-08-03). That guard admits ONLY
+    # rows it could not attribute to a kid (family_filters.
+    # _is_family_attributed, the gate at the top of apply_family_noise_guard's
+    # per-item loop), so failing to name the child is the sole ticket into
+    # that guard's deterministic + LLM junk-drop cascade: 737 event
+    # hides in 60 days across 49 users, every one still upcoming when hidden.
+    # ON = family_filters.noise_guard_lists() returns action lists only, so no
+    # event ever enters the guard. To-dos are deliberately unaffected (founder:
+    # "filter to-dos tighter, events need to be perfect"). NOT chained to
+    # FAMILY_NOISE_FILTER / FAMILY_NOISE_LLM: those two are unregistered
+    # string-default-ON switches read in main.py, so chaining would report an
+    # effective state this endpoint cannot actually resolve.
+    ('NOISE_GUARD_EVENTS_EXEMPT', 'bool', None),
     # conditional POLICY clauses extracted as dated events with invented dates
     # (founder catch 2026-08-02; claude_parser step 6b.25). Generalizes the
     # fine-print opener list to the protasis grammar. One destination, a to-do;
     # hides nothing, and a row loses only a date the source email cannot support.
     ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
+    # Parent-local anchor day for the two durable read-filters
+    # (database.get_week_ahead_events / get_open_action_items, whose SQL
+    # anchors on date('now') = the server's UTC day). Gates the digest call
+    # sites in main.py PLUS the last-resort Today safety net in
+    # digest_sender._v2_today_safety_net (which compares parent-local but was
+    # reading server-anchored, so it was blind in exactly the evening window);
+    # the DB parameter defaults to date('now'), so OFF is byte-identical.
+    # Exposure grows from 1 user to ~20 on 2026-11-01 with no deploy, when the
+    # ET rollover moves 20:00 -> 19:00 and the 7 PM ET cohort crosses it.
+    # Known flag-ON divergence (cosmetic, declared): see
+    # time_utils.user_local_as_of_enabled's docstring.
+    ('USER_LOCAL_AS_OF', 'bool', None),
+    # Solicitation gate (family_filters.is_solicitation_content, wired into
+    # apply_marketing_content_guard). ACTION ITEMS ONLY — inert on events by
+    # construction. Hides recoverably as 'marketing_content' (Hidden footer),
+    # never deletes. Chained to MARKETING_CONTENT_GUARD: that kill switch owns
+    # the guard this rides inside, so /admin/flags must not report this
+    # 'effective' while the guard is off.
+    ('SOLICITATION_GATE_ENABLED', 'bool', 'MARKETING_CONTENT_GUARD'),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),
@@ -34617,6 +37122,28 @@ _KNOWN_FLAGS = (
     # scanner
     ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
+    # family-noise residue prompt (family_filters.family_noise_subject_rule_
+    # enabled, 2026-08-02). The family_noise guard is 89% of the
+    # unattributed-vs-attributed hide gap and structurally only ever RUNS on
+    # rows we failed to attribute, so its over-drops land exclusively on the
+    # items the founder said must never disappear. ON deletes the
+    # "vague fragments" drop clause, flips the tie-break to KEEP, and replaces
+    # four enumerated institution/format categories with Rail 3's one
+    # child-is-the-subject discriminator. NOT chained: the deterministic
+    # cascade (FAMILY_NOISE_FILTER / FAMILY_NOISE_LLM are its kill switches)
+    # drops regardless. Default OFF = byte-identical prompt. Size it first with
+    # /admin/family-noise-replay.
+    ('FAMILY_NOISE_SUBJECT_RULE', 'bool', None),
+    # The two gates the guard above rides on. Registered 2026-08-02 because
+    # /admin/flags could not answer "is the family-noise guard even running?",
+    # the first question anyone asks when sizing its 671 drops. Corrected to
+    # 'enum' 2026-08-03: they ARE default-ON, but the reason given for
+    # 'killsw' ("default ON in main.py") only held for canonical values.
+    # Measured against the real gate, 'killsw' misreported 5 of 16 inputs
+    # ('', '  ', 'garbage', '2', 'enabled'), every one of them claiming the
+    # filter was ON while it was OFF. See _ENUM_FLAGS.
+    ('FAMILY_NOISE_FILTER', 'enum', None),
+    ('FAMILY_NOISE_LLM', 'enum', 'FAMILY_NOISE_FILTER'),
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
     # Escape hatch out of the Instagram/Facebook webview on the sign-in
     # screen (inapp_browser.handoff_enabled). Default OFF; ?inapp=1 forces
@@ -34673,21 +37200,42 @@ _KNOWN_FLAGS = (
     # here — /admin/flags could not answer "is the judge enforcing?", which is
     # exactly the question the 1,740-row judge_relevance incident turned on.
     # JUDGE_RENDER_SHADOW is a KILL SWITCH (unset = shadow = safe), and so is
-    # DURABLE_JUDGMENT_ENABLED (unset = not killed; JUDGE_SWEEP_SCOPE then
-    # decides founder-vs-fleet and is a string, so it is not registrable here —
-    # read it in Render). Nothing is chained on purpose: the floors are honored
-    # by the after-send sweep as well as the consumer, so chaining them to
-    # JUDGE_RENDER_ENABLED would report 'effective: false' for a floor that is
-    # still doing work.
+    # DURABLE_JUDGMENT_ENABLED (unset = not killed). Nothing is chained on
+    # purpose EXCEPT the sweep scope: the floors are honored by the after-send
+    # sweep as well as the consumer, so chaining them to JUDGE_RENDER_ENABLED
+    # would report 'effective: false' for a floor that is still doing work.
     ('JUDGE_RENDER_ENABLED', 'bool', None),
     ('JUDGE_RENDER_SHADOW', 'killsw', None),
     ('JUDGE_FULFILL_FLOOR', 'bool', None),
     ('JUDGE_ACTIONABLE_FLOOR', 'bool', None),
+    # The switch that decides WHO the after-send sweep can hide items for.
+    # A three-state string, so it is registered 'enum' (2026-08-02): the note
+    # that used to sit here said it was "not registrable — read it in Render",
+    # which left the fleet-vs-founder scope of a hiding pass invisible to
+    # /admin/flags, the one surface CLAUDE.md names as authoritative. Same
+    # class as the judge running five weeks unmonitored. Chained to the kill
+    # switch that actually wins over it, so `effective_value` answers "is the
+    # sweep hiding things for everyone right now?" on its own.
+    ('JUDGE_SWEEP_SCOPE', 'enum', 'DURABLE_JUDGMENT_ENABLED'),
     # Keep-only floor for the parent-addressed / child-is-the-subject class
     # (judge_consumer._judge_participant_floor_enabled). Applied by BOTH the
     # in-digest consumer and the after-send sweep. NOT chained: the sweep
     # honors it under DURABLE_JUDGMENT_ENABLED even when the consumer is off.
     ('JUDGE_PARTICIPANT_FLOOR', 'bool', None),
+    # NOTE: GUESS_NOT_A_CREDENTIAL was built 2026-08-03 and KILLED before
+    # shipping (it reduced visibility on inability to attribute). No flag, no
+    # entry — see the block comment in judge_consumer.py so it is not
+    # re-proposed.
+    # Show-path only (never hides, suppresses the PILL): when audience is
+    # parent/adult AND evidence is 'inferred', the row renders without a kid
+    # pill while child/child_name keep their real value (blanking the stored
+    # keys corrupted the permanent kid timeline and silently deleted sibling
+    # rows via the 'family' dedup bucket — see the flag's docstring). Chained
+    # to the rails because today's un-railed judge over-calls audience=adult
+    # on parent-addressed kid content (judge_consumer.adult_guess_unlabel_
+    # enabled). Arming it also retires the blanket PILL_EVIDENCE_BAR
+    # demotion (digest_sender._pill_evidence_bar_retired).
+    ('ADULT_GUESS_UNLABEL', 'bool', 'JUDGE_RELEVANCE_RAILS_ENABLED'),
     ('DURABLE_JUDGMENT_ENABLED', 'killsw', None),
     # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
     # docs/postgres/CHARTER.md -- does not enable before the fall capture
@@ -34699,6 +37247,13 @@ _KNOWN_FLAGS = (
     # it -- chaining would report 'effective: false' for a send that still
     # fires. Preview it first at /admin/preview-signup-confirmation.
     ('SIGNUP_CONFIRMATION_EMAIL', 'bool', None),
+    # Dashboard grade prompt card (roadmap item 3, 2026-08-03): one-tap
+    # grade row for logged-in parents with grade-missing kids
+    # (grade_ask.grade_prompt_card_enabled). Default OFF. The grade-ask
+    # EMAIL is not behind any flag — it only ever goes out through
+    # /admin/send-grade-ask&execute=1, one founder-approved parent at a
+    # time, one-shot per user via users.grade_ask_sent_at.
+    ('GRADE_PROMPT_CARD_ENABLED', 'bool', None),
     # Bytes-per-item digest reduction (2026-08-02, laurajill.altman clip
     # incident: 91,982 bytes > CLIP_HTML_WARN_BYTES=78,000). Swaps repeated
     # verbatim inline `style="..."` strings on affordance links/separators
@@ -34712,10 +37267,150 @@ _KNOWN_FLAGS = (
     # full inline base -- risk is a client that doesn't honor the <style>
     # block, particularly dn-tier-gap collapsing to zero width).
     ('DIGEST_CSS_CLASS_LINKS_ENABLED', 'bool', None),
+    # Registered 2026-08-02 by a registry-vs-code audit (grep every behavior
+    # -gating env read, diff against this tuple). These were the unregistered
+    # ones in the SAME class as the judge sweep: they hide/drop customer
+    # content, or they decide whether a digest is delivered at all. Everything
+    # they gate was already live and unreadable here. Semantics were read off
+    # each call site one at a time, not assumed from the name.
+    #   -- delivery / entitlement
+    ('DIGESTS_PAUSED', 'bool', None),          # safety gate: global stop
+    ('DIGEST_GATE_STRICT', 'bool', None),
+    ('ENTITLEMENT_ENFORCEMENT_ENABLED', 'bool', None),
+    ('CARD_FREE_TRIAL_ENABLED', 'bool', None),
+    ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
+    # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
+    # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it
+    # fail-closes to paused on error). Reads "on" here = nothing CRM sends.
+    ('CRM_EMAILS_PAUSED', 'killsw', None),
+    #   -- other passes that HIDE stored items (judge-sweep siblings)
+    ('CRITIC_SWEEP_ENABLED', 'killsw', None),  # allowlist-scoped
+    ('CRITIC_SUBJECT_REVIEW_ENABLED', 'killsw', None),
+    ('SEMANTIC_RECONCILE_ENABLED', 'killsw', None),
+    ('NAMED_KID_HIDE_FLOOR', 'bool', None),     # database.py hide floor
+    #   -- scanner drop / render suppression
+    ('MARKETING_LEAK_FIX_ENABLED', 'bool', None),   # Tier 6.7, fleet-wide drop
+    ('UNKNOWN_LABEL_BLANK_ENABLED', 'bool', None),
+    ('TODO_LIST_ENABLED', 'bool', None),        # OFF drops undated actions
+    ('JUDGE_RENDER_RECONCILE', 'bool', None),
+    #   -- inbound/texted content (never suppressed, but the parse path moves)
+    ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
+    ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
+    ('SMS_MOMENTS_ENABLED', 'bool', None),
+    #   -- customer sends that are dark until flipped (siblings of
+    #      SIGNUP_CONFIRMATION_EMAIL above). TRIAL_ENDING_EMAIL_ENABLED is NOT
+    #      chained to CRM_EMAILS_PAUSED even though both must be open to send:
+    #      `chain` means "parent truthy = enabled", and CRM_EMAILS_PAUSED is
+    #      inverted-sense (truthy = PAUSED), so chaining it would invert the
+    #      readout. Read both lines.
+    ('TRIAL_ENDING_EMAIL_ENABLED', 'bool', None),
+    ('SUMMER_CAMP_BLAST_ENABLED', 'bool', None),
+    #   -- DEFAULT-ON pipeline kill switches that were live and unreadable
+    #      here. Each is exactly `v not in ('0','false','no','off')` at its one
+    #      (or two) call sites, so 'killsw' is the literal semantics.
+    #      FAMILY_CATCH_ALL_DEMOTION is chained behind BLANK_ATTRIBUTION at its
+    #      digest_sender call site but NOT at its claude_parser one, so it is
+    #      registered unchained — chaining it would report 'effective: false'
+    #      for a demotion the parser still performs.
+    ('FAMILY_CATCH_ALL_DEMOTION', 'killsw', None),
+    ('GRADE_GUARD_NAMED_FAILOPEN', 'killsw', None),
+    ('CAMP_END_DATE_GROUNDING', 'killsw', None),
+    ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
+    ('QUIET_COPY_DEDUPE', 'killsw', None),
+    ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
+    # Registered 2026-08-03 by the follow-up to the 2026-08-02 registry audit.
+    # Same selection rule as that batch: each one hides, drops or demotes
+    # customer content, and each was live and unreadable here. Every kind was
+    # read off its call site, and all four are the plain default-OFF truthy
+    # idiom (`... .strip().lower() in ('1','true','yes','on')`) = 'bool'.
+    ('LEARNED_MARKETING_ENABLED', 'bool', None),   # attribution_rules:333
+    ('CAMP_MARKETING_GUARD', 'bool', None),        # smart_scanner:314
+    # A 'Fwd:' subject alone was the whole test for "she handed this to us",
+    # so work mail forwarded to a COLLEAGUE (also SENT, also 'Fwd:') was
+    # admitted as an explicit hand-off. ON = the forward must be addressed to
+    # herself or a DailyNest intake address. smart_scanner:318.
+    ('SELF_FORWARD_REQUIRES_SELF_RECIPIENT', 'bool', None),
+    ('COMMUNITY_SCHOOL_DEMOTE', 'bool', None),     # attribution_rules:906
+    # INVERTED SENSE, like CRM_EMAILS_PAUSED above: the var is default-OFF, so
+    # 'on' here means the logistics fold is DISABLED and those actions render
+    # unfolded. Six identical call sites in digest_sender; one flip kills all
+    # six. Registered unchained -- it is read directly at each site.
+    ('LOGISTICS_FOLD_DISABLED', 'bool', None),
+    # Recoverability of marketing_sender hides on the EVENT path only
+    # (database._marketing_events_in_hidden_footer_enabled, 2026-08-02).
+    # Measured: 226 events / 26 users / 60 days hidden with NO customer-visible
+    # recovery path, ~12% of them real. ON puts them in the collapsed Hidden
+    # footer + /digest/hidden review page; the ACTIONS side keeps the exclusion
+    # in both states. Default OFF. Nothing enters the digest BODY either way --
+    # the footer is a count plus a Review link.
+    ('MARKETING_EVENTS_IN_HIDDEN_FOOTER', 'bool', None),
+    # THE RELATIONSHIP LEDGER (2026-08-03, roadmap item 2). Master + one flag
+    # per consumer/writer, every child chained so /admin/flags reports
+    # effective=false while the master is off. All default OFF = byte-identical.
+    #   LEDGER_ENABLED         master kill switch for everything ledger.
+    #   LEDGER_JUDGE_ORGS      consumer 1: fold ledger org names into the
+    #                          judge's kids context (judge_consumer.
+    #                          build_kids_context) -> participation_reason
+    #                          'enrolled_org' protects enrolled-org items.
+    #   LEDGER_KID_ATTRIBUTION consumer 2: ledger-bound orgs augment the
+    #                          enrollment-pill resolver's roster + the
+    #                          'ledger_binding' evidence stamp.
+    #   LEDGER_BEATS_MARKETING consumer 3: an org in this household's ledger
+    #                          is exempt from the scanner marketing guards
+    #                          (smart_scanner call sites).
+    #   LEDGER_WRITE_ENABLED   writer: scan-time evidence classification
+    #                          (fail-CLOSED writes; fail-open pipeline).
+    ('LEDGER_ENABLED', 'bool', None),
+    ('LEDGER_JUDGE_ORGS', 'bool', 'LEDGER_ENABLED'),
+    ('LEDGER_KID_ATTRIBUTION', 'bool', 'LEDGER_ENABLED'),
+    ('LEDGER_BEATS_MARKETING', 'bool', 'LEDGER_ENABLED'),
+    ('LEDGER_WRITE_ENABLED', 'bool', 'LEDGER_ENABLED'),
+    # Nightly child_history -> pending_events backfill writer (2026-08-03,
+    # the 57 no-provenance rows). Both default OFF, both read at call time
+    # in scripts/backfill_pending_events_from_child_history.py, both cover
+    # the script AND the 3am cron (shared orphan_event_kwargs /
+    # find_orphans). CARRY: minted rows inherit child_history's own
+    # source_sender/source_subject instead of hardcoded None (the
+    # processed_emails stitcher stays as fallback). Clean; ships first.
+    #
+    # PARITY: the orphan-side title goes through clean_event_title before
+    # the duplicate comparison, so a row that already exists (cleaned at
+    # write time) stops being re-minted without provenance. It is NOT
+    # "strictly duplicate-finding" — find_orphans short-circuits BEFORE
+    # add_pending_event, so a newly-matched row skips the possessor guard
+    # (mirrored into find_orphans), _maybe_resurrect_hidden_row, and the
+    # dedup-hit enrichment. PRE-FLIP GATE, all three: (1) off/on
+    # find_orphans dry-run diff over the same window; (2) every vanished
+    # orphan has a sender-bearing sibling; (3) no vanished orphan is a
+    # POSSESSOR MISMATCH against that sibling (two kids' birthday parties
+    # on one day). Hunt decoration + a LONGER existing sibling
+    # ("Jack Grosbard -- Soccer" vs "Soccer practice session") — a bare
+    # prefix over an identical core already dedups with the flag OFF, so a
+    # clean result on those pairs proves nothing.
+    ('BACKFILL_PROVENANCE_CARRY', 'bool', None),
+    ('BACKFILL_TITLE_PARITY', 'bool', None),
+    # Undated-to-do survival pair (2026-08-03). Both are the plain default-OFF
+    # truthy idiom (env_flag(..., default_on=False)) at their single read
+    # sites, so both are 'bool'. Registered LATE, and that is the point: they
+    # shipped unregistered in the same session whose whole theme was that an
+    # unregistered flag lets absence be misread as "off" on /admin/flags.
+    #   PRESERVE_UNREACHABLE_ACTIONS  database.cleanup_old_records (+ the
+    #     Postgres twin): the 30-day DELETE stops destroying undated rows that
+    #     were never shown to the customer and never hidden with a reason.
+    #     Provably zero customer-visible change -- those rows render nowhere
+    #     today, so preserving them alters no digest. Safe to flip alone.
+    #   UNDATED_ACTION_MINT_INVARIANT  todo_promotion: the durable mint
+    #     chokepoint stops minting undated actions unreachable. This one is a
+    #     fleet-wide SURFACE EXPANSION (todo_surface is fleet-wide), so it must
+    #     NOT be flipped without a shadow-count measurement first -- a sampled
+    #     100 was only ~41% real obligations.
+    ('PRESERVE_UNREACHABLE_ACTIONS', 'bool', None),
+    ('UNDATED_ACTION_MINT_INVARIANT', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
     ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
+    ('LEDGER_MAX_CLASSIFY_PER_RUN', 'int', None),
 )
 
 
@@ -34725,9 +37420,11 @@ def admin_flags():
     running process sees it. Ends the recurring failure where sessions
     diagnose against guessed flag state (2026-07-17: 'dark flag' diagnosed
     three times for flags that were already set in Render, and once the
-    other way). Booleans only — no raw values are echoed, so nothing
-    sensitive can leak. `effective` resolves chained gates: a flag can be
-    SET but ineffective when its parent flag is off.
+    other way). No raw values are echoed, so nothing sensitive can leak:
+    booleans report on/off, ints report a parsed int, and a string 'enum'
+    flag reports only the RESOLVED value from its fixed vocabulary.
+    `effective` (bool flags) / `effective_value` (enum flags) resolves
+    chained gates: a flag can be SET but ineffective when its parent is off.
 
     Usage: /admin/flags?key=...
     """
@@ -34756,19 +37453,35 @@ def admin_flags():
                 val = None
             state[name] = {'set': raw_set, 'value': val}
             continue
+        if kind == 'enum':
+            # A three-state switch never reports an on/off bool — that is the
+            # lie this kind exists to prevent.
+            state[name] = _enum_flag_state(name, raw_set)
+            continue
         on = _on(name, kind)
         state[name] = {'set': raw_set, 'on': on, 'effective': on,
                        'default': 'on' if kind == 'killsw' else 'off'}
     # Chain resolution (second pass so parents are computed first).
     for name, kind, chain in _KNOWN_FLAGS:
-        if chain and name in state and chain in state:
-            eff = bool(state[name].get('on')) and bool(
-                state[chain].get('effective'))
-            state[name]['effective'] = eff
+        if not (chain and name in state and chain in state):
+            continue
+        parent_live = _flag_parent_effective(state[chain])
+        if kind == 'enum':
+            # The parent here is the switch that WINS over this one, so a
+            # dead parent means this flag governs nothing right now.
             state[name]['chained_to'] = chain
+            if not parent_live:
+                state[name]['effective_value'] = f'none (killed by {chain})'
+            continue
+        eff = bool(state[name].get('on')) and parent_live
+        state[name]['effective'] = eff
+        state[name]['chained_to'] = chain
     out['flags'] = state
     out['note'] = ('effective=false while set=true means the flag is '
-                   'chained to a parent that is off')
+                   'chained to a parent that is off; an enum flag reports '
+                   'value/effective_value instead of on/effective, and its '
+                   'effective_value reads "none (killed by X)" when the '
+                   'kill switch it is chained to is off')
     return out
 
 

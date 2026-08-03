@@ -2587,7 +2587,8 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
                 }
                 if _fl_suppress and _camp_session_ambiguous(
                         _btext, _bhits, known_children, sp['date'], _banchor):
-                    _mark_event_date_to_confirm(ev)
+                    _mark_event_date_to_confirm(
+                        ev, by='claude_parser.camp_guide_wrong_session')
                 events.append(ev)
                 added.append(ev)
 
@@ -3062,7 +3063,8 @@ def _strip_fabricated_transport_dates(events, gid, body):
             continue  # already undated / already handled
         if _date_corroborated_in_body(d, body):
             continue  # legit dated line — keep it
-        _mark_event_date_to_confirm(e)  # shared undated mechanism (_date_stripped)
+        _mark_event_date_to_confirm(   # shared undated mechanism (_date_stripped)
+            e, by='claude_parser._strip_fabricated_transport_dates')
         n += 1
     return n
 
@@ -3477,18 +3479,31 @@ def _camp_session_safe_date_enabled():
     return env_flag('CAMP_SESSION_SAFE_DATE', default_on=False)
 
 
-def _mark_event_date_to_confirm(e):
+def _mark_event_date_to_confirm(e, by='claude_parser'):
     """Clear a would-be-guessed date off an event and mark it `_date_stripped`
     so the digest renders it under 'Date to confirm' (digest_sender's
     _v2_render_undated_block) instead of on a guessed day. The ONE undated
     mechanism — shared by _strip_fabricated_transport_dates and the wrong-session
-    guard; never forked. Recoverable: the row still surfaces with its 'See email'
-    link, nothing is dropped."""
+    guard; never forked.
+
+    RECOVERABILITY (corrected 2026-08-03): the mark alone only bought ONE
+    digest. main.py's persist loop skipped an empty date, so no pending_events
+    row existed, the item had no event_id, and it could never re-enter a later
+    digest — the source email is already in processed_emails and is never
+    re-parsed. UNDATED_EVENT_PERSIST (default OFF) closes that: ON, the row is
+    persisted with start_time='' and date_stripped=1, resurfaces for 21 days,
+    and is tombstoned into the recoverable Hidden footer rather than deleted.
+    With the flag OFF this is still a one-digest guarantee, not a durable one.
+
+    `by` names the producer for the quality counter
+    (main._log_date_stripped_events); it is a transient dict key, never
+    rendered."""
     e['date'] = ''
     e['start_time'] = ''
     e.pop('end_date', None)
     e['all_day'] = True
     e['_date_stripped'] = True
+    e['_date_stripped_by'] = by
 
 
 def _camp_dates_near_name(text, hits, name, anchor=None, window=120):
@@ -3696,7 +3711,8 @@ def recover_camp_dates(all_results, emails, known_children=None,
         if (_camp_session_safe_date_enabled()
                 and _camp_session_ambiguous(text, hits, known_children,
                                             (ev.get('date') or ''), anchor)):
-            _mark_event_date_to_confirm(ev)
+            _mark_event_date_to_confirm(
+                ev, by='claude_parser.camp_session_safe_date')
         events.append(ev)
         have_event.add(gid)
         added.append(ev)
@@ -5392,18 +5408,26 @@ class ClaudeParser:
                 (c.get('name') or '').strip(): (c.get('school') or '').strip()
                 for c in (self.known_children or [])
                 if (c.get('name') or '').strip()}
+            # Kids whose stored grade predates this school year and whom the
+            # parent hasn't confirmed for it. Honored only under
+            # GRADE_STALENESS_ABSTAIN; keep-only when it is.
+            from grade_utils import stale_unconfirmed_kid_names
+            stale_kids = stale_unconfirmed_kid_names(self.known_children or [])
             if registered_grades:
                 kept_events, hidden_events = apply_grade_mismatch_guard(
                     all_results['events'], registered_grades,
-                    item_kind='event', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='event', kid_grades=kid_grades, kid_schools=kid_schools,
+                    stale_grade_kids=stale_kids
                 )
                 kept_actions, hidden_actions = apply_grade_mismatch_guard(
                     all_results['action_items'], registered_grades,
-                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools,
+                    stale_grade_kids=stale_kids
                 )
                 kept_brings, hidden_brings = apply_grade_mismatch_guard(
                     all_results['items_to_bring'], registered_grades,
-                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools,
+                    stale_grade_kids=stale_kids
                 )
                 # 2026-07-17 coverage audit: schedule changes were the one
                 # item kind this guard skipped — a "5th Grade Early
@@ -5415,7 +5439,8 @@ class ClaudeParser:
                 kept_sc, hidden_sc = apply_grade_mismatch_guard(
                     all_results.get('schedule_changes') or [],
                     registered_grades,
-                    item_kind='schedule_change', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='schedule_change', kid_grades=kid_grades,
+                    kid_schools=kid_schools, stale_grade_kids=stale_kids
                 )
                 # Cardinal-rule guard: undated/past filtered SCs return to
                 # render (the sidecar can't persist them -> silent delete).
@@ -5988,9 +6013,30 @@ class ClaudeParser:
                             self.user_id) or {}
                 except Exception as _bind_e:
                     print(f"[evidence-bar] binding fetch skipped (non-fatal): {_bind_e}")
+                # RELATIONSHIP LEDGER consumer 2 (LEDGER_KID_ATTRIBUTION,
+                # default OFF): pass the household's ledger entries so a kid
+                # bound to this email's org in family_ledger stamps
+                # 'ledger_binding' (above 'inferred') instead of reading as a
+                # sender-prior guess. No entries passed = byte-identical
+                # classification. Fail-open.
+                _ev_ledger = None
+                try:
+                    def _lk_on(name):
+                        return (os.environ.get(name) or '').strip().lower() \
+                            in ('1', 'true', 'yes', 'on')
+                    if (_lk_on('LEDGER_ENABLED')
+                            and _lk_on('LEDGER_KID_ATTRIBUTION')
+                            and self.db and self.user_id and hasattr(
+                                self.db, 'get_ledger_entries_for_user')):
+                        _ev_ledger = self.db.get_ledger_entries_for_user(
+                            self.user_id) or None
+                except Exception as _fl_e:
+                    print(f"[evidence-bar] ledger fetch skipped (non-fatal): "
+                          f"{_fl_e}")
                 _ev_tally = stamp_attribution_evidence(
                     all_results, self.known_children or [],
-                    source_lookup=_ev_lookup, user_bindings=_ev_bindings)
+                    source_lookup=_ev_lookup, user_bindings=_ev_bindings,
+                    ledger_entries=_ev_ledger)
                 if _ev_tally:
                     print(f"[evidence-bar] stamped: {_ev_tally}")
             except Exception as _ev_e:
@@ -6058,7 +6104,10 @@ class ClaudeParser:
                         _kid_grades[_nm] = g
             if (_reg_grades and _kid_grades
                     and not getattr(self, 'user_submitted', False)):
-                from grade_utils import apply_grade_mismatch_guard
+                from grade_utils import (apply_grade_mismatch_guard,
+                                         stale_unconfirmed_kid_names)
+                _stale_kids = stale_unconfirmed_kid_names(
+                    self.known_children or [])
                 for _key, _kind, _dst in (
                     ('events', 'event', '_hidden_events'),
                     ('action_items', 'action', '_hidden_actions'),
@@ -6068,7 +6117,8 @@ class ClaudeParser:
                     if isinstance(_lst, list) and _lst:
                         _kept, _hidden = apply_grade_mismatch_guard(
                             _lst, _reg_grades, item_kind=_kind,
-                            kid_grades=_kid_grades)
+                            kid_grades=_kid_grades,
+                            stale_grade_kids=_stale_kids)
                         all_results[_key] = _kept
                         if _hidden:
                             all_results.setdefault(_dst, []).extend(_hidden)
@@ -6189,6 +6239,38 @@ class ClaudeParser:
         all_results['action_items'] = self._dedupe_actions_by_full_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_actions_by_full_key(all_results['schedule_changes'], 'change')
         all_results['items_to_bring'] = self._dedupe_actions_by_full_key(all_results['items_to_bring'], 'item')
+
+        # 8. THE UNDATED-MINT INVARIANT (UNDATED_ACTION_MINT_INVARIANT, default
+        #    OFF). An action item minted UNDATED with no parent_actionable
+        #    decision on it renders NOWHERE — on_your_list_member requires
+        #    parent_actionable == '1', and NULL is treated exactly like a
+        #    deliberate 0 even though nobody decided anything. Not hidden, no
+        #    hidden_reason, absent from the Hidden footer and from every count.
+        #    See the block comment in todo_promotion.py. The stamp fills the
+        #    ABSENCE only: a row the model tagged 0 keeps its 0.
+        #
+        #    Runs LAST in the SHARED post-extraction pipeline — after every
+        #    filter/route/dedup pass above, so no pass sees a value the model
+        #    did not produce and the OFF path stays byte-identical, and inside
+        #    the pipeline the september_class_audit replay instrument also runs
+        #    so the instrument keeps measuring what ships. The in-memory list is
+        #    what THIS digest renders; the durable half lives in
+        #    database.add_action_item.
+        #
+        #    Fully fail-open — this can never raise into the parse.
+        try:
+            from todo_promotion import mint_undated_actionable as _mint_pa
+            _stamped = 0
+            for _it in (all_results.get('action_items') or []):
+                if _mint_pa(_it):
+                    _stamped += 1
+            if _stamped:
+                print(f"[parser] undated-mint invariant (8): stamped "
+                      f"parent_actionable=1 on {_stamped} undated to-do(s) "
+                      f"that carried no decision")
+        except Exception as e:
+            print(f"[parser] undated-mint invariant (8) skipped: {e}")
+
         return all_results
 
     @staticmethod

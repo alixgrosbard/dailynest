@@ -775,6 +775,140 @@ def is_promotional_content(text) -> bool:
     return weak >= 2
 
 
+# ---------------------------------------------------------------------------
+# SOLICITATION GATE (2026-08-03, flag SOLICITATION_GATE_ENABLED, default OFF)
+#
+# THE RULE, one sentence: an item is solicitation when its IMPERATIVE ASK is
+# for the SENDER'S benefit -- becoming a customer, an audience, a reviewer or a
+# referrer -- rather than an obligation the family already owes.
+#
+# Founder directive this is built under: "to-dos are less important than
+# events; we should filter to-dos tighter, but events need to be perfect." So
+# the gate is ACTION-ITEM ONLY (see apply_marketing_content_guard) and inert on
+# events by construction, not by luck.
+#
+# WHY NOT the obvious alternatives (measured on 62 hand-labeled JUNK / 100 REAL
+# action items, not argued):
+#   - "no child is the subject": 61% recall but 40% FALSE POSITIVES. Forty of
+#     the 100 real obligations name no child at all, because bring-items and
+#     reply-owed items are written bare ("Swimsuit", "Small snack bag",
+#     "Confirm appointment time with Acorn to Oak"). Rejected outright.
+#   - optionality markers ("if interested", "consider"): 13% recall, 6% FP.
+#     Real school mail is full of conditional obligations. Too weak, too
+#     dangerous.
+# What IS computable offline is the surface form of the ask: its verb family.
+# That is what the two families below encode.
+#
+# HEAD-ANCHORED, and this is load-bearing rather than cosmetic. Only the
+# IMPERATIVE CLAUSE is matched -- the text up to the first ',' '(' ';' ':'
+# em/en dash or ' - '. The ask is the leading clause; the tail is context.
+# Anchor specimen: "Confirm appointment time with Acorn to Oak for Monday Aug
+# 10 after 2:00 PM (or Aug 6 at 11:00 AM) to book the free consultation with
+# Dr. Naramor" is a REAL obligation whose TAIL says "free consultation".
+# Un-anchored it is a false positive; head-anchored it is not. Pinned in
+# tests/test_solicitation_gate.py.
+_SOLICIT_HEAD_SPLIT_RE = re.compile(r'[,(;:—–]|\s-\s')
+
+
+def _solicitation_head(text) -> str:
+    """The imperative clause: `text` up to its first clause boundary."""
+    t = str(text or '').strip()
+    m = _SOLICIT_HEAD_SPLIT_RE.search(t)
+    return (t[:m.start()] if m else t).strip()
+
+
+# Family A -- SOLICITED ENGAGEMENT. The ask is to become the sender's audience,
+# reviewer, referrer or app-installer.
+_SOLICIT_ENGAGEMENT_RE = re.compile(
+    r'\brefer\s+a\s+friend\b'
+    r'|\breferral\s+(?:link|program|code)\b'
+    r'|\bshare\s+your\s+(?:unique\s+)?referral\b'
+    r'|\bleave\s+a\s+(?:google|yelp|\w+\s+)?review\b'
+    r'|\brate\s+your\b'
+    r'|\bstar\s+rating\b'
+    r'|\breview\s+title\b'
+    r'|\bdownload\s+the\s+(?:free\s+)?[\w\'&.-]+(?:\s+[\w\'&.-]+)?\s+app\b'
+    r'|\bdownload\s+(?:the\s+)?(?:free\s+)?\w+\s+age\s+calculator\b'
+    r'|\bsubscribe\s+to\b'
+    r'|\bsign\s+up\s+to\s+receive\b'
+    r'|\bemail\s+preference\s+center\b'
+    r'|\bverify\s+your\s+account\b'
+    r'|\bone[-\s]question\s+survey\b'
+    r'|\bspread\s+the\s+word\b',
+    re.IGNORECASE,
+)
+
+# Family B -- PROSPECTING OFFER. The ask is to sample or buy a service the
+# family does not currently use (the free intro, the party booking, the quiz
+# that ends in a product recommendation).
+_SOLICIT_OFFER_RE = re.compile(
+    r'\bbook\s+a\s+(?:kids?\s+|children\'?s?\s+)?birthday\s+party\b'
+    r'|\bprivate\s+(?:gym|venue|studio|party)\s+rental\b'
+    r'|\bfree\s+(?:intro|trial|consult|consultation|class|session|demo)\b'
+    r'|\btry\s+a\s+free\b'
+    r'|\bintro(?:ductory)?\s+class\b'
+    r'|\bno\s+commitment\b'
+    r'|\btake\s+the\s+[\w\'&.-]+\s+quiz\b'
+    r'|\bage\s+calculator\b'
+    r'|\bbook\s+a\s+free\b',
+    re.IGNORECASE,
+)
+
+
+def is_solicitation_content(text) -> bool:
+    """True when the item's IMPERATIVE ASK exists for the SENDER'S benefit --
+    customer, audience, reviewer, referrer -- rather than being an obligation
+    the family already owes. Pure, deterministic, sender-blind (the sender
+    exemptions live in the guard, same split as is_promotional_content).
+
+    Deliberately SEPARATE from is_promotional_content rather than folded into
+    it: that predicate has three callers, one of them smart_scanner's
+    _is_camp_shaped_marketing, and widening a shared predicate to reach the
+    scanner is not what this gate is for."""
+    head = _solicitation_head(text)
+    if not head:
+        return False
+    return bool(_SOLICIT_ENGAGEMENT_RE.search(head)
+                or _SOLICIT_OFFER_RE.search(head))
+
+
+def solicitation_gate_enabled() -> bool:
+    """Read at call time so a Render env flip takes effect on the next digest
+    with no redeploy. Default OFF; OFF is byte-identical."""
+    return (os.environ.get('SOLICITATION_GATE_ENABLED', '')
+            .strip().lower() in ('1', 'true', 'yes', 'on'))
+
+
+# CLINICAL / PATIENT-PORTAL senders. A false-positive NARROWING of the existing
+# school exemption, not a new filter: it only ever KEEPS. Required by the
+# measurement -- a pediatric patient portal's "Download the healow app ...
+# connect to the practice using code CJBICA" is Family A by surface form and a
+# real obligation in fact. Matched against the whole sender string (display
+# name + address) because the giveaway is as often the display name.
+_CLINICAL_SENDER_RE = re.compile(
+    r'patient\s*portal|patientportal'
+    r'|\bhealow\b|\beclinical\w*|\bmychart\b|\bathenahealth\b|\bfollowmyhealth\b'
+    r'|\bpediatric\w*|\bmedical\b|\bmedicine\b|\bhealth\b|\bhealthcare\b'
+    r'|\bclinic\b|\bclinical\b|\bdental\b|\bdentistry\b|\borthodont\w*'
+    r'|\ballerg\w*|\bhospital\b|\bphysicians?\b',
+    re.IGNORECASE,
+)
+
+
+def _exempt_as_trusted_institution(sender) -> bool:
+    """KEEP-only companion to _exempt_as_school for the solicitation gate:
+    clinical / patient-portal senders, plus the PTO/PTA vocabulary already
+    owned by _SCHOOL_COMMERCE_RE when it appears in the SENDER (a school PTO's
+    "Subscribe to Mustang News" is a real class-list announcement, and its
+    Constant Contact domain earns no .edu/.org exemption). Reusing the existing
+    constant keeps the rule count flat. Applied ONLY to items the gate alone
+    flagged, so with the flag off nothing changes."""
+    s = str(sender or '')
+    if not s.strip():
+        return False
+    return bool(_CLINICAL_SENDER_RE.search(s) or _SCHOOL_COMMERCE_RE.search(s))
+
+
 def _is_school_sender(sender) -> bool:
     """True for a plausible SCHOOL/non-profit sender (.edu or .org domain) that
     is NOT itself a known bulk-mail marketing domain. Used to exempt legit
@@ -841,26 +975,55 @@ def apply_marketing_content_guard(
     SCHOOL-SENDER EXEMPTION: a flagged item from a .edu/.org school sender is
     KEPT — legit school commerce (book fair, spirit wear) must never be hidden.
     Already-hidden rows and explicitly-recovered rows are kept (caller owns
-    them). Fail-open: any per-item error keeps the item."""
+    them). Fail-open: any per-item error keeps the item.
+
+    SOLICITATION GATE (SOLICITATION_GATE_ENABLED, default OFF, read at call
+    time): additionally flags ACTION ITEMS ONLY whose imperative ask exists for
+    the SENDER'S benefit (is_solicitation_content). Scoped to actions on the
+    founder's directive that to-dos filter tighter while events must be
+    perfect — this guard is called on events too ('events', 'coming_up' in
+    main.py B3.3), so the scoping is explicit rather than incidental. A
+    solicitation-only hit additionally clears the clinical / PTO sender
+    exemption. With the flag OFF this whole branch is dead and the split is
+    byte-identical."""
     items = items or []
     kept: List[Dict] = []
     filtered: List[Dict] = []
+    gate_on = False
+    try:
+        # Scoped to actions BY CONSTRUCTION: an event can never reach the gate.
+        gate_on = (item_kind == 'action') and solicitation_gate_enabled()
+    except Exception:
+        gate_on = False
     for it in items:
         if not isinstance(it, dict):
             kept.append(it)
             continue
         try:
             if (not it.get('hidden_at')
-                    and not it.get('user_unhidden_at')  # explicit recovery wins
-                    and is_promotional_content(_promo_text_of(it, item_kind))):
-                sender = (it.get('source_sender') or it.get('sender') or '')
-                if _exempt_as_school(sender, it, item_kind,
-                                     school_senders, school_names):
-                    kept.append(it)  # legit school commerce -> never flag
+                    and not it.get('user_unhidden_at')):  # explicit recovery wins
+                promo = is_promotional_content(_promo_text_of(it, item_kind))
+                # TITLE only, never title+description. The promo test reads the
+                # body because "use code SUMMER" lands there; the solicitation
+                # ASK is the extracted to-do itself. Feeding it the description
+                # too would let the body form the HEAD whenever the title
+                # carries no clause boundary ("Swimsuit" + a chatty body), and
+                # the head is the whole safety property.
+                solicit = bool(gate_on and not promo
+                               and is_solicitation_content(
+                                   _title_of(it, item_kind)))
+                if promo or solicit:
+                    sender = (it.get('source_sender') or it.get('sender') or '')
+                    if _exempt_as_school(sender, it, item_kind,
+                                         school_senders, school_names):
+                        kept.append(it)  # legit school commerce -> never flag
+                        continue
+                    if solicit and _exempt_as_trusted_institution(sender):
+                        kept.append(it)  # clinical portal / school PTO -> keep
+                        continue
+                    it['_filter_reason'] = 'marketing_content'
+                    filtered.append(it)
                     continue
-                it['_filter_reason'] = 'marketing_content'
-                filtered.append(it)
-                continue
         except Exception:
             pass
         kept.append(it)
@@ -937,7 +1100,9 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     #     activity-platform sender is kid-relevant even when activity_type was
     #     stored NULL. Live: Meg's Camp Takajo Family rows (stored activity_type
     #     =None) were falling through to the residue LLM, which is prompted to drop
-    #     "vague fragments" — silently losing real camp milestones. Keyed on the
+    #     "vague fragments" (that clause is deleted when FAMILY_NOISE_SUBJECT_RULE
+    #     is on; this fence is belt-and-braces either way) — silently losing real
+    #     camp milestones. Keyed on the
     #     trustworthy SENDER, never the bidirectionally-corrupted column. Runs AFTER
     #     the marketing/promo/package drops above, so a camp PROMO blast still drops;
     #     only genuine camp content is fence-kept.
@@ -958,9 +1123,127 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     return 'unsure'
 
 
-def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool]:
+# ---------------------------------------------------------------------------
+# FAMILY_NOISE_SUBJECT_RULE — the residue prompt, in two states.
+#
+# WHY (2026-08-02, unattributed-visibility finding): this filter is the single
+# biggest producer of the unattributed-vs-attributed hide gap (family_noise =
+# 89% of it; 671 events / 49 users in 60d). It is structurally only ever RUN on
+# items we FAILED to attribute (see the immunity gate in
+# apply_family_noise_guard) — so every over-drop here lands exclusively on the
+# rows the founder said must never disappear: "not being able to assign a kid to
+# an event should never make the event go away."
+#
+# THE PRINCIPLE: a drop must rest on POSITIVE EVIDENCE that the item is noise.
+# Absence of a kid signal, and failure to understand an item, are not evidence.
+# (Same rule as "a rescue credential must be evidence" in the attribution work.)
+#
+# The OFF prompt broke that principle in three places:
+#   1. it dropped "vague, uninformative fragments" — hiding an item BECAUSE WE
+#      COULD NOT UNDERSTAND IT. Measured casualties: "Outside The Box: First
+#      class", "BetterPlayer Weekly Practices End", and by its own examples
+#      "Final session", "Term 2 starts", "First week".
+#   2. its tie-break resolved ambiguity toward DROP.
+#   3. it enumerated INSTITUTIONS and FORMATS (museum / gallery / concert /
+#      bookstore / library programs, festivals, tournament circuits, retail-brand
+#      store parties) with no child-subject discriminator — the exact defect Rail
+#      3 was written to fix in the judge. Casualties: "Wreck it, Rex! at Hampton
+#      Library", "Fairy Princess Play Date", "Ice Cream with the Ice Queen".
+# ON deletes all three and replaces (3) with Rail 3's one general discriminator.
+# Net rule count goes DOWN.
+#
+# The deterministic cascade (deterministic_verdict) is untouched in both states:
+# marketing-domain, promo-title, package-pickup and broadcaster drops already
+# rest on positive evidence, and the adult-life / promotions drop clauses stay
+# in the prompt so the alumni-reunion / golf-dinner / Delta / Amex / IKEA class
+# still drops.
+#
+# Read at call time. OFF = byte-identical prompt (pinned in
+# tests/test_family_noise_subject_rule.py). Rollback: unset the env var.
+
+_RESIDUE_PROMPT_HEAD_OFF = (
+    "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
+    "For EACH numbered item decide KEEP or DROP.\n"
+    "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
+    "sports/arts/activities, playdates, kid parties, child medical/care, and school "
+    "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
+    "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
+    "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
+    "planning meetings); cultural-institution events for a general audience "
+    "(museum / gallery / concert / bookstore / library programs, festivals); adult or "
+    "'open' tournament CIRCUITS (a chess 'Open'/championship series for a general/adult "
+    "field — but KEEP a kids'/youth/under-age event); retail-brand store events & parties "
+    "(store craft/painting/tea 'parties' that are really marketing); promotions "
+    "and membership/loyalty notices; and vague, uninformative fragments that are not a "
+    "concrete dated child event (e.g. 'First week', 'Cupcake pickup', 'Final session', "
+    "'Term 2 starts', 'Full season', 'Program A').\n"
+    "When unsure: KEEP a concrete, specific child event; DROP an adult-sounding, generic, "
+    "or vague item.\n\n"
+)
+
+_RESIDUE_PROMPT_HEAD_ON = (
+    "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
+    "For EACH numbered item decide KEEP or DROP.\n"
+    "KEEP items about the CHILD's life: their school, classes, camps, kid "
+    "sports/arts/activities, playdates, kid parties, child medical/care, and school "
+    "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
+    "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
+    "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
+    "planning meetings); and promotions and membership/loyalty notices.\n"
+    "THE PARENT IS THE ADDRESSEE; THE CHILD IS THE SUBJECT. Nearly all kid mail is "
+    "addressed to the parent: the parent is the registrant, the payer, the account holder, "
+    "the one who RSVPs. Being addressed to the parent NEVER makes an item adult. An item is "
+    "adult ONLY when the parent (or another adult) is the SUBJECT of the thing itself. If "
+    "the thing that happens is done BY or FOR a child, it is kid content no matter which "
+    "institution sends it or who it is addressed to.\n"
+    "When unsure, KEEP. Drop only when an ADULT is plainly the subject; an item you cannot "
+    "characterize is not grounds to drop it.\n\n"
+)
+
+_RESIDUE_PROMPT_TAIL = (
+    "\n\nReply with ONLY one line per item in the form '<index>:<keep|drop>', nothing else."
+)
+
+
+def family_noise_subject_rule_enabled() -> bool:
+    """FAMILY_NOISE_SUBJECT_RULE — default OFF, read at call time so a Render
+    env flip takes effect on the next digest run, no redeploy. Fail-open to OFF
+    (the byte-identical legacy prompt)."""
+    try:
+        return (os.environ.get('FAMILY_NOISE_SUBJECT_RULE', '') or '') \
+            .strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:  # noqa: BLE001 — fail-open OFF
+        return False
+
+
+def build_residue_prompt(residue: List[Dict], item_kind: str,
+                         subject_rule: Optional[bool] = None) -> str:
+    """The exact prompt string sent to the model. Pure, so the OFF-state
+    byte-identity can be pinned in a test without a model call.
+
+    `subject_rule` FORCES a prompt state for the A/B replay
+    (/admin/family-noise-replay). None = read the env flag at call time, which
+    is what the pipeline always does. The override exists so the replay never
+    has to mutate os.environ — this process also runs the digest scheduler in
+    threads, and a temporary env flip would change a real customer's prompt
+    mid-run."""
+    lines = []
+    for i, it in enumerate(residue):
+        t = _title_of(it, item_kind)[:140]
+        at = str(it.get('activity_type') or '').strip().lower() or '?'
+        snd = str(it.get('source_sender') or it.get('sender') or '')[:60]
+        lines.append(f"{i}. title={t!r} type={at} sender={snd!r}")
+    on = family_noise_subject_rule_enabled() if subject_rule is None else bool(subject_rule)
+    head = _RESIDUE_PROMPT_HEAD_ON if on else _RESIDUE_PROMPT_HEAD_OFF
+    return head + "\n".join(lines) + _RESIDUE_PROMPT_TAIL
+
+
+def _classify_residue_llm(residue: List[Dict], item_kind: str,
+                          subject_rule: Optional[bool] = None) -> Dict[int, bool]:
     """Return {index_in_residue: keep_bool}. Bias to KEEP. Fail-open: on ANY
-    error (no key, API failure, parse mismatch) returns keep=True for all."""
+    error (no key, API failure, parse mismatch) returns keep=True for all.
+    `subject_rule` is the replay-only prompt-state override (see
+    build_residue_prompt); the pipeline never passes it."""
     keep_all = {i: True for i in range(len(residue))}
     if not residue:
         return {}
@@ -970,33 +1253,7 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool
     try:
         import anthropic
         client = anthropic.Anthropic(api_key=api_key)
-        lines = []
-        for i, it in enumerate(residue):
-            t = _title_of(it, item_kind)[:140]
-            at = str(it.get('activity_type') or '').strip().lower() or '?'
-            snd = str(it.get('source_sender') or it.get('sender') or '')[:60]
-            lines.append(f"{i}. title={t!r} type={at} sender={snd!r}")
-        prompt = (
-            "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
-            "For EACH numbered item decide KEEP or DROP.\n"
-            "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
-            "sports/arts/activities, playdates, kid parties, child medical/care, and school "
-            "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
-            "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
-            "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
-            "planning meetings); cultural-institution events for a general audience "
-            "(museum / gallery / concert / bookstore / library programs, festivals); adult or "
-            "'open' tournament CIRCUITS (a chess 'Open'/championship series for a general/adult "
-            "field — but KEEP a kids'/youth/under-age event); retail-brand store events & parties "
-            "(store craft/painting/tea 'parties' that are really marketing); promotions "
-            "and membership/loyalty notices; and vague, uninformative fragments that are not a "
-            "concrete dated child event (e.g. 'First week', 'Cupcake pickup', 'Final session', "
-            "'Term 2 starts', 'Full season', 'Program A').\n"
-            "When unsure: KEEP a concrete, specific child event; DROP an adult-sounding, generic, "
-            "or vague item.\n\n"
-            + "\n".join(lines)
-            + "\n\nReply with ONLY one line per item in the form '<index>:<keep|drop>', nothing else."
-        )
+        prompt = build_residue_prompt(residue, item_kind, subject_rule=subject_rule)
         resp = client.messages.create(
             model=_MODEL, max_tokens=600, temperature=0,
             messages=[{"role": "user", "content": prompt}],
@@ -1019,6 +1276,97 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool
         return keep_all
 
 
+# --------------------------------------------------------------------------- #
+# ADMISSION LIST — which parsed_data lists this guard is allowed to judge.
+#
+# Hoisted here from the inline literal at main.py's (B3) block so that "can a
+# content-junk verdict be computed for an EVENT?" is DATA a test can read,
+# rather than a tuple buried inside a 2,500-line function. One list, one home:
+# tests/test_noise_guard_events_exempt.py fails if any other file re-inlines it.
+#
+#   (parsed_data key, item_kind passed to the guard, is_event)
+NOISE_GUARD_LISTS = (
+    ('events', 'event', True),
+    ('coming_up', 'event', True),
+    ('action_items', 'action', False),
+    ('items_to_bring', 'action', False),
+)
+
+
+def _noise_guard_events_exempt() -> bool:
+    """NOISE_GUARD_EVENTS_EXEMPT — DEFAULT OFF, read at call time.
+
+    Founder directive: "to-dos are less important than events; we should filter
+    to-dos tighter, but events need to be perfect." This guard's admission test
+    (`_is_family_attributed`, :884) makes attribution failure the sole ticket
+    into a drop cascade, so an event we could not attribute is judged by a junk
+    classifier while the identical event with a resolved kid is exempt. Measured
+    in prod: 737 `family_noise` EVENT hides in 60 days across 49 users, every
+    one still upcoming when hidden ("First day of scouts", "First music class",
+    "Wreck it, Rex! at Hampton Library").
+
+    When ON: `noise_guard_lists()` returns action lists only, so no event ever
+    enters the guard. To-dos are unaffected — the asymmetry is the point.
+
+    OFF (unset) = byte-identical to today. Rollback = unset the env var.
+    """
+    return (os.environ.get('NOISE_GUARD_EVENTS_EXEMPT', '')
+            .strip().lower() in ('1', 'true', 'yes', 'on'))
+
+
+def family_noise_filter_enabled() -> bool:
+    """Is the family-noise guard running at all? DEFAULT ON.
+
+    Extracted verbatim from the inline read that lived at main.py (2026-08-03)
+    so the gate has ONE home and /admin/flags can resolve it by CALLING this
+    instead of modelling it. It was registered 'killsw' before that, which
+    reports `raw not in ('0','false','no','off')` and therefore claimed the
+    guard was RUNNING for an empty or misspelled value ('', ' ', 'garbage',
+    '2') where this read returns False. Reporting a content filter as on while
+    it is off is the failure mode the registry exists to prevent.
+
+    NOTE the idiom, which is neither of the other two in the codebase: the
+    default lives in the `.get()` (so unset reads '1' = ON), but the
+    comparison is the default-OFF truthy list (so any non-canonical value is
+    OFF). Do not "tidy" this into env_flag(default_on=True) -- that would
+    change the gate for garbage values, turning a silently-disabled filter
+    into a silently-enabled one. Behavior here is unchanged on purpose."""
+    return os.environ.get('FAMILY_NOISE_FILTER', '1').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def family_noise_llm_enabled() -> bool:
+    """The MODEL CALL inside the family-noise guard. DEFAULT ON. Same idiom,
+    same reason, same non-change as family_noise_filter_enabled(); this one
+    only matters when that one is on."""
+    return os.environ.get('FAMILY_NOISE_LLM', '1').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def family_noise_scope() -> str:
+    """READ-ONLY reporting helper for /admin/flags. 'on' / 'off', resolved by
+    calling the real gate so the registry can never drift from it. Changes
+    nothing: no caller of the guard uses this."""
+    return 'on' if family_noise_filter_enabled() else 'off'
+
+
+def family_noise_llm_scope() -> str:
+    """READ-ONLY reporting helper for /admin/flags. See family_noise_scope."""
+    return 'on' if family_noise_llm_enabled() else 'off'
+
+
+def noise_guard_lists() -> Tuple[Tuple[str, str, bool], ...]:
+    """The admission list, honoring NOISE_GUARD_EVENTS_EXEMPT. Read at call
+    time so a Render flip takes effect on the next digest, no redeploy.
+    Fail-safe: any error returns the full list (today's behavior)."""
+    try:
+        if _noise_guard_events_exempt():
+            return tuple(t for t in NOISE_GUARD_LISTS if not t[2])
+    except Exception:
+        pass
+    return NOISE_GUARD_LISTS
+
+
 def apply_family_noise_guard(
     items: Optional[List[Dict]],
     item_kind: str = 'event',
@@ -1029,7 +1377,15 @@ def apply_family_noise_guard(
     it['_filter_reason']='family_noise'. Only Family-attributed items are
     candidates; kid-attributed items are always kept. Items already marked
     hidden (hidden_at set) are kept here (caller handles them) so the LLM never
-    re-classifies an already-decided row. Fail-open."""
+    re-classifies an already-decided row. Fail-open.
+
+    Every filtered item also carries it['_family_noise_path'] =
+    'deterministic' | 'llm' (measurement, 2026-08-02). Both paths write the same
+    hidden_reason string 'family_noise' — which is matched EXACTLY at
+    database.py:_reason_is_floored, so a sub-reason would break that check —
+    leaving us unable to size which path produced a drop. The caller logs the
+    path via db.log_quality_event(kind='family_noise_path'). Advisory only: no
+    read path consumes this key."""
     items = items or []
     kept: List[Dict] = []
     candidates: List[Dict] = []  # Family items needing a verdict
@@ -1048,6 +1404,7 @@ def apply_family_noise_guard(
                 it.get('source_subject') or it.get('source_subject_full') or '',
         ):
             it['_filter_reason'] = 'family_noise'
+            it['_family_noise_path'] = 'deterministic'
             deterministic_drops.append(it)
             continue
         # kid-attributed OR already-hidden → not our business here. (Grouping
@@ -1061,6 +1418,7 @@ def apply_family_noise_guard(
             kept.append(it)
         elif v == 'drop':
             it['_filter_reason'] = 'family_noise'
+            it['_family_noise_path'] = 'deterministic'
             deterministic_drops.append(it)
         else:
             candidates.append(it)
@@ -1077,5 +1435,6 @@ def apply_family_noise_guard(
                     kept.append(it)
                 else:
                     it['_filter_reason'] = 'family_noise'
+                    it['_family_noise_path'] = 'llm'
                     filtered.append(it)
     return kept, filtered

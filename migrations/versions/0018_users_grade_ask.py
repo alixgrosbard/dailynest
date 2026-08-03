@@ -1,15 +1,17 @@
-"""onboarding_step_events
+"""users_grade_ask
 
-Onboarding step funnel (2026-08-03). One row per onboarding screen a signup
-reaches (children / schedule / plan), logged on GET, so a future drop-off
-can be pinned to a step instead of just "never finished onboarding."
+Missing-grades collection flow (2026-08-03, roadmap item 3). Adds two
+per-user stamps to users: grade_ask_sent_at (one-shot for the one-tap
+grade-ask email — claimed atomically before the send so a parent is never
+asked twice) and grade_prompt_dismissed_at (permanent dismiss for the
+GRADE_PROMPT_CARD_ENABLED dashboard card).
 
 Landed in database.py's SQLite _init_db in the same change; this migration
-mirrors it into the Postgres side so the two backends don't drift. Caught by
-tests/test_schema_drift.py, which is exactly the guard that class of drift
-exists to catch.
+mirrors it into the Postgres side so the two backends don't drift. Caught
+by tests/test_schema_drift.py, which is exactly the guard that class of
+drift exists to catch.
 
-See migrations/sql/0018_onboarding_step_events.sql for the DDL.
+See migrations/sql/0018_users_grade_ask.sql for the DDL.
 
 Revision ID: 0018
 Revises: 0017
@@ -30,7 +32,7 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0018_onboarding_step_events.sql')
+                         '0018_users_grade_ask.sql')
 
 
 def _statements():
@@ -52,4 +54,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.execute('DROP TABLE IF EXISTS onboarding_step_events')
+    op.execute('ALTER TABLE users DROP COLUMN IF EXISTS "grade_ask_sent_at"')
+    op.execute('ALTER TABLE users DROP COLUMN IF EXISTS "grade_prompt_dismissed_at"')

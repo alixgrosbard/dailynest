@@ -663,6 +663,42 @@ def test_get_week_ahead_events_window_and_dedup(db):
     assert out_id not in results
 
 
+def test_get_week_ahead_events_as_of_anchors_the_window(db):
+    """USER_LOCAL_AS_OF: both backends must honor the parent-local anchor day
+    identically, and must be byte-identical when it is omitted. The Postgres
+    twin translates it as COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date),
+    which is exactly the kind of thing that silently diverges — hence here."""
+    user_id = _make_user(db)
+    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d')
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime('%Y-%m-%d')
+    past_id = _insert_event(db, user_id, title="Parent's today", start_time=yesterday)
+    future_id = _insert_event(db, user_id, title="Tomorrow", start_time=tomorrow)
+
+    server = {e['event_id'] for e in db.get_week_ahead_events(user_id)}
+    assert past_id not in server          # the live defect: dropped in SQL
+    assert future_id in server
+    # Omitting the parameter and passing None are the same query.
+    assert server == {e['event_id'] for e in db.get_week_ahead_events(user_id, as_of=None)}
+
+    local = {e['event_id'] for e in db.get_week_ahead_events(user_id, as_of=yesterday)}
+    assert past_id in local               # anchored a day back, it survives
+    assert server <= local                # only adds, never removes
+
+
+def test_get_open_action_items_as_of_anchors_the_window(db):
+    user_id = _make_user(db)
+    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d')
+    due_today_local = _insert_action(db, user_id, task="Costume tonight",
+                                     deadline=yesterday)
+
+    server = {a['item_id'] for a in db.get_open_action_items(user_id)}
+    assert due_today_local not in server  # grace is 0, so nothing absorbs it
+    assert server == {a['item_id'] for a in db.get_open_action_items(user_id, as_of=None)}
+
+    local = {a['item_id'] for a in db.get_open_action_items(user_id, as_of=yesterday)}
+    assert due_today_local in local
+
+
 def test_get_dismissed_items_detailed_window(db):
     """§2.4 catalog exercise: datetime('now', ?) with the parametrized
     signed-interval string reused verbatim as the Postgres interval.

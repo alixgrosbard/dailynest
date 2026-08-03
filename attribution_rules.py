@@ -1101,12 +1101,45 @@ def _names_one_kid(text, kid_names):
     return named[0] if len(named) == 1 else None
 
 
+class _NickAlias(str):
+    """Marker type for a lower-cased match key derived from
+    children.nicknames (parent-entered), as opposed to a roster first name.
+    Behaves as a plain str everywhere (hash/eq/regex), so every existing
+    consumer of the (lower, display) tuples is untouched — but the text
+    matchers require the PROMINENT naming frame (possessive / "for <name>",
+    the same bar _COMMON_WORD_NAMES get) before an alias counts. Measured
+    false positive that forced the bar (2026-08-03): allisonrothbart's
+    "Family Funday at Dan & Neha's" is a family social event where "Dan" is
+    an adult host — her son Daniel's stored nickname is "Dan", and a bare
+    word-boundary alias match would have relabelled the row onto the child."""
+    __slots__ = ()
+
+
+def _nickname_resolver_enabled():
+    """Gate for nickname-aware name matching (NICKNAME_RESOLVER, default OFF).
+    Read at call time so a Render env flip needs no redeploy. OFF is
+    byte-identical: _registered_first_names emits roster first names only."""
+    return os.environ.get('NICKNAME_RESOLVER', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def _registered_first_names(known_children):
     """Distinct REGISTERED first names from the family roster.
 
     Returns an ordered dict-style list of (lower_first, display_first) tuples so
     matching is case-insensitive but the value we write back is the roster's
-    casing. Only names actually on the roster — never invents."""
+    casing. Only names actually on the roster — never invents.
+
+    NICKNAME_RESOLVER=1 (default OFF): also emits one (alias_lower,
+    roster_display) entry per stored children.nicknames alias, so "Edward"
+    resolves to the roster kid "Eddie". The DISPLAY side is always the ROSTER
+    first name — a name the parent never typed must never appear on a pill.
+    Alias keys are _NickAlias-tagged so the matchers demand the possessive /
+    "for <name>" frame (see _NickAlias). An alias that collides with any
+    roster first name, or that two kids both claim, is skipped (ambiguous —
+    never guess). NOTE for consumers: with the flag on this list can carry
+    MORE THAN ONE entry per kid; anything that counts KIDS or joins the
+    ROSTER must go through _distinct_kid_displays, not len()."""
     seen = set()
     out = []  # (lower_first, display_first)
     for c in (known_children or []):
@@ -1118,7 +1151,45 @@ def _registered_first_names(known_children):
         if first and low not in seen:
             seen.add(low)
             out.append((low, first))
+    if _nickname_resolver_enabled():
+        # alias_lower -> [claiming roster first names] (2+ claims = ambiguous)
+        claims = {}
+        order = []
+        for c in (known_children or []):
+            if not isinstance(c, dict):
+                continue
+            full = str(c.get('name') or '').strip()
+            if not full:
+                continue
+            first = full.split()[0]
+            nicks = c.get('nicknames') or []
+            if isinstance(nicks, str):
+                nicks = nicks.split(',')
+            for n in nicks:
+                if not isinstance(n, str):
+                    continue
+                alias = n.strip().lower()
+                if not alias or alias in seen:
+                    continue  # collides with a roster first name -> roster wins
+                if alias not in claims:
+                    order.append(alias)
+                claims.setdefault(alias, []).append(first)
+        for alias in order:
+            firsts = list(dict.fromkeys(claims[alias]))
+            if len(firsts) == 1:
+                seen.add(alias)
+                out.append((_NickAlias(alias), firsts[0]))
     return out
+
+
+def _distinct_kid_displays(first_names):
+    """The roster kid display names, one per kid, order-preserving. With
+    NICKNAME_RESOLVER on, _registered_first_names carries extra alias entries
+    whose display repeats the roster first name — so kid COUNTS
+    (single-kid-household, the <2-kids early returns) and roster JOINS
+    (collective expansion pills) must read this, never len(first_names).
+    Byte-identical with the flag off (displays are already unique then)."""
+    return list(dict.fromkeys(d for _, d in (first_names or [])))
 
 
 # First names that are ALSO ordinary English words. For these, a bare
@@ -1144,14 +1215,17 @@ def _registered_names_in_text(text, first_names):
     Mirrors _names_one_kid's `\\b...\\b` match so 'Ari' never matches 'Maria'
     or 'Aria'. A name in _COMMON_WORD_NAMES only counts in POSSESSIVE form
     ("Grace's") or after "for " ("for Grace") so an ordinary-word usage of the
-    name does not route the item to that kid."""
+    name does not route the item to that kid. A nickname alias entry
+    (_NickAlias, NICKNAME_RESOLVER) is held to that SAME frame bar — no
+    stricter, no looser — because parent-entered aliases collide with adult
+    first names (the "Family Funday at Dan & Neha's" false positive)."""
     low = (text or '').lower()
     if not low:
         return []
     found = []
     for low_first, disp in first_names:
         esc = re.escape(low_first)
-        if low_first in _COMMON_WORD_NAMES:
+        if low_first in _COMMON_WORD_NAMES or isinstance(low_first, _NickAlias):
             # possessive ("grace's" / "grace’s") OR "for grace"
             pat = r"\b" + esc + r"(?:'s|’s)\b|\bfor\s+" + esc + r"\b"
         else:
@@ -1398,6 +1472,26 @@ def resolve_title_body_kid_mismatch(parsed_data, known_children):
         return 0
 
 
+def _title_roster_contradiction_enabled() -> bool:
+    """TITLE_ROSTER_CONTRADICTION (default OFF) — sub-flag of the override
+    pass, chained to TITLE_KID_OVERRIDE_ENABLED (declared in the /admin/flags
+    registry, and enforced structurally: the branch lives inside
+    apply_title_kid_override, which the parser only calls when the pass flag
+    is on). THE CLASS: an item's own headline may not name a set of
+    registered kids that excludes the kid it is labelled with — the item's
+    own text outranks any email-level inference. Anchor: "Register Charlie
+    and/or Louie for ECFS fall after school programs" labelled Eddie
+    (meg.murphy07, 2026-07-31 — the extraction model stamped Eddie at email
+    scope and the evidence classifier laundered it into 'enrolled_program'
+    by finding "Fieldston Middle" elsewhere in the body). Read at call time;
+    fail-open False. OFF = byte-identical (shadow-print only)."""
+    try:
+        return (os.environ.get('TITLE_ROSTER_CONTRADICTION', '') or '') \
+            .strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
 def apply_title_kid_override(parsed_data, known_children,
                              corrected_bindings=None):
     """TITLE-EXPLICIT KID CONSISTENCY — the corrective last word on item
@@ -1471,6 +1565,93 @@ def apply_title_kid_override(parsed_data, known_children,
                     continue
                 frame = _possessive_or_for_names(title, first_names)
                 if len(frame) != 1:
+                    # No (single) ownership-frame claim. TITLE ROSTER
+                    # CONTRADICTION (TITLE_ROSTER_CONTRADICTION, default OFF,
+                    # chained to this pass's flag): the item's own headline
+                    # bare-names registered kid(s) and the current label is a
+                    # registered kid NOT among them -> the item's own text
+                    # outranks the email-level inference; replace the label
+                    # with the title-named kid(s). Reuses _registered_names_
+                    # in_text verbatim (so _COMMON_WORD_NAMES protection comes
+                    # free), the user-correction guard, and the party-invite /
+                    # empty-title skips above. Only ever CORRECTS a specific
+                    # registered-kid label — Family/Both/blank/unregistered
+                    # and multi-kid labels are never touched, so it can never
+                    # manufacture a claim, only fix a contradicted one. Runs
+                    # before evidence stamping (claude_parser call order), so
+                    # a corrected row re-stamps as named_in_source naturally.
+                    try:
+                        cur = (it.get('child') or it.get('child_name')
+                               or '').strip()
+                        cur_l = cur.lower()
+                        if ',' in cur:
+                            continue  # multi-kid label: out of scope
+                        if cur_l not in registered_lowers:
+                            continue  # only corrects a specific registered kid
+                        names = _registered_names_in_text(title, first_names)
+                        # TWO OR MORE named kids required (narrowed 2026-08-03,
+                        # adversarial review). At len 1 every measured firing
+                        # was a FALSE POSITIVE that moved a CORRECT label onto
+                        # a sibling, because a lone bare first name in a
+                        # headline is usually somebody ELSE with that name:
+                        # "RSVP to Charlie Bergman's birthday party", "Return
+                        # the signed permission slip to Ms. Charlie Wilson",
+                        # "Pay the deposit for the Charlie Parker jazz
+                        # workshop", "Confirm carpool: Charlie drives
+                        # Tuesday". >=2 also matches the branch's own class
+                        # statement — a SET of registered kids that excludes
+                        # the labelled one — and a set is much harder to
+                        # produce by coincidence. The anchor names Charlie AND
+                        # Louie, so it survives the narrowing.
+                        if len(names) < 2:
+                            continue
+                        if cur_l in {n.lower() for n in names}:
+                            # The labelled kid IS among the named set, so
+                            # there is no CONTRADICTION and this branch
+                            # abstains — even though the headline names a
+                            # sibling too ("Consent Forms for Tatum Fleck and
+                            # for Eleanor Fleck" labelled Eleanor keeps its
+                            # single-kid label). Deliberate: widening the
+                            # label to the union would make this branch
+                            # MANUFACTURE a claim rather than correct a
+                            # contradicted one, and the union is wrong
+                            # whenever the second name is context rather than
+                            # a second subject ("Consent form for Tatum, due
+                            # before Eleanor's trip"). Multi-subject expansion
+                            # is a different class with its own risk; it needs
+                            # its own measurement, not a free ride here.
+                            continue
+                        # User-correction guard — same as the frame branch.
+                        if corrected_bindings and extract_domain:
+                            try:
+                                dom = extract_domain(
+                                    it.get('source_sender') or '')
+                                bound = {str(k or '').strip().lower()
+                                         for k in (corrected_bindings.get(dom)
+                                                   or set())}
+                                if cur_l in bound:
+                                    continue  # current label is user-backed
+                            except Exception:
+                                pass
+                        new_label = ','.join(names)
+                        if not _title_roster_contradiction_enabled():
+                            # OFF-state shadow counter (evidence-bar idiom):
+                            # blast radius measurable from logs before a flip.
+                            print(f"[attribution] title-roster would-correct: "
+                                  f"{cur!r} -> {new_label!r} on {title[:60]!r}")
+                            continue
+                        it['child'] = new_label
+                        it['child_name'] = new_label
+                        it['_routing_source'] = 'title_roster_contradiction'
+                        it['kid_resolution_source'] = 'title_roster_contradiction'
+                        it['kid_resolution_detail'] = (
+                            f'old={cur} new={new_label}')
+                        changed += 1
+                        print(f"[attribution] title-roster contradiction: "
+                              f"{cur!r} -> {new_label!r} on {title[:60]!r}")
+                    except Exception as _trc_e:
+                        print(f"[attribution] title-roster branch skipped "
+                              f"(non-fatal): {_trc_e}")
                     continue          # zero or several framed kids: no claim
                 target = frame[0]
                 # Any OTHER registered kid bare-named in the same title is a
@@ -1942,7 +2123,7 @@ def apply_camp_wide_kids(parsed_data, known_children, source_lookup=None):
     parsed_data untouched. Returns the count of items changed."""
     try:
         first_names = _registered_first_names(known_children)  # [(low, display)]
-        if len(first_names) < 2:
+        if len(_distinct_kid_displays(first_names)) < 2:
             return 0  # a single-kid family can never camp-share
         changed = 0
 
@@ -2108,10 +2289,12 @@ def apply_collective_kids_expansion(parsed_data, known_children, source_lookup=N
     Fail-open. Returns the count of items changed."""
     try:
         first_names = _registered_first_names(known_children)  # [(low, display)]
-        if len(first_names) < 2:
+        # KID-count + roster-join semantics: one entry per KID (nickname alias
+        # entries repeat a kid's display — joining raw would mint dup pills).
+        all_display = _distinct_kid_displays(first_names)
+        if len(all_display) < 2:
             return 0  # single-kid household can never collective-expand
-        n_kids = len(first_names)
-        all_display = [d for _, d in first_names]
+        n_kids = len(all_display)
         reg_lowers = {lf for lf, _ in first_names}
         full_roster_value = ','.join(all_display)
         changed = 0
@@ -2207,7 +2390,7 @@ def apply_source_attribution_coherence(parsed_data, known_children,
     Fail-open. Returns the count of rows adopted."""
     try:
         first_names = _registered_first_names(known_children)
-        if len(first_names) < 2:
+        if len(_distinct_kid_displays(first_names)) < 2:
             return 0  # single-kid family: coherence is a no-op (already one kid)
         reg_lowers = {lf for lf, _ in first_names}
 
@@ -2711,6 +2894,14 @@ def count_invented_name_attributions(parsed_data, known_children,
 EVIDENCE_NAMED_IN_SOURCE = 'named_in_source'
 EVIDENCE_SINGLE_KID = 'single_kid_household'
 EVIDENCE_ENROLLED_PROGRAM = 'enrolled_program'
+# RELATIONSHIP LEDGER (2026-08-03): the tagged kid is bound to this email's
+# org in family_ledger (one historical receipt/waiver naming the kid). Sits
+# with named_in_source/enrolled_program ABOVE 'inferred' — a ledger label is
+# grounded in a real historical email, not a sender prior, so the planned
+# "strip low-evidence inferred" cleanup can proceed without stripping these.
+# Only stamped when the caller passes ledger entries (flag lives at the
+# caller); absent entries = byte-identical classification.
+EVIDENCE_LEDGER_BINDING = 'ledger_binding'
 EVIDENCE_USER_BINDING = 'user_binding'
 EVIDENCE_INFERRED = 'inferred'
 
@@ -2730,7 +2921,8 @@ def _evidence_source_text(it, source_lookup):
 
 
 def classify_attribution_evidence(it, first_names, children, source_lookup,
-                                  user_bindings, single_kid):
+                                  user_bindings, single_kid,
+                                  ledger_entries=None):
     """The evidence class for ONE settled item. Returns one of the EVIDENCE_*
     constants, or None when the item names no kid at all (Family/Unknown/blank —
     the bar already handles those via the Unknown path, so there's nothing to
@@ -2747,15 +2939,20 @@ def classify_attribution_evidence(it, first_names, children, source_lookup,
     #    so a half-grounded pair doesn't over-claim.)
     subject, body = _evidence_source_text(it, source_lookup)
     src_blob = f"{subject} {body}"
-    tagged_first = []
+    # Per tagged kid, gather EVERY match entry for that kid — with
+    # NICKNAME_RESOLVER on, a kid can carry alias entries too ("Edward's" in
+    # the source grounds a row tagged Eddie). Byte-identical with the flag
+    # off (one entry per kid, keyed the same way as before).
+    tagged_entry_sets = []
     for k in cur_kids:
         f = k.split()[0].lower() if k else ''
-        match = next(((l, d) for l, d in first_names if l == f), None)
-        if match:
-            tagged_first.append(match)
-    if tagged_first and len(tagged_first) == len(cur_kids):
-        named = _registered_names_in_text(src_blob, tagged_first)
-        if len(named) == len(tagged_first):
+        ents = [(l, d) for l, d in first_names
+                if d.split()[0].lower() == f]
+        if ents:
+            tagged_entry_sets.append(ents)
+    if tagged_entry_sets and len(tagged_entry_sets) == len(cur_kids):
+        if all(_registered_names_in_text(src_blob, ents)
+               for ents in tagged_entry_sets):
             return EVIDENCE_NAMED_IN_SOURCE
 
     # 2. SINGLE-KID HOUSEHOLD — with one registered kid the pill is trivially
@@ -2776,6 +2973,32 @@ def classify_attribution_evidence(it, first_names, children, source_lookup,
             (k.split()[0].lower() in program_kids or k.lower() in program_kids)
             for k in cur_kids):
         return EVIDENCE_ENROLLED_PROGRAM
+
+    # 3.5. LEDGER BINDING — the email's org is in the household's Relationship
+    #    Ledger and every tagged kid is bound to it there (a real historical
+    #    receipt/waiver named the kid). Only runs when the caller passed
+    #    ledger entries (the LEDGER_KID_ATTRIBUTION flag lives at the caller),
+    #    so legacy calls are byte-identical. Sits between enrolled_program and
+    #    user_binding per the build spec.
+    if ledger_entries:
+        try:
+            import family_ledger as _fl
+            _title = (it.get('title') or it.get('task')
+                      or it.get('change') or it.get('item') or '')
+            _matched = _fl.ledger_orgs_for_email(
+                ledger_entries, sender, subject, _title)
+            _bound = set()
+            for _m in _matched:
+                for _k in _fl.kids_bound_to_org(ledger_entries,
+                                                _m.get('org_key')):
+                    _bound.add(_k.split()[0].lower())
+                    _bound.add(_k.lower())
+            if _bound and all(
+                    (k.split()[0].lower() in _bound or k.lower() in _bound)
+                    for k in cur_kids):
+                return EVIDENCE_LEDGER_BINDING
+        except Exception:
+            pass  # fail-open to the remaining classes
 
     # 4. USER BINDING — the parent has explicitly corrected this sender's domain
     #    to (one of) the tagged kid(s). Authoritative even without an in-email
@@ -2799,7 +3022,7 @@ def classify_attribution_evidence(it, first_names, children, source_lookup,
 
 
 def stamp_attribution_evidence(parsed_data, known_children, source_lookup=None,
-                               user_bindings=None):
+                               user_bindings=None, ledger_entries=None):
     """Stamp '_attribution_evidence' on every attributed item (events,
     action_items, items_to_bring, schedule_changes, coming_up) AFTER attribution
     settles. Fills the pending_events/action_items.attribution_evidence column on
@@ -2816,7 +3039,9 @@ def stamp_attribution_evidence(parsed_data, known_children, source_lookup=None,
         first_names = _registered_first_names(known_children)
         if not first_names:
             return tally
-        single_kid = len(first_names) == 1
+        # KID count, not entry count: nickname alias entries (NICKNAME_RESOLVER)
+        # must not cost a one-kid family its single_kid_household evidence.
+        single_kid = len(_distinct_kid_displays(first_names)) == 1
         children = known_children or []
         for key in ('events', 'action_items', 'items_to_bring',
                     'schedule_changes', 'coming_up',
@@ -2830,7 +3055,8 @@ def stamp_attribution_evidence(parsed_data, known_children, source_lookup=None,
                 try:
                     ev = classify_attribution_evidence(
                         it, first_names, children, source_lookup,
-                        user_bindings, single_kid)
+                        user_bindings, single_kid,
+                        ledger_entries=ledger_entries)
                 except Exception:
                     ev = None
                 if ev:
@@ -2884,21 +3110,101 @@ def distinctive_tokens(name):
 _school_tokens = distinctive_tokens
 
 
+def _school_match_name_aware_enabled():
+    """Gate for the name-aware school matcher (SCHOOL_MATCH_NAME_AWARE,
+    default OFF). Read at call time; OFF is byte-identical."""
+    return os.environ.get('SCHOOL_MATCH_NAME_AWARE', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+# Closed grammatical/calendar classes for the person-frame detector — NOT a
+# person-name dictionary (the detector's shape is "capitalized token in a
+# possessive or lowercase-'for' frame"; these are the non-person capitalized
+# words that legitimately take those frames in school mail).
+_PERSON_FRAME_SKIP = frozenset({
+    # calendar
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday',
+    'sunday', 'january', 'february', 'march', 'april', 'may', 'june', 'july',
+    'august', 'september', 'october', 'november', 'december',
+    # honorifics (an honorific-marked possessive is STAFF — "Ms. Johnson's
+    # class" — which scopes to the class/school, not to one roster kid)
+    'ms', 'mrs', 'mr', 'miss', 'dr', 'st', 'saint', 'mt', 'coach', 'nurse',
+    'principal',
+    # generic-people words
+    'family', 'families', 'parent', 'parents', 'student', 'students',
+    'teacher', 'teachers', 'kid', 'kids', 'child', 'children', 'everyone',
+})
+
+# "X's" / "X'" (s-ending) possessive, capitalized token only.
+_PERSON_POSSESSIVE_RE = re.compile(r"\b([A-Z][a-z]+)(?:(?:'|’)s|(?<=s)(?:'|’))(?!\w)")
+# lowercase "for <Name>" — case-sensitive on purpose: a Title-Case subject
+# ("Register For Fall Programs") capitalizes "For" and must not fire.
+_PERSON_FOR_RE = re.compile(r"\bfor\s+([A-Z][a-z]+)\b")
+# Honorific immediately before the possessive token ("Ms. Johnson's").
+_HONORIFIC_TAIL_RE = re.compile(
+    r"\b(?:Ms|Mrs|Mr|Miss|Dr|St|Saint|Mt|Coach|Nurse|Principal)\.?\s*$")
+# Holiday possessive construction ("Valentine's Day", "New Year's Eve").
+_HOLIDAY_HEAD_RE = re.compile(r"^\s+(?:Day|Eve)\b")
+
+
+def _person_frame_tokens(text):
+    """Capitalized tokens that appear in a PERSON-NAMING frame — possessive
+    ("Edward's") or lowercase "for <Name>" ("Action is required for Edward").
+    The GENERAL form of a person reference, mirroring the frames
+    _possessive_or_for_names demands for roster names — deliberately not a
+    name dictionary. Returns lowercase tokens, first-seen order. Filters the
+    closed calendar/honorific/generic classes and honorific-prefixed or
+    holiday-shaped possessives ("Ms. Johnson's", "Valentine's Day")."""
+    text = text or ''
+    out = []
+    for m in _PERSON_POSSESSIVE_RE.finditer(text):
+        tok = m.group(1)
+        if _HONORIFIC_TAIL_RE.search(text[:m.start()]):
+            continue  # staff possessive scopes to the class, not a kid
+        if _HOLIDAY_HEAD_RE.match(text[m.end():]):
+            continue  # "Valentine's Day" / "New Year's Eve"
+        low = tok.lower()
+        if len(low) >= 3 and low not in _PERSON_FRAME_SKIP and low not in out:
+            out.append(low)
+    for m in _PERSON_FOR_RE.finditer(text):
+        low = m.group(1).lower()
+        if len(low) >= 3 and low not in _PERSON_FRAME_SKIP and low not in out:
+            out.append(low)
+    return out
+
+
 def _match_school(children, sender='', subject='', body=''):
     """Return (kid_or_comma_kids, matched_name) when an item distinctively names
     a kid's school. A kid matches only when ALL their distinctive school tokens
     appear in the text AND at least one is a real name token (len >= 4) — so a
     sibling at a different division doesn't match, and a stray short/common token
     can't false-match. Exactly one kid -> that name; several -> comma-joined;
-    none -> (None, None)."""
+    none -> (None, None).
+
+    SCHOOL_MATCH_NAME_AWARE=1 (default OFF): the matcher stops certifying a
+    fact it never checked. Anchor (Meg's Magnus Health rows, 2026-08-03):
+    "[Magnus Health] Alerts - Action is required for Edward" was labelled
+    Charlie,Louie with evidence enrolled_program — Eddie's school string
+    ('Fieldston Middle') has a token absent from the blob, his siblings'
+    matched, and this pass never read the name in the text at all. With the
+    flag on, when the blob carries a person-frame token (_person_frame_tokens):
+      * token resolves to a roster kid (name or, with NICKNAME_RESOLVER,
+        stored nickname: Edward -> Eddie) -> label THAT kid;
+      * token resolves to NO roster kid -> ABSTAIN, (None, None). Unlabeled
+        beats wrong (founder rule) — this half protects the 46/50 families
+        with no nickname data.
+    No person-frame token -> today's behavior, which is what this matcher is
+    FOR (genuinely school-wide mail)."""
     blob_tokens = set(re.findall(r'[a-z0-9]+', f"{sender} {subject} {body}".lower()))
     if not blob_tokens:
         return (None, None)
     hits = []
+    school_toks = set()
     for c in (children or []):
         if not isinstance(c, dict):
             continue
         kt = _school_tokens(c.get('school') or '')
+        school_toks.update(kt)
         if not kt or not any(len(t) >= 4 for t in kt):
             continue
         if all(t in blob_tokens for t in kt):
@@ -2906,6 +3212,29 @@ def _match_school(children, sender='', subject='', body=''):
             if name:
                 hits.append(name)
     kids = list(dict.fromkeys(hits))   # unique, order-preserving
+    if kids and _school_match_name_aware_enabled():
+        try:
+            persons = _person_frame_tokens(f"{sender} {subject} {body}")
+            # A school/org word in a frame ("Fieldston's Fall Fair") is not a
+            # person. Same for generic org tokens.
+            persons = [p for p in persons
+                       if p not in school_toks and p not in _ORG_GENERIC_TOKENS]
+            if persons:
+                by_low = {}
+                for l, d in _registered_first_names(children):
+                    by_low.setdefault(str(l), d)
+                resolved = list(dict.fromkeys(
+                    by_low[p] for p in persons if p in by_low))
+                if resolved:
+                    joined = ','.join(resolved)
+                    return (joined, joined)
+                # Person named who matches NO roster child (name or alias):
+                # the mail is about someone this pass cannot identify.
+                # ABSTAIN rather than comma-join every kid at the school.
+                return (None, None)
+        except Exception as _e:
+            # Fail-open to today's behavior — never raise into the pipeline.
+            print(f"[school-match] name-aware pass skipped (non-fatal): {_e}")
     if len(kids) == 1:
         return (kids[0], kids[0])
     if len(kids) > 1:
@@ -3028,6 +3357,10 @@ PROFILE_RESOLUTION_SOURCES = (
     'title_explicit',           # item-level: the item's OWN title possessive/
                                 # "for X"-names exactly one registered kid
                                 # (apply_title_kid_override, flag-gated)
+    'title_roster_contradiction',  # item-level: the item's OWN headline
+                                # bare-names registered kid(s) that EXCLUDE the
+                                # labelled kid (apply_title_kid_override's
+                                # second branch, TITLE_ROSTER_CONTRADICTION)
 )
 
 

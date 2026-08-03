@@ -315,6 +315,48 @@ def _camp_marketing_guard_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _self_forward_requires_self_recipient() -> bool:
+    """Default-OFF flag (2026-08-03). ON = the self-forward whitelist admits a
+    SENT/self-sender email only when it was addressed to the parent herself
+    (or a DailyNest intake address), not merely because its subject starts
+    'Fwd:'. Forwarding a work thread to a colleague lands in SENT with a
+    'Fwd:' subject too, and was being treated as an explicit hand-off --
+    nine clinical work to-dos reached the founder's kid digest that way.
+    Read at call time so a Render flip is immediate; OFF is byte-identical."""
+    return (os.environ.get('SELF_FORWARD_REQUIRES_SELF_RECIPIENT', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _ledger_flag_on(name: str) -> bool:
+    return (os.environ.get(name, '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _ledger_write_enabled() -> bool:
+    """RELATIONSHIP LEDGER writer gate (default OFF): scan-time evidence
+    classification. Chained to the LEDGER_ENABLED master, matching the
+    /admin/flags registry, so one switch kills everything ledger. Read at
+    call time; fail-open False (= no writes, byte-identical scan)."""
+    try:
+        return _ledger_flag_on('LEDGER_ENABLED') \
+            and _ledger_flag_on('LEDGER_WRITE_ENABLED')
+    except Exception:
+        return False
+
+
+def _ledger_beats_marketing_enabled() -> bool:
+    """RELATIONSHIP LEDGER consumer-3 gate (default OFF): an org in this
+    household's Ledger is exempt from the scanner marketing guards, and the
+    scoped _CAMP_MARKETING_VENDOR_DOMAINS list stops being consulted (the
+    gated retirement — see _is_camp_shaped_marketing). Chained to
+    LEDGER_ENABLED. Read at call time; fail-open False (= today's guards)."""
+    try:
+        return _ledger_flag_on('LEDGER_ENABLED') \
+            and _ledger_flag_on('LEDGER_BEATS_MARKETING')
+    except Exception:
+        return False
+
+
 class SmartScanner:
     """
     Scans ALL emails and uses AI to identify kid-related ones.
@@ -565,6 +607,20 @@ class SmartScanner:
                 # pipeline. Worst case we miss this batch's signals and
                 # the next scan picks them up (idempotent).
                 print(f"[SmartScanner] signal extraction batch failed (non-fatal): {e}")
+
+            # RELATIONSHIP LEDGER evidence tagging (LEDGER_ENABLED +
+            # LEDGER_WRITE_ENABLED, default OFF). Rides the same bodies-
+            # already-in-memory pass as the signal extraction above; same
+            # fail-open discipline for the PIPELINE (an error never blocks
+            # the digest), but fail-CLOSED for WRITES (an unparseable
+            # verdict writes nothing — the Ledger grants permission by
+            # un-suppressing marketing, so a bad grant re-opens the class
+            # those rules exist to close). See family_ledger.py.
+            try:
+                if _ledger_write_enabled() and self.db and self.user_id:
+                    self._ledger_tag_evidence(kid_emails)
+            except Exception as e:
+                print(f"[SmartScanner] ledger tagging failed (non-fatal): {e}")
 
         return kid_emails
 
@@ -1565,8 +1621,15 @@ Return ONLY the JSON, no other text."""
                     # (recoverable) instead of bypassing them — this is the Art
                     # Farm / MyGym leak. 'registered' (the family's actual enrolled
                     # camp) is precise and never yields.
+                    # LEDGER_BEATS_MARKETING (consumer 3): a household-ledger
+                    # org never yields to the marketing tiers — the family
+                    # provably transacts with it, so its 'Week 1 Start' mail
+                    # is logistics, not spam. Fail-open (exempt=False keeps
+                    # today's guard).
                     if (_camp_marketing_guard_enabled()
                             and _camp_why in ('sender', 'logistics')
+                            and not self._ledger_org_exempt(
+                                sender, email.get('subject', '') or '')
                             and self._is_camp_shaped_marketing(
                                 sender, email.get('subject', '') or '',
                                 email.get('snippet', '') or '')):
@@ -1692,7 +1755,13 @@ Return ONLY the JSON, no other text."""
                 _mk_text = re.sub(
                     r'[^a-z0-9]', '',
                     f"{email.get('subject') or ''} {email.get('snippet') or ''}".lower())
-                if _mkt_drop(sender, _mk_text, getattr(self, '_enrolled_tokens', set())):
+                if _mkt_drop(sender, _mk_text,
+                             getattr(self, '_enrolled_tokens', set())) \
+                        and not self._ledger_org_exempt(
+                            sender, email.get('subject', '') or ''):
+                    # (LEDGER_BEATS_MARKETING: a ledger org is exempt from
+                    # the strict marketing drop — same rationale as the camp
+                    # guard exemption above. OFF = byte-identical.)
                     print(
                         f"[Scanner] tier=marketing_strict user={(self.user_id or '')[:8]} "
                         f"sender={sender[:60]!r} "
@@ -2122,6 +2191,38 @@ Return ONLY the JSON, no other text."""
         'theartfarms.com', 'mygym.com', 'thelittlegym.com', 'mmanewyorkcity.com',
     })
 
+    def _ledger_org_exempt(self, sender: str, subject: str = '') -> bool:
+        """RELATIONSHIP LEDGER consumer 3 (LEDGER_BEATS_MARKETING, default
+        OFF): True iff this email's org is in the household's Ledger with an
+        ENROLLMENT-GRADE row — the family provably transacts with it, so the
+        marketing guards must not fire (ledger membership beats sender-shape
+        heuristics; the general form of the Heather/Art Farm pair). Entries
+        are cached per scan. Fail-open False = guards behave as today."""
+        try:
+            if not _ledger_beats_marketing_enabled():
+                return False
+            if not self.db or not self.user_id:
+                return False
+            entries = getattr(self, '_ledger_enrolled_entries', None)
+            if entries is None:
+                entries = []
+                if hasattr(self.db, 'get_ledger_entries_for_user'):
+                    import family_ledger as _fl
+                    entries = [
+                        e for e in (self.db.get_ledger_entries_for_user(
+                            self.user_id) or [])
+                        if (e.get('evidence_kind') or '')
+                        in _fl.ENROLLMENT_GRADE_KINDS]
+                self._ledger_enrolled_entries = entries
+            if not entries:
+                return False
+            import family_ledger as _fl
+            return bool(_fl.ledger_orgs_for_email(
+                entries, sender or '', subject or '', ''))
+        except Exception as e:
+            print(f"[Scanner] ledger exemption check failed (non-fatal): {e}")
+            return False
+
     @staticmethod
     def _is_camp_shaped_marketing(sender: str, subject: str, snippet: str) -> bool:
         """True iff this camp-shaped email is actually MARKETING/promotional. Three
@@ -2134,9 +2235,24 @@ Return ONLY the JSON, no other text."""
         include as before). The guard never yields a registered/detected camp, so a
         vendor that is also a real camp stays protected for enrolled families."""
         snd = (sender or '').lower()
-        for dom in SmartScanner._CAMP_MARKETING_VENDOR_DOMAINS:
-            if dom in snd:
-                return True
+        # GATED RETIREMENT of the vendor-domain list (ledger build, 2026-08-03).
+        # The spec deletes _CAMP_MARKETING_VENDOR_DOMAINS outright, but with
+        # the ledger OFF nothing else catches the clean-titled vendor blast
+        # ('Week 1 Start, Theme: Time Machine' — no promo vocabulary, not on
+        # the general marketing list), so deleting it would regress the OFF
+        # state. Instead: the list is consulted ONLY while
+        # LEDGER_BEATS_MARKETING is off. When the flag is ON, ledger
+        # membership is the authority — an enrolled family's org is exempted
+        # at the call site (the conditional-venue fix this list's own comment
+        # worries about), the founder's named negative case ('Register for
+        # Summer Camp' solicitations) stays caught by the promo/registration
+        # detectors below, and the clean-titled residue is the judge's
+        # semantic call. Delete the frozenset for real once the ON state has
+        # a proven broadcast detector.
+        if not _ledger_beats_marketing_enabled():
+            for dom in SmartScanner._CAMP_MARKETING_VENDOR_DOMAINS:
+                if dom in snd:
+                    return True
         try:
             from attribution_rules import is_marketing_sender
             if is_marketing_sender(sender):
@@ -2154,6 +2270,100 @@ Return ONLY the JSON, no other text."""
         except Exception:
             pass
         return False
+
+    # Evidence classifier model: the cheap tier by default — the classifier
+    # answers ONE yes/no-shaped question per email on a 1200-char budget.
+    # Env-overridable (LEDGER_CLASSIFY_MODEL) like JUDGE_SHADOW_MODEL.
+    LEDGER_CLASSIFY_MODEL_DEFAULT = 'claude-haiku-4-5-20251001'
+
+    def _ledger_tag_evidence(self, kid_emails):
+        """Classify this scan's kid emails as relationship EVIDENCE and append
+        the high-confidence enrollment-grade verdicts to family_ledger.
+
+        Cost control is the semantics, not a budget: an org with an unrevoked
+        enrollment-grade row is never asked about again ("one proof,
+        permanent"); LEDGER_MAX_CLASSIFY_PER_RUN (default 25) is the backstop.
+        kid_name is only ever written from a literal registered-name match in
+        the email text (family_ledger.kid_names_confirmed_in_text) — the
+        model's kid_names output alone never becomes a row. Caller wraps this
+        in a non-fatal try; writes are additionally idempotent via the dedup
+        index, so a re-scan cannot duplicate."""
+        import family_ledger as fl
+        entries = self.db.get_ledger_entries_for_user(self.user_id) or []
+        enrolled_keys = {
+            e.get('org_key') for e in entries
+            if (e.get('evidence_kind') or '') in fl.ENROLLMENT_GRADE_KINDS}
+        try:
+            cap = int((os.environ.get('LEDGER_MAX_CLASSIFY_PER_RUN', '')
+                       or '').strip() or 25)
+        except (TypeError, ValueError):
+            cap = 25
+        cap = max(1, min(cap, 200))
+        candidates = []
+        for em in (kid_emails or []):
+            if not isinstance(em, dict):
+                continue
+            keyinfo = fl.org_key_for(em.get('sender') or '', None)
+            if keyinfo and keyinfo[0] in enrolled_keys:
+                continue        # family tie already proven — never re-ask
+            candidates.append(em)
+            if len(candidates) >= cap:
+                break
+        if not candidates:
+            return
+
+        model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '') or '').strip() \
+            or self.LEDGER_CLASSIFY_MODEL_DEFAULT
+
+        def _llm(prompt_text):
+            response = self.client.messages.create(
+                model=model, max_tokens=1500,
+                messages=[{"role": "user", "content": prompt_text}])
+            try:
+                from claude_usage import log as _log_claude
+                _log_claude(response, caller='family_ledger.classify',
+                            model=model, user_id=self.user_id)
+            except Exception:
+                pass
+            return response.content[0].text
+
+        verdicts = fl.classify_evidence(candidates, _llm)
+        try:
+            children = self.db.get_user_children(self.user_id) or []
+        except Exception:
+            children = []
+        written = 0
+        for em, v in zip(candidates, verdicts):
+            v = v or {}
+            kind = v.get('kind') or 'none'
+            if kind not in fl.ENROLLMENT_GRADE_KINDS:
+                continue        # 'none' / anything unrecognized writes nothing
+            if (v.get('confidence') or '') != 'high':
+                continue        # only high is stored
+            keyinfo = fl.org_key_for(em.get('sender') or '',
+                                     v.get('org_name') or None)
+            if not keyinfo:
+                continue        # no identifiable org -> no row (by design)
+            org_key, org_domain, org_name = keyinfo
+            text = (f"{em.get('subject') or ''}\n"
+                    f"{em.get('body') or em.get('snippet') or ''}")
+            kids = fl.kid_names_confirmed_in_text(
+                v.get('kid_names') or [], children, text)
+            for kid in (kids or [None]):
+                if self.db.add_ledger_evidence(
+                        user_id=self.user_id, org_key=org_key,
+                        evidence_kind=kind, org_domain=org_domain,
+                        org_name=org_name,
+                        evidence_email_id=em.get('id') or None,
+                        evidence_subject=(em.get('subject') or '')[:300],
+                        evidence_sender=(em.get('sender') or '')[:300],
+                        evidence_date=em.get('date'),
+                        kid_name=kid, source='scan'):
+                    written += 1
+            enrolled_keys.add(org_key)
+        if written:
+            print(f"[SmartScanner] ledger: wrote {written} evidence row(s) "
+                  f"from {len(candidates)} classified email(s)")
 
     @staticmethod
     def _normalize_email(addr: str) -> str:
@@ -2246,9 +2456,45 @@ Return ONLY the JSON, no other text."""
             # SENT/self reasons are overridden; DailyNest/ParentOS brand markers
             # and dev-preview markers still exclude (those are our own sends
             # regardless of a Fwd: prefix).
+            #
+            # SELF_FORWARD_REQUIRES_SELF_RECIPIENT (2026-08-03, default OFF).
+            # A 'Fwd:' subject ALONE was the entire test, and that is not what
+            # a hand-off looks like. Forwarding a work thread to a COLLEAGUE
+            # also lands in SENT with a 'Fwd:' subject, so ordinary work mail
+            # was admitted with the same explicit-hand-off privilege as a
+            # school flyer. Measured on the founder's own account 2026-08-03:
+            # 'Fwd: DMHA Prep And Clinical Framing' produced NINE clinical
+            # work to-dos in a kid digest, plus 'Fwd: TriNetX'. The hole opened
+            # 2026-07-18 with this whitelist; it went unnoticed until she began
+            # forwarding work mail on 2026-07-28.
+            #
+            # The fix narrows the EXISTING rule rather than adding a new one:
+            # a forward is a hand-off only when she addressed it to HERSELF
+            # (or to a DailyNest intake address). Forwarding to a colleague is
+            # her job, not a submission. OFF = the old subject-only test, so
+            # the OFF path is byte-identical.
             is_self_forward = bool(
                 _re_fwd_prefix.match(subject_raw.strip())
             )
+            # `self_email` is required: without it we cannot tell a hand-off
+            # from work mail, and the safe answer is the OLD behavior (admit),
+            # never a silent drop of a real flyer. _self_email_normalized()
+            # genuinely can fail -- it needs a user_id lookup.
+            if (is_self_forward and _self_forward_requires_self_recipient()
+                    and self_email):
+                _to_raw = (email.get('to') or '')
+                _to_l = _to_raw.lower()
+                _addressed_to_self = bool(
+                    self_email and self._normalize_email(_to_raw) == self_email
+                ) or (bool(self_email) and self_email in _to_l)
+                _addressed_to_intake = ('dailynest.io' in _to_l
+                                        or 'dailynest.com' in _to_l)
+                if not (_addressed_to_self or _addressed_to_intake):
+                    is_self_forward = False
+                    print(
+                        f"[Scanner] self-forward NOT a hand-off "
+                        f"(to={_to_raw[:60]!r}): {subject_raw[:60]!r}"
+                    )
 
             reason = None
             if 'dailynest' in subject_lower or 'daily nest' in subject_lower:

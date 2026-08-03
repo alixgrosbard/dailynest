@@ -54,6 +54,8 @@ from database import (
     _grade_int_to_current_grade_text_full,
     grade_label_for,
     _row_signals,
+    undated_event_persist_enabled,
+    _hidden_footer_marketing_sql,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -1415,7 +1417,8 @@ class PostgresDatabase:
                           thread_id: str = '',
                           event_group_id: int = None,
                           date_authority: int = None,
-                          attribution_evidence: str = None) -> str:
+                          attribution_evidence: str = None,
+                          date_stripped: bool = False) -> str:
         """Add a calendar event pending user confirmation. Deliberately
         deferred out of the first pending_events batch (see this file's
         bottom-of-file note) because of this dependency chain — now
@@ -1642,8 +1645,8 @@ class PostgresDatabase:
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
-                    attribution_evidence)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    attribution_evidence, date_stripped)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
@@ -1652,7 +1655,7 @@ class PostgresDatabase:
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
-                 attribution_evidence)
+                 attribution_evidence, 1 if date_stripped else 0)
             )
             if cursor.rowcount == 0:
                 recovery_sql = (
@@ -1907,7 +1910,7 @@ class PostgresDatabase:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
         """Get all upcoming pending events for a user (next 60 days).
         Deduplicates events with similar titles on the same date, and
         filters out events for children the user has not added.
@@ -1919,19 +1922,43 @@ class PostgresDatabase:
         and end_time are both TEXT columns, and Postgres won't compare text
         to date/timestamp without an explicit cast (unlike SQLite's dynamic
         typing, which does the comparison as plain strings either way).
+
+        `as_of` mirrors database.py's parameter of the same name (the
+        parent-local anchor day; NULL = the UTC server day, byte-identical to
+        the pre-parameter behavior). Kept in signature parity deliberately:
+        the digest call sites pass `as_of=`, so a backend cutover with only
+        the SQLite side updated would raise TypeError on every digest.
+
+        UNDATED_EVENT_PERSIST arm mirrors database.get_week_ahead_events: a
+        guard-stripped row (start_time='' AND date_stripped=1) keeps coming
+        back for 30 days -- the same cutoff cleanup_old_records tombstones it
+        at, matching the SQLite side exactly so the two backends never
+        disagree on this window. date_stripped=1 is load-bearing —
+        demote_event_dateless also writes start_time='' and those rows stay
+        out of this set. A confirmed (calendar-added) row is excluded too.
         """
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
+        _undated_arm = ''
+        if undated_event_persist_enabled():
+            _undated_arm = (
+                " OR (COALESCE(start_time, '') = ''"
+                "     AND COALESCE(date_stripped, 0) = 1"
+                "     AND COALESCE(confirmed, 0) = 0"
+                "     AND created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 days')")
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                """SELECT * FROM pending_events
+                f"""SELECT * FROM pending_events
                    WHERE user_id = %s
-                   AND (start_time >= (NOW() AT TIME ZONE 'UTC')::date::text
-                        OR end_time >= (NOW() AT TIME ZONE 'UTC')::date::text)
-                   AND start_time < ((NOW() AT TIME ZONE 'UTC')::date + 61)::text
+                   AND ((start_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text
+                         OR end_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text){_undated_arm})
+                   AND (start_time IS NULL
+                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + 61)::text)
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
-                (user_id,)
+                (user_id, _as_of, _as_of, _as_of)
             )
             rows = [dict(row) for row in cursor.fetchall()]
 
@@ -2270,6 +2297,19 @@ class PostgresDatabase:
                             )
                             return row['item_id']
 
+            # THE UNDATED-MINT INVARIANT, durable half — the Postgres twin of
+            # the block in database.add_action_item. Same helper, same rule, so
+            # the two backends cannot drift on an invariant whose entire failure
+            # mode is invisibility. Gate-checked + fail-open inside the helper
+            # (UNDATED_ACTION_MINT_INVARIANT, default OFF = byte-identical).
+            try:
+                from todo_promotion import resolve_minted_parent_actionable
+                parent_actionable = resolve_minted_parent_actionable(
+                    deadline, parent_actionable)
+            except Exception as _mint_e:      # noqa: BLE001
+                print(f"[DB] undated-mint invariant skipped (non-fatal): "
+                      f"{_mint_e}")
+
             # INSERT — same connection/transaction as the dedup SELECTs
             # above (psycopg2 autocommits at _connection()'s exit, matching
             # database.py's single-connection-per-call atomicity here).
@@ -2496,10 +2536,16 @@ class PostgresDatabase:
 
     def get_open_action_items(self, user_id: str, horizon_days: int = 61,
                               overdue_grace_days: int = 0,
-                              undated_recent_days: int = 30) -> List[Dict]:
+                              undated_recent_days: int = 30,
+                              as_of: str = None) -> List[Dict]:
         """Durable OPEN action items for the holistic briefing, analogous to
         get_week_ahead_events (events). Same §2.4 UTC-anchored translation
-        as get_open_decisions."""
+        as get_open_decisions.
+
+        `as_of` mirrors database.py's parameter of the same name — parent-local
+        anchor day, NULL = the UTC server day (byte-identical to before)."""
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
         rows: List[Dict] = []
         try:
             with self._connection() as conn:
@@ -2513,12 +2559,12 @@ class PostgresDatabase:
                          AND (
                            (deadline IS NOT NULL AND deadline != ''
                             AND date(substr(deadline, 1, 10)) IS NOT NULL
-                            AND date(substr(deadline, 1, 10)) >= (NOW() AT TIME ZONE 'UTC')::date + %s::interval
-                            AND date(substr(deadline, 1, 10)) <= (NOW() AT TIME ZONE 'UTC')::date + %s::interval)
+                            AND date(substr(deadline, 1, 10)) >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + %s::interval
+                            AND date(substr(deadline, 1, 10)) <= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + %s::interval)
                            OR
                            ((deadline IS NULL OR deadline = ''
                              OR date(substr(deadline, 1, 10)) IS NULL)
-                            AND date(substr(created_at::text, 1, 10)) >= (NOW() AT TIME ZONE 'UTC')::date + %s::interval)
+                            AND date(substr(created_at::text, 1, 10)) >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + %s::interval)
                          )
                        ORDER BY
                          CASE WHEN deadline IS NOT NULL
@@ -2527,9 +2573,9 @@ class PostgresDatabase:
                          date(substr(deadline, 1, 10)) ASC,
                          created_at DESC""",
                     (user_id,
-                     f'-{int(overdue_grace_days)} days',
-                     f'+{int(horizon_days)} days',
-                     f'-{int(undated_recent_days)} days'))
+                     _as_of, f'-{int(overdue_grace_days)} days',
+                     _as_of, f'+{int(horizon_days)} days',
+                     _as_of, f'-{int(undated_recent_days)} days'))
                 rows = [dict(r) for r in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_open_action_items failed: {e}")
@@ -3135,6 +3181,8 @@ class PostgresDatabase:
                 'item_date': event.get('date', ''),
                 'source_email_id': event.get('gmail_id', ''),
                 'source_sender': event.get('source_sender', ''),
+                'source_subject': (event.get('source_subject_full')
+                                   or event.get('source_subject') or ''),
                 'memory_type': mtype,
             })
 
@@ -3147,6 +3195,8 @@ class PostgresDatabase:
                 'item_date': item.get('deadline', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -3159,6 +3209,8 @@ class PostgresDatabase:
                 'item_date': change.get('date', ''),
                 'source_email_id': change.get('gmail_id', ''),
                 'source_sender': change.get('source_sender', ''),
+                'source_subject': (change.get('source_subject_full')
+                                   or change.get('source_subject') or ''),
                 'memory_type': 'durable',
             })
 
@@ -3171,6 +3223,8 @@ class PostgresDatabase:
                 'item_date': item.get('date_needed', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -3260,8 +3314,9 @@ class PostgresDatabase:
                 cursor.execute(
                     """INSERT INTO child_history
                        (id, user_id, child_name, item_type, title, detail,
-                        item_date, source_email_id, source_sender, memory_type)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        item_date, source_email_id, source_sender,
+                        source_subject, memory_type)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     (
                         str(uuid.uuid4()),
                         user_id,
@@ -3272,6 +3327,7 @@ class PostgresDatabase:
                         item['item_date'],
                         item['source_email_id'],
                         item.get('source_sender') or '',
+                        item.get('source_subject') or '',
                         item['memory_type'],
                     )
                 )
@@ -3664,9 +3720,60 @@ class PostgresDatabase:
         (inlined, whole-day integer offset per the get_week_ahead_events
         precedent — interval addition would promote date to timestamp) ->
         ((NOW() AT TIME ZONE 'UTC')::date - N)::text, cast to text since
-        it's compared against substr(start_time, 1, 10) (a TEXT column)."""
+        it's compared against substr(start_time, 1, 10) (a TEXT column).
+
+        UNDATED_EVENT_PERSIST third leg — mirrors database.cleanup_old_records:
+        a date_stripped row is TOMBSTONED into the recoverable Hidden footer
+        before it is ever eligible for the dateless hard-delete, so the 21-day
+        render window closing can't quietly destroy it. Not flag-gated (it must
+        keep protecting rows the flag already created after a rollback).
+
+        Also carries the UNREACHABLE-ROW DELETE GUARD
+        (PRESERVE_UNREACHABLE_ACTIONS, default OFF) — the Postgres twin of the
+        block in database.cleanup_old_records. See that docstring for why
+        deleting an undated parent_actionable != 1 row is unrecoverable. The
+        two backends must not drift on this: the SQLite side is what runs today
+        and the Postgres side is what runs after the migration, and the failure
+        mode is silent either way."""
+        _tombstone_sql = (
+            "UPDATE pending_events "
+            "   SET hidden_at = (NOW() AT TIME ZONE 'UTC'), "
+            "       hidden_reason = 'undated_unconfirmed' "
+            " WHERE confirmed = 0 "
+            "   AND (start_time IS NULL OR start_time = '') "
+            "   AND COALESCE(date_stripped, 0) = 1 "
+            "   AND hidden_at IS NULL "
+            "   AND dismissed_at IS NULL "
+            "   AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval")
+        _undated_delete_guard = (
+            " AND (COALESCE(date_stripped, 0) = 0"
+            "      OR (hidden_at IS NOT NULL"
+            f"          AND hidden_at < (NOW() AT TIME ZONE 'UTC')"
+            f"              + INTERVAL '-{int(days)} days'))")
+        _preserve_unreachable = False
+        try:
+            from user_config import env_flag
+            _preserve_unreachable = env_flag('PRESERVE_UNREACHABLE_ACTIONS',
+                                             default_on=False)
+        except Exception as _pe:              # noqa: BLE001
+            print(f"[DB-PG] PRESERVE_UNREACHABLE_ACTIONS read failed "
+                  f"(defaulting OFF): {_pe}")
+        _undated_keep = (
+            " AND (parent_actionable = 1"
+            "      OR hidden_at IS NOT NULL"
+            "      OR dismissed_at IS NOT NULL)"
+        ) if _preserve_unreachable else ""
+
         with self._connection() as conn:
             cursor = conn.cursor()
+            try:
+                if user_id:
+                    cursor.execute(_tombstone_sql + " AND user_id = %s",
+                                   (f'-{days} days', user_id))
+                else:
+                    cursor.execute(_tombstone_sql, (f'-{days} days',))
+            except Exception as e:                    # noqa: BLE001 — fail-open
+                print(f"[cleanup] undated tombstone skipped (non-fatal): {e}")
             if user_id:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -3674,14 +3781,15 @@ class PostgresDatabase:
                     (f'-{days} days', user_id)
                 )
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0 AND user_id = %s
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - 3)::text)
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval)
+                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval
+                            {_undated_delete_guard})
                          )""",
                     (user_id, f'-{days} days')
                 )
@@ -3704,7 +3812,8 @@ class PostgresDatabase:
                                 AND substr(deadline, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - {int(days)})::text)
                             OR ((deadline IS NULL OR deadline = '')
                                 AND done = 0
-                                AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days')
+                                AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                                {_undated_keep})
                           )""",
                     (user_id,)
                 )
@@ -3715,14 +3824,15 @@ class PostgresDatabase:
                     (f'-{days} days',)
                 )
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - 3)::text)
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval)
+                            AND created_at < (NOW() AT TIME ZONE 'UTC') + %s::interval
+                            {_undated_delete_guard})
                          )""",
                     (f'-{days} days',)
                 )
@@ -3744,7 +3854,8 @@ class PostgresDatabase:
                               AND substr(deadline, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - {int(days)})::text)
                           OR ((deadline IS NULL OR deadline = '')
                               AND done = 0
-                              AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days')""",
+                              AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                              {_undated_keep})""",
                 )
 
 
@@ -9758,6 +9869,44 @@ class PostgresDatabase:
             print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
 
+    def get_hidden_family_noise_events(self, days: int = 60, limit: int = 800,
+                                       user_id: str = None) -> list:
+        """Mirrors database.py — currently-hidden EVENTS with hidden_reason
+        exactly 'family_noise', for the FAMILY_NOISE_SUBJECT_RULE A/B replay."""
+        from database import judge_hide_window_start
+        out = []
+        since = judge_hide_window_start(days)
+        if not since:
+            return out
+        _uf = " AND user_id = %s" if user_id else ""
+        _args = [since] + ([user_id] if user_id else []) + [int(limit)]
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT event_id, title, child_name, source_sender,
+                              source_subject, description, activity_type,
+                              start_time, user_id, hidden_at
+                       FROM pending_events
+                       WHERE hidden_reason = 'family_noise'
+                         AND hidden_at IS NOT NULL AND hidden_at >= %s
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT %s""",
+                    _args)
+                for r in cursor.fetchall():
+                    out.append({'event_id': r['event_id'], 'title': r['title'],
+                                'child_name': r['child_name'],
+                                'source_sender': r['source_sender'],
+                                'source_subject': r['source_subject'],
+                                'description': r['description'],
+                                'activity_type': r['activity_type'],
+                                'start_time': r['start_time'],
+                                'user_id': r['user_id'],
+                                'hidden_at': r['hidden_at']})
+        except Exception as e:
+            print(f"[DB] get_hidden_family_noise_events failed: {e}")
+        return out
+
     def get_oldest_judge_relevance_hidden_at(self, user_id: str = None) -> str:
         """Mirrors database.py: the earliest hidden_at across currently-hidden,
         non-dismissed 'judge_relevance' rows, window ignored. '' when none.
@@ -9783,6 +9932,141 @@ class PostgresDatabase:
                 print(f"[DB] get_oldest_judge_relevance_hidden_at "
                       f"({table}) failed: {e}")
         return oldest
+
+    def get_hidden_judge_relevance_actions(self, user_id: str = None,
+                                           limit: int = None,
+                                           after_hidden_at: str = None,
+                                           after_id: str = None) -> list:
+        """Mirrors database.py — the item-1 replay population (ACTION rows
+        still hidden with reason exactly 'judge_relevance'). No lookback
+        window; `(done IS NULL OR done = 0)` matches the render queries;
+        (hidden_at, item_id) cursor pagination, not offset. Fail-safe -> []."""
+        out = []
+        where = [
+            "hidden_reason = 'judge_relevance'",
+            "hidden_at IS NOT NULL",
+            "dismissed_at IS NULL",
+            "(done IS NULL OR done = 0)",
+        ]
+        args = []
+        if user_id:
+            where.append("user_id = %s")
+            args.append(user_id)
+        if after_hidden_at is not None:
+            where.append(
+                "(hidden_at > %s OR (hidden_at = %s AND item_id > %s))")
+            args += [after_hidden_at, after_hidden_at, after_id or '']
+        _lim = ""
+        if limit:
+            _lim = " LIMIT %s"
+            args.append(int(limit))
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT item_id AS id, task AS title, child_name,
+                              source_subject, deadline, hidden_at, user_id
+                       FROM action_items
+                       WHERE {' AND '.join(where)}
+                       ORDER BY hidden_at ASC, item_id ASC{_lim}""",
+                    args)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'action', 'id': r['id'],
+                                'title': r['title'], 'child': r['child_name'],
+                                'subject': r['source_subject'],
+                                'date': r['deadline'],
+                                'hidden_at': str(r['hidden_at'] or ''),
+                                'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_actions failed: {e}")
+        return out
+
+    def count_hidden_judge_relevance_actions(self, user_id: str = None) -> int:
+        """Mirrors database.py: COUNT(*) over the same replay predicate.
+        Fail-safe -> -1 (an unreadable count must never read as 'done')."""
+        try:
+            _uf = " AND user_id = %s" if user_id else ""
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT COUNT(*) FROM action_items
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL
+                         AND dismissed_at IS NULL
+                         AND (done IS NULL OR done = 0){_uf}""",
+                    ([user_id] if user_id else []))
+                row = cursor.fetchone()
+                return int(row[0]) if row else -1
+        except Exception as e:  # noqa: BLE001 — reporting only, never raise
+            print(f"[DB] count_hidden_judge_relevance_actions failed: {e}")
+            return -1
+
+    def unhide_judge_replay_actions(self, targets: list, chunk: int = 200) -> dict:
+        """Mirrors database.py: guarded un-hide of an EXPLICIT list of ACTION
+        rows the railed judge kept. All five guards re-checked inside the
+        UPDATE's own WHERE. Un-hide only; never deletes, never hides, never
+        widens beyond the ids passed in. Fail-open per chunk."""
+        res = {'requested': len(targets or []), 'unhidden': 0,
+               'skipped_not_found': 0, 'skipped_wrong_reason': 0,
+               'skipped_dismissed': 0, 'skipped_done': 0,
+               'skipped_already_clear': 0, 'errors': 0, 'rows': []}
+        targets = list(targets or [])
+        step = max(1, int(chunk or 200))
+        for start in range(0, len(targets), step):
+            batch = targets[start:start + step]
+            try:
+                with self._connection() as conn:
+                    cur = self._dict_cursor(conn)
+                    for t in batch:
+                        rid = t.get('id')
+                        uid = t.get('user_id')
+                        if not rid or not uid:
+                            res['skipped_not_found'] += 1
+                            continue
+                        cur.execute(
+                            "SELECT hidden_at, hidden_reason, dismissed_at, "
+                            "done FROM action_items "
+                            "WHERE item_id = %s AND user_id = %s",
+                            (rid, uid))
+                        row = cur.fetchone()
+                        if row is None:
+                            res['skipped_not_found'] += 1
+                            continue
+                        if row['dismissed_at'] is not None:
+                            res['skipped_dismissed'] += 1
+                            continue
+                        if row['done']:
+                            res['skipped_done'] += 1
+                            continue
+                        if row['hidden_reason'] is None and row['hidden_at'] is None:
+                            res['skipped_already_clear'] += 1
+                            continue
+                        if row['hidden_reason'] != 'judge_relevance' \
+                                or row['hidden_at'] is None:
+                            res['skipped_wrong_reason'] += 1
+                            continue
+                        cur.execute(
+                            "UPDATE action_items SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "WHERE item_id = %s AND user_id = %s "
+                            "  AND hidden_reason = 'judge_relevance' "
+                            "  AND hidden_at IS NOT NULL "
+                            "  AND dismissed_at IS NULL "
+                            "  AND (done IS NULL OR done = 0)",
+                            (datetime.now(), rid, uid))
+                        if cur.rowcount > 0:
+                            res['unhidden'] += 1
+                            res['rows'].append(
+                                {'id': rid, 'user_id': uid,
+                                 'title': t.get('title'),
+                                 'reason': t.get('reason')})
+                        else:
+                            res['skipped_wrong_reason'] += 1
+                    # _connection() commits on clean exit / rolls back on error.
+            except Exception as e:    # noqa: BLE001 — one chunk must not abort
+                res['errors'] += 1
+                print(f"[judge-replay] chunk failed (rows unchanged): {e}")
+        return res
 
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
         """§2.24 catalog: the LIKE 'judge_relevance:%' pattern is doubled to
@@ -9879,12 +10163,15 @@ class PostgresDatabase:
         return res
 
     def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+        # Same asymmetry as the SQLite backend, via the SHARED fragment helper
+        # so the two cannot drift on which hides stay recoverable:
+        # MARKETING_EVENTS_IN_HIDDEN_FOOTER drops the exclusion for EVENTS only.
         out = {'events': [], 'actions': []}
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    """SELECT event_id, title, start_time, end_time, child_name,
+                    f"""SELECT event_id, title, start_time, end_time, child_name,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id, description
                        FROM pending_events
@@ -9892,7 +10179,7 @@ class PostgresDatabase:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= %s
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {_hidden_footer_marketing_sql('event')}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -9910,6 +10197,7 @@ class PostgresDatabase:
                         'gmail_id': row['source_email_id'],
                         'description': row['description'],
                     })
+                # ACTIONS: exclusion stays in BOTH flag states (see database.py).
                 cursor.execute(
                     """SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,

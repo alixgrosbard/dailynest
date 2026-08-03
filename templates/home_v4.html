@@ -436,6 +436,14 @@
     {# ===== 1. YOUR FAMILY (kid cards lead) ===== #}
     <div class="home4-eyebrow">Your family</div>
 
+    {# GRADE PROMPT CARD (roadmap item 3, 2026-08-03). One shared partial,
+       also included by home_v4_kids.html — see that file for why. #}
+    {% if grade_prompt_kids %}
+    {% with grade_card_class = 'home4-card' %}
+    {% include 'partials/grade_prompt_card.html' %}
+    {% endwith %}
+    {% endif %}
+
     {% for k in home_kid_cards %}
     {# Whole card links to the settings kid editor (name, grade, school,
        class, keywords, camp). Color avatar + tinted grade pill use the kid's

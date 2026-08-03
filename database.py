@@ -450,6 +450,56 @@ def _reason_is_floored(reason: str) -> bool:
     return False
 
 
+def _marketing_events_in_hidden_footer_enabled() -> bool:
+    """Default-OFF flag (MARKETING_EVENTS_IN_HIDDEN_FOOTER).
+
+    get_hidden_items_for_user_since excludes hidden_reason='marketing_sender'
+    from the recoverable Hidden footer for BOTH events and actions. The B-19
+    rationale (see the resurrect table below) is "bulk mail re-sends by nature;
+    repetition is the medium" — a retailer promo re-arrives daily and would
+    spam the footer. That reasoning still holds for TO-DOS.
+
+    It does not hold for EVENTS. Measured 2026-08-02: 226 events across 26
+    users were hidden marketing_sender in 60 days; a 50% hand-read says 12.4%
+    of them are real (rain-make-up deadlines on paid camp registrations, a
+    birthday party, camp week starts). Those ~28 real events are hidden with NO
+    customer-visible recovery path at all, which on the event path is a silent
+    loss — the cardinal sin. The dual-use sender is why no sender rule can fix
+    it upstream: the same address (`offers@centralparktenniscenter.com`) sends
+    both the promos and the operational deadline.
+
+    ON = the EVENTS query drops that one predicate, so a marketing_sender-
+    hidden event appears in the collapsed "we hid the following" footer with
+    its reason and is recoverable via the existing signed-unhide link. The
+    ACTIONS query keeps the exclusion in BOTH flag states — the founder's own
+    asymmetry ("to-dos are less important than events; filter to-dos tighter,
+    events need to be perfect") applied to an existing predicate.
+
+    NOTHING enters the digest body either way. The footer is a count plus a
+    Review link; the body gains a number, not a row. Measured cost: 226 rows /
+    60 days / 26 users = 0.14 footer rows per user per day.
+
+    Read at call time so a Render env flip takes effect on the next digest with
+    no redeploy. OFF = today's behavior exactly."""
+    import os as _os
+    return (_os.environ.get('MARKETING_EVENTS_IN_HIDDEN_FOOTER', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _hidden_footer_marketing_sql(kind: str) -> str:
+    """The marketing_sender exclusion fragment for get_hidden_items_for_user_since,
+    shared by the SQLite and Postgres backends so they cannot drift on which
+    hides are recoverable. Returns '' only for kind='event' with the flag ON.
+
+    Fail-open to today's behavior (keep the exclusion) if the flag read raises."""
+    try:
+        if kind == 'event' and _marketing_events_in_hidden_footer_enabled():
+            return ''
+    except Exception as e:
+        print(f"[DB] hidden-footer marketing flag read failed: {e}")
+    return "AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')"
+
+
 def _dedup_resurrect_machine_hides_enabled() -> bool:
     """Default-OFF flag (DEDUP_RESURRECT_MACHINE_HIDES). The Aug 14 tombstone
     incident (2026-07-30): storage-time dedup in add_pending_event /
@@ -475,6 +525,34 @@ def _dedup_resurrect_machine_hides_enabled() -> bool:
     no redeploy. OFF = byte-identical to today (the swallow)."""
     import os as _os
     return (_os.environ.get('DEDUP_RESURRECT_MACHINE_HIDES', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def undated_event_persist_enabled() -> bool:
+    """UNDATED_EVENT_PERSIST (default OFF). The one gate for the "shown once,
+    then gone" class: when a guard cannot trust an event's date it strips the
+    date and marks `_date_stripped`, the digest renders it ONCE under "Date to
+    confirm" (digest_sender._v2_render_undated_block), and then main.py's
+    persist loop SKIPS it because the date is empty. No pending_events row is
+    ever created, so the item has no event_id, cannot reach the Hidden footer,
+    cannot be un-hidden, and can never re-enter a later digest — the source
+    email is already in processed_emails and is never re-parsed. A parent who
+    doesn't open that one digest never sees the item again.
+
+    ON, the persist loops keep the row with start_time='' (the shape
+    forward_in.py:575-586 already ships for the forward/SMS path), stamp
+    pending_events.date_stripped=1, and the row keeps resurfacing under "Date
+    to confirm" for 30 days -- matching cleanup_old_records' own 30-day
+    tombstone cutoff exactly, so there is no gap between "still carried in
+    the digest" and "tombstoned into the recoverable Hidden footer" (redteam
+    finding: a 21-day carry against a 30-day tombstone left days 21-30
+    invisible in every surface).
+
+    Read at call time so a Render env flip needs no redeploy. OFF = no
+    date_stripped rows are written, every gate below is inert, and rendered
+    output is byte-identical."""
+    import os as _os
+    return (_os.environ.get('UNDATED_EVENT_PERSIST', '') or '') \
         .strip().lower() in ('1', 'true', 'yes', 'on')
 
 
@@ -1069,6 +1147,23 @@ class Database:
             # refresh, not a once-nightly sweep.
             try:
                 cursor.execute("ALTER TABLE users ADD COLUMN signup_confirmation_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # GRADE ASK (2026-08-03, roadmap item 3). Two one-shot trackers,
+            # same idiom as the rescue-email columns above:
+            #   grade_ask_sent_at — the one-tap "what grade is X in this
+            #     school year" email went out; a parent is never asked twice
+            #     (checked by /admin/send-grade-ask before ANY send).
+            #   grade_prompt_dismissed_at — the parent dismissed the
+            #     dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED);
+            #     permanent dismiss, mirrors kids_nudge_dismissed_at.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN grade_ask_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN grade_prompt_dismissed_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
@@ -1815,6 +1910,20 @@ class Database:
             # junk-regex catches raw-dump rows regardless of sender.
             try:
                 cursor.execute("ALTER TABLE child_history ADD COLUMN source_sender TEXT")
+            except sqlite3.OperationalError:
+                pass
+
+            # source_subject on child_history (2026-08-03): the pending_events
+            # backfill (script + nightly cron) could not carry provenance
+            # forward because this table stored the sender but not the
+            # subject — the subject drives the "See email" affordance and the
+            # subject-derived org name. Additive; pre-migration rows stay NULL
+            # and fall back to add_pending_event's processed_emails stitcher
+            # exactly as before. No backfill: the subject for those rows is
+            # not recoverable from any table. Populated going forward by
+            # save_history_items.
+            try:
+                cursor.execute("ALTER TABLE child_history ADD COLUMN source_subject TEXT")
             except sqlite3.OperationalError:
                 pass
 
@@ -2693,6 +2802,71 @@ class Database:
                 "ON sender_kid_signals(user_id, created_at DESC)"
             )
 
+            # family_ledger — THE RELATIONSHIP LEDGER (2026-08-03). One row per
+            # PIECE OF EVIDENCE that this family has a real relationship with an
+            # organization. Not a rollup: membership is EXISTS(unrevoked
+            # enrollment-grade row), so one receipt outweighs fifty newsletters
+            # by construction, with no threshold, no decay, and no aggregator.
+            #
+            # evidence_kind:
+            #   payment      money moved from the family to the org
+            #   registration the org confirms the family/child holds a spot
+            #   waiver       the family signed something (waiver, policy, forms)
+            #   assignment   the org placed the child in a unit (class/bunk/team)
+            #   mention      NOT enrollment-grade; only completes kid binding
+            # The first four are ENROLLMENT-GRADE: any ONE proves the family tie.
+            #
+            # kid_name NULL is the DEFAULT and is meaningful: the family uses
+            # this org, but no email has ever named which child. Program mail
+            # then SHOWS UNLABELED. A name is only ever written from a literal
+            # registered-name match — never from a model's guess.
+            #
+            # user_id = the inbox the evidence arrived in (audit + revoke).
+            # household_id = the read key: a co-parent's receipt must inform
+            # both digests. Reads union the household; writes stamp both.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS family_ledger (
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id           TEXT NOT NULL,
+                    household_id      TEXT,
+                    org_key           TEXT NOT NULL,
+                    org_domain        TEXT,
+                    org_name          TEXT,
+                    evidence_kind     TEXT NOT NULL,
+                    evidence_email_id TEXT,
+                    evidence_subject  TEXT,
+                    evidence_sender   TEXT,
+                    evidence_date     TIMESTAMP,
+                    kid_name          TEXT,
+                    strength          REAL NOT NULL DEFAULT 1.0,
+                    source            TEXT NOT NULL DEFAULT 'scan',
+                    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    revoked_at        TIMESTAMP,
+                    revoked_reason    TEXT
+                )
+            """)
+            # Idempotency. SQLite treats NULLs as DISTINCT in a UNIQUE
+            # constraint, so a table-level UNIQUE would let a re-run duplicate
+            # every kid_name-NULL row (the common case). COALESCE in an
+            # expression index closes that. Precedent: idx_pending_events_dedup
+            # uses the same technique.
+            try:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_family_ledger_dedup "
+                    "ON family_ledger(user_id, org_key, evidence_kind, "
+                    "  COALESCE(evidence_email_id,''), COALESCE(kid_name,''))"
+                )
+            except Exception as e:
+                print(f"[DB Migration] family_ledger dedup index warning: {e}")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_family_ledger_read "
+                "ON family_ledger(household_id, revoked_at)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_family_ledger_user "
+                "ON family_ledger(user_id, org_key, revoked_at)"
+            )
+
             # admin_actions audit trail. Every call to a tightly-scoped
             # admin endpoint logs here so we have forensic visibility
             # into who-touched-what when scope expands beyond the
@@ -2791,6 +2965,21 @@ class Database:
             try:
                 cursor.execute("ALTER TABLE action_items ADD COLUMN date_authority INTEGER")
                 print("[DB Migration] Added date_authority column to action_items")
+            except sqlite3.OperationalError:
+                pass
+            # date_stripped (2026-08-03, UNDATED_EVENT_PERSIST): 1 iff this row
+            # was persisted with an EMPTY start_time because a guard stripped a
+            # date it could not trust (date_provenance.strip_guessed_dates /
+            # demote_implausible_session_dates / claude_parser
+            # ._mark_event_date_to_confirm). It is the DISCRIMINATOR that keeps
+            # this class apart from the OTHER empty-start_time population:
+            # demote_event_dateless() also writes start_time='' and those rows
+            # are deliberately out of the week-ahead set. Additive; existing
+            # rows read 0, so every gate below is inert until the flag writes a 1.
+            try:
+                cursor.execute(
+                    "ALTER TABLE pending_events ADD COLUMN date_stripped INTEGER DEFAULT 0")
+                print("[DB Migration] Added date_stripped column to pending_events")
             except sqlite3.OperationalError:
                 pass
             try:
@@ -5135,6 +5324,35 @@ class Database:
             conn.commit()
             return cursor.rowcount > 0
 
+    # ---- GRADE ASK one-shot trackers (2026-08-03, roadmap item 3) ----
+
+    def mark_grade_ask_sent(self, user_id: str) -> bool:
+        """Stamp users.grade_ask_sent_at — claimed atomically (WHERE IS
+        NULL) so a double-fired admin execute can't send twice. Returns
+        True only when THIS call claimed the send."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET grade_ask_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND grade_ask_sent_at IS NULL",
+                (user_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def mark_grade_prompt_dismissed(self, user_id: str) -> bool:
+        """Stamp users.grade_prompt_dismissed_at — the dashboard grade
+        prompt card's permanent dismiss."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET grade_prompt_dismissed_at = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
+                (user_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     # ---- September grade AUTO-ADVANCE (admin batch) ----
 
     # How recently a grade_advanced_at stamp counts as "already advanced this
@@ -6474,7 +6692,8 @@ class Database:
                           thread_id: str = '',
                           event_group_id: int = None,
                           date_authority: int = None,
-                          attribution_evidence: str = None) -> str:
+                          attribution_evidence: str = None,
+                          date_stripped: bool = False) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -6486,6 +6705,13 @@ class Database:
         under the registered kid's canonical name ("Vivienne"). Prevents
         the Kid Timeline and On Deck picker from fragmenting across name
         variants of the same kid.
+
+        date_stripped (UNDATED_EVENT_PERSIST, 2026-08-03): pass True ONLY when
+        start_time is '' because a guard stripped a date it could not trust.
+        Stamps pending_events.date_stripped=1, which is what separates this row
+        from the OTHER empty-start_time population (demote_event_dateless), so
+        get_week_ahead_events can resurface it without dragging demoted rows
+        back in. Default False = today's behavior exactly.
         """
         if user_id and child_name:
             child_name = self._canonicalize_for_write(
@@ -6493,12 +6719,18 @@ class Database:
             )
 
         # Source stitcher: when source_email_id is present but the caller
-        # didn't pass subject/sender (e.g. the child_history -> pending_events
-        # backfill, which reads from a table that doesn't store those
-        # columns), fill them from processed_emails. Makes downstream
-        # source-aware logic (dedup, "See email" links, school routing
-        # validator) work uniformly regardless of which caller path
-        # produced the row.
+        # didn't pass subject/sender, fill them from processed_emails.
+        # Originally built as a workaround for the child_history ->
+        # pending_events backfill when that table stored NEITHER column.
+        # That is no longer true: child_history gained source_sender
+        # (mid-2026 migration) and source_subject (2026-08-03), and the
+        # backfill callers carry both forward under BACKFILL_PROVENANCE_CARRY
+        # (see scripts/backfill_pending_events_from_child_history.py:
+        # orphan_event_kwargs). This stitcher is now a FALLBACK for
+        # pre-migration history rows and for any caller that passes nothing.
+        # Makes downstream source-aware logic (dedup, "See email" links,
+        # school routing validator) work uniformly regardless of which
+        # caller path produced the row.
         if user_id and source_email_id and (not source_subject or not source_sender):
             try:
                 with self._connection() as conn:
@@ -6793,15 +7025,15 @@ class Database:
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
-                    attribution_evidence)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    attribution_evidence, date_stripped)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
-                 attribution_evidence)
+                 attribution_evidence, 1 if date_stripped else 0)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -7227,26 +7459,66 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
         """
         Get all upcoming pending events for a user (next 60 days).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
+
+        `as_of` ('YYYY-MM-DD', optional): the day this window is anchored on.
+        Defaults to `date('now')` — the SERVER clock, UTC on Render — which is
+        what every caller got before this parameter existed. That default is
+        wrong for an evening digest: UTC is never behind a US timezone, so
+        between the UTC rollover in the parent's zone and her local midnight
+        `date('now')` is already tomorrow and every event dated TODAY is
+        dropped here, before the renderer's (correct, per-user) bucketing can
+        see it — a silent loss with no Hidden-footer entry, because the row is
+        never selected. Digest callers pass the parent's local day. Anything
+        that isn't a valid ISO day is ignored (see time_utils.normalize_as_of):
+        a bad value must never turn into a NULL comparison that drops
+        everything.
+
+        UNDATED_EVENT_PERSIST (default OFF) adds ONE more arm: a row whose date
+        a guard stripped (start_time='' AND date_stripped=1) keeps coming back
+        for 30 days -- the same cutoff cleanup_old_records tombstones it at, so
+        it renders under "Date to confirm" on every digest up to the day it is
+        tombstoned into the Hidden footer, with no dead zone in between. Same
+        idiom get_open_action_items already ships for undated ACTIONS
+        (undated_recent_days). The date_stripped=1 predicate is load-bearing:
+        demote_event_dateless() also writes start_time='', and those rows are
+        deliberately OUT of this set. A confirmed (calendar-added) row is
+        excluded too -- once she's added it, it should stop nagging her to
+        confirm a date. This arm's created_at check is a real wall-clock age,
+        not the digest's as_of day, so it is left on datetime('now') on purpose.
+        OFF, no row carries date_stripped=1 and the arm is not even in the SQL.
         """
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
+        _undated_arm = ''
+        if undated_event_persist_enabled():
+            _undated_arm = (
+                " OR (COALESCE(start_time, '') = ''"
+                "     AND COALESCE(date_stripped, 0) = 1"
+                "     AND COALESCE(confirmed, 0) = 0"
+                "     AND created_at >= datetime('now', '-30 days'))")
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute(
-                """SELECT * FROM pending_events
+            # Plain string concatenation, not an f-string -- _as_of is bound
+            # ONLY via the `?` placeholders below. _undated_arm is a static,
+            # flag-selected literal with no interpolated value of its own
+            # (test_as_of_is_not_interpolated_into_the_sql_text guards this).
+            query = ("""SELECT * FROM pending_events
                    WHERE user_id = ?
-                   AND (start_time >= date('now') OR end_time >= date('now'))
-                   AND start_time < date('now', '+61 days')
+                   AND ((start_time >= date(COALESCE(?, 'now'))
+                         OR end_time >= date(COALESCE(?, 'now')))""" + _undated_arm + """)
+                   AND (start_time IS NULL
+                        OR start_time < date(COALESCE(?, 'now'), '+61 days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
-                   ORDER BY start_time ASC""",
-                (user_id,)
-            )
+                   ORDER BY start_time ASC""")
+            cursor.execute(query, (user_id, _as_of, _as_of, _as_of))
             rows = [dict(row) for row in cursor.fetchall()]
 
         # Dedupe by (date, normalized_title) — keep the row with the longest description
@@ -7559,6 +7831,30 @@ class Database:
                                 row['item_id'])
                             return row['item_id']
 
+            # THE UNDATED-MINT INVARIANT, durable half (2026-08-03,
+            # UNDATED_ACTION_MINT_INVARIANT, default OFF). A row written UNDATED
+            # with no parent_actionable decision on it is UNREACHABLE: an
+            # undated action renders only when
+            # todo_promotion.on_your_list_member passes it, and that requires
+            # parent_actionable == '1', so a NULL is treated exactly like a
+            # deliberate 0 even though nobody decided anything. Not hidden, no
+            # hidden_reason, absent from the Hidden footer and every count.
+            # This is the ONE place that covers the producers which never pass
+            # through parse_emails: the items_to_bring persist loops (which have
+            # no such field by construction), forward-in/SMS ingest (whose
+            # dedicated prompt omits the field entirely), the initial scan, and
+            # the reparse endpoint. Fills an ABSENCE only — an explicit 0 is a
+            # real verdict and survives untouched, exactly as
+            # repair_availability_actionable already draws that line.
+            # Gate-checked + fail-open inside the helper; OFF is byte-identical.
+            try:
+                from todo_promotion import resolve_minted_parent_actionable
+                parent_actionable = resolve_minted_parent_actionable(
+                    deadline, parent_actionable)
+            except Exception as _mint_e:      # noqa: BLE001
+                print(f"[DB] undated-mint invariant skipped (non-fatal): "
+                      f"{_mint_e}")
+
             # INSERT — same connection so the dedup SELECTs and the
             # INSERT are one atomic unit.
             cursor.execute(
@@ -7805,7 +8101,8 @@ class Database:
 
     def get_open_action_items(self, user_id: str, horizon_days: int = 61,
                               overdue_grace_days: int = 0,  # no grace: a past-deadline to-do never surfaces (founder, 2026-06-02)
-                              undated_recent_days: int = 30) -> List[Dict]:
+                              undated_recent_days: int = 30,
+                              as_of: str = None) -> List[Dict]:
         """Durable OPEN action items for the holistic briefing, analogous to
         get_week_ahead_events (events). The per-email pipeline's action_items
         were never fed to the new system, so deadline-bound to-dos (e.g. a
@@ -7814,7 +8111,19 @@ class Database:
         PLUS undated items created within undated_recent_days (deadline-less
         RSVPs/forms). Unlike get_open_decisions this has NO glance LIMIT and a
         wider horizon. Child-filtered with parity to get_week_ahead_events.
-        Read-only; fail-safe (returns [] on any error)."""
+        Read-only; fail-safe (returns [] on any error).
+
+        `as_of` ('YYYY-MM-DD', optional): the day the window is anchored on,
+        same contract and same reason as get_week_ahead_events. It matters
+        most here because `overdue_grace_days` is 0 by deliberate founder
+        rule, so there is nothing to absorb a one-day skew: on a server date
+        one day ahead of the parent, a to-do due TODAY reads as overdue and
+        vanishes. (Its near-twin get_open_decisions runs the same expression
+        but with a 3-day grace, which is the only thing standing between it
+        and this defect.) Defaults to `date('now')` = server clock, byte-
+        identical to the pre-parameter behavior."""
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
         rows: List[Dict] = []
         try:
             with self._connection() as conn:
@@ -7829,12 +8138,12 @@ class Database:
                          AND (
                            (deadline IS NOT NULL AND deadline != ''
                             AND date(substr(deadline, 1, 10)) IS NOT NULL
-                            AND date(substr(deadline, 1, 10)) >= date('now', ?)
-                            AND date(substr(deadline, 1, 10)) <= date('now', ?))
+                            AND date(substr(deadline, 1, 10)) >= date(COALESCE(?, 'now'), ?)
+                            AND date(substr(deadline, 1, 10)) <= date(COALESCE(?, 'now'), ?))
                            OR
                            ((deadline IS NULL OR deadline = ''
                              OR date(substr(deadline, 1, 10)) IS NULL)
-                            AND date(substr(created_at, 1, 10)) >= date('now', ?))
+                            AND date(substr(created_at, 1, 10)) >= date(COALESCE(?, 'now'), ?))
                          )
                        ORDER BY
                          CASE WHEN deadline IS NOT NULL
@@ -7843,9 +8152,9 @@ class Database:
                          date(substr(deadline, 1, 10)) ASC,
                          created_at DESC""",
                     (user_id,
-                     f'-{int(overdue_grace_days)} days',
-                     f'+{int(horizon_days)} days',
-                     f'-{int(undated_recent_days)} days'))
+                     _as_of, f'-{int(overdue_grace_days)} days',
+                     _as_of, f'+{int(horizon_days)} days',
+                     _as_of, f'-{int(undated_recent_days)} days'))
                 rows = [dict(r) for r in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_open_action_items failed: {e}")
@@ -9163,6 +9472,160 @@ class Database:
             print(f"[auto_bind_sender_from_signals] failed: {e}")
             return False
 
+    # ============ FAMILY LEDGER (the Relationship Ledger) ============
+    # Append-only evidence rows; membership = EXISTS(unrevoked enrollment-grade
+    # row). Reads union the household (a co-parent's receipt informs both
+    # digests); writes are per-user with the household stamped. No aggregator,
+    # no decay, no automatic revoker — contradiction is a human act
+    # (/admin/ledger/revoke). See family_ledger.py for org identity.
+
+    # Kept in sync with family_ledger.ENROLLMENT_GRADE_KINDS (the canonical
+    # definition); the literal exists so a DB read never depends on an import.
+    _LEDGER_ENROLLMENT_KINDS = ('payment', 'registration', 'waiver',
+                                'assignment')
+
+    def _household_user_ids(self, user_id: str):
+        """(household_id, [member user_ids]) for reads that must union the
+        household. A solo/unbackfilled user gets (None-or-hh, [user_id]).
+        Fail-open to the single user."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT household_id FROM users WHERE id = ?",
+                    (user_id,)).fetchone()
+                hh = row[0] if row else None
+                if not hh:
+                    return None, [user_id]
+                ids = [r[0] for r in conn.execute(
+                    "SELECT id FROM users WHERE household_id = ?",
+                    (hh,)).fetchall()]
+                return hh, (ids or [user_id])
+        except Exception as e:
+            print(f"[ledger] household resolve failed (fail-open solo): {e}")
+            return None, [user_id]
+
+    def add_ledger_evidence(self, user_id: str, org_key: str,
+                            evidence_kind: str, org_domain: str = None,
+                            org_name: str = None, evidence_email_id: str = None,
+                            evidence_subject: str = None,
+                            evidence_sender: str = None, evidence_date=None,
+                            kid_name: str = None, strength: float = None,
+                            source: str = 'scan') -> bool:
+        """Append one evidence row. Idempotent via idx_family_ledger_dedup
+        (INSERT OR IGNORE), so re-runs of a seed/backfill/scan never duplicate.
+        Returns True only when a NEW row was inserted. kid_name must already be
+        a literal registered-name match — this method never validates a guess
+        into a fact, it only stores what the caller proved. Fail-soft False."""
+        if not user_id or not org_key or not evidence_kind:
+            return False
+        try:
+            hh, _ = self._household_user_ids(user_id)
+            if strength is None:
+                strength = {'payment': 1.0, 'registration': 1.0,
+                            'waiver': 0.9, 'assignment': 0.9,
+                            'mention': 0.2}.get(evidence_kind, 0.2)
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """INSERT OR IGNORE INTO family_ledger
+                       (user_id, household_id, org_key, org_domain, org_name,
+                        evidence_kind, evidence_email_id, evidence_subject,
+                        evidence_sender, evidence_date, kid_name, strength,
+                        source)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (user_id, hh, org_key, org_domain, org_name,
+                     evidence_kind, evidence_email_id, evidence_subject,
+                     evidence_sender, evidence_date,
+                     (kid_name or None), strength, source))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[ledger] add_ledger_evidence failed: {e}")
+            return False
+
+    def get_ledger_entries_for_user(self, user_id: str,
+                                    include_revoked: bool = False):
+        """Every ledger evidence row visible to this user's HOUSEHOLD (union of
+        member user_ids), unrevoked by default. Fail-open []."""
+        if not user_id:
+            return []
+        try:
+            _, ids = self._household_user_ids(user_id)
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                ph = ','.join(['?'] * len(ids))
+                q = (f"SELECT * FROM family_ledger WHERE user_id IN ({ph}) "
+                     + ("" if include_revoked else "AND revoked_at IS NULL ")
+                     + "ORDER BY org_key, created_at")
+                return [dict(r) for r in conn.execute(q, ids).fetchall()]
+        except Exception as e:
+            print(f"[ledger] get_ledger_entries_for_user failed: {e}")
+            return []
+
+    def family_uses_org(self, user_id: str, org_key: str) -> bool:
+        """The Ledger membership test: does ANY unrevoked ENROLLMENT-GRADE row
+        exist for this org in this household? One receipt beats fifty mentions
+        by construction. Fail-open False (= no grant)."""
+        if not user_id or not org_key:
+            return False
+        try:
+            _, ids = self._household_user_ids(user_id)
+            with self._connection() as conn:
+                ph = ','.join(['?'] * len(ids))
+                kph = ','.join(['?'] * len(self._LEDGER_ENROLLMENT_KINDS))
+                row = conn.execute(
+                    f"SELECT 1 FROM family_ledger WHERE user_id IN ({ph}) "
+                    f"AND org_key = ? AND revoked_at IS NULL "
+                    f"AND evidence_kind IN ({kph}) LIMIT 1",
+                    ids + [org_key] + list(self._LEDGER_ENROLLMENT_KINDS),
+                ).fetchone()
+                return row is not None
+        except Exception as e:
+            print(f"[ledger] family_uses_org failed: {e}")
+            return False
+
+    def ledger_kid_for_org(self, user_id: str, org_key: str):
+        """The ONE kid bound to this org, or None. Returns a name only when the
+        household's unrevoked rows for the org name EXACTLY ONE distinct kid —
+        ambiguity abstains (2+ kids -> None), absence abstains (0 -> None).
+        Never returns 'Family'/'Both'/'Unknown'. Fail-open None."""
+        if not user_id or not org_key:
+            return None
+        try:
+            _, ids = self._household_user_ids(user_id)
+            with self._connection() as conn:
+                ph = ','.join(['?'] * len(ids))
+                rows = conn.execute(
+                    f"SELECT DISTINCT kid_name FROM family_ledger "
+                    f"WHERE user_id IN ({ph}) AND org_key = ? "
+                    f"AND revoked_at IS NULL AND kid_name IS NOT NULL "
+                    f"AND kid_name != ''",
+                    ids + [org_key]).fetchall()
+                names = [r[0] for r in rows if r[0]]
+                return names[0] if len(names) == 1 else None
+        except Exception as e:
+            print(f"[ledger] ledger_kid_for_org failed: {e}")
+            return None
+
+    def revoke_ledger_entry(self, entry_id, reason: str = None) -> bool:
+        """Soft-revoke one evidence row (sets revoked_at + reason). Never
+        deletes — 'permanent until contradicted' means the contradiction is
+        recorded, not erased. Returns True when a live row was revoked."""
+        if not entry_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE family_ledger SET revoked_at = CURRENT_TIMESTAMP, "
+                    "revoked_reason = ? WHERE id = ? AND revoked_at IS NULL",
+                    ((reason or 'admin_revoke'), entry_id))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception as e:
+            print(f"[ledger] revoke_ledger_entry failed: {e}")
+            return False
+
     # ============ DISMISS (smart per-event hide) ============
     # Soft-delete on pending_events + a separate signals table for the
     # learning loop. Dismissals are reversible (clear dismissed_at).
@@ -9823,6 +10286,55 @@ class Database:
             print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
 
+    def get_hidden_family_noise_events(self, days: int = 60, limit: int = 800,
+                                       user_id: str = None) -> list:
+        """READ-ONLY: currently-hidden EVENTS hidden with reason EXACTLY
+        'family_noise' within the last `days`. Powers the
+        FAMILY_NOISE_SUBJECT_RULE A/B replay
+        (/admin/family-noise-replay) — the only thing that can size that
+        flag's blast radius, because a prompt change cannot be unit-tested.
+
+        Events only on purpose: the unattributed-visibility finding is about
+        events ("to-dos are less important than events"), and pending_events is
+        where the 671 rows live. Fail-safe -> whatever was collected.
+
+        Shapes each row the way family_filters expects (title / activity_type /
+        source_sender), so the replay can feed them straight back through
+        deterministic_verdict + the residue classifier."""
+        out = []
+        since = judge_hide_window_start(days)
+        if not since:
+            return out
+        _uf = " AND user_id = ?" if user_id else ""
+        _args = [since] + ([user_id] if user_id else []) + [int(limit)]
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT event_id, title, child_name, source_sender,
+                              source_subject, description, activity_type,
+                              start_time, user_id, hidden_at
+                       FROM pending_events
+                       WHERE hidden_reason = 'family_noise'
+                         AND hidden_at IS NOT NULL AND hidden_at >= ?
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT ?""",
+                    _args)
+                for r in cursor.fetchall():
+                    out.append({'event_id': r['event_id'], 'title': r['title'],
+                                'child_name': r['child_name'],
+                                'source_sender': r['source_sender'],
+                                'source_subject': r['source_subject'],
+                                'description': r['description'],
+                                'activity_type': r['activity_type'],
+                                'start_time': r['start_time'],
+                                'user_id': r['user_id'],
+                                'hidden_at': r['hidden_at']})
+        except Exception as e:
+            print(f"[DB] get_hidden_family_noise_events failed: {e}")
+        return out
+
     def get_oldest_judge_relevance_hidden_at(self, user_id: str = None) -> str:
         """READ-ONLY: the EARLIEST hidden_at across every currently-hidden,
         non-dismissed row hidden with reason exactly 'judge_relevance', ignoring
@@ -9947,6 +10459,191 @@ class Database:
             except Exception as e:    # noqa: BLE001 — one chunk must not abort
                 res['errors'] += 1
                 print(f"[participant-unhide] chunk failed (rows unchanged): {e}")
+        return res
+
+    def get_hidden_judge_relevance_actions(self, user_id: str = None,
+                                           limit: int = None,
+                                           after_hidden_at: str = None,
+                                           after_id: str = None) -> list:
+        """READ-ONLY: the item-1 replay population — ACTION rows still hidden
+        with reason EXACTLY 'judge_relevance' (~585 fleet-wide as of
+        2026-08-03). NO lookback window on purpose, unlike
+        get_hidden_judge_relevance_rows: the population predicate is the whole
+        contract and a windowed default would silently leave the oldest hides
+        out of the replay.
+
+        Predicate: hidden_reason='judge_relevance' AND hidden_at IS NOT NULL
+        AND dismissed_at IS NULL AND (done IS NULL OR done = 0). The done half
+        matches the RENDER queries (get_open_decisions:7746 /
+        get_open_action_items:7811) rather than a bare `done = 0`: those two
+        were written defensively because NULLs exist in this column, and a
+        `done = 0` predicate would make a done-IS-NULL row invisible to both
+        this SELECT and the companion COUNT — hidden forever while the
+        remaining-count reported zero of them (gotcha #1's shape, narrower).
+        The write guard is unaffected either way: NULL fails `done = 0` there,
+        which fails CLOSED.
+
+        Ordered oldest-hide-first, tie-broken by item_id, and paginated by an
+        (after_hidden_at, after_id) CURSOR rather than an offset. Rows the
+        replay keeps leave the population, so an offset would shift under a
+        second run; a cursor cannot. Without pagination successive &limit runs
+        just re-walk the same already-judged drops/errors, which is what made
+        the 'test on 50 then widen' rollout impossible.
+
+        Fail-safe -> whatever was collected (empty on error)."""
+        out = []
+        where = [
+            "hidden_reason = 'judge_relevance'",
+            "hidden_at IS NOT NULL",
+            "dismissed_at IS NULL",
+            "(done IS NULL OR done = 0)",
+        ]
+        args = []
+        if user_id:
+            where.append("user_id = ?")
+            args.append(user_id)
+        if after_hidden_at is not None:
+            # Strict "after" on the (hidden_at, item_id) sort key, so a tie on
+            # hidden_at cannot skip a row.
+            where.append("(hidden_at > ? OR (hidden_at = ? AND item_id > ?))")
+            args += [after_hidden_at, after_hidden_at, after_id or '']
+        _lim = ""
+        if limit:
+            _lim = " LIMIT ?"
+            args.append(int(limit))
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT item_id AS id, task AS title, child_name,
+                              source_subject, deadline, hidden_at, user_id
+                       FROM action_items
+                       WHERE {' AND '.join(where)}
+                       ORDER BY hidden_at ASC, item_id ASC{_lim}""",
+                    args)
+                for r in cursor.fetchall():
+                    out.append({'kind': 'action', 'id': r['id'],
+                                'title': r['title'], 'child': r['child_name'],
+                                'subject': r['source_subject'],
+                                'date': r['deadline'],
+                                'hidden_at': str(r['hidden_at'] or ''),
+                                'user_id': r['user_id']})
+        except Exception as e:
+            print(f"[DB] get_hidden_judge_relevance_actions failed: {e}")
+        return out
+
+    def count_hidden_judge_relevance_actions(self, user_id: str = None) -> int:
+        """READ-ONLY: COUNT(*) over the exact replay predicate above (same
+        done IS NULL OR done = 0 half — the count and the population must not
+        disagree). The replay endpoint re-queries this AFTER its writes so
+        completion is verified against the DB, never against the job's own loop
+        counter (gotcha #1). Fail-safe -> -1 (an unreadable count must never
+        read as 'done')."""
+        try:
+            _uf = " AND user_id = ?" if user_id else ""
+            with self._connection() as conn:
+                row = conn.execute(
+                    f"""SELECT COUNT(*) FROM action_items
+                       WHERE hidden_reason = 'judge_relevance'
+                         AND hidden_at IS NOT NULL
+                         AND dismissed_at IS NULL
+                         AND (done IS NULL OR done = 0){_uf}""",
+                    ([user_id] if user_id else [])).fetchone()
+                return int(row[0]) if row else -1
+        except Exception as e:  # noqa: BLE001 — reporting only, never raise
+            print(f"[DB] count_hidden_judge_relevance_actions failed: {e}")
+            return -1
+
+    def unhide_judge_replay_actions(self, targets: list, chunk: int = 200) -> dict:
+        """REMEDIATION WRITE for the item-1 railed-judge replay: clear the
+        machine hide on an EXPLICIT list of ACTION rows the railed judge has
+        just KEPT. Un-hide only — never deletes, never hides, never widens
+        beyond the ids passed in. Same write semantics as
+        unhide_judge_relevance_rows (hidden_at=NULL, hidden_reason=NULL,
+        user_unhidden_at stamped so the born-hide recovered-veto treats the row
+        as pulled back), with ALL FIVE guards re-checked INSIDE the UPDATE's own
+        WHERE so a concurrent dismissal / completion / re-hide between the judge
+        call and the write wins the race:
+          * hidden_reason still EXACTLY 'judge_relevance',
+          * hidden_at still set,
+          * dismissed_at still NULL (a parent dismissal is absolute),
+          * still not done (a completed task is never resurrected). Expressed
+            as (done IS NULL OR done = 0) to MATCH the population predicate and
+            the render queries — a bare `done = 0` would fail closed on a
+            done-IS-NULL row, which sounds safe but means that row enters the
+            population, gets judged every run, and can never be written: stuck
+            hidden forever with no counter saying so. done = 1 is still refused,
+            which is the guard that matters,
+          * item_id + user_id match.
+        A row failing any guard is counted and skipped, not written.
+
+        `targets` = [{'id': ..., 'user_id': ..., 'title': ...(log only),
+                      'reason': ...(log only)}]. Chunked transactions; fail-open
+        per chunk (an error is recorded, remaining chunks still run — the
+        skipped rows stay in the replay population for a clean re-run)."""
+        res = {'requested': len(targets or []), 'unhidden': 0,
+               'skipped_not_found': 0, 'skipped_wrong_reason': 0,
+               'skipped_dismissed': 0, 'skipped_done': 0,
+               'skipped_already_clear': 0, 'errors': 0, 'rows': []}
+        targets = list(targets or [])
+        step = max(1, int(chunk or 200))
+        for start in range(0, len(targets), step):
+            batch = targets[start:start + step]
+            try:
+                with self._connection() as conn:
+                    conn.row_factory = sqlite3.Row
+                    cur = conn.cursor()
+                    for t in batch:
+                        rid = t.get('id')
+                        uid = t.get('user_id')
+                        if not rid or not uid:
+                            res['skipped_not_found'] += 1
+                            continue
+                        row = cur.execute(
+                            "SELECT hidden_at, hidden_reason, dismissed_at, "
+                            "done FROM action_items "
+                            "WHERE item_id = ? AND user_id = ?",
+                            (rid, uid)).fetchone()
+                        if row is None:
+                            res['skipped_not_found'] += 1
+                            continue
+                        if row['dismissed_at'] is not None:
+                            res['skipped_dismissed'] += 1
+                            continue
+                        if row['done']:
+                            res['skipped_done'] += 1
+                            continue
+                        if row['hidden_reason'] is None and row['hidden_at'] is None:
+                            res['skipped_already_clear'] += 1   # idempotent re-run
+                            continue
+                        if row['hidden_reason'] != 'judge_relevance' \
+                                or row['hidden_at'] is None:
+                            res['skipped_wrong_reason'] += 1
+                            continue
+                        cur.execute(
+                            "UPDATE action_items SET hidden_at = NULL, "
+                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "WHERE item_id = ? AND user_id = ? "
+                            "  AND hidden_reason = 'judge_relevance' "
+                            "  AND hidden_at IS NOT NULL "
+                            "  AND dismissed_at IS NULL "
+                            "  AND (done IS NULL OR done = 0)",
+                            (datetime.now(), rid, uid))
+                        if cur.rowcount > 0:
+                            res['unhidden'] += 1
+                            res['rows'].append(
+                                {'id': rid, 'user_id': uid,
+                                 'title': t.get('title'),
+                                 'reason': t.get('reason')})
+                            print(f"[judge-replay] un-hid action:{rid} "
+                                  f"user={uid} "
+                                  f"{(t.get('title') or '')[:70]}")
+                        else:
+                            res['skipped_wrong_reason'] += 1
+            except Exception as e:    # noqa: BLE001 — one chunk must not abort
+                res['errors'] += 1
+                print(f"[judge-replay] chunk failed (rows unchanged): {e}")
         return res
 
     def get_hidden_topics(self, user_id: str, days: int = 30) -> list:
@@ -10299,6 +10996,10 @@ class Database:
         Returns: {'events': [dict, ...], 'actions': [dict, ...]}
         Each row carries the same shape as the parsed_data dicts so
         the renderer doesn't need a separate code path.
+
+        marketing_sender hides are excluded from the ACTIONS query always, and
+        from the EVENTS query unless MARKETING_EVENTS_IN_HIDDEN_FOOTER is on
+        (see _marketing_events_in_hidden_footer_enabled).
         """
         out = {'events': [], 'actions': []}
         try:
@@ -10306,7 +11007,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT event_id, title, start_time, end_time, child_name,
+                    f"""SELECT event_id, title, start_time, end_time, child_name,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id, description
                        FROM pending_events
@@ -10314,7 +11015,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {_hidden_footer_marketing_sql('event')}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -10332,6 +11033,10 @@ class Database:
                         'gmail_id': row['source_email_id'],
                         'description': row['description'],
                     })
+                # ACTIONS: the marketing_sender exclusion stays in BOTH flag
+                # states, deliberately. B-19's "bulk mail re-sends by nature"
+                # still holds for to-dos, and the founder filters to-dos
+                # tighter than events on purpose.
                 cursor.execute(
                     """SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
@@ -12192,6 +12897,8 @@ class Database:
                 'item_date': event.get('date', ''),
                 'source_email_id': event.get('gmail_id', ''),
                 'source_sender': event.get('source_sender', ''),
+                'source_subject': (event.get('source_subject_full')
+                                   or event.get('source_subject') or ''),
                 'memory_type': mtype,
             })
 
@@ -12206,6 +12913,8 @@ class Database:
                 'item_date': item.get('deadline', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -12220,6 +12929,8 @@ class Database:
                 'item_date': change.get('date', ''),
                 'source_email_id': change.get('gmail_id', ''),
                 'source_sender': change.get('source_sender', ''),
+                'source_subject': (change.get('source_subject_full')
+                                   or change.get('source_subject') or ''),
                 'memory_type': 'durable',
             })
 
@@ -12233,6 +12944,8 @@ class Database:
                 'item_date': item.get('date_needed', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -12353,8 +13066,9 @@ class Database:
                 cursor.execute(
                     """INSERT INTO child_history
                        (id, user_id, child_name, item_type, title, detail,
-                        item_date, source_email_id, source_sender, memory_type)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        item_date, source_email_id, source_sender,
+                        source_subject, memory_type)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(uuid.uuid4()),
                         user_id,
@@ -12365,6 +13079,7 @@ class Database:
                         item['item_date'],
                         item['source_email_id'],
                         item.get('source_sender') or '',
+                        item.get('source_subject') or '',
                         item['memory_type'],
                     )
                 )
@@ -13200,9 +13915,107 @@ class Database:
         until they actually happen, then are kept for a 3-day grace
         before purge so a user can see "yesterday" briefly. Records
         with no usable date fall back to the original created_at rule.
+
+        UNDATED_EVENT_PERSIST third leg (2026-08-03): that dateless fallback is
+        a SECOND silent-loss surface one layer down. get_week_ahead_events
+        resurfaces a date-stripped row for exactly 30 days -- the same cutoff
+        this DELETE fires at -- so a date_stripped row is never hard-deleted
+        by the dateless rule: it is first HIDDEN with reason
+        'undated_unconfirmed', which puts it in the digest's recoverable "We hid
+        the following items" footer with an Add button, and only the normal
+        post-hide retention deletes it. A parent's explicit "Add" recovery
+        (user_unhidden_at) is never re-tombstoned by a later run of this
+        cleanup (redteam finding: un-hiding a row only to have the very next
+        cleanup silently hide it again). Deliberately NOT flag-gated — it has
+        to keep protecting rows the flag already created if the flag is
+        rolled back, and it touches nothing on a DB with no date_stripped=1
+        rows.
         """
+        # Tombstone-before-delete for date-stripped rows. Same statement for
+        # the per-user and fleet branches; a no-op when no such row exists.
+        _tombstone_sql = (
+            "UPDATE pending_events "
+            "   SET hidden_at = datetime('now'), "
+            "       hidden_reason = 'undated_unconfirmed' "
+            " WHERE confirmed = 0 "
+            "   AND (start_time IS NULL OR start_time = '') "
+            "   AND COALESCE(date_stripped, 0) = 1 "
+            "   AND hidden_at IS NULL "
+            "   AND dismissed_at IS NULL "
+            # A parent who tapped Add in the Hidden footer already recovered
+            # this row (unhide_event stamps user_unhidden_at). Re-tombstoning
+            # it here would silently undo her tap on the very next digest —
+            # redteam-verified: without this guard the row comes back hidden
+            # within one cleanup pass. Her explicit recovery must be permanent.
+            "   AND user_unhidden_at IS NULL "
+            "   AND created_at < datetime('now', ?)")
+        # A date_stripped row only becomes deletable once it HAS a tombstone
+        # (hidden_at) that has itself aged out. Never "never rendered and never
+        # hidden, then gone."
+        _undated_delete_guard = (
+            " AND (COALESCE(date_stripped, 0) = 0"
+            "      OR (hidden_at IS NOT NULL"
+            f"          AND hidden_at < datetime('now', '-{days} days')))")
+        # THE UNREACHABLE-ROW DELETE GUARD (2026-08-03,
+        # PRESERVE_UNREACHABLE_ACTIONS, default OFF). The undated branch of the
+        # action_items DELETE below destroys rows that were never shown to the
+        # customer and never hidden with a reason.
+        #
+        # HOW A ROW GETS THERE: an undated action item renders only when
+        # todo_promotion.on_your_list_member passes it, which requires
+        # parent_actionable == '1'. A row minted undated with NULL (nobody
+        # decided) or 0 renders in no digest, appears in no Hidden footer,
+        # carries no hidden_reason, and is excluded from the family timeline
+        # (/api/history passes exclude_undated_actions=True). Measured against
+        # prod 2026-08-03: 969 such rows across 45 customers, ~41% of a sampled
+        # 100 real parent obligations (school health-form portals, 2026-27
+        # enrollment, camp balances). main.py calls this cleanup after EVERY
+        # digest delivery, so the whole population is on a 30-day clock — the
+        # oldest survivor was created exactly 30 days ago, which means
+        # everything older has already been destroyed and is uncountable.
+        #
+        # WHAT THE GUARD DOES: refuses the delete for undated rows that are
+        # unreachable (parent_actionable != 1) AND were never hidden AND were
+        # never dismissed. Deleting a row that was never shown and never
+        # recorded as suppressed is the one operation with no recovery path;
+        # a hidden row went through the recoverable Hidden footer, a dismissed
+        # row the parent acted on, and both stay collectable.
+        #
+        # ZERO CUSTOMER-VISIBLE CHANGE, on purpose: these rows render nowhere
+        # today, so preserving them alters no digest. This flag is preservation
+        # only and is deliberately INDEPENDENT of
+        # UNDATED_ACTION_MINT_INVARIANT, so it can be turned on alone without
+        # surfacing anything. Read at CALL TIME. OFF interpolates to the empty
+        # string, so the statement differs from today's only in whitespace and
+        # deletes exactly the same rows (pinned by
+        # test_cleanup_sql_is_unchanged_with_the_preserve_flag_off).
+        _preserve_unreachable = False
+        try:
+            from user_config import env_flag
+            _preserve_unreachable = env_flag('PRESERVE_UNREACHABLE_ACTIONS',
+                                             default_on=False)
+        except Exception as _pe:              # noqa: BLE001
+            print(f"[DB] PRESERVE_UNREACHABLE_ACTIONS read failed "
+                  f"(defaulting OFF): {_pe}")
+        # Appended INSIDE the undated branch of the DELETE only. Note the SQL
+        # NULL semantics do the right thing unaided: `parent_actionable = 1` is
+        # NULL (not true) for a NULL column, so an untagged row is preserved.
+        _undated_keep = (
+            " AND (parent_actionable = 1"
+            "      OR hidden_at IS NOT NULL"
+            "      OR dismissed_at IS NOT NULL)"
+        ) if _preserve_unreachable else ""
+
         with self._connection() as conn:
             cursor = conn.cursor()
+            try:
+                if user_id:
+                    cursor.execute(_tombstone_sql + " AND user_id = ?",
+                                   (f'-{days} days', user_id))
+                else:
+                    cursor.execute(_tombstone_sql, (f'-{days} days',))
+            except Exception as e:                    # noqa: BLE001 — fail-open
+                print(f"[cleanup] undated tombstone skipped (non-fatal): {e}")
             if user_id:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -13213,14 +14026,15 @@ class Database:
                 # events whose start_time has already passed (3-day grace).
                 # Defensive: nuke truly orphaned dateless rows after 30 days.
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0 AND user_id = ?
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < date('now', '-3 days'))
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < datetime('now', ?))
+                            AND created_at < datetime('now', ?)
+                            {_undated_delete_guard})
                          )""",
                     (user_id, f'-{days} days')
                 )
@@ -13247,7 +14061,8 @@ class Database:
                                 AND substr(deadline, 1, 10) < date('now', '-{days} days'))
                             OR ((deadline IS NULL OR deadline = '')
                                 AND done = 0
-                                AND created_at < datetime('now', '-{days} days'))
+                                AND created_at < datetime('now', '-{days} days')
+                                {_undated_keep})
                           )""",
                     (user_id,)
                 )
@@ -13258,14 +14073,15 @@ class Database:
                     (f'-{days} days',)
                 )
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < date('now', '-3 days'))
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < datetime('now', ?))
+                            AND created_at < datetime('now', ?)
+                            {_undated_delete_guard})
                          )""",
                     (f'-{days} days',)
                 )
@@ -13287,7 +14103,8 @@ class Database:
                               AND substr(deadline, 1, 10) < date('now', '-{days} days'))
                           OR ((deadline IS NULL OR deadline = '')
                               AND done = 0
-                              AND created_at < datetime('now', '-{days} days'))""",
+                              AND created_at < datetime('now', '-{days} days')
+                              {_undated_keep})""",
                 )
             conn.commit()
 
