@@ -16898,6 +16898,7 @@ def admin_judge_dry_run_live():
         with app_context:
             try:
                 import judgment_layer as _jl
+                import judge_consumer as _jc
                 import yaml as _yaml
                 import anthropic as _an
                 model = (_yaml.safe_load(open('config.yaml')).get(
@@ -16930,19 +16931,39 @@ def admin_judge_dry_run_live():
                             'grade': str(c.get('grade') or c.get('current_grade') or ''),
                             'school': c.get('school') or '',
                             'camp': c.get('camp') or ''})
+                    # READ-ONLY ENRICHMENT (2026-08-03): kid first names + the
+                    # family-org list, so each row can also report its stored
+                    # attribution evidence and its participation signal under
+                    # the GUESS_NOT_A_CREDENTIAL semantics (row's own evidence
+                    # passed in). One run then separates would-hide
+                    # (participant_reason == '') from kept/shown rows without
+                    # a DB join. Deterministic + read-only; live behavior is
+                    # untouched (the flag itself decides what the consumer
+                    # passes at send time).
+                    _jc_kid_names = []
+                    for _k in kids:
+                        _nm = str(_k.get('name') or '').strip()
+                        if _nm:
+                            _jc_kid_names.append(_nm.split()[0])
+                    try:
+                        _jc_orgs = _jc.family_org_names(kids)
+                    except Exception:  # noqa: BLE001 — enrichment only
+                        _jc_orgs = []
                     items = []
                     with _db._connection() as conn:
                         conn.row_factory = _sq.Row
                         for r in conn.execute(
                             "SELECT event_id AS id, title, description, start_time, "
-                            "child_name, source_subject, source_sender, activity_type "
+                            "child_name, source_subject, source_sender, activity_type, "
+                            "attribution_evidence "
                             "FROM pending_events WHERE user_id=? AND dismissed_at IS NULL "
                             "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
                                 (uid, lim)).fetchall():
                             items.append(('event', dict(r)))
                         for r in conn.execute(
                             "SELECT item_id AS id, task AS title, deadline, "
-                            "child_name, source_subject FROM action_items "
+                            "child_name, source_subject, source_sender, "
+                            "attribution_evidence FROM action_items "
                             "WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
                             "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
                                 (uid, lim)).fetchall():
@@ -17032,8 +17053,27 @@ def admin_judge_dry_run_live():
                                     print(f"[judge-retro] hide failed "
                                           f"{kind}:{row.get('id')}: {_he}")
 
+                        # Read-only: the row's stored evidence class + its
+                        # participation signal with the row's own evidence
+                        # passed (GUESS_NOT_A_CREDENTIAL semantics — an
+                        # 'inferred' label does not count as a credential
+                        # here, so '' means "nothing but a guess protects
+                        # this row": would-hide if dropped).
+                        _row_ev = (row.get('attribution_evidence') or '')
+                        try:
+                            _preason = _jc.participation_reason(
+                                title, description=desc,
+                                sender=row.get('source_sender') or '',
+                                kid_names=_jc_kid_names,
+                                child_name=row.get('child_name') or '',
+                                org_names=_jc_orgs,
+                                evidence=_row_ev)
+                        except Exception:  # noqa: BLE001 — enrichment only
+                            _preason = ''
                         results.append({
                             'id': row.get('id'), 'before': before,
+                            'evidence': _row_ev,
+                            'participant_reason': _preason,
                             'after': {
                                 'relevance': v['relevance'],
                                 'audience': v['audience'],
@@ -34426,6 +34466,12 @@ _KNOWN_FLAGS = (
     # registered kid -> that kid wins over email-level attribution. Family
     # never touched; the ONLY pass allowed to flip a specific label.
     ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
+    # Second branch of the override pass (2026-08-03): the item's own headline
+    # bare-names registered kid(s) that EXCLUDE the labelled kid -> the item's
+    # own text outranks email-level inference (anchor: "Register Charlie
+    # and/or Louie..." labelled Eddie). Chained: the branch only runs when the
+    # pass itself runs (attribution_rules._title_roster_contradiction_enabled).
+    ('TITLE_ROSTER_CONTRADICTION', 'bool', 'TITLE_KID_OVERRIDE_ENABLED'),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
@@ -34623,6 +34669,23 @@ _KNOWN_FLAGS = (
     # in-digest consumer and the after-send sweep. NOT chained: the sweep
     # honors it under DURABLE_JUDGMENT_ENABLED even when the consumer is off.
     ('JUDGE_PARTICIPANT_FLOOR', 'bool', None),
+    # A rescue credential must be evidence; 'inferred' is not evidence
+    # (2026-08-03). Narrows the participant floor's attributed_kid credential:
+    # a guessed label no longer vetoes a judge drop by itself; the grounded
+    # signals (kid_named/enrolled_org/program_context/marker_activity) still
+    # protect. DIRECTION: HIDES MORE — hand-inspect the show->hide set of a
+    # dry-run A/B before any flip (judge_consumer.guess_not_a_credential_
+    # enabled). In-digest consumer only; the sweep + recovery endpoint keep
+    # the generous default on purpose.
+    ('GUESS_NOT_A_CREDENTIAL', 'bool', 'JUDGE_PARTICIPANT_FLOOR'),
+    # Show-path twin (never hides, relabels only): the judge may blank a
+    # GUESSED prior kid when audience is parent/adult AND evidence is
+    # 'inferred'. In-memory only — never persisted. Chained to the rails
+    # because today's un-railed judge over-calls audience=adult on
+    # parent-addressed kid content (judge_consumer.adult_guess_unlabel_
+    # enabled). Arming it also retires the blanket PILL_EVIDENCE_BAR
+    # demotion (digest_sender._pill_evidence_bar_retired).
+    ('ADULT_GUESS_UNLABEL', 'bool', 'JUDGE_RELEVANCE_RAILS_ENABLED'),
     ('DURABLE_JUDGMENT_ENABLED', 'killsw', None),
     # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
     # docs/postgres/CHARTER.md -- does not enable before the fall capture

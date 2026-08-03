@@ -117,6 +117,64 @@ def _judge_participant_floor_enabled() -> bool:
         return False
 
 
+def guess_not_a_credential_enabled() -> bool:
+    """GUESS_NOT_A_CREDENTIAL (default OFF) — narrows the participant floor's
+    `attributed_kid` credential to the general rule: A RESCUE CREDENTIAL MUST
+    BE EVIDENCE, AND 'inferred' IS NOT EVIDENCE. `EVIDENCE_INFERRED`'s own
+    definition (attribution_rules.py) is "a guess: sender/keyword/grade prior,
+    or a name the email never states" — using a field the codebase already
+    calls a guess as proof the family participates is circular (the guess
+    rescues the row the guess was stamped on). When ON, the in-digest consumer
+    passes the row's real attribution evidence into participation_reason, so a
+    registered-kid label whose evidence class is 'inferred' no longer vetoes a
+    judge drop BY ITSELF — the four grounded signals (kid_named, enrolled_org,
+    program_context, marker_activity) still protect anything the item's own
+    text supports. ''/NULL evidence stays a credential (legacy grandfathering,
+    the largest fleet bucket).
+
+    CHAINED to JUDGE_PARTICIPANT_FLOOR (the mechanism it narrows) — enforced
+    structurally (only consulted inside the floor's branch) and declared in the
+    /admin/flags registry. DIRECTION: HIDES MORE, so it must not flip before
+    the show->hide set of a dry-run A/B has been hand-inspected (item-1 step-5
+    discipline). The hide itself stays double-gated by JUDGE_RENDER_SHADOW.
+    Scope is the in-digest consumer ONLY: judge_sweep and
+    /admin/unhide-judge-participant keep the default evidence="" on purpose
+    (bulk retroactive hides and recovery stay maximally generous — Backlog).
+    Read at call time; fail-open False. OFF = byte-identical."""
+    try:
+        return (os.environ.get("GUESS_NOT_A_CREDENTIAL", "") or "").strip().lower() \
+            in ("1", "true", "yes", "on")
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
+def adult_guess_unlabel_enabled() -> bool:
+    """ADULT_GUESS_UNLABEL (default OFF) — narrows the show-path OVER-BLANK
+    guard: the judge MAY blank a prior kid when all three hold — this flag,
+    verdict audience in ('parent','adult'), and the row's attribution evidence
+    is 'inferred' (a guess). Contradicting a guess requires positive evidence,
+    and the judge's adult-subject verdict is that evidence; Rail 3's audience
+    dimension is the ONLY adultness definition used (no second one invented).
+    Relabels only — this path can NEVER hide (it lives in the show/compress
+    branch, after the drop decision), and the blank is IN-MEMORY ONLY, never
+    written to the DB (the stored label / rescue credential survives; the
+    blank is a presentation decision taken fresh every render).
+
+    CHAINED to JUDGE_RELEVANCE_RAILS_ENABLED at runtime AND in the registry:
+    today's un-railed judge over-calls audience=adult on parent-addressed KID
+    content (judgment_layer's own Rail-3 comment), so leaning on audience
+    before the rails are live would blank correct labels. Read at call time;
+    fail-open False. OFF = byte-identical."""
+    try:
+        if (os.environ.get("ADULT_GUESS_UNLABEL", "") or "").strip().lower() \
+                not in ("1", "true", "yes", "on"):
+            return False
+        import judgment_layer as _jl
+        return bool(_jl.relevance_rails_enabled())
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Fulfill-signal detector (TIGHTENED 2026-06-29 after the red-team measured the
 # v1 detector against the 1,278 REAL judge_relevance drops: v1 flipped 180 (14%)
@@ -662,9 +720,20 @@ def _marker_with_named_activity(title) -> bool:
 
 
 def participation_reason(title, description="", sender="", kid_names=None,
-                         child_name="", org_names=None) -> str:
+                         child_name="", org_names=None, evidence="") -> str:
     """Return the NAME of the family-participation signal that protects this
     item from a judge 'drop', or "" when none does.
+
+    `evidence` (2026-08-03, GUESS_NOT_A_CREDENTIAL): the attribution-evidence
+    class of the row's stored kid label. A rescue credential must be evidence,
+    and 'inferred' is not evidence — when the caller passes 'inferred', the
+    `attributed_kid` credential is refused (a guessed name is not proof the
+    family participates) while every signal grounded in the item's OWN text
+    (kid_named / enrolled_org / program_context / marker_activity) still
+    fires. The default "" keeps the credential standing: ''/NULL evidence is
+    grandfathered (legacy rows), and the two other production callers
+    (judge_sweep's bulk sweep, /admin/unhide-judge-participant's recovery)
+    deliberately stay on the default — byte-identical without edits.
 
     Never raises; any error returns "" (no floor -> normal judge behavior), so
     the floor can only ever be a no-op on failure, never a hide."""
@@ -688,7 +757,12 @@ def participation_reason(title, description="", sender="", kid_names=None,
             pass
 
         # ---- STRONG signals: the family is IN this program. ----
-        if _child_name_is_registered(child_name, kid_names):
+        # A rescue credential must be evidence; 'inferred' is not evidence
+        # (attribution_rules.EVIDENCE_INFERRED == "a guess"). Every other
+        # evidence class — including ''/NULL (legacy, grandfathered) — keeps
+        # the credential.
+        if _child_name_is_registered(child_name, kid_names) \
+                and str(evidence or "").strip().lower() != "inferred":
             return "attributed_kid"
         if _name_in(low, kid_names):
             return "kid_named"
@@ -803,6 +877,18 @@ def _confident_prior_kid(item: dict) -> str:
     return ""
 
 
+def _evidence_of(item: dict) -> str:
+    """Attribution evidence for a row. Fresh parsed items carry
+    '_attribution_evidence'; DB-loaded rows carry 'attribution_evidence'.
+    Same dual read digest_sender._v2_resolve_pill uses. '' = unknown/legacy,
+    which is GRANDFATHERED (treated as grounded) exactly like the pill bar."""
+    try:
+        return str(item.get("_attribution_evidence")
+                   or item.get("attribution_evidence") or "").strip()
+    except Exception:  # noqa: BLE001 — fail-open: grandfathered
+        return ""
+
+
 def _render_priority_key(item):
     """Sort key approximating digest RENDER order: dated items first, soonest
     date first; undated items after. Lets the consumer judge the items most
@@ -865,6 +951,7 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                "attr_added": 0, "attr_corrected": 0, "errors": 0, "skipped_over_cap": 0,
                "fulfill_floor_kept": 0, "actionable_floor_kept": 0,
                "participant_floor_kept": 0,
+               "credential_refused": 0, "adult_unlabeled": 0,
                "reviewed_stamped": 0,
                "dropped_event_ids": [], "dropped_action_ids": [],
                "shadow": bool(shadow), "items": []}
@@ -1057,14 +1144,73 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                 if (not _floored) and (not _actionable_kept) \
                         and participant_floor_on:
                     try:
+                        # GUESS_NOT_A_CREDENTIAL (default OFF): pass the row's
+                        # real attribution evidence so an 'inferred' (guessed)
+                        # label cannot veto the drop by itself. OFF passes ""
+                        # (the default) -> byte-identical to today.
+                        _gnc = guess_not_a_credential_enabled()
+                        _row_child = (item.get("child_name")
+                                      or item.get("child") or "")
+                        _row_ev = _evidence_of(item)
                         _participant_reason = participation_reason(
                             ent.get("title") or "",
                             description=full or "",
                             sender=ent.get("sender") or "",
                             kid_names=_kid_first_names,
-                            child_name=item.get("child_name")
-                            or item.get("child") or "",
-                            org_names=_org_names)
+                            child_name=_row_child,
+                            org_names=_org_names,
+                            evidence=(_row_ev if _gnc else ""))
+                        # Shadow/telemetry counters, both flag states — the
+                        # evidence-bar would-demote idiom, so the flip's blast
+                        # radius is a GROUP BY on digest_quality_events from a
+                        # day of live traffic. Only rows where the credential
+                        # is the DECIDING factor are counted.
+                        try:
+                            if _row_ev.lower() == "inferred":
+                                _with_cred = participation_reason(
+                                    ent.get("title") or "",
+                                    description=full or "",
+                                    sender=ent.get("sender") or "",
+                                    kid_names=_kid_first_names,
+                                    child_name=_row_child,
+                                    org_names=_org_names,
+                                    evidence="")
+                                _sans_cred = participation_reason(
+                                    ent.get("title") or "",
+                                    description=full or "",
+                                    sender=ent.get("sender") or "",
+                                    kid_names=_kid_first_names,
+                                    child_name=_row_child,
+                                    org_names=_org_names,
+                                    evidence="inferred")
+                                if (_with_cred == "attributed_kid"
+                                        and _with_cred != _sans_cred):
+                                    if _gnc:
+                                        summary["credential_refused"] += 1
+                                        would["credential_refused"] = True
+                                        would["refused_then"] = (
+                                            _sans_cred or "hide")
+                                        print(
+                                            f"[guess-credential] refused "
+                                            f"child={_row_child!r} "
+                                            f"evidence=inferred "
+                                            f"then={_sans_cred or 'hide'} "
+                                            f"{(ent.get('title') or '')[:70]}")
+                                    else:
+                                        print(
+                                            f"[guess-credential] would-refuse "
+                                            f"child={_row_child!r} "
+                                            f"evidence=inferred "
+                                            f"then={_sans_cred or 'would-hide'} "
+                                            f"{(ent.get('title') or '')[:70]}")
+                                        if hasattr(db, "log_quality_event"):
+                                            db.log_quality_event(
+                                                user_id=user_id,
+                                                kind="pill_decision",
+                                                detail=("would-refuse:inferred->"
+                                                        + (_sans_cred or "hide")))
+                        except Exception:  # noqa: BLE001 — telemetry only
+                            pass
                     except Exception:  # noqa: BLE001 — fail-open: don't floor
                         _participant_reason = ""
                 if _floored:
@@ -1129,8 +1275,50 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
                     # OVER-BLANK guard (kept): judge would BLANK a confident prior
                     # kid -> KEEP the prior attribution. The judge may correct a kid
                     # or fill a blank, but may NEVER erase a confident prior kid.
-                    summary["blank_kept_prior"] += 1
-                    would["attr"] = f"kept_prior:{prior_kid}(judge_blanked)"
+                    #
+                    # A2 narrowing (ADULT_GUESS_UNLABEL, default OFF): the judge
+                    # MAY blank a GUESSED prior when its adult-subject verdict
+                    # contradicts it — audience in ('parent','adult') (Rail 3's
+                    # audience dimension is the ONLY adultness definition) AND
+                    # the row's evidence is 'inferred'. This branch can never
+                    # hide (the drop decision already survived above), and the
+                    # blank is IN-MEMORY ONLY — never written back to the DB,
+                    # so the stored label / rescue credential is untouched.
+                    # ''/NULL evidence stays grandfathered.
+                    _a2_unlabel = False
+                    try:
+                        _a2_unlabel = (
+                            verdict.get("audience") in ("parent", "adult")
+                            and _evidence_of(item).lower() == "inferred"
+                            and adult_guess_unlabel_enabled())
+                    except Exception:  # noqa: BLE001 — fail-open: keep prior
+                        _a2_unlabel = False
+                    if _a2_unlabel:
+                        summary["adult_unlabeled"] += 1
+                        would["attr"] = f"adult_unlabel:{prior_kid}(inferred)"
+                        if not shadow:
+                            item["child_name"] = ""
+                            item["child"] = ""
+                    else:
+                        # OFF-state shadow counter (evidence-bar idiom): what
+                        # a flip would unlabel, measurable from a day of live
+                        # traffic before any flip.
+                        try:
+                            if (verdict.get("audience") in ("parent", "adult")
+                                    and _evidence_of(item).lower() == "inferred"
+                                    and not adult_guess_unlabel_enabled()):
+                                print(f"[adult-unlabel] would-unlabel "
+                                      f"child={prior_kid!r} evidence=inferred "
+                                      f"audience={verdict.get('audience')} "
+                                      f"{(ent.get('title') or '')[:70]}")
+                                if hasattr(db, "log_quality_event"):
+                                    db.log_quality_event(
+                                        user_id=user_id, kind="pill_decision",
+                                        detail="would-unlabel:adult")
+                        except Exception:  # noqa: BLE001 — telemetry only
+                            pass
+                        summary["blank_kept_prior"] += 1
+                        would["attr"] = f"kept_prior:{prior_kid}(judge_blanked)"
                 elif jk and len(jk) == 1:
                     if not prior_kid:
                         # ADD a confident single kid to a blank/Family item.
@@ -1164,6 +1352,8 @@ def apply_judge(db, user_id, parsed_data, kids, client, model, shadow=True):
           f"drop={summary['drop']} hidden={summary['hidden']} "
           f"fulfill_floor_kept={summary['fulfill_floor_kept']} "
           f"participant_floor_kept={summary['participant_floor_kept']} "
+          f"credential_refused={summary['credential_refused']} "
+          f"adult_unlabeled={summary['adult_unlabeled']} "
           f"reviewed_stamped={summary['reviewed_stamped']} "
           f"blank_kept_prior={summary['blank_kept_prior']} "
           f"attr_added={summary['attr_added']} attr_corrected={summary['attr_corrected']} "

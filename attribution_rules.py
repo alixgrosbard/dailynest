@@ -1398,6 +1398,26 @@ def resolve_title_body_kid_mismatch(parsed_data, known_children):
         return 0
 
 
+def _title_roster_contradiction_enabled() -> bool:
+    """TITLE_ROSTER_CONTRADICTION (default OFF) — sub-flag of the override
+    pass, chained to TITLE_KID_OVERRIDE_ENABLED (declared in the /admin/flags
+    registry, and enforced structurally: the branch lives inside
+    apply_title_kid_override, which the parser only calls when the pass flag
+    is on). THE CLASS: an item's own headline may not name a set of
+    registered kids that excludes the kid it is labelled with — the item's
+    own text outranks any email-level inference. Anchor: "Register Charlie
+    and/or Louie for ECFS fall after school programs" labelled Eddie
+    (meg.murphy07, 2026-07-31 — the extraction model stamped Eddie at email
+    scope and the evidence classifier laundered it into 'enrolled_program'
+    by finding "Fieldston Middle" elsewhere in the body). Read at call time;
+    fail-open False. OFF = byte-identical (shadow-print only)."""
+    try:
+        return (os.environ.get('TITLE_ROSTER_CONTRADICTION', '') or '') \
+            .strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+
 def apply_title_kid_override(parsed_data, known_children,
                              corrected_bindings=None):
     """TITLE-EXPLICIT KID CONSISTENCY — the corrective last word on item
@@ -1471,6 +1491,66 @@ def apply_title_kid_override(parsed_data, known_children,
                     continue
                 frame = _possessive_or_for_names(title, first_names)
                 if len(frame) != 1:
+                    # No (single) ownership-frame claim. TITLE ROSTER
+                    # CONTRADICTION (TITLE_ROSTER_CONTRADICTION, default OFF,
+                    # chained to this pass's flag): the item's own headline
+                    # bare-names registered kid(s) and the current label is a
+                    # registered kid NOT among them -> the item's own text
+                    # outranks the email-level inference; replace the label
+                    # with the title-named kid(s). Reuses _registered_names_
+                    # in_text verbatim (so _COMMON_WORD_NAMES protection comes
+                    # free), the user-correction guard, and the party-invite /
+                    # empty-title skips above. Only ever CORRECTS a specific
+                    # registered-kid label — Family/Both/blank/unregistered
+                    # and multi-kid labels are never touched, so it can never
+                    # manufacture a claim, only fix a contradicted one. Runs
+                    # before evidence stamping (claude_parser call order), so
+                    # a corrected row re-stamps as named_in_source naturally.
+                    try:
+                        cur = (it.get('child') or it.get('child_name')
+                               or '').strip()
+                        cur_l = cur.lower()
+                        if ',' in cur:
+                            continue  # multi-kid label: out of scope
+                        if cur_l not in registered_lowers:
+                            continue  # only corrects a specific registered kid
+                        names = _registered_names_in_text(title, first_names)
+                        if not names:
+                            continue  # headline names nobody: no claim
+                        if cur_l in {n.lower() for n in names}:
+                            continue  # current kid IS named: no contradiction
+                        # User-correction guard — same as the frame branch.
+                        if corrected_bindings and extract_domain:
+                            try:
+                                dom = extract_domain(
+                                    it.get('source_sender') or '')
+                                bound = {str(k or '').strip().lower()
+                                         for k in (corrected_bindings.get(dom)
+                                                   or set())}
+                                if cur_l in bound:
+                                    continue  # current label is user-backed
+                            except Exception:
+                                pass
+                        new_label = (names[0] if len(names) == 1
+                                     else ','.join(names))
+                        if not _title_roster_contradiction_enabled():
+                            # OFF-state shadow counter (evidence-bar idiom):
+                            # blast radius measurable from logs before a flip.
+                            print(f"[attribution] title-roster would-correct: "
+                                  f"{cur!r} -> {new_label!r} on {title[:60]!r}")
+                            continue
+                        it['child'] = new_label
+                        it['child_name'] = new_label
+                        it['_routing_source'] = 'title_roster_contradiction'
+                        it['kid_resolution_source'] = 'title_roster_contradiction'
+                        it['kid_resolution_detail'] = (
+                            f'old={cur} new={new_label}')
+                        changed += 1
+                        print(f"[attribution] title-roster contradiction: "
+                              f"{cur!r} -> {new_label!r} on {title[:60]!r}")
+                    except Exception as _trc_e:
+                        print(f"[attribution] title-roster branch skipped "
+                              f"(non-fatal): {_trc_e}")
                     continue          # zero or several framed kids: no claim
                 target = frame[0]
                 # Any OTHER registered kid bare-named in the same title is a
@@ -3028,6 +3108,10 @@ PROFILE_RESOLUTION_SOURCES = (
     'title_explicit',           # item-level: the item's OWN title possessive/
                                 # "for X"-names exactly one registered kid
                                 # (apply_title_kid_override, flag-gated)
+    'title_roster_contradiction',  # item-level: the item's OWN headline
+                                # bare-names registered kid(s) that EXCLUDE the
+                                # labelled kid (apply_title_kid_override's
+                                # second branch, TITLE_ROSTER_CONTRADICTION)
 )
 
 

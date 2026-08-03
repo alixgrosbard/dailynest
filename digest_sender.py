@@ -2707,6 +2707,27 @@ def _unknown_pillless_enforced(force: bool = False) -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _pill_evidence_bar_retired() -> bool:
+    """PILL_EVIDENCE_BAR retirement (2026-08-03). The 238-row QA hand-read
+    measured 71.4% of 'inferred' pills CORRECT, and kid labels are now rescue
+    credentials, so the blanket inferred=>pill-less demotion is a visibility
+    regression, not a precision win. Its narrow, measured replacement — same
+    founder policy ("a pill is a claim requiring evidence") without the 71%
+    cost — is ADULT_GUESS_UNLABEL in judge_consumer (blank a guessed label
+    only when the judge rules the SUBJECT is an adult). Retirement is keyed
+    to the replacement's own effective state so it is one switch and the
+    founder call stays open: while ADULT_GUESS_UNLABEL is dark (prod today)
+    this returns False and every byte behaves exactly as before; when the
+    replacement arms, the blanket bar goes inert (never demotes, even if its
+    env var or preview force is set) while the shadow counter in
+    _v2_resolve_pill keeps instrumenting. Fail-open False (not retired)."""
+    try:
+        from judge_consumer import adult_guess_unlabel_enabled
+        return bool(adult_guess_unlabel_enabled())
+    except Exception:
+        return False
+
+
 def _pill_evidence_bar_enabled() -> bool:
     """PILL_EVIDENCE_BAR — a pill is a claim requiring evidence (founder policy
     2026-07-08). When ON, an item whose attribution_evidence is 'inferred' (a
@@ -2724,6 +2745,8 @@ def _pill_evidence_bar_enabled() -> bool:
     needs no redeploy. ON only when the prerequisite is on AND the env var is
     truthy. When OFF, the resolver still SHADOW-COUNTS would-be demotions so the
     flip's blast radius is measurable from a day of data before flipping."""
+    if _pill_evidence_bar_retired():
+        return False
     if not _unknown_pillless_enforced():
         return False
     v = (os.environ.get('PILL_EVIDENCE_BAR') or '').strip().lower()
@@ -9262,7 +9285,8 @@ class DigestSender:
                 # _force_unknown_pillless preview, so previewing plain 2b never
                 # accidentally demotes inferred kid pills). The force attribute
                 # is inert until an admin preview sets it.
-                bar_force = getattr(self, '_force_pill_evidence_bar', False)
+                bar_force = (getattr(self, '_force_pill_evidence_bar', False)
+                             and not _pill_evidence_bar_retired())
                 if _pill_evidence_bar_enabled() or (
                         bar_force and _unknown_pillless_enforced(force=True)):
                     demoted = self._v2_demote_inferred_pillless(item, title)
