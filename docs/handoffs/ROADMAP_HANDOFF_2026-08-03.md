@@ -24,10 +24,12 @@ customers.
 NOT converting to paying customers. The founder's read, which this roadmap
 serves: they don't convert because the digest misses things or gets things
 wrong — a parent who catches ONE miss stops trusting it, and trust is the whole
-product. **September is back-to-school, the single month this product most
-needs to be right**: registrations, first days, phase-in schedules, supply
-lists all land at once. Every item below exists to make September digests
-trustworthy. That is the business goal; accuracy is the strategy.
+product. **Back-to-school is the season this product most needs to be right,
+and in our target geos it STARTS IN AUGUST** (LA, DC-area, much of the suburban
+South/West; NYC runs to early September): registrations, first days, phase-in
+schedules, supply lists all land at once, starting now. Every item below exists
+to make back-to-school digests trustworthy. That is the business goal; accuracy
+is the strategy.
 
 What "right" means, in order: (1) never miss anything real, (2) correct kid on
 every item, (3) correct date from the actual email, (4) junk stays out. A wrong
