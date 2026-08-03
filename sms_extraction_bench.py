@@ -99,6 +99,20 @@ CASES = [
         'expect_min_items': 1,
     },
     {
+        'name': 'rsvp_deadline_stays_a_task',
+        'note': ("The fail-direction control for the case above, and the one "
+                 "that matters more. Wrongly turning a real task into an "
+                 "event means a parent is never told to DO something. A "
+                 "dated RSVP ask must STAY an action item even with the "
+                 "occurrence rule on."),
+        'text': ("Jack is invited to Maya's birthday party!\n"
+                 "Sunday, October 4 at 2pm, Chelsea Piers\n"
+                 "Please RSVP by Friday, September 25."),
+        'expect_dates': ['2026-09-25'],
+        'expect_action_dates': ['2026-09-25'],
+        'forbid_event_dates': ['2026-09-25'],
+    },
+    {
         'name': 'carpool_thread_time_change',
         'note': 'Conversation screenshot. Must not be skipped as chatter.',
         'text': ("Soccer Carpool (4)\n\n"
@@ -114,11 +128,16 @@ CASES = [
     },
     {
         'name': 'save_the_date_camp_flyer',
-        'note': ("Founder screenshot 2026-08-02. 'Save the date for One "
-                 "More Day of Camp, Sun Oct 4' landed as an ACTION ITEM "
-                 "(a to-do with no real deadline) instead of an EVENT on "
-                 "Oct 4 -- 'save the date' reads as an instruction, but "
-                 "the occasion is the thing to remember."),
+        'note': ("Founder screenshot 2026-08-02 (the real flyer text). "
+                 "'Save the date for One More Day of Camp, Sun Oct 4' "
+                 "landed as an ACTION ITEM (a to-do with no real deadline) "
+                 "instead of an EVENT on Oct 4 -- 'save the date' reads as "
+                 "an instruction, but the occasion is the thing to "
+                 "remember. Pins the bucket, not just the date: the old "
+                 "date-only contract passed this defect silently. Also "
+                 "exercised by the deadline-vs-occurrence rule "
+                 "(DEADLINE_VS_OCCURRENCE_RULE; run with &rule=on). "
+                 "Absolute-date case, goes stale after 2026-10-04."),
         'text': (
             "One More Day of Camp\n"
             "this Fall!\n"
@@ -128,7 +147,12 @@ CASES = [
             "SUNDAY, OCTOBER 4TH\n"
             "Save the Date!"),
         'expect_dates': ['2026-10-04'],
-        'expect_events_not_actions': ['camp'],
+        # Right date, RIGHT BUCKET — and no residual to-do echo of the
+        # occasion (a dateless 'Save the date...' task would still be the
+        # founder's complaint, so forbid the title in actions outright).
+        'expect_event_dates': ['2026-10-04'],
+        'forbid_action_dates': ['2026-10-04'],
+        'forbid_action_titles': ['camp'],
     },
 ]
 
@@ -144,6 +168,61 @@ def _extracted_dates(parsed: dict) -> list:
                 if d:
                     out.append(d)
     return out
+
+
+def _bucket_dates(parsed: dict, bucket: str) -> list:
+    """Dates carried by ONE bucket only. Lets a case assert not just that a
+    date came back but that it came back in the right SHAPE — an occurrence
+    date on an event, a deadline on an action item. Nothing else in the suite
+    can check that: every offline SMS test injects the parsed result."""
+    field = {'events': 'date', 'schedule_changes': 'date',
+             'action_items': 'deadline', 'items_to_bring': 'date_needed'
+             }.get(bucket, 'date')
+    out = []
+    for it in (parsed.get(bucket) or []):
+        if isinstance(it, dict):
+            d = (it.get(field) or '')[:10]
+            if d:
+                out.append(d)
+    return out
+
+
+def _bucket_violations(case: dict, parsed: dict) -> list:
+    """Every bucket expectation this case declared and did not get. Empty list
+    = clean. THE one assertion vocabulary for right-bucket checks (2026-08-02
+    reconciliation of two parallel inventions: the date-directional fields
+    below absorbed 055067d's title-pair `expect_events_not_actions` — its
+    'must land in events' half maps to expect_event_dates, its 'must not be
+    an action' half to forbid_action_dates + forbid_action_titles).
+
+    A 'forbid' hit is the fail-direction check: an RSVP deadline showing up
+    as an event means a parent is never asked to do it. forbid_action_titles
+    (case-insensitive substring against action task text) exists for the
+    residual-echo shape a date check cannot see: a DATELESS 'Save the date
+    for X' to-do alongside the correct event would still be the founder's
+    complaint."""
+    ev = _bucket_dates(parsed, 'events')
+    ac = _bucket_dates(parsed, 'action_items')
+    bad = []
+    for d in (case.get('expect_event_dates') or []):
+        if d not in ev:
+            bad.append(f'{d} expected on an EVENT, was not')
+    for d in (case.get('expect_action_dates') or []):
+        if d not in ac:
+            bad.append(f'{d} expected on an ACTION ITEM, was not')
+    for d in (case.get('forbid_action_dates') or []):
+        if d in ac:
+            bad.append(f'{d} must NOT be an action item (it is an occurrence)')
+    for d in (case.get('forbid_event_dates') or []):
+        if d in ev:
+            bad.append(f'{d} must NOT be an event (it is a deadline)')
+    action_text = ' | '.join(
+        (it.get('task') or '') for it in (parsed.get('action_items') or [])
+        if isinstance(it, dict)).lower()
+    for s in (case.get('forbid_action_titles') or []):
+        if s.lower() in action_text:
+            bad.append(f'{s!r} must NOT appear in any action item task')
+    return bad
 
 
 def _count_items(parsed: dict) -> int:
@@ -187,8 +266,33 @@ def _diagnose(expected, raw_dates, final_dates) -> str:
     return 'MIXED: some lost at the model, some at a guard'
 
 
+_LEAVE = object()
+
+
+def _override_env(name, value):
+    """Set/clear one env flag for the duration of a bench run and return the
+    prior raw value so the caller can restore it exactly. value=None means
+    'leave alone' and returns the sentinel _LEAVE."""
+    import os as _os
+    if value is None:
+        return _LEAVE
+    prior = _os.environ.get(name)
+    _os.environ[name] = '1' if value else '0'
+    return prior
+
+
+def _restore_env(name, prior):
+    import os as _os
+    if prior is _LEAVE:
+        return
+    if prior is None:
+        _os.environ.pop(name, None)
+    else:
+        _os.environ[name] = prior
+
+
 def run_bench(db, user, only=None, parser_factory=None,
-             force_dedicated_prompt=None) -> dict:
+             force_dedicated_prompt=None, force_event_vs_task=None) -> dict:
     """Parse every case with the REAL user-submitted parser and report
     pass/fail per case. parser_factory is an injectable seam so the unit
     test can run offline; production passes None and gets the real one.
@@ -197,14 +301,18 @@ def run_bench(db, user, only=None, parser_factory=None,
     SMS_DEDICATED_EXTRACTION_PROMPT env flag for this run only (restored
     after), so the bench can prove the new prompt BEFORE flipping it on
     for real traffic — the whole reason this bench exists. None reads
-    whatever is actually set in the environment."""
+    whatever is actually set in the environment.
+
+    force_event_vs_task: same seam for DEADLINE_VS_OCCURRENCE_RULE (the
+    deadline-vs-occurrence bucket rule, default OFF). With it off, the
+    save_the_date_is_an_event case is EXPECTED to fail — that failure is
+    the reproduction of the founder's bug. Force it on to prove the fix
+    before the flag is flipped for real traffic."""
     results = []
-    _restore_flag = None
-    if force_dedicated_prompt is not None:
-        import os as _os
-        _restore_flag = _os.environ.get('SMS_DEDICATED_EXTRACTION_PROMPT')
-        _os.environ['SMS_DEDICATED_EXTRACTION_PROMPT'] = (
-            '1' if force_dedicated_prompt else '0')
+    _restore_flag = _override_env('SMS_DEDICATED_EXTRACTION_PROMPT',
+                                  force_dedicated_prompt)
+    _restore_rule = _override_env('DEADLINE_VS_OCCURRENCE_RULE',
+                                  force_event_vs_task)
     for case in CASES:
         if only and case['name'] != only:
             continue
@@ -251,17 +359,10 @@ def run_bench(db, user, only=None, parser_factory=None,
         # Bucket check: some content is date-complete but classified into
         # the wrong list entirely (a "save the date" mistaken for a to-do).
         # A missing date wouldn't have caught that -- the date is present,
-        # just on an action_item instead of an event.
-        event_titles = ' | '.join(
-            (it.get('title') or '') for it in (parsed.get('events') or [])
-            if isinstance(it, dict)).lower()
-        action_tasks = ' | '.join(
-            (it.get('task') or '') for it in (parsed.get('action_items') or [])
-            if isinstance(it, dict)).lower()
-        wrong_bucket = [
-            s for s in (case.get('expect_events_not_actions') or [])
-            if s.lower() not in event_titles or s.lower() in action_tasks]
-        passed = (not missing) and n >= min_items and not wrong_bucket
+        # just on an action_item instead of an event. One vocabulary for
+        # every right-bucket assertion; see _bucket_violations.
+        bucket_bad = _bucket_violations(case, parsed)
+        passed = (not missing) and n >= min_items and not bucket_bad
         results.append({
             'case': case['name'],
             'note': case.get('note', ''),
@@ -271,7 +372,9 @@ def run_bench(db, user, only=None, parser_factory=None,
             'expected_dates': case.get('expect_dates') or [],
             'got_dates': sorted(set(got_dates)),
             'missing_dates': missing,
-            'wrong_bucket': wrong_bucket,
+            'bucket_violations': bucket_bad,
+            'event_dates': sorted(set(_bucket_dates(parsed, 'events'))),
+            'action_dates': sorted(set(_bucket_dates(parsed, 'action_items'))),
             'titles': _titles(parsed),
             # The diagnosis: if raw has the date and final doesn't, a GUARD
             # dropped it. If raw is missing it too, the MODEL under-extracted
@@ -282,17 +385,14 @@ def run_bench(db, user, only=None, parser_factory=None,
                                    raw_dates, got_dates),
         })
 
-    if force_dedicated_prompt is not None:
-        import os as _os
-        if _restore_flag is None:
-            _os.environ.pop('SMS_DEDICATED_EXTRACTION_PROMPT', None)
-        else:
-            _os.environ['SMS_DEDICATED_EXTRACTION_PROMPT'] = _restore_flag
+    _restore_env('SMS_DEDICATED_EXTRACTION_PROMPT', _restore_flag)
+    _restore_env('DEADLINE_VS_OCCURRENCE_RULE', _restore_rule)
 
     passed = sum(1 for r in results if r.get('passed'))
     return {
         'ok': True,
         'dedicated_prompt_forced': force_dedicated_prompt,
+        'event_vs_task_rule_forced': force_event_vs_task,
         'passed': passed,
         'failed': len(results) - passed,
         'verdict': 'PASS' if passed == len(results) else 'FAIL',

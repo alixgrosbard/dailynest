@@ -16,6 +16,10 @@ import anthropic
 import date_reader
 from todo_promotion import (
     PARENT_ACTIONABLE_RUBRIC,
+    demote_action_events,
+    event_vs_task_rubric,
+    event_vs_task_rubric_sms,
+    event_vs_task_rule_enabled,
     parent_actionable_rubric,
     strip_action_deadline,
 )
@@ -5285,6 +5289,26 @@ class ClaudeParser:
         except Exception as _av_e:
             print(f"[parser] availability guard skipped (non-fatal): {_av_e}")
 
+        # 4z-bis. FAIL-DIRECTION GUARD for the deadline-vs-occurrence rule
+        #     (DEADLINE_VS_OCCURRENCE_RULE, default OFF -> no-op, so the flag
+        #     stays byte-identical end to end). A prompt change cannot be
+        #     unit-tested offline; this deterministic assertion is the part
+        #     that can be. It moves any EVENT that plainly carries a parent
+        #     action (leading imperative verb, or parent_actionable=1 on the
+        #     email path where that field exists) back into action_items.
+        #     ONE-DIRECTIONAL: event -> action item only, so it can never
+        #     cause the failure it exists to prevent. Runs BEFORE the past-
+        #     date filter and the urgency recompute so a demoted row is
+        #     filtered and graded as the action item it now is. Fail-open.
+        try:
+            if event_vs_task_rule_enabled():
+                _dm = demote_action_events(all_results)
+                if _dm:
+                    print(f"[parser] event/task guard demoted {_dm} "
+                          f"event(s) carrying a parent action")
+        except Exception as _dm_e:
+            print(f"[parser] event/task guard skipped (non-fatal): {_dm_e}")
+
         # 5. Filter past deadlines/dates (today and future only).
         #    V11: "today" in the PARENT's tz, not the server's UTC day.
         #    B-32: keep in-progress multi-day ranges (end_date still future).
@@ -6606,6 +6630,25 @@ Return ONLY the JSON object. No commentary."""
         kids = ', '.join(
             c.get('name', '') for c in (self.known_children or [])
             if c.get('name')) or 'unknown — use "Family" when unsure'
+        # Rule 6, two shapes behind DEADLINE_VS_OCCURRENCE_RULE (default OFF):
+        # OFF -> the live 055067d phrase rule verbatim ('"Save the date for X,
+        # [date]" is an EVENT'), byte-identical to main — it covers the
+        # founder's exact specimen today and must not regress while the flag
+        # is dark. ON -> the general deadline-vs-occurrence rule REPLACES it
+        # (the general rule subsumes the phrase rule; keeping both would be
+        # redundant text in a budgeted prompt). The SMS variant is compressed
+        # to hold the fork's 3000-char budget; both variants come from
+        # todo_promotion so they cannot drift from the shared inbox prompt.
+        _evt = event_vs_task_rubric_sms()
+        if _evt:
+            rule_6_block = f'6. {_evt}\n'
+        else:
+            rule_6_block = (
+                '6. "Save the date for X, [date]" is an EVENT on that date, '
+                'never an\n'
+                '   action item — "save the date" is not itself the thing to '
+                'do. Title it\n'
+                '   "X" (strip "save the date" per rule 3).\n')
         return f"""TODAY'S DATE: {today_display} ({today_iso})
 
 A parent sent you this herself (a text, a photo of a flyer, or a
@@ -6647,10 +6690,7 @@ RULES:
 5. A schedule change (a time or day moving) goes in schedule_changes with
    the NEW day/time; note what it changed FROM in the "change" text only
    if the content makes it unambiguous.
-6. "Save the date for X, [date]" is an EVENT on that date, never an
-   action item — "save the date" is not itself the thing to do. Title it
-   "X" (strip "save the date" per rule 3).
-
+{rule_6_block}
 Return ONLY this JSON shape, no other text:
 {{
   "events": [{{"title": "...", "date": "YYYY-MM-DD or blank", "child": "...", "all_day": true}}],
@@ -6876,6 +6916,24 @@ Return ONLY this JSON shape, no other text:
         title_completeness_block = (_TITLE_COMPLETENESS_RULE
                                     if _title_completeness_prompt_enabled()
                                     else '')
+
+        # DEADLINE vs OCCURRENCE (DEADLINE_VS_OCCURRENCE_RULE, default OFF).
+        # This prompt's ONLY mention of a save-the-date lived inside the
+        # URGENCY rubric, i.e. it had already assumed one IS an action item
+        # and was merely grading its priority. The new rule decides the BUCKET
+        # instead and subsumes those two urgency bullets, so they are removed
+        # in the same flip (see save_the_date_* below). Flag OFF = both blocks
+        # render exactly as before = byte-identical prompt.
+        _evt = event_vs_task_rubric()
+        event_vs_task_block = (
+            f'\nEVENT vs ACTION ITEM rules (deadline vs occurrence):\n{_evt}\n'
+            if _evt else '')
+        save_the_date_low_bullet = (
+            '' if _evt
+            else '  * "Save the date" reminders for things months away\n')
+        save_the_date_infer_bullet = (
+            '' if _evt
+            else '  * "FYI / save the date" with no action verb defaults to LOW\n')
 
         prompt = f"""{self._role_header()}
 
@@ -7701,7 +7759,7 @@ CONDITIONAL / FINE-PRINT rule (NEVER mint an item from an escape clause):
 - The distinction: does the email tell the parent to DO something, or
   merely explain what they COULD do if they wanted to change/stop a thing?
   Only the former is an item.
-
+{event_vs_task_block}
 PARENT-ACTIONABLE FLAG rules (parent_actionable):
 {parent_actionable_rubric()}
 
@@ -7851,14 +7909,12 @@ URGENCY RUBRIC rules:
   * Deadline is more than 2 weeks out
   * Optional sign-ups, opt-in opportunities, fall semester registration
     seen in the spring
-  * "Save the date" reminders for things months away
-  * Informational nudges where missing the action has no real consequence
+{save_the_date_low_bullet}  * Informational nudges where missing the action has no real consequence
 
 - When the email gives no deadline at all, infer from context:
   * Invitation RSVPs default to MEDIUM unless the email mentions urgency
   * Generic "complete this form" with no date defaults to MEDIUM
-  * "FYI / save the date" with no action verb defaults to LOW
-
+{save_the_date_infer_bullet}
 - TIE-BREAKER: when an item could be HIGH or MEDIUM, prefer HIGH if the
   email's tone is itself urgent (caps, exclamation, "DON'T FORGET").
   Prefer MEDIUM if the tone is neutral or informational.

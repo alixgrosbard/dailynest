@@ -34479,6 +34479,11 @@ _KNOWN_FLAGS = (
     ('CLASS_AUDIT_PHASE_IN_FLOOR', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
+    # Deadline-vs-occurrence bucket rule. One rubric (todo_promotion.
+    # event_vs_task_rubric) shared by the shared inbox prompt AND the SMS
+    # dedicated prompt, plus the one-directional event->action_item
+    # fail-direction guard. Off = both prompts byte-identical, guard no-op.
+    ('DEADLINE_VS_OCCURRENCE_RULE', 'bool', None),
     ('HERO_LABEL_CUT_ELLIPSIS', 'bool', None),
     # KILL SWITCH, not a feature flag: claude_parser._text_date_authority_enabled
     # is "Default ON; 0/false/no/off kills". Registered as 'bool' first, which
@@ -36288,6 +36293,11 @@ def admin_sms_extraction_bench():
     restores whatever was actually set. &prompt=shared forces the old
     shared-prompt path for an A/B read; omit for whatever is live now.
 
+    Add &rule=on to force the deadline-vs-occurrence bucket rule
+    (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
+    off, the save_the_date_is_an_event case is EXPECTED to fail — that is
+    the founder's bug reproducing. &rule=off forces it off for the A/B.
+
     Read-only: parses text and compares. Writes nothing, sends nothing.
     Costs a few Claude calls per run.
     """
@@ -36306,9 +36316,11 @@ def admin_sms_extraction_bench():
         return {'ok': False, 'error': 'no_such_user'}
     prompt_arg = (request.args.get('prompt') or '').strip().lower()
     force = {'dedicated': True, 'shared': False}.get(prompt_arg)
+    rule_arg = (request.args.get('rule') or '').strip().lower()
+    force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force)
+        force_dedicated_prompt=force, force_event_vs_task=force_rule)
 
 
 @app.route('/admin/sms/debug-last')

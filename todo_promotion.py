@@ -111,6 +111,223 @@ def parent_actionable_rubric():
     return PARENT_ACTIONABLE_RUBRIC
 
 
+# ===========================================================================
+# DEADLINE vs OCCURRENCE — the event/task bucket rule (2026-08-02).
+#
+# THE BUG (founder specimen, her own SMS submission, verified in prod):
+#   action_items: task="Save the date for One More Day of Camp at Ramapo",
+#                 item_type=action, deadline=2026-10-04
+# "One More Day of Camp" is a thing that HAPPENS on Oct 4. There is nothing
+# for her to do. It belongs in events.
+#
+# THE FORK IS THE MODEL'S BUCKET CHOICE, and nothing downstream re-decides it,
+# so the fix has to land in the PROMPT — in BOTH prompts, because both got it
+# wrong. The shared inbox prompt only ever mentioned a save-the-date inside the
+# URGENCY rubric, i.e. it had already assumed one IS an action item and was
+# merely grading its priority. The SMS dedicated prompt said nothing at all.
+#
+# WHY THIS IS NOT A PHRASE LIST (founder: "I don't want another patch"). The
+# rule is about what the DATE MEANS, not about which words announced it:
+# an occurrence date is when the thing happens; a deadline is when the parent
+# must have done something. "Save the date" and "mark your calendar" are
+# instances of the occurrence case and are deliberately NOT enumerated here —
+# enumerating them would only fix the sentences we happened to think of.
+#
+# WHY NOT parent_actionable: it is absent from the SMS action_items schema
+# entirely (claude_parser._build_user_submitted_prompt), so on the path this
+# specimen actually took the signal does not exist. And on the email path it
+# is the wrong axis: PARENT_ACTIONABLE_RUBRIC sets 0 for save-the-dates AND
+# pure FYIs AND teacher-actor tasks alike, so promoting every dated
+# parent_actionable=0 row would float teacher noise onto the family calendar.
+# Necessary but not sufficient. It stays a guard (below), never the classifier.
+#
+# WHY NOT promote_dated_todos_to_events: that pass ADDS an event and KEEPS the
+# to-do, so the spurious to-do the founder complained about would survive.
+#
+# FAIL DIRECTION, which governs every line of this: wrongly turning a real task
+# into an event means a parent is never told to DO something — a form goes
+# unsubmitted, an RSVP is missed. That is strictly worse than a save-the-date
+# sitting on the to-do list. So the rule is ONE-DIRECTIONAL and GATED ON
+# ABSENCE: emit an event ONLY when there is no parent act at all AND the date
+# is the occurrence of a named happening. Any parent action, or any inability
+# to tell the two apart, emits an action item.
+#
+# Shared between both prompts through event_vs_task_rubric() for the same
+# reason PARENT_ACTIONABLE_RUBRIC is shared between the parser and the
+# backfill: two copies of a rule drift, one copy cannot.
+# ===========================================================================
+
+EVENT_VS_TASK_RUBRIC = (
+    "Decide which bucket a dated item belongs in by asking ONE question about "
+    "its date: is that date WHEN THE THING HAPPENS, or is it a date BY WHICH "
+    "the parent must have done something?\n"
+    "- OCCURRENCE (the date is when it happens) -> it is an EVENT. Nobody has "
+    "to perform an act; the parent is being told about a day. Examples: 'One "
+    "More Day of Camp at Ramapo, Oct 4', 'Last day of camp is Friday', "
+    "'School starts Sept 3', 'Picture day is Thursday'. Wording that only "
+    "asks the parent to remember, note, or calendar the day adds no task to "
+    "it, because remembering is not doing.\n"
+    "- DEADLINE (the date is when it is due) -> it is an ACTION ITEM. The "
+    "parent must personally perform a discrete act by that date: register, "
+    "sign up, pay, RSVP, submit, return, bring, send, sign, order, book, "
+    "arrange, confirm, fill out. Examples: 'Buy Disney On Ice presale tickets "
+    "starting August 4 at 10 AM ET', 'Open the Punchbowl invitation to RSVP "
+    "for the party', 'The medication form is due back Monday'.\n"
+    "THIS TEST IS ONE-DIRECTIONAL AND GATED ON ABSENCE. Emit an EVENT only "
+    "when there is NO act for the parent to perform AND the date is the "
+    "occurrence of a named happening. If the item carries ANY parent action, "
+    "or you cannot tell a deadline from an occurrence, emit an ACTION ITEM. "
+    "A missed to-do (an unsubmitted form, a missed RSVP) costs the parent far "
+    "more than a merely-informational item sitting on her to-do list.\n"
+    "When one sentence does BOTH ('the Gala is Nov 2, buy tickets by Oct 20'), "
+    "emit BOTH: the event on Nov 2 and the action item due Oct 20.\n"
+    "Title an event with the happening itself, stripped of whatever preamble "
+    "announced it: 'One More Day of Camp at Ramapo', not the full sentence "
+    "that introduced it."
+)
+
+
+def event_vs_task_rule_enabled():
+    """Is the deadline-vs-occurrence bucket rule ON? Default OFF, which means
+    BOTH prompts are byte-identical to today. Env var DEADLINE_VS_OCCURRENCE_RULE
+    read at CALL TIME so a Render flip takes effect on the next parse with no
+    redeploy. Fail-open -> False (today's behavior: a save-the-date stays a
+    to-do, which is the harmless direction)."""
+    try:
+        from user_config import env_flag
+        return env_flag('DEADLINE_VS_OCCURRENCE_RULE', default_on=False)
+    except Exception:
+        return False
+
+
+def event_vs_task_rubric():
+    """The deadline-vs-occurrence rule text to embed in a prompt, or '' when
+    the flag is OFF. BOTH callers (the shared inbox prompt and the SMS
+    dedicated prompt in claude_parser) go through this module so the two
+    cannot drift and one flag flips both."""
+    if not event_vs_task_rule_enabled():
+        return ''
+    return EVENT_VS_TASK_RUBRIC
+
+
+# The SMS dedicated prompt is a deliberately SMALL fork with a hard 3000-char
+# budget (test_dedicated_prompt_is_short_and_has_no_curation_language), and
+# with the fork's base at ~2920 chars the room for this rule is ~270. This is
+# the same rule compressed to fit, NOT a second rule: it keeps the full
+# version's three load-bearing clauses — bucket on what the date MEANS;
+# asking her to remember a day adds no task; any parent action or any doubt
+# emits an action item (the one-directional fail-safe) — and
+# tests/test_event_vs_task.py pins each clause against BOTH texts so the two
+# variants cannot drift apart in meaning. Everything else (examples, the
+# cost rationale, the emit-both sentence) lives only in the full rubric.
+EVENT_VS_TASK_RUBRIC_SMS = (
+    "Bucket by what the date MEANS. WHEN THE THING HAPPENS (even if she is "
+    "only asked to remember it) -> EVENT named for the happening. A date "
+    "she must act by (register, pay, RSVP, return, sign) -> action item. "
+    "Any parent action or doubt -> action item."
+)
+
+
+def event_vs_task_rubric_sms():
+    """The compressed variant for the SMS dedicated prompt, or '' when the
+    flag is OFF. Same flag, same module, same rule — shorter words."""
+    if not event_vs_task_rule_enabled():
+        return ''
+    return EVENT_VS_TASK_RUBRIC_SMS
+
+
+# ---------------------------------------------------------------------------
+# The fail-direction guard. A prompt change cannot be unit-tested offline, so
+# this deterministic post-parse assertion is the part that CAN be pinned: it
+# refuses to let anything carrying a parent action stay in events, no matter
+# what the model decided.
+#
+# ONE-DIRECTIONAL by construction: it only ever moves event -> action_item.
+# It can never move an action item into events, so it cannot itself cause the
+# failure it exists to prevent.
+#
+# Leading-imperative match only ("Return the health form"), because a verb in
+# the middle of a title is usually descriptive ("Info Session on how to
+# register"). Deliberately small — this is a backstop, not the classifier.
+#
+# KNOWN AND ACCEPTED COST: a real event whose NAME starts with one of these
+# verbs ("Bring a Friend Day") is demoted to a dated to-do. It still renders,
+# on the wrong surface. That is the cheap direction of the trade and we are
+# not adding an exception list to rescue it.
+# ---------------------------------------------------------------------------
+_PARENT_ACTION_VERB_RE = re.compile(
+    r'^\s*(?:please\s+)?(?:re-?)?'
+    r'(?:register|sign\s+up|sign|rsvp|pay|submit|return|bring|send|arrange|'
+    r'enroll|complete|fill\s+out|order|purchase|buy|book|reserve|renew|'
+    r'confirm|drop\s+off)\b',
+    re.IGNORECASE,
+)
+
+
+def carries_parent_action(row) -> bool:
+    """True when this row plainly asks the PARENT to do something: its title
+    opens with a parent-action imperative, or the extractor tagged it
+    parent_actionable=1. Deterministic, fail-open -> False."""
+    try:
+        if not isinstance(row, dict):
+            return False
+        if str(row.get('parent_actionable')).strip() == '1':
+            return True
+        title = (row.get('title') or row.get('task') or '').strip()
+        return bool(title) and bool(_PARENT_ACTION_VERB_RE.match(title))
+    except Exception:
+        return False
+
+
+def demote_action_events(parsed_data) -> int:
+    """Move any EVENT that carries a parent action back into action_items.
+    Returns the number moved. Mutates parsed_data.
+
+    The belt-and-suspenders half of the deadline-vs-occurrence change: if the
+    new prompt rule ever over-fires and calls a real task an occurrence, this
+    puts it back on the to-do list rather than letting it become a calendar
+    row nobody is asked to act on.
+
+    The demoted row is forced parent_actionable=1 for the same reason
+    strip_action_deadline does it (see THE DEADLINE-STRIP INVARIANT above): an
+    UNDATED action item only renders when on_your_list_member passes it, and
+    that requires parent_actionable == '1'. Without this line, demoting an
+    undated event would be a silent delete.
+
+    Fail-open: any error leaves parsed_data untouched and returns 0."""
+    try:
+        if not isinstance(parsed_data, dict):
+            return 0
+        events = parsed_data.get('events')
+        if not isinstance(events, list) or not events:
+            return 0
+        keep, demoted = [], []
+        for e in events:
+            if isinstance(e, dict) and carries_parent_action(e):
+                demoted.append(e)
+            else:
+                keep.append(e)
+        if not demoted:
+            return 0
+        actions = parsed_data.setdefault('action_items', [])
+        if not isinstance(actions, list):
+            return 0
+        for e in demoted:
+            a = dict(e)
+            a['task'] = (e.get('title') or e.get('task') or '').strip()
+            a.pop('title', None)
+            a['deadline'] = e.get('date') or e.get('deadline') or None
+            a.pop('date', None)
+            a.pop('all_day', None)
+            a['parent_actionable'] = 1
+            a['_demoted_from_event'] = True
+            actions.append(a)
+        parsed_data['events'] = keep
+        return len(demoted)
+    except Exception:
+        return 0
+
+
 # Founder-first allowlist. The founder tests TODO_SURFACE on her own account
 # before any fleet ramp. Adding to the env var (TODO_SURFACE=1) ramps everyone;
 # an off-value (TODO_SURFACE=0) is the one-switch rollback that disables it even
