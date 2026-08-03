@@ -3399,6 +3399,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                                         else:
                                             db.mark_action_hidden(user_id, _pid, 'family_noise')
                                         _hid += 1
+                                        # Measurement (2026-08-02): which PATH produced
+                                        # this drop — the deterministic cascade or the
+                                        # residue LLM. Both write the same
+                                        # hidden_reason 'family_noise' (matched EXACTLY
+                                        # at database._reason_is_floored, so a
+                                        # sub-reason would break that check), which left
+                                        # the FAMILY_NOISE_SUBJECT_RULE blast radius
+                                        # unsizeable. Fail-soft; never affects the send.
+                                        try:
+                                            db.log_quality_event(
+                                                user_id=user_id,
+                                                user_email=user.get('email'),
+                                                kind='family_noise_path',
+                                                detail=(_it.get('_family_noise_path')
+                                                        or 'unknown'))
+                                        except Exception:
+                                            pass
                                     except Exception as _mh:
                                         _kept.append(_it)  # mark failed → keep so nothing is lost
                                         print(f"[canonical] family-noise mark_hidden failed for {_pid}: {_mh}")

@@ -9883,6 +9883,55 @@ class Database:
             print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
 
+    def get_hidden_family_noise_events(self, days: int = 60, limit: int = 800,
+                                       user_id: str = None) -> list:
+        """READ-ONLY: currently-hidden EVENTS hidden with reason EXACTLY
+        'family_noise' within the last `days`. Powers the
+        FAMILY_NOISE_SUBJECT_RULE A/B replay
+        (/admin/family-noise-replay) — the only thing that can size that
+        flag's blast radius, because a prompt change cannot be unit-tested.
+
+        Events only on purpose: the unattributed-visibility finding is about
+        events ("to-dos are less important than events"), and pending_events is
+        where the 671 rows live. Fail-safe -> whatever was collected.
+
+        Shapes each row the way family_filters expects (title / activity_type /
+        source_sender), so the replay can feed them straight back through
+        deterministic_verdict + the residue classifier."""
+        out = []
+        since = judge_hide_window_start(days)
+        if not since:
+            return out
+        _uf = " AND user_id = ?" if user_id else ""
+        _args = [since] + ([user_id] if user_id else []) + [int(limit)]
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT event_id, title, child_name, source_sender,
+                              source_subject, description, activity_type,
+                              start_time, user_id, hidden_at
+                       FROM pending_events
+                       WHERE hidden_reason = 'family_noise'
+                         AND hidden_at IS NOT NULL AND hidden_at >= ?
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT ?""",
+                    _args)
+                for r in cursor.fetchall():
+                    out.append({'event_id': r['event_id'], 'title': r['title'],
+                                'child_name': r['child_name'],
+                                'source_sender': r['source_sender'],
+                                'source_subject': r['source_subject'],
+                                'description': r['description'],
+                                'activity_type': r['activity_type'],
+                                'start_time': r['start_time'],
+                                'user_id': r['user_id'],
+                                'hidden_at': r['hidden_at']})
+        except Exception as e:
+            print(f"[DB] get_hidden_family_noise_events failed: {e}")
+        return out
+
     def get_oldest_judge_relevance_hidden_at(self, user_id: str = None) -> str:
         """READ-ONLY: the EARLIEST hidden_at across every currently-hidden,
         non-dismissed row hidden with reason exactly 'judge_relevance', ignoring
