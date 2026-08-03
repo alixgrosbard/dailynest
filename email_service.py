@@ -656,6 +656,210 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
 
 
 # ===========================================================================
+# GRADE ASK (2026-08-03, roadmap item 3 — BUILT TO APPROVAL, never auto-sent)
+
+def _grade_pill_link(url: str, label: str) -> str:
+    """One tappable grade pill for the ask email. White card pill with the
+    warm border + blue Nunito 700 label — a row of 13 full-blue CTAs would
+    shout; this reads as a picker.
+
+    Sizing is a correctness concern, not a cosmetic one: a mis-tap on this
+    row WRITES a grade. 12px padding + 20px line-height lands ~46px, over
+    the 44px iOS / 48dp Android minimums (the first cut was ~39px). Still
+    ~4 pills per row at 320px, so no layout cost."""
+    return (
+        f'<a href="{url}" style="display:inline-block;background:#FFFFFF;'
+        'border:1px solid #E4DCD0;color:#4A7AE5;font-family:Nunito,sans-serif;'
+        'font-size:14px;font-weight:700;padding:12px 15px;line-height:20px;'
+        'border-radius:100px;'
+        f'text-decoration:none;margin:0 8px 10px 0;">{label}</a>'
+    )
+
+
+def build_grade_ask_email(first_name: str, kid_rows: list):
+    """Render the one-tap grade ask. Returns (subject, html_body, text_body).
+
+    kid_rows: [{'name': 'Eleanor', 'links': [('K', url), ('1st', url), ...]}]
+    — one entry per kid MISSING a grade, links pre-signed by the caller
+    (grade_ask.signed_grade_set_url, mode='ask'). Multi-kid parents get all
+    kids in this ONE email.
+
+    Copy asks for the FALL grade, and that is a correctness requirement,
+    not a style choice. The ask goes out in early August, before target-geo
+    schools start, so "what grade is she in this school year" can honestly
+    be answered with the year that just ENDED. And the answer would stick:
+    the write path stamps children.grade_confirmed_at, and
+    database.plan_grade_advance_for_child SKIPS any kid confirmed within
+    GRADE_ADVANCE_IDEMPOTENCE_DAYS (305) with reason
+    'parent_confirmed_this_season' — so a low August answer suppresses the
+    September auto-advance and leaves the kid one grade low until June.
+    Asking "starting this fall" is the only phrasing that cannot be
+    answered with the old year. The pill header carries it too, because a
+    skimmer reads that line at the moment of the tap.
+
+    Calm, founder-voiced, one sentence of why, no pricing. PURE BUILDER in
+    the sense that it never sends (that is the admin route's job, and only
+    with founder approval) — but it fails LOUD on an empty/nameless
+    kid_rows rather than building a nonsense email (the earlier claim of
+    purity hid an IndexError on that input).
+    """
+    if not any((k.get('name') or '').strip() for k in (kid_rows or [])):
+        raise ValueError(
+            'build_grade_ask_email: kid_rows must contain at least one '
+            'named kid — the caller filters to kids missing a grade and '
+            'must not call this with an empty cohort')
+    # Kid names and the parent's first name are customer-supplied and land
+    # in HTML (and the Subject header) by f-string, with no autoescaping
+    # anywhere in this builder. An apostrophe is common and a stray angle
+    # bracket would break the markup, so escape at the boundary. The SUBJECT
+    # keeps the raw text (a header is not HTML; escaping there would show a
+    # literal &amp; to the reader) and is newline-stripped so a name can
+    # never inject a header.
+    from html import escape as _esc
+
+    def _hdr(s):
+        return ' '.join((s or '').split())
+
+    safe_first = _esc((first_name or '').strip() or 'there')
+    raw_names = [(k.get('name') or '').strip() for k in kid_rows
+                 if (k.get('name') or '').strip()]
+    names = [_esc(n) for n in raw_names]
+    def _join_names(seq):
+        if len(seq) == 1:
+            return seq[0]
+        if len(seq) == 2:
+            return f"{seq[0]} or {seq[1]}"
+        return ", ".join(seq[:-1]) + f", or {seq[-1]}"
+
+    if len(names) == 1:
+        subject = _hdr(f"What grade is {raw_names[0]} starting this fall?")
+        # "each of them" is ungrammatical for one kid; same meaning, named.
+        tap_line = f"Tap the grade {names[0]} starts this fall."
+    else:
+        subject = "What grade is each kid starting this fall?"
+        tap_line = "Tap the grade each of them starts this fall."
+    name_list = _join_names(names)          # HTML body (escaped)
+    raw_name_list = _join_names(raw_names)  # plain-text body (unescaped)
+
+    kid_blocks = []
+    for k in kid_rows:
+        kname = _esc((k.get('name') or '').strip())
+        if not kname:
+            continue
+        # &nbsp; between pills: Outlook's Word engine ignores inline-block,
+        # border-radius and margins, flattening the row into touching words.
+        # A real space character collapses; the entity survives.
+        pills = '&nbsp;'.join(_grade_pill_link(url, label)
+                              for (label, url) in (k.get('links') or []) if url)
+        kid_blocks.append(
+            '<div style="background:#FFFFFF;border:1px solid #E4DCD0;'
+            'border-radius:14px;padding:18px 20px 12px;margin:0 0 14px 0;">'
+            '<div style="font-family:Nunito,sans-serif;font-size:16px;'
+            'font-weight:800;color:#1A1A1F;margin:0 0 12px 0;">'
+            f'{kname} is starting&hellip;</div>'
+            f'<div>{pills}</div>'
+            '</div>'
+        )
+
+    # Escape hatch. The picker is K-12, but the product's own vocabulary
+    # (web_server.GRADE_LABELS) runs down to Pre-K / preschool / not-in-
+    # school-yet, and the advance planner handles those negative grades. A
+    # parent with a preschool sibling has no correct pill, and combined with
+    # the 305-day confirm lock a guessed "K" is worse than no tap at all.
+    # Lives in the HTML body, not just the plain-text part — almost nobody
+    # reads the text part.
+    escape_line = (
+        '<p style="font-family:Nunito,sans-serif;font-size:13px;'
+        'line-height:1.5;color:#8a8a94;margin:2px 0 0 0;">'
+        'Not in school yet? '
+        '<a href="https://dailynest.io/settings/children" '
+        'style="color:#8a8a94;text-decoration:underline;">Tell us here.</a>'
+        '</p>'
+    )
+
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:30px;line-height:1.18;letter-spacing:-0.5px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        "One tap, and school emails land "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "under the right kid.</em>"
+        "</h1>"
+    )
+    eyebrow = (
+        '<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+        'text-transform:uppercase;margin:0 0 14px 0;">Quick one</div>'
+    )
+    from drip_emails import _branded_shell, _para, _signoff_alix
+    content = (
+        eyebrow
+        + headline
+        + _para(f"Hi {safe_first},")
+        + _para(
+            f"We don't have a grade on file for {name_list}. The grade is "
+            "what keeps each school email under the right kid's name."
+        )
+        + _para(
+            f"{tap_line} No login, no form. "
+            "Tapped the wrong one? The next page lets you fix it."
+        )
+        + ''.join(kid_blocks)
+        + escape_line
+        + _signoff_alix()
+    )
+    html_body = _branded_shell(content)
+
+    # Plain-text part uses the RAW names: an escaped entity would render
+    # literally as "O&#x27;Brien" in a text-only client.
+    text_lines = [
+        f"Hi {(first_name or '').strip() or 'there'},",
+        "",
+        f"We don't have a grade on file for {raw_name_list}. The grade is what "
+        "keeps each school email under the right kid's name.",
+        "",
+        "The full version of this email has one-tap buttons for the grade "
+        "each kid is STARTING THIS FALL. If you don't see them, you can set "
+        "grades anytime at https://dailynest.io/settings/children, or just "
+        "reply with each kid's fall grade and I'll set it for you.",
+        "",
+        "Not in school yet? Tell us at "
+        "https://dailynest.io/settings/children and we'll set it correctly.",
+        "",
+        "Alix",
+    ]
+    return subject, html_body, "\n".join(text_lines)
+
+
+def send_grade_ask_email(to_email: str, subject: str, html_body: str,
+                         text_body: str = None,
+                         idempotency_key: str = None):
+    """Thin send wrapper so the admin route has one obvious call. The
+    founder-approval gate lives in the route (dry-run default, execute=1,
+    one parent at a time, one-shot users.grade_ask_sent_at stamp).
+
+    idempotency_key (review S3): the route passes a stable per-user key so
+    Resend itself deduplicates a retry after an ambiguous failure. That is
+    what makes the route's release-claim-on-any-failure safe — the earlier
+    design tried to classify exceptions into pre-send vs post-send and got
+    it wrong (a Resend duplicate-blocked error subclasses RuntimeError, so
+    the taxonomy would have released exactly the case it existed to hold)."""
+    result = send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        idempotency_key=idempotency_key,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[GradeAsk] Sent to {to_email}")
+    return result
+
+
+# ===========================================================================
 # TRIAL-ENDING NOTICE (2026-07-31)
 #
 # Founder: "let the user get 30 days (so the mailbox gets better) then send an

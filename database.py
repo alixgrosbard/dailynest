@@ -1072,6 +1072,23 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # GRADE ASK (2026-08-03, roadmap item 3). Two one-shot trackers,
+            # same idiom as the rescue-email columns above:
+            #   grade_ask_sent_at — the one-tap "what grade is X in this
+            #     school year" email went out; a parent is never asked twice
+            #     (checked by /admin/send-grade-ask before ANY send).
+            #   grade_prompt_dismissed_at — the parent dismissed the
+            #     dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED);
+            #     permanent dismiss, mirrors kids_nudge_dismissed_at.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN grade_ask_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN grade_prompt_dismissed_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # QUIET START (2026-08-01). One-shot stamp for the email that
             # REPLACES an empty first briefing. Claimed atomically (see
             # claim_quiet_start_email) because the digest pipeline can be
@@ -5116,6 +5133,35 @@ class Database:
                 "UPDATE children SET grade_confirmed_at = CURRENT_TIMESTAMP "
                 "WHERE id = ?",
                 (child_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    # ---- GRADE ASK one-shot trackers (2026-08-03, roadmap item 3) ----
+
+    def mark_grade_ask_sent(self, user_id: str) -> bool:
+        """Stamp users.grade_ask_sent_at — claimed atomically (WHERE IS
+        NULL) so a double-fired admin execute can't send twice. Returns
+        True only when THIS call claimed the send."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET grade_ask_sent_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND grade_ask_sent_at IS NULL",
+                (user_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def mark_grade_prompt_dismissed(self, user_id: str) -> bool:
+        """Stamp users.grade_prompt_dismissed_at — the dashboard grade
+        prompt card's permanent dismiss."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET grade_prompt_dismissed_at = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
+                (user_id,),
             )
             conn.commit()
             return cursor.rowcount > 0

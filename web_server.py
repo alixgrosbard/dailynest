@@ -3563,6 +3563,282 @@ def grade_check_email_link(action, child_id):
                            child_name=child_name)
 
 
+def _grade_ask_fixup_rows(db, user_id: str, base_url: str, child_id: str,
+                          mint_ts: int) -> list:
+    """Correction row for the ONE kid named in the token — never the whole
+    household.
+
+    It used to render every kid of the parent, which quietly escalated a
+    single ask token into a household-wide rewrite capability (one token for
+    Eleanor minted 36 fix links across 3 kids, and disclosed every sibling's
+    stored grade on a page reachable by anyone holding the link). A token
+    that says "Eleanor" gets Eleanor.
+
+    mint_ts is the ORIGINAL ask token's mint time, carried into the fix
+    tokens so the 30-day TTL is a real ceiling. Minting with ts=now here
+    made the window infinitely renewable: tapping a 29-day-old link handed
+    back a fresh 30-day token, forever."""
+    import grade_ask as ga
+    c = next((x for x in (db.get_user_children(user_id) or [])
+              if str(x.get('id')) == str(child_id)), None)
+    if not c:
+        return []
+    cname = (c.get('name') or '').strip()
+    if not cname:
+        return []
+    gint = c.get('grade')
+    return [{
+        # Display-cased: stored names carry whatever casing the parent
+        # typed ("Scarlett jablow"); the stored value is never touched.
+        'name': ga.display_first_name(cname),
+        'grade_int': gint,
+        'grade_label': (GRADE_LABEL_BY_INT.get(gint, '')
+                        if gint is not None else ''),
+        'links': [
+            {'label': ga.GRADE_KEY_LABELS[k],
+             'grade_int': 0 if k == 'K' else int(k),
+             # Raw (not html_escaped): Jinja autoescapes these on render.
+             'url': ga.signed_grade_set_url(
+                 base_url, user_id, c['id'], k, mode='fix', ts=mint_ts)}
+            for k in ga.GRADE_KEYS
+        ],
+    }]
+
+
+# Public grade-route rate limit. One gunicorn worker serves live ad traffic;
+# an accepted WRITE is a DB write plus a ~20KB render, and even the read-only
+# GET is 3 queries plus a full render, so an unbounded loop by anyone holding
+# a link is a cheap way to occupy the worker (review note 2026-08-03: the
+# first cut guarded only the POST while its own comment named the GET
+# threat). Keyed by (kind, user_id, child_id): a real parent needs a handful
+# of taps, not forty; the view budget is looser because a scanner walking
+# all 13 pills is legitimate traffic that must not lock the parent out.
+# Checked with .get() BEFORE any bucket is created, so a REFUSED request
+# allocates nothing (the allocate-on-refusal leak pattern from the SMS
+# handoff). Process-local and best-effort by design.
+_GRADE_ROUTE_MAX_PER_KID_HOUR = {'write': 12, 'view': 60}
+_GRADE_ROUTE_MAX_PER_PROCESS_HOUR = 600
+_grade_route_hits = {}
+_grade_route_process_hits = []
+
+
+def _grade_route_allowed(user_id: str, child_id: str, kind: str = 'write',
+                         now: float = None) -> bool:
+    """True if this (parent, kid) may make another public grade request."""
+    import time as _t
+    now = now or _t.time()
+    cutoff = now - 3600
+    per_kid_cap = _GRADE_ROUTE_MAX_PER_KID_HOUR.get(kind, 12)
+    # Global backstop first — checked before anything is allocated.
+    recent_global = [t for t in _grade_route_process_hits if t > cutoff]
+    if len(recent_global) >= _GRADE_ROUTE_MAX_PER_PROCESS_HOUR:
+        _grade_route_process_hits[:] = recent_global
+        return False
+    key = f"{kind}:{user_id}:{child_id}"
+    recent = [t for t in _grade_route_hits.get(key, []) if t > cutoff]
+    if len(recent) >= per_kid_cap:
+        _grade_route_hits[key] = recent
+        return False
+    # Granted — only now do we allocate.
+    recent.append(now)
+    _grade_route_hits[key] = recent
+    recent_global.append(now)
+    _grade_route_process_hits[:] = recent_global
+    return True
+
+
+def _grade_set_resolve(child_id):
+    """Shared validation for both halves of the grade-set flow. Returns
+    (ctx, error_response). Exactly one is non-None."""
+    import grade_ask as ga
+    src = request.form if request.method == 'POST' else request.args
+    user_id = (src.get('u') or '').strip()
+    grade_key = (src.get('g') or '').strip()
+    mode = (src.get('m') or '').strip()
+    ts = (src.get('ts') or '').strip()
+    token = (src.get('t') or '').strip()
+
+    def _fail(msg, code):
+        return None, (render_template('grade_ask_done.html', ok=False,
+                                      message=msg), code)
+
+    if not ga.verify_grade_set_token(user_id, child_id, grade_key, mode,
+                                     ts, token):
+        return _fail("That link has expired or isn't valid anymore.", 400)
+
+    db = Database()
+    if not db.verify_ownership('children', child_id, user_id):
+        return _fail("We couldn't find that child.", 404)
+
+    # A cancelled/deactivated account's link must not keep writing.
+    user = db.get_user(user_id)
+    if not user or not user.get('is_active'):
+        return _fail("That account is no longer active.", 404)
+
+    # Shared normalization with /admin/set-child-grade — never duplicated.
+    gint, gtext = _admin_grade_to_fields(grade_key.lower())
+    if gint is None or not (0 <= gint <= 12):
+        return _fail("That grade isn't one we recognize.", 400)
+
+    child = next((c for c in (db.get_user_children(user_id) or [])
+                  if str(c.get('id')) == str(child_id)), None)
+    if not child:
+        return _fail("We couldn't find that child.", 404)
+
+    return {
+        'db': db, 'user_id': user_id, 'child': child, 'mode': mode,
+        'grade_key': grade_key, 'gint': gint, 'gtext': gtext,
+        'token': token, 'ts': ts,
+        'child_first': ga.display_first_name(child.get('name')) or 'Your kid',
+        'existing': child.get('grade'),
+    }, None
+
+
+@app.route('/grade/set/<child_id>', methods=['GET', 'POST'])
+def grade_set_email_link(child_id):
+    """Grade set from the grade-ask EMAIL (no login required) — roadmap
+    item 3, 2026-08-03.
+
+    TWO STEPS, and the split is a security requirement, not a UX choice.
+    GET renders a confirm page; the button on it POSTs; only the POST
+    writes. The first cut wrote on GET, which meant any link-follower
+    holding the email could set a grade — and Flask auto-adds HEAD to a
+    bare @app.route, so even a HEAD prefetch wrote. That is not
+    theoretical: Outlook/M365 Safe Links, corporate mail gateways, and the
+    link unfurlers in Messages/Slack/WhatsApp all fetch hrefs, and this
+    product actively encourages forwarding to a co-parent.
+
+    The damage was sticky, which is what made it blocking. A scanner
+    walking all 13 pills would set the FIRST one (K, document order) and
+    stamp grade_confirmed_at. Then three things followed: the parent's real
+    tap was refused by the ask-mode guard (the guard defending the
+    scanner's value against the parent), apply_grade_mismatch_guard went
+    live against a grade nobody chose and started hiding her real school
+    mail, and plan_grade_advance_for_child skipped that kid for 305 days
+    with reason 'parent_confirmed_this_season'. A scanner tap was being
+    recorded as a parental confirmation.
+
+    So: scanners don't POST and don't run JS. A human still taps once in
+    the email and once on the confirm page. The sibling route
+    grade_check_email_link has the same hazard documented and is safe only
+    because both of ITS actions are idempotent; this one writes, so it
+    needs the extra step.
+
+    The token HMAC binds (user_id, child_id, grade_key, mode, mint-ts) so a
+    leaked link touches exactly one (kid, grade) pair for one parent, and
+    expires after 30 days. Verification failures land on a friendly page.
+
+    mode 'ask' (email links) vs 'fix' (minted on the confirm page): both
+    now require the POST, so both are human-confirmed. The conflict case
+    (stored grade differs from the tapped one) is not silently refused any
+    more — the confirm page STATES what we have and what the tap would
+    change it to, and the human decides. A later human tap therefore wins
+    over an earlier one, which is the right precedence and was inverted
+    before.
+
+    Writes through db.update_child with BOTH grade fields (same contract as
+    /admin/set-child-grade via _admin_grade_to_fields: INTEGER displays,
+    current_grade TEXT filters). stamp_grade_confirmed is applied ONLY on
+    the POST — see the comment at the write.
+    """
+    # HEAD never reaches the write path (belt to the POST's braces): Flask
+    # auto-adds HEAD to GET routes, and a HEAD that mutates is the purest
+    # form of this bug.
+    if request.method == 'HEAD':
+        return '', 200
+
+    ctx, err = _grade_set_resolve(child_id)
+    if err:
+        return err
+
+    if request.method == 'GET':
+        # READ-ONLY. No write, no stamp, nothing a prefetch can trigger.
+        # Still rate-limited (looser 'view' budget): 3 queries + a full
+        # render per hit on the single worker.
+        if not _grade_route_allowed(ctx['user_id'], child_id, kind='view'):
+            return render_template(
+                'grade_ask_done.html', ok=False,
+                message="That's a lot of taps at once. Try again shortly."), 429
+        return render_template(
+            'grade_ask_confirm.html',
+            child_name=ctx['child_first'],
+            grade_label=GRADE_LABEL_BY_INT.get(ctx['gint'], ''),
+            existing_label=(GRADE_LABEL_BY_INT.get(ctx['existing'], '')
+                            if ctx['existing'] is not None else ''),
+            changes_existing=(ctx['existing'] is not None
+                              and ctx['existing'] != ctx['gint']),
+            already_set=(ctx['existing'] == ctx['gint']),
+            child_id=child_id, u=ctx['user_id'], g=ctx['grade_key'],
+            m=ctx['mode'], ts=ctx['ts'], t=ctx['token'])
+
+    db = ctx['db']
+    if not _grade_route_allowed(ctx['user_id'], child_id, kind='write'):
+        return render_template(
+            'grade_ask_done.html', ok=False,
+            message="That's a lot of changes at once. Try again shortly."), 429
+
+    try:
+        # stamp_grade_confirmed=True is correct HERE and only here. The
+        # stamp suppresses the September auto-advance for 305 days, so it
+        # must mean "a human stated this kid's FALL grade". A POST from the
+        # confirm page is exactly that. It is deliberately NOT applied on
+        # the GET, which anything can fetch. And it IS applied rather than
+        # skipped, because the email asks for the FALL grade: without the
+        # stamp, September would bump the value she just gave us by one and
+        # re-introduce the double-advance bug from the other direction.
+        db.update_child(child_id, grade=ctx['gint'],
+                        current_grade=ctx['gtext'],
+                        stamp_grade_confirmed=True)
+        # SAME-VALUE confirmation must stamp too (review S1). update_child's
+        # stamp is change-gated on purpose (a no-op Settings edit must not
+        # over-stamp), so the already-set branch's "Yes, that's right" tap
+        # recorded NOTHING — and the sequence that makes this live is real:
+        # an admin fills a cohort kid's grade via /admin/set-child-grade
+        # WITHOUT &confirm_season=1 (its default, no stamp), the parent
+        # taps the same grade from the email, and with no stamp the next
+        # September batch bumps the kid a grade high for the year. A
+        # same-value HUMAN confirmation is exactly what the stamp means, so
+        # stamp it explicitly via dismiss_grade_prompt — the existing
+        # documented "stamp grade_confirmed_at without changing the grade"
+        # write path (shared with /grade-check confirm), not a new one.
+        if ctx['existing'] == ctx['gint']:
+            db.dismiss_grade_prompt(child_id)
+    except Exception as e:
+        print(f"[grade-ask] set failed child={str(child_id)[:8]}: "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return render_template(
+            'grade_ask_done.html', ok=False,
+            message="Something went wrong on our end."), 500
+
+    base_url = request.url_root.rstrip('/')
+    # Fix links carry the ORIGINAL mint ts so the 30-day TTL is a real
+    # ceiling rather than a renewable window.
+    try:
+        mint_ts = int(ctx['ts'])
+    except (TypeError, ValueError):
+        mint_ts = None
+    return render_template(
+        'grade_ask_done.html', ok=True, blocked=False,
+        child_name=ctx['child_first'],
+        grade_label=GRADE_LABEL_BY_INT.get(ctx['gint'], ''),
+        existing_label='',
+        fixup_rows=_grade_ask_fixup_rows(db, ctx['user_id'], base_url,
+                                         child_id, mint_ts))
+
+
+@app.route('/grade-prompt/dismiss', methods=['POST'])
+@onboarding_required
+def grade_prompt_dismiss():
+    """Dismiss the dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED).
+    Permanent per-user stamp, mirrors kids_nudge_dismissed_at semantics."""
+    db = Database()
+    try:
+        db.mark_grade_prompt_dismissed(session['user_id'])
+    except Exception as e:
+        print(f"[grade-prompt] dismiss failed: {e!r}")
+    return redirect(url_for('dashboard'))
+
+
 @app.route('/texting', methods=['GET', 'POST'])
 def texting_beta_signup():
     """Standalone opt-in page for the texting beta (public, no login).
@@ -4604,6 +4880,35 @@ def dashboard():
             print(f"[SMS-beta] contact-card check failed: {_e!r}")
         session.pop('sms_optin_just_saved', None)
 
+        # ---- GRADE PROMPT CARD (2026-08-03, roadmap item 3) -------------
+        # GRADE_PROMPT_CARD_ENABLED, default OFF, read at call time. For a
+        # parent with grade-missing kids: a small dismissable card with the
+        # same one-tap grade row the ask email carries, inline (session
+        # auth — the taps POST to settings_set_child_grade, no token).
+        # Dismissal is the per-user grade_prompt_dismissed_at stamp.
+        # OFF = grade_prompt_kids stays [] and the template renders nothing.
+        grade_prompt_kids = []
+        grade_pill_options = []
+        try:
+            import grade_ask as _ga
+            if (_ga.grade_prompt_card_enabled()
+                    and not user.get('grade_prompt_dismissed_at')):
+                for _c in _ga.kids_missing_grade(children):
+                    _nm = _ga.display_first_name(_c.get('name'))
+                    if _nm:
+                        grade_prompt_kids.append(
+                            {'id': _c.get('id'),
+                             'first_name': _nm})
+                if grade_prompt_kids:
+                    grade_pill_options = [
+                        (0 if _k == 'K' else int(_k),
+                         _ga.GRADE_KEY_LABELS[_k])
+                        for _k in _ga.GRADE_KEYS]
+        except Exception as e:
+            print(f"[grade-prompt] card derivation failed: {e}")
+            grade_prompt_kids = []
+            grade_pill_options = []
+
         # ---- KIDS-FIRST LAYOUT (2026-08-02) -----------------------------
         # DASHBOARD_KIDS_LAYOUT_ENABLED + one-email allowlist (see
         # _kids_layout_enabled_for above). Reuses every kwarg already built
@@ -4671,6 +4976,8 @@ def dashboard():
                                   hidden_this_week=hidden_this_week,
                                   lup_watching=lup_watching,
                                   pause_until_label=pause_until_label,
+                                  grade_prompt_kids=grade_prompt_kids,
+                                  grade_pill_options=grade_pill_options,
                                   unsure_count=unsure_count)
 
         return render_template('home_v4.html',
@@ -4717,6 +5024,8 @@ def dashboard():
                               hidden_this_week=hidden_this_week,
                               lup_watching=lup_watching,
                               pause_until_label=pause_until_label,
+                              grade_prompt_kids=grade_prompt_kids,
+                              grade_pill_options=grade_pill_options,
                               unsure_count=unsure_count)
 
     # SMS beta pill (open beta 2026-07-18): offer opt-in on the dashboard
@@ -5900,12 +6209,35 @@ def settings_set_child_grade(child_id):
         return redirect(url_for('settings_children'))
     grade = _parse_grade_field(request.form.get('grade'))
     if grade is not None:
+        # Write BOTH grade fields (review S2, 2026-08-03). This route wrote
+        # only the INTEGER, but two consumers or-chain `current_grade or
+        # grade` and lose grade==0 (judge_consumer + digest_sender's QC
+        # gate; attribution_rules carries the standing warning) — so a
+        # Kindergartener whose grade arrived through this route was
+        # invisible to the judge and QC, the exact inertness the grade
+        # collection exists to end. current_grade derives from the same
+        # mapping the admin route and auto-advance use
+        # (database._grade_int_to_current_grade_text_full mirrors
+        # _admin_grade_to_fields); -3 maps to None, correctly writing no
+        # guard token for a not-in-school-yet kid.
+        #
         # stamp_grade_confirmed: a parent setting the grade here is an
         # affirmative confirmation for the season, so the September
         # auto-advance batch skips this kid (double-advance guard). Stamps
         # only when the grade actually changes.
-        db.update_child(child_id, grade=grade, stamp_grade_confirmed=True)
+        from database import _grade_int_to_current_grade_text_full
+        gtext = _grade_int_to_current_grade_text_full(grade)
+        update_kwargs = {'grade': grade}
+        if gtext is not None:
+            update_kwargs['current_grade'] = gtext
+        db.update_child(child_id, stamp_grade_confirmed=True, **update_kwargs)
         flash("Grade saved.", 'success')
+    # The dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED) posts
+    # here with return_to=dashboard so a one-tap grade doesn't yank the
+    # parent off her home screen. Fixed destination names only — never a
+    # caller-supplied URL.
+    if (request.form.get('return_to') or '').strip() == 'dashboard':
+        return redirect(url_for('dashboard'))
     return redirect(url_for('settings_children'))
 
 
@@ -30667,6 +30999,231 @@ def admin_set_child_school(email):
     }
 
 
+def _grade_ask_kid_rows(user_id: str, children: list, base_url: str) -> list:
+    """Signed 'ask'-mode link rows for each kid MISSING a grade — the
+    payload build_grade_ask_email renders. Per-user HMAC tokens, never the
+    admin key, so the email works logged-out.
+
+    A leaked link proposes exactly one (kid, grade) pair, and cannot write
+    on its own: /grade/set only writes on a POST from its confirm page.
+    The claim that used to sit here ("touches exactly one pair") was false
+    as built, because the landing page then minted fix links for EVERY kid
+    in the household — one Eleanor token yielded 36 links across 3 kids.
+    The fixup surface is now scoped to the kid in the token."""
+    import grade_ask as ga
+    rows = []
+    for c in ga.kids_missing_grade(children):
+        cname = (c.get('name') or '').strip()
+        if not cname:
+            continue
+        rows.append({
+            # Display-cased first name; the stored value is never touched.
+            'name': ga.display_first_name(cname),
+            'child_id': c.get('id'),
+            # html_escaped=True: these go into an email f-string href with
+            # no autoescaping. The template path must NOT use it (Jinja
+            # escapes for us and would double-escape).
+            'links': [(ga.GRADE_KEY_LABELS[k],
+                       ga.signed_grade_set_url(base_url, user_id, c['id'],
+                                               k, mode='ask',
+                                               html_escaped=True))
+                      for k in ga.GRADE_KEYS],
+        })
+    return rows
+
+
+@app.route('/admin/grade-ask-cohort')
+def admin_grade_ask_cohort():
+    """READ-ONLY: the grade-ask cohort — every active user with at least
+    one kid whose grade is NULL (the May-2026 signups from before grade
+    became a required onboarding field). Shows the one-shot sent stamp per
+    parent so the founder can see exactly who has and hasn't been asked.
+
+    Usage: /admin/grade-ask-cohort?key=$ADMIN_KEY
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    rows = []
+    kids_missing_total = 0
+    partial = 0
+    excluded_unsubscribed = 0
+    for u in db.get_active_users():
+        kids = db.get_user_children(u['id']) or []
+        if not kids:
+            continue
+        missing = [c for c in kids if c.get('grade') is None]
+        if not missing:
+            continue
+        # An opted-out parent is NOT in the cohort. get_active_users only
+        # checks is_active, and this email ships a List-Unsubscribe header,
+        # so it presents as marketing — sending it to someone who opted out
+        # would ignore her own opt-out. Same predicate as
+        # get_summer_camp_blast_candidates.
+        if u.get('email_unsubscribed_at'):
+            excluded_unsubscribed += 1
+            continue
+        if len(missing) < len(kids):
+            partial += 1
+        kids_missing_total += len(missing)
+        rows.append({
+            'email': u.get('email'),
+            'user_id': u['id'],
+            'grade_ask_sent_at': u.get('grade_ask_sent_at'),
+            'kids_missing_grade': [
+                {'name': c.get('name'),
+                 'current_grade': c.get('current_grade')}
+                for c in missing],
+            'kids_total': len(kids),
+        })
+    rows.sort(key=lambda r: (r['email'] or ''))
+    return {
+        'parents': len(rows),
+        'kids_missing_grade': kids_missing_total,
+        'partial_households': partial,
+        'excluded_unsubscribed': excluded_unsubscribed,
+        'rows': rows,
+    }
+
+
+@app.route('/admin/preview-grade-ask')
+def admin_preview_grade_ask():
+    """Render the grade-ask email for ONE parent and RETURN the HTML.
+    NEVER sends — this is the founder's copy-approval surface.
+
+    Usage: /admin/preview-grade-ask?key=$ADMIN_KEY&email=parent@x.com
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'missing required param: email'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    children = db.get_user_children(user['id']) or []
+    kid_rows = _grade_ask_kid_rows(user['id'], children,
+                                   'https://dailynest.io')
+    if not kid_rows:
+        return {'error': f'No kids missing a grade for {email}',
+                'registered_children': [c.get('name') for c in children]}, 400
+    first = ((user.get('display_name') or '').strip().split()[0]
+             if (user.get('display_name') or '').strip()
+             else email.split('@')[0])
+    from email_service import build_grade_ask_email
+    subject, html_body, _text = build_grade_ask_email(first, kid_rows)
+    # Subject surfaced in a header so the preview shows the whole send.
+    resp = Response(html_body, mimetype='text/html')
+    resp.headers['X-DailyNest-Subject'] = subject
+    return resp
+
+
+@app.route('/admin/send-grade-ask')
+def admin_send_grade_ask():
+    """Send the grade-ask email to ONE parent. DRY-RUN BY DEFAULT: without
+    &execute=1 it only reports exactly what would send to whom. With
+    &execute=1 it sends via Resend and stamps users.grade_ask_sent_at
+    (claimed atomically — a parent is never asked twice; a second execute
+    returns 409). Founder-gated on purpose: no cron or drip ever calls
+    this; every send is a deliberate admin request per approved parent.
+
+    Usage: /admin/send-grade-ask?key=$ADMIN_KEY&email=parent@x.com[&execute=1]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'missing required param: email'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    # Opt-out is checked at SEND time, not just in the cohort listing: the
+    # founder can pass any address here directly. This email carries a
+    # List-Unsubscribe header, so it presents as marketing and must honor
+    # the opt-out (same predicate as get_summer_camp_blast_candidates).
+    if user.get('email_unsubscribed_at'):
+        return {'error': f'{email} has unsubscribed from non-digest email',
+                'email_unsubscribed_at': user.get('email_unsubscribed_at')}, 403
+    if not user.get('is_active'):
+        return {'error': f'{email} is not an active account'}, 403
+    children = db.get_user_children(user['id']) or []
+    kid_rows = _grade_ask_kid_rows(user['id'], children,
+                                   'https://dailynest.io')
+    if not kid_rows:
+        return {'error': f'No kids missing a grade for {email}',
+                'registered_children': [c.get('name') for c in children]}, 400
+    first = ((user.get('display_name') or '').strip().split()[0]
+             if (user.get('display_name') or '').strip()
+             else email.split('@')[0])
+    from email_service import build_grade_ask_email, send_grade_ask_email
+    subject, html_body, text_body = build_grade_ask_email(first, kid_rows)
+    already = user.get('grade_ask_sent_at')
+
+    if request.args.get('execute') != '1':
+        return {
+            'mode': 'dry_run',
+            'to': email,
+            'subject': subject,
+            'kids_missing_grade': [r['name'] for r in kid_rows],
+            'grade_ask_sent_at': already,
+            'note': ('add &execute=1 to send this ONE email '
+                     '(refused if grade_ask_sent_at is already set)'),
+        }
+
+    if already:
+        return {'error': 'already sent — a parent is never asked twice',
+                'grade_ask_sent_at': already}, 409
+    # Claim BEFORE sending (atomic WHERE IS NULL) so a double-fired execute
+    # can't send twice.
+    if not db.mark_grade_ask_sent(user['id']):
+        return {'error': 'already sent — a parent is never asked twice'}, 409
+    try:
+        # Stable per-user idempotency key: Resend deduplicates a same-key
+        # retry (same key + same payload returns the original response; a
+        # changed payload under the same key errors rather than sends), so
+        # an ambiguous failure — the connection dropping AFTER Resend
+        # accepted — can no longer become a double delivery on retry.
+        # That is what makes the unconditional release below safe. The
+        # first design classified exceptions into pre/post-send and was
+        # wrong (review S3): a Resend duplicate-blocked error subclasses
+        # RuntimeError, so the taxonomy would have released exactly the
+        # "customer already has the email" case it existed to hold.
+        send_grade_ask_email(email, subject, html_body, text_body,
+                             idempotency_key=f"grade-ask/{user['id']}")
+    except Exception as e:
+        released = False
+        try:
+            with db._connection() as conn:
+                conn.cursor().execute(
+                    "UPDATE users SET grade_ask_sent_at = NULL "
+                    "WHERE id = ?", (user['id'],))
+                conn.commit()
+            released = True
+        except Exception as e2:
+            print(f"[grade-ask] claim release failed: {e2!r}")
+        return {
+            'error': f'send failed: {type(e).__name__}: {e}',
+            'claim_released': released,
+            'note': ('claim released; retry is safe — the stable '
+                     'Idempotency-Key means Resend will not deliver a '
+                     'second copy if the first one actually went out'),
+        }, 500
+    return {
+        'mode': 'sent',
+        'to': email,
+        'subject': subject,
+        'kids_missing_grade': [r['name'] for r in kid_rows],
+    }
+
+
 def _admin_client_ip():
     """Best-effort client IP for audit logging. Behind Render's edge
     proxy, the real IP is in X-Forwarded-For (first hop)."""
@@ -35088,6 +35645,13 @@ _KNOWN_FLAGS = (
     # it -- chaining would report 'effective: false' for a send that still
     # fires. Preview it first at /admin/preview-signup-confirmation.
     ('SIGNUP_CONFIRMATION_EMAIL', 'bool', None),
+    # Dashboard grade prompt card (roadmap item 3, 2026-08-03): one-tap
+    # grade row for logged-in parents with grade-missing kids
+    # (grade_ask.grade_prompt_card_enabled). Default OFF. The grade-ask
+    # EMAIL is not behind any flag — it only ever goes out through
+    # /admin/send-grade-ask&execute=1, one founder-approved parent at a
+    # time, one-shot per user via users.grade_ask_sent_at.
+    ('GRADE_PROMPT_CARD_ENABLED', 'bool', None),
     # Bytes-per-item digest reduction (2026-08-02, laurajill.altman clip
     # incident: 91,982 bytes > CLIP_HTML_WARN_BYTES=78,000). Swaps repeated
     # verbatim inline `style="..."` strings on affordance links/separators
