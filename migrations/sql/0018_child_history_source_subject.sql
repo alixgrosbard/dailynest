@@ -1,0 +1,20 @@
+-- 0018_child_history_source_subject
+--
+-- source_subject on child_history (2026-08-03, provenance-writer fix): the
+-- nightly child_history -> pending_events backfill could not carry
+-- provenance forward because this table stored the sender (mid-July
+-- migration) but not the subject. The subject drives the "See email"
+-- affordance and the subject-derived org name on a minted row.
+--
+-- Populated going forward by save_history_items (both backends). Read by
+-- find_orphans in scripts/backfill_pending_events_from_child_history.py and
+-- carried onto the minted pending_events row under BACKFILL_PROVENANCE_CARRY
+-- (default OFF).
+--
+-- Additive + nullable, no backfill: for pre-migration rows the subject is
+-- genuinely unrecoverable from any table; those rows keep falling back to
+-- add_pending_event's processed_emails stitcher exactly as before.
+--
+-- Mirrors the inline SQLite migration in database.py:_init_db (try/except
+-- ALTER per the house pattern on the SQLite side).
+ALTER TABLE child_history ADD COLUMN IF NOT EXISTS source_subject TEXT;

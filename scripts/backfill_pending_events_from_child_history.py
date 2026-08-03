@@ -70,6 +70,93 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import Database, _normalize_event_title, _events_are_similar
 
 
+def _truthy_env(name: str) -> bool:
+    return (os.environ.get(name) or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def provenance_carry_enabled() -> bool:
+    """BACKFILL_PROVENANCE_CARRY — default OFF, read at call time.
+
+    ON: the minted pending_events row inherits child_history's own
+    source_sender / source_subject (the writer stopped throwing them
+    away). Empty history provenance is still passed as None, which
+    leaves add_pending_event's processed_emails stitcher free to try
+    its fallback exactly as today — the stitcher is a fallback, not a
+    competitor. OFF: the historical hardcoded None/None call,
+    byte-identical.
+    """
+    return _truthy_env('BACKFILL_PROVENANCE_CARRY')
+
+
+def title_parity_enabled() -> bool:
+    """BACKFILL_TITLE_PARITY — default OFF, read at call time.
+
+    ON: the candidate (child_history) title is passed through
+    title_utils.clean_event_title before the duplicate comparison, so
+    both sides of the test are normalized the same way pending_events
+    titles were at write time (database.py add_pending_event applies
+    the cleaner before storing), and the RAW titles are handed to
+    _events_are_similar so its possessor-mismatch guard can fire.
+    OFF: raw-title comparison with no raw args, byte-identical to today.
+
+    NOT one-directional: parity can match FEWER rows too (stripping
+    decoration can remove the token that was carrying the match), and a
+    new match is a row that never gets add_pending_event's second
+    opinion. PRE-FLIP GATE, all three: an off/on dry-run diff over the
+    same window; every vanished orphan has a sender-bearing sibling;
+    and no vanished orphan is a possessor mismatch against it.
+    """
+    return _truthy_env('BACKFILL_TITLE_PARITY')
+
+
+def orphan_event_kwargs(o: dict) -> dict:
+    """Map one find_orphans row to add_pending_event kwargs (everything
+    except event_id, which each caller mints fresh for its own
+    insert-vs-dedup accounting). Returns None when the orphan has no
+    usable item_date.
+
+    SINGLE SOURCE OF TRUTH for both callers — the nightly cron
+    (web_server.py _backfill_pending_events_tick) and this script's
+    backfill(). The two call sites drifted once before: child_history
+    gained a source_sender column, and both callers kept hardcoding
+    source_sender=None, throwing recoverable provenance away. A shared
+    mapper makes that class of drift structural rather than
+    disciplinary.
+
+    Provenance carry is gated by BACKFILL_PROVENANCE_CARRY (default
+    OFF), read HERE at call time so an env flip applies on the next
+    run with no redeploy.
+
+    child_name is ALWAYS inherited exactly as child_history stored it:
+    real kid names as-is, and Family/Unknown sentinels as-is. This
+    writer never re-attributes — fixing Family-labeled history rows is
+    the upstream attribution work's domain, and guessing here would
+    violate no-evidence-no-name.
+    """
+    mtype = (o.get('memory_type') or 'durable').strip().lower()
+    if mtype not in ('durable', 'milestone', 'transactional', 'schedule_change'):
+        mtype = 'durable'
+    item_date = (o.get('item_date') or '').strip()
+    if not item_date:
+        return None
+    carry = provenance_carry_enabled()
+    return dict(
+        title=(o.get('title') or '').strip() or 'Event',
+        start_time=item_date,
+        end_time=None,
+        description=(o.get('detail') or '').strip(),
+        all_day=True,
+        child_name=o.get('child_name'),
+        source_email_id=(o.get('source_email_id') or ''),
+        source_subject=(((o.get('source_subject') or '').strip() or None)
+                        if carry else None),
+        source_sender=(((o.get('source_sender') or '').strip() or None)
+                       if carry else None),
+        user_id=o['user_id'],
+        memory_type=mtype,
+    )
+
+
 def find_orphans(db: Database, since_date: str, only_user_id: str = None) -> list:
     """Return child_history 'event' rows whose (user, date, fuzzy-title)
     don't appear in pending_events.
@@ -94,7 +181,7 @@ def find_orphans(db: Database, since_date: str, only_user_id: str = None) -> lis
         sql = """
           SELECT ch.id, ch.user_id, ch.child_name, ch.title,
                  ch.item_date, ch.source_email_id, ch.memory_type,
-                 ch.detail
+                 ch.detail, ch.source_sender, ch.source_subject
           FROM child_history ch
           WHERE ch.item_type = 'event'
             AND ch.item_date IS NOT NULL
@@ -117,6 +204,72 @@ def find_orphans(db: Database, since_date: str, only_user_id: str = None) -> lis
     siblings_cache: dict = {}
     orphans = []
 
+    # Title parity (BACKFILL_TITLE_PARITY, default OFF, read at call
+    # time): compare like with like. pending_events.title has already
+    # been through title_utils.clean_event_title at write time
+    # (database.py add_pending_event); child_history.title has NOT
+    # (save_history_items stores the raw parser title). Cleaning the
+    # candidate side closes that asymmetry.
+    #
+    # WHAT THIS ACTUALLY CHANGES (measured, not assumed). Any PURE
+    # prefix/suffix difference is ALREADY matched with the flag OFF:
+    # _normalize_event_title strips a single-token "word -- " prefix
+    # itself, and _events_are_similar has a substring-containment
+    # branch, so "Jack Grosbard -- Soccer" vs "Soccer" and
+    # "Family - Picnic" vs "Picnic" are dupes in BOTH arms. The class
+    # parity actually moves is decoration + core where the EXISTING
+    # title carries extra tokens the core lacks, so containment fails:
+    #   "Jack Grosbard -- Soccer"  vs  "Soccer practice session"
+    #   "Soccer this Friday"       vs  "Soccer Game"
+    # Whoever runs the pre-flip dry-run diff should hunt THAT shape;
+    # a clean result on pure-prefix pairs proves nothing.
+    #
+    # NOT "strictly duplicate-finding". It can also recognize FEWER
+    # (existing "Family Picnic" vs candidate "Family - Picnic Rain
+    # Date" stops matching — safe direction, mints a row), and "more
+    # matches" is not "more TRUE matches". find_orphans SHORT-CIRCUITS
+    # before add_pending_event, so every newly-matched row skips ALL of
+    # add_pending_event's compensating behavior: the possessor guard
+    # (mirrored below), _maybe_resurrect_hidden_row (a wrongly
+    # machine-hidden row loses its resurrection trigger), and the
+    # dedup-hit title/description/provenance enrichment. Treat a new
+    # match as a row that never gets a second opinion.
+    #
+    # Failure of the cleaner fails OPEN to the raw comparison (today's
+    # behavior — mint-and-show, never a new skip).
+    _clean_event_title = None
+    if title_parity_enabled():
+        try:
+            from title_utils import clean_event_title as _clean_event_title
+        except Exception:
+            _clean_event_title = None  # fail-open: raw comparison
+    roster_cache: dict = {}
+
+    def _roster_for(user_id: str) -> list:
+        # Registered kid full names + first tokens, fetched ONCE per
+        # user and cached (same roster shape add_pending_event builds
+        # for the write-time cleaner, same caching idea as
+        # siblings_cache — an all-users run must not re-query per row).
+        if user_id not in roster_cache:
+            names: list = []
+            seen: set = set()
+            try:
+                for ch_row in (db.get_user_children(user_id) or []):
+                    n = (ch_row.get('name') or '').strip()
+                    if not n:
+                        continue
+                    if n.lower() not in seen:
+                        seen.add(n.lower())
+                        names.append(n)
+                    first = n.split()[0]
+                    if first and first.lower() not in seen:
+                        seen.add(first.lower())
+                        names.append(first)
+            except Exception:
+                names = []  # fail-open: cleaner just strips less
+            roster_cache[user_id] = names
+        return roster_cache[user_id]
+
     for c in candidates:
         date_key = (c.get('item_date') or '')[:10]
         if not date_key:
@@ -134,10 +287,41 @@ def find_orphans(db: Database, since_date: str, only_user_id: str = None) -> lis
                 siblings_cache[cache_key] = [r['title'] for r in cur.fetchall()]
         siblings = siblings_cache[cache_key]
 
-        norm_c = _normalize_event_title(c.get('title') or '')
+        raw_title = c.get('title') or ''
+        cmp_title = raw_title
+        if _clean_event_title is not None:
+            try:
+                cleaned, _mn, _mg = _clean_event_title(
+                    raw_title, _roster_for(c['user_id'])
+                )
+                cmp_title = cleaned or raw_title
+            except Exception:
+                cmp_title = raw_title  # fail-open: today's comparison
+        norm_c = _normalize_event_title(cmp_title)
         is_dup = False
         for s in siblings:
-            if _events_are_similar(_normalize_event_title(s or ''), norm_c):
+            if _clean_event_title is not None:
+                # Parity ON: also hand _events_are_similar the RAW titles
+                # so its possessor-mismatch guard can fire. Without them
+                # the guard is dead here, and broadening the matcher
+                # DELETES a real event: two kids' birthday parties on one
+                # day ("Aurora's Birthday Party Brunch" already present,
+                # "Anaya's Birthday Party" in history) collapse to one and
+                # the sibling's party is never minted — the exact class the
+                # guard was built for (Allison Rothbart, 2026-05-28).
+                # add_pending_event passes these (database.py) but never
+                # gets a turn: find_orphans short-circuits first.
+                # raw_b MUST be the CLEANED title: _leading_possessor is
+                # anchored at start, so "Jack Grosbard -- Anaya's Party"
+                # yields no possessor and the guard stays dead.
+                match = _events_are_similar(
+                    _normalize_event_title(s or ''), norm_c,
+                    raw_a=s or '', raw_b=cmp_title,
+                )
+            else:
+                match = _events_are_similar(
+                    _normalize_event_title(s or ''), norm_c)
+            if match:
                 is_dup = True
                 break
         if is_dup:
@@ -162,34 +346,26 @@ def backfill(db: Database, orphans: list, apply: bool = False) -> int:
     """
     n = 0
     for o in orphans:
-        mtype = (o.get('memory_type') or 'durable').strip().lower()
-        if mtype not in ('durable', 'milestone', 'transactional', 'schedule_change'):
-            mtype = 'durable'
-        item_date = (o.get('item_date') or '').strip()
-        title = (o.get('title') or '').strip() or 'Event'
-        if not item_date:
+        # Shared mapper — keeps this script and the nightly cron in
+        # web_server.py in lockstep on every kwarg (provenance carry,
+        # kid inheritance, memory_type fallback). Do NOT inline these
+        # kwargs here again; that inlining is how the two callers
+        # drifted into hardcoding source_sender=None.
+        kwargs = orphan_event_kwargs(o)
+        if kwargs is None:
             continue
 
         if apply:
             try:
                 db.add_pending_event(
                     event_id=str(uuid.uuid4()),
-                    title=title,
-                    start_time=item_date,
-                    end_time=None,
-                    description=(o.get('detail') or '').strip(),
-                    all_day=True,
-                    child_name=o.get('child_name'),
-                    source_email_id=(o.get('source_email_id') or ''),
-                    source_subject=None,
-                    source_sender=None,
-                    user_id=o['user_id'],
-                    memory_type=mtype,
+                    **kwargs,
                 )
             except Exception as e:
                 print(
                     f"  [ERROR] add_pending_event raised for "
-                    f"uid={o['user_id'][:8]} date={item_date} title={title!r}: "
+                    f"uid={o['user_id'][:8]} date={kwargs['start_time']} "
+                    f"title={kwargs['title']!r}: "
                     f"exc_type={type(e).__name__} exc={e!r}"
                 )
                 continue
@@ -197,8 +373,9 @@ def backfill(db: Database, orphans: list, apply: bool = False) -> int:
         n += 1
         print(
             f"  {'[APPLY]' if apply else '[DRY] '} uid={o['user_id'][:8]} "
-            f"date={item_date} kid={(o.get('child_name') or '')!r} "
-            f"title={title!r}"
+            f"date={kwargs['start_time']} kid={(o.get('child_name') or '')!r} "
+            f"sender={(o.get('source_sender') or '')!r} "
+            f"title={kwargs['title']!r}"
         )
     return n
 

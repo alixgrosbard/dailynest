@@ -3135,6 +3135,8 @@ class PostgresDatabase:
                 'item_date': event.get('date', ''),
                 'source_email_id': event.get('gmail_id', ''),
                 'source_sender': event.get('source_sender', ''),
+                'source_subject': (event.get('source_subject_full')
+                                   or event.get('source_subject') or ''),
                 'memory_type': mtype,
             })
 
@@ -3147,6 +3149,8 @@ class PostgresDatabase:
                 'item_date': item.get('deadline', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -3159,6 +3163,8 @@ class PostgresDatabase:
                 'item_date': change.get('date', ''),
                 'source_email_id': change.get('gmail_id', ''),
                 'source_sender': change.get('source_sender', ''),
+                'source_subject': (change.get('source_subject_full')
+                                   or change.get('source_subject') or ''),
                 'memory_type': 'durable',
             })
 
@@ -3171,6 +3177,8 @@ class PostgresDatabase:
                 'item_date': item.get('date_needed', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -3260,8 +3268,9 @@ class PostgresDatabase:
                 cursor.execute(
                     """INSERT INTO child_history
                        (id, user_id, child_name, item_type, title, detail,
-                        item_date, source_email_id, source_sender, memory_type)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        item_date, source_email_id, source_sender,
+                        source_subject, memory_type)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     (
                         str(uuid.uuid4()),
                         user_id,
@@ -3272,6 +3281,7 @@ class PostgresDatabase:
                         item['item_date'],
                         item['source_email_id'],
                         item.get('source_sender') or '',
+                        item.get('source_subject') or '',
                         item['memory_type'],
                     )
                 )

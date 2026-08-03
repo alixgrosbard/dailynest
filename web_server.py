@@ -880,7 +880,9 @@ def _start_scheduler():
             )
             if _scripts_dir not in _sys.path:
                 _sys.path.insert(0, _scripts_dir)
-            from backfill_pending_events_from_child_history import find_orphans
+            from backfill_pending_events_from_child_history import (
+                find_orphans, orphan_event_kwargs
+            )
 
             started = _dt.now()
             stats = {
@@ -896,28 +898,23 @@ def _start_scheduler():
                 )
                 stats['orphans_found'] = len(orphans)
                 for o in orphans:
-                    mtype = (o.get('memory_type') or 'durable').strip().lower()
-                    if mtype not in ('durable', 'milestone', 'transactional', 'schedule_change'):
-                        mtype = 'durable'
-                    item_date = (o.get('item_date') or '').strip()
-                    title = (o.get('title') or '').strip() or 'Event'
-                    if not item_date:
+                    # Shared mapper (same module as find_orphans) keeps
+                    # this cron and the script in lockstep on every
+                    # kwarg — provenance carry (BACKFILL_PROVENANCE_CARRY,
+                    # read at call time inside the mapper), kid
+                    # inheritance, memory_type fallback. Do NOT inline
+                    # the kwargs here again; that inlining is how both
+                    # callers drifted into hardcoding source_sender=None
+                    # after child_history gained the column.
+                    kwargs = orphan_event_kwargs(o)
+                    if kwargs is None:
                         continue
+                    title = kwargs['title']
                     new_id = str(_uuid.uuid4())
                     try:
                         returned_id = db.add_pending_event(
                             event_id=new_id,
-                            title=title,
-                            start_time=item_date,
-                            end_time=None,
-                            description=(o.get('detail') or '').strip(),
-                            all_day=True,
-                            child_name=o.get('child_name'),
-                            source_email_id=(o.get('source_email_id') or ''),
-                            source_subject=None,
-                            source_sender=None,
-                            user_id=o['user_id'],
-                            memory_type=mtype,
+                            **kwargs,
                         )
                         if returned_id == new_id:
                             stats['inserted'] += 1
@@ -34647,6 +34644,30 @@ _KNOWN_FLAGS = (
     # full inline base -- risk is a client that doesn't honor the <style>
     # block, particularly dn-tier-gap collapsing to zero width).
     ('DIGEST_CSS_CLASS_LINKS_ENABLED', 'bool', None),
+    # Nightly child_history -> pending_events backfill writer (2026-08-03,
+    # the 57 no-provenance rows). Both default OFF, both read at call time
+    # in scripts/backfill_pending_events_from_child_history.py, both cover
+    # the script AND the 3am cron (shared orphan_event_kwargs /
+    # find_orphans). CARRY: minted rows inherit child_history's own
+    # source_sender/source_subject instead of hardcoded None (the
+    # processed_emails stitcher stays as fallback). Clean; ships first.
+    #
+    # PARITY: the orphan-side title goes through clean_event_title before
+    # the duplicate comparison, so a row that already exists (cleaned at
+    # write time) stops being re-minted without provenance. It is NOT
+    # "strictly duplicate-finding" — find_orphans short-circuits BEFORE
+    # add_pending_event, so a newly-matched row skips the possessor guard
+    # (mirrored into find_orphans), _maybe_resurrect_hidden_row, and the
+    # dedup-hit enrichment. PRE-FLIP GATE, all three: (1) off/on
+    # find_orphans dry-run diff over the same window; (2) every vanished
+    # orphan has a sender-bearing sibling; (3) no vanished orphan is a
+    # POSSESSOR MISMATCH against that sibling (two kids' birthday parties
+    # on one day). Hunt decoration + a LONGER existing sibling
+    # ("Jack Grosbard -- Soccer" vs "Soccer practice session") — a bare
+    # prefix over an identical core already dedups with the flag OFF, so a
+    # clean result on those pairs proves nothing.
+    ('BACKFILL_PROVENANCE_CARRY', 'bool', None),
+    ('BACKFILL_TITLE_PARITY', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
