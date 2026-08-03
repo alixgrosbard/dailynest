@@ -146,12 +146,32 @@ class TestAccountBinding:
 
 
 class TestMintingRevokesPriorLinks:
-    def test_new_link_kills_the_old_one(self, temp_db):
+    def test_a_new_link_does_not_kill_the_old_one(self, temp_db):
+        """INVERTED 2026-08-03, after the founder hit the loop live.
+
+        Revoke-on-mint meant two sends seconds apart produced identical
+        emails in one Gmail thread where only the newest link worked;
+        tapping any older one showed "expired" with a resend button, and
+        every resend added another identical email while killing the rest.
+        All live links attach the same account and die together at attach
+        (see test_attach below), so multiple live links cost nothing."""
         uid = _mk_user(temp_db)
         first = temp_db.mint_connect_token(uid)
         second = temp_db.mint_connect_token(uid)
-        assert temp_db.verify_connect_token(first) is None
+        assert temp_db.verify_connect_token(first) == uid
         assert temp_db.verify_connect_token(second) == uid
+
+    def test_attach_still_kills_every_other_live_link(self, temp_db):
+        """The property that actually matters: once ANY link is used, the
+        rest die. auth._handle_connect_callback consumes the used token then
+        calls revoke_connect_tokens_for_user; this pins the DB half."""
+        uid = _mk_user(temp_db)
+        first = temp_db.mint_connect_token(uid)
+        second = temp_db.mint_connect_token(uid)
+        assert temp_db.consume_connect_token(second) is True
+        temp_db.revoke_connect_tokens_for_user(uid)
+        assert temp_db.verify_connect_token(first) is None
+        assert temp_db.verify_connect_token(second) is None
 
     def test_minting_for_one_user_leaves_another_alone(self, temp_db):
         a = _mk_user(temp_db, "a@example.com")

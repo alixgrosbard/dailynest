@@ -848,6 +848,12 @@ def _handle_connect_callback(account_id: str, connect_token: str,
             # Already consumed or revoked — she is still connected, and the
             # link dying twice is not a problem worth showing her.
             print(f"[Connect] token already consumed for account={account_id}")
+        # The attach is the moment every OTHER outstanding link for this
+        # account dies. Minting no longer revokes priors (that built the
+        # identical-emails loop, 2026-08-03), so this is now the single
+        # place live tokens are cleaned up — after the flow has succeeded,
+        # when dead links can no longer strand anyone.
+        db.revoke_connect_tokens_for_user(account_id)
     except Exception as e:
         print(f"[Connect] consume_connect_token failed (non-fatal): {e}")
 
