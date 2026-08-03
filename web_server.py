@@ -34426,6 +34426,19 @@ _KNOWN_FLAGS = (
     # registered kid -> that kid wins over email-level attribution. Family
     # never touched; the ONLY pass allowed to flip a specific label.
     ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
+    # Nickname-aware name matching (attribution_rules._registered_first_names):
+    # children.nicknames aliases resolve to the ROSTER kid (Edward -> Eddie)
+    # across the nine _registered_names_in_text / _possessive_or_for_names
+    # consumers. Alias matches require the possessive/"for <name>" frame
+    # (adult-name collision: "Family Funday at Dan & Neha's" vs a son
+    # nicknamed Dan). Default OFF = byte-identical.
+    ('NICKNAME_RESOLVER', 'bool', None),
+    # School matcher abstains when the text names a person who resolves to no
+    # roster kid, and labels the resolved kid when it does (Magnus Health
+    # "Action is required for Edward" was Charlie,Louie + enrolled_program).
+    # NOT chained to NICKNAME_RESOLVER: without it, roster names still
+    # resolve and unresolvable names still abstain (unlabeled beats wrong).
+    ('SCHOOL_MATCH_NAME_AWARE', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
