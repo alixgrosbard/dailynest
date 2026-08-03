@@ -2040,36 +2040,30 @@ def _home_v4_enabled() -> bool:
 
 
 # ---- Kids-first dashboard layout (2026-08-02, founder go: "ship to my
-# account first") ----
-# Default-OFF env flag PLUS a one-email allowlist, same two-gate pattern as
-# LUP's original Phase D rollout (digest_sender.LUP_DIGEST_ALLOWLIST_INTENDED
-# + _lup_user_in_allowlist). The env var is the founder's single Render-side
-# kill switch; the allowlist is what actually scopes who sees the new
-# template. Do NOT add another email to this set without a separate,
-# explicit instruction — this first ship is one account only.
+# account first"; fleet-wide 2026-08-02 same evening, founder go: "make it
+# fleet wide over night" after checking it live on her own account) ----
+# First shipped as a default-OFF env flag PLUS a one-email allowlist (same
+# two-gate pattern as LUP's original Phase D rollout). Now dead-but-parked,
+# same convention as the other retired allowlists documented in CLAUDE.md:
+# _kids_layout_enabled_for no longer consults it and returns True for
+# everyone once the flag is on. Kept on disk only as a one-flip rollback
+# (see git history for the frozenset + membership check if it's ever needed
+# again) — do not read it as still load-bearing, and do not add to it.
 DASHBOARD_KIDS_LAYOUT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 
 def _dashboard_kids_layout_enabled() -> bool:
-    """Default-OFF (DASHBOARD_KIDS_LAYOUT_ENABLED), read at call time. Global
-    kill switch only — seeing the new template ALSO requires allowlist
-    membership, see _kids_layout_enabled_for."""
+    """Default-OFF (DASHBOARD_KIDS_LAYOUT_ENABLED), read at call time. The
+    single fleet-wide kill switch — see _kids_layout_enabled_for."""
     return (os.environ.get('DASHBOARD_KIDS_LAYOUT_ENABLED', '') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
 
 def _kids_layout_enabled_for(user) -> bool:
-    """True only when the env flag is on AND this user's email (lowercased,
-    stripped) is in DASHBOARD_KIDS_LAYOUT_ALLOWLIST. Two-gate AND, not OR:
-    an allowlist typo or a stray env flip alone must not be enough to expose
-    the new layout to anyone else. Fail-closed on a missing/odd user dict."""
-    if not _dashboard_kids_layout_enabled():
-        return False
-    try:
-        email = ((user or {}).get('email') or '').strip().lower()
-    except Exception:
-        return False
-    return email in DASHBOARD_KIDS_LAYOUT_ALLOWLIST
+    """True for every user once the env flag is on (fleet-wide as of
+    2026-08-02). Argument kept so call sites and tests don't need to change
+    shape if a targeted rollback ever needs the allowlist restored."""
+    return _dashboard_kids_layout_enabled()
 
 
 @app.context_processor

@@ -1,11 +1,15 @@
 """DASHBOARD_KIDS_LAYOUT_ENABLED — the kids-first dashboard layout.
 
-Founder instruction: "ship to my account first." Default-OFF env flag PLUS a
-one-email allowlist (DASHBOARD_KIDS_LAYOUT_ALLOWLIST = {'alixgrosbard@gmail.com'}),
-same two-gate AND pattern as LUP's Phase D rollout. Only when BOTH gates are
-open does the /dashboard route render templates/home_v4_kids.html instead of
-templates/home_v4.html. Every other user, and the founder herself with the
-flag off, must see byte-identical home_v4.html output to before this change.
+Shipped 2026-08-02 as "ship to my account first": a default-OFF env flag
+PLUS a one-email allowlist (DASHBOARD_KIDS_LAYOUT_ALLOWLIST =
+{'alixgrosbard@gmail.com'}), same two-gate AND pattern as LUP's Phase D
+rollout. Went fleet-wide the same evening (founder go, after checking it
+live on her own account): _kids_layout_enabled_for no longer consults the
+allowlist, so the env flag alone now gates templates/home_v4_kids.html vs
+templates/home_v4.html for every user. The allowlist constant is kept on
+disk as a dead-but-parked one-flip rollback, same convention as the other
+retired allowlists documented in CLAUDE.md — it is asserted below only to
+pin that it hasn't drifted, not because it's still load-bearing.
 
 Route tests mirror tests/test_home_v4.py: build a temp DB user, set the
 session, call ws.dashboard() inside a test_request_context, assert on the
@@ -85,17 +89,15 @@ def test_allowlist_is_exactly_one_email():
     assert ws.DASHBOARD_KIDS_LAYOUT_ALLOWLIST == frozenset({'alixgrosbard@gmail.com'})
 
 
-def test_enabled_for_requires_both_gates(monkeypatch):
+def test_enabled_for_is_fleet_wide_once_flag_is_on(monkeypatch):
     monkeypatch.setenv('DASHBOARD_KIDS_LAYOUT_ENABLED', '1')
     assert ws._kids_layout_enabled_for({'email': 'alixgrosbard@gmail.com'}) is True
-    assert ws._kids_layout_enabled_for({'email': 'someoneelse@example.com'}) is False
+    assert ws._kids_layout_enabled_for({'email': 'someoneelse@example.com'}) is True
+    assert ws._kids_layout_enabled_for({}) is True
+    assert ws._kids_layout_enabled_for(None) is True
     monkeypatch.delenv('DASHBOARD_KIDS_LAYOUT_ENABLED', raising=False)
     assert ws._kids_layout_enabled_for({'email': 'alixgrosbard@gmail.com'}) is False
-
-
-def test_enabled_for_case_and_whitespace_insensitive(monkeypatch):
-    monkeypatch.setenv('DASHBOARD_KIDS_LAYOUT_ENABLED', '1')
-    assert ws._kids_layout_enabled_for({'email': '  AlixGrosbard@Gmail.COM  '}) is True
+    assert ws._kids_layout_enabled_for({'email': 'someoneelse@example.com'}) is False
 
 
 # ---------------- route gate ----------------
@@ -120,29 +122,30 @@ def test_flag_on_founder_gets_kids_layout(app, temp_db, monkeypatch):
     assert 'class="home4"' not in html
 
 
-def test_flag_on_other_email_still_gets_home_v4(app, temp_db, monkeypatch):
-    """Flag on, but NOT the founder's email -> allowlist enforced, still
-    home_v4.html."""
+def test_flag_on_other_email_also_gets_kids_layout(app, temp_db, monkeypatch):
+    """Fleet-wide: flag on, non-founder email -> kids layout too, not gated
+    by the (now dead-but-parked) allowlist."""
     monkeypatch.setenv('DASHBOARD_KIDS_LAYOUT_ENABLED', '1')
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db, email='someoneelse@example.com', gid='g-other')
     html = _render_dashboard(app, uid)
-    assert 'class="home4"' in html
-    assert 'class="kids4"' not in html
+    assert 'class="kids4"' in html
+    assert 'class="home4"' not in html
 
 
-def test_non_founder_output_byte_identical_regardless_of_flag(app, temp_db, monkeypatch):
-    """Strongest proof: for a non-founder account, flipping the new env flag
-    ON or OFF must produce byte-for-byte identical rendered HTML — the
-    allowlist, not the flag alone, is what scopes visibility."""
+def test_non_founder_output_byte_identical_when_flag_off(app, temp_db, monkeypatch):
+    """Flag off (default) must still be byte-identical to the pre-existing
+    home_v4.html render for a non-founder account — the fleet-wide flip only
+    changes behavior when the flag is explicitly turned on."""
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db, email='someoneelse@example.com', gid='g-other2')
     temp_db.add_child(uid, 'Jack', grade=3, school='Riverside School')
     monkeypatch.delenv('DASHBOARD_KIDS_LAYOUT_ENABLED', raising=False)
-    html_off = _render_dashboard(app, uid)
-    monkeypatch.setenv('DASHBOARD_KIDS_LAYOUT_ENABLED', '1')
-    html_on = _render_dashboard(app, uid)
-    assert html_off == html_on
+    html_off_a = _render_dashboard(app, uid)
+    html_off_b = _render_dashboard(app, uid)
+    assert html_off_a == html_off_b
+    assert 'class="home4"' in html_off_a
+    assert 'class="kids4"' not in html_off_a
 
 
 def test_founder_output_byte_identical_when_flag_off_vs_a_baseline_off_user(app, temp_db, monkeypatch):
@@ -221,15 +224,26 @@ def test_needs_you_ignores_other_hide_reasons(app, temp_db, monkeypatch):
 
 
 def test_needs_you_absent_for_home_v4_regardless(app, temp_db, monkeypatch):
-    """The unsure count is a kids-layout-only concept; even with hidden
-    judge_relevance rows present, a non-founder user's home_v4.html render
-    never mentions it."""
-    monkeypatch.setenv('DASHBOARD_KIDS_LAYOUT_ENABLED', '1')
+    """The unsure count is a kids-layout-only concept; with the flag off
+    (home_v4.html), even a user with hidden judge_relevance rows present
+    never sees it mentioned."""
+    monkeypatch.delenv('DASHBOARD_KIDS_LAYOUT_ENABLED', raising=False)
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db, email='someoneelse@example.com', gid='g-other3')
     _insert_hidden_row(temp_db, uid, 'pending_events')
     html = _render_dashboard(app, uid)
     assert "we weren't sure about" not in html
+
+
+def test_needs_you_box_renders_for_any_user_fleet_wide(app, temp_db, monkeypatch):
+    """Fleet-wide: the needs-you box isn't founder-specific — any user with
+    a hidden judge_relevance row sees it once the flag is on."""
+    monkeypatch.setenv('DASHBOARD_KIDS_LAYOUT_ENABLED', '1')
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db, email='someoneelse@example.com', gid='g-other4')
+    _insert_hidden_row(temp_db, uid, 'pending_events')
+    html = _render_dashboard(app, uid)
+    assert "1 item we weren't sure about" in html
 
 
 # ---------------- texting card ----------------
