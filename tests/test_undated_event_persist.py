@@ -187,7 +187,7 @@ def test_forward_in_shape_is_the_source_this_was_ported_from():
     assert "if not ed and not date_stripped:" in src
     assert "start_time = '' if date_stripped else ed" in src
     # ...and the forward path now also stamps the discriminator, so a
-    # forwarded/texted item with an untrusted date gets the same 21-day carry.
+    # forwarded/texted item with an untrusted date gets the same 30-day carry.
     assert 'date_stripped=(date_stripped' in src
 
 
@@ -260,9 +260,28 @@ def test_carryover_is_deduped_against_a_fresh_strip(db, user, flag_on):
     assert html.count('Camp Southampton session') == 1
 
 
-def test_carryover_stops_after_the_21_day_window(db, user, flag_on):
+def test_carryover_row_has_a_dismiss_affordance(db, user, flag_on):
+    """A carried-over row can resurface for up to 30 days. Without a way to
+    act on it, that's a persistent nag with no off switch."""
     _add_stripped(db, user, 'Camp Southampton session')
-    _backdate(db, user, 22)
+    carry = db.get_week_ahead_events(user)
+    sender = _sender(db, user)
+    html = sender._v2_render_undated_block({'events': [], '_undated_carryover': carry})
+    assert '/dismiss?' in html, 'carryover row renders with no dismiss affordance'
+
+
+def test_carryover_survives_the_21_to_30_day_range(db, user, flag_on):
+    """The carry window matches cleanup's 30-day tombstone cutoff exactly --
+    no dead zone between day 21 (the old, too-short window) and day 30."""
+    _add_stripped(db, user, 'Camp Southampton session')
+    _backdate(db, user, 25)
+    titles = [e['title'] for e in db.get_week_ahead_events(user)]
+    assert 'Camp Southampton session' in titles
+
+
+def test_carryover_stops_after_the_30_day_window(db, user, flag_on):
+    _add_stripped(db, user, 'Camp Southampton session')
+    _backdate(db, user, 31)
     assert db.get_week_ahead_events(user) == []
 
 

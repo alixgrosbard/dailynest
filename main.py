@@ -2702,14 +2702,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             upcoming = db.get_week_ahead_events(user_id)
             # UNDATED_EVENT_PERSIST render half. get_week_ahead_events now also
             # returns guard-stripped rows (start_time='' AND date_stripped=1)
-            # for 21 days. They must NOT ride the Coming Up path — every pass
-            # below (dup-vs-today by date, cultural collapse, the near/far cap)
-            # keys off a date these rows deliberately don't have, and the
-            # renderer would have to invent a day for them. So they are split
-            # off HERE, before any of it, into their own key that only
-            # _v2_render_undated_block reads. That gives them the SAME "Date to
-            # confirm" surface a freshly-stripped event gets on day 0, which is
-            # the whole point: one digest becomes every digest for 21 days.
+            # for 30 days (matching cleanup_old_records' own tombstone cutoff,
+            # so there's no dead zone between "still carried" and "tombstoned
+            # into the Hidden footer"). They must NOT ride the Coming Up path
+            # — every pass below (dup-vs-today by date, cultural collapse, the
+            # near/far cap) keys off a date these rows deliberately don't
+            # have, and the renderer would have to invent a day for them. So
+            # they are split off HERE, before any of it, into their own key
+            # that only _v2_render_undated_block reads. That gives them the
+            # SAME "Date to confirm" surface a freshly-stripped event gets on
+            # day 0, which is the whole point: one digest becomes every
+            # digest for 30 days.
             # OFF, the query returns no such rows and this is a no-op.
             _undated_carryover = []
             if _undated_event_persist_enabled():

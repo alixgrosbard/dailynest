@@ -492,8 +492,11 @@ def undated_event_persist_enabled() -> bool:
     ON, the persist loops keep the row with start_time='' (the shape
     forward_in.py:575-586 already ships for the forward/SMS path), stamp
     pending_events.date_stripped=1, and the row keeps resurfacing under "Date
-    to confirm" for 21 days; cleanup then TOMBSTONES it into the recoverable
-    Hidden footer instead of hard-deleting it.
+    to confirm" for 30 days -- matching cleanup_old_records' own 30-day
+    tombstone cutoff exactly, so there is no gap between "still carried in
+    the digest" and "tombstoned into the recoverable Hidden footer" (redteam
+    finding: a 21-day carry against a 30-day tombstone left days 21-30
+    invisible in every surface).
 
     Read at call time so a Render env flip needs no redeploy. OFF = no
     date_stripped rows are written, every gate below is inert, and rendered
@@ -7269,11 +7272,15 @@ class Database:
 
         UNDATED_EVENT_PERSIST (default OFF) adds ONE more arm: a row whose date
         a guard stripped (start_time='' AND date_stripped=1) keeps coming back
-        for 21 days, so it renders under "Date to confirm" on more than the one
-        digest it happened to land in. Same idiom get_open_action_items already
-        ships for undated ACTIONS (undated_recent_days). The date_stripped=1
-        predicate is load-bearing: demote_event_dateless() also writes
-        start_time='', and those rows are deliberately OUT of this set.
+        for 30 days -- the same cutoff cleanup_old_records tombstones it at, so
+        it renders under "Date to confirm" on every digest up to the day it is
+        tombstoned into the Hidden footer, with no dead zone in between. Same
+        idiom get_open_action_items already ships for undated ACTIONS
+        (undated_recent_days). The date_stripped=1 predicate is load-bearing:
+        demote_event_dateless() also writes start_time='', and those rows are
+        deliberately OUT of this set. A confirmed (calendar-added) row is
+        excluded too -- once she's added it, it should stop nagging her to
+        confirm a date.
         OFF, no row carries date_stripped=1 and the arm is not even in the SQL.
         """
         _undated_arm = ''
@@ -7281,7 +7288,8 @@ class Database:
             _undated_arm = (
                 " OR (COALESCE(start_time, '') = ''"
                 "     AND COALESCE(date_stripped, 0) = 1"
-                "     AND created_at >= datetime('now', '-21 days'))")
+                "     AND COALESCE(confirmed, 0) = 0"
+                "     AND created_at >= datetime('now', '-30 days'))")
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -7289,7 +7297,7 @@ class Database:
                 f"""SELECT * FROM pending_events
                    WHERE user_id = ?
                    AND ((start_time >= date('now') OR end_time >= date('now')){_undated_arm})
-                   AND start_time < date('now', '+61 days')
+                   AND (start_time IS NULL OR start_time < date('now', '+61 days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
@@ -13202,16 +13210,19 @@ class Database:
         with no usable date fall back to the original created_at rule.
 
         UNDATED_EVENT_PERSIST third leg (2026-08-03): that dateless fallback is
-        a SECOND silent-loss surface one layer down. Once the flag persists
-        date-stripped rows, get_week_ahead_events resurfaces them for 21 days
-        but this DELETE fired at 30 — a 9-day dead zone where the row no longer
-        renders, then is destroyed with no tombstone. So a date_stripped row is
-        never hard-deleted by the dateless rule: it is first HIDDEN with reason
+        a SECOND silent-loss surface one layer down. get_week_ahead_events
+        resurfaces a date-stripped row for exactly 30 days -- the same cutoff
+        this DELETE fires at -- so a date_stripped row is never hard-deleted
+        by the dateless rule: it is first HIDDEN with reason
         'undated_unconfirmed', which puts it in the digest's recoverable "We hid
         the following items" footer with an Add button, and only the normal
-        post-hide retention deletes it. Deliberately NOT flag-gated — it has to
-        keep protecting rows the flag already created if the flag is rolled
-        back, and it touches nothing on a DB with no date_stripped=1 rows.
+        post-hide retention deletes it. A parent's explicit "Add" recovery
+        (user_unhidden_at) is never re-tombstoned by a later run of this
+        cleanup (redteam finding: un-hiding a row only to have the very next
+        cleanup silently hide it again). Deliberately NOT flag-gated — it has
+        to keep protecting rows the flag already created if the flag is
+        rolled back, and it touches nothing on a DB with no date_stripped=1
+        rows.
         """
         # Tombstone-before-delete for date-stripped rows. Same statement for
         # the per-user and fleet branches; a no-op when no such row exists.
@@ -13224,6 +13235,12 @@ class Database:
             "   AND COALESCE(date_stripped, 0) = 1 "
             "   AND hidden_at IS NULL "
             "   AND dismissed_at IS NULL "
+            # A parent who tapped Add in the Hidden footer already recovered
+            # this row (unhide_event stamps user_unhidden_at). Re-tombstoning
+            # it here would silently undo her tap on the very next digest —
+            # redteam-verified: without this guard the row comes back hidden
+            # within one cleanup pass. Her explicit recovery must be permanent.
+            "   AND user_unhidden_at IS NULL "
             "   AND created_at < datetime('now', ?)")
         # A date_stripped row only becomes deletable once it HAS a tombstone
         # (hidden_at) that has itself aged out. Never "never rendered and never
