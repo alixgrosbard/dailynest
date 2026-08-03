@@ -7,14 +7,26 @@ once the rails are live), the verdict audience is 'parent' or 'adult' (Rail
 3's audience dimension is the ONLY adultness definition), and the row's
 attribution evidence is 'inferred' (a guess).
 
-Hard properties pinned here:
-- Relabels only, NEVER hides: the branch lives in the show/compress arm, after
-  the drop decision has already been survived in the same pass.
-- The blank is IN-MEMORY ONLY. apply_judge never persists attribution to the
-  DB — the stored label / rescue credential survives for future runs.
-- ''/NULL evidence is grandfathered; grounded evidence keeps the prior.
-- OFF = byte-identical (the over-blank guard keeps the prior, as always).
-- shadow=True mutates nothing even with the flag on.
+THE SHAPE, and why (rewritten 2026-08-03 after adversarial review). The first
+cut BLANKED item['child'] / ['child_name'] and claimed two safety properties.
+BOTH WERE FALSE, and both failures were silent drops:
+
+  (a) "in-memory only, never persisted" — FALSE. main.py:4067 hands the SAME
+      mutated dicts to db.save_history_items; that reads
+      item.get('child', 'Family') and the default only applies when the KEY IS
+      ABSENT, so a present-but-empty key stored ''. child_history dedups on
+      (user_id, source_email_id, title), so re-running with the correct label
+      does NOT repair it — the kid's permanent timeline loses the item.
+  (b) "this path can never hide" — FALSE. digest_sender._v2_effective_kid maps
+      a blank child to 'family', putting the row in _v2_drop_dup_family's
+      bucket, where a sibling row with the same date and >=75% title overlap
+      removes a copy at render: no hidden_at, no footer, no Add button.
+
+So the label is NEVER blanked. The consumer sets a render-only marker
+`_attribution_unlabeled`; child/child_name keep their real value, and exactly
+one place (digest_sender._v2_resolve_pill) suppresses the pill. Both failure
+modes become structurally impossible, and both are pinned below against the
+REAL functions rather than by argument.
 """
 import os
 import sys
@@ -100,7 +112,7 @@ def test_flag_off_keeps_prior_byte_identical():
 
 
 @pytest.mark.parametrize('audience', ['adult', 'parent'])
-def test_flag_on_blanks_guessed_prior(monkeypatch, audience):
+def test_flag_on_marks_row_without_touching_the_label(monkeypatch, audience):
     _on(monkeypatch)
     db = _FakeDB()
     pd = _pd()
@@ -108,11 +120,11 @@ def test_flag_on_blanks_guessed_prior(monkeypatch, audience):
                        _SeqClient([_v(audience=audience)]), 'm', shadow=False)
     assert s['adult_unlabeled'] == 1
     assert s['blank_kept_prior'] == 0
-    # Shown, unlabelled — kept in the render list, label blanked in memory.
+    # Shown, and marked render-only. The STORED label is untouched.
     assert len(pd['events']) == 1
-    assert pd['events'][0]['child_name'] == ''
-    assert pd['events'][0]['child'] == ''
-    assert db.hidden == []                      # relabels only, never hides
+    assert pd['events'][0]['_attribution_unlabeled'] is True
+    assert pd['events'][0]['child_name'] == 'Eddie'
+    assert db.hidden == []                      # never hides
     assert s['items'][0]['attr'] == 'adult_unlabel:Eddie(inferred)'
 
 
@@ -162,7 +174,7 @@ def test_shadow_mode_mutates_nothing_even_with_flag_on(monkeypatch):
     # The would-do is recorded, the item is untouched.
     assert s['adult_unlabeled'] == 1
     assert pd['events'][0]['child_name'] == 'Eddie'
-    assert 'child' not in pd['events'][0] or pd['events'][0].get('child') != ''
+    assert '_attribution_unlabeled' not in pd['events'][0]
 
 
 def test_dual_key_db_loaded_rows_covered(monkeypatch):
@@ -175,36 +187,96 @@ def test_dual_key_db_loaded_rows_covered(monkeypatch):
     s = jc.apply_judge(db, 'u1', pd, KIDS,
                        _SeqClient([_v(audience='adult')]), 'm', shadow=False)
     assert s['adult_unlabeled'] == 1
-    assert pd['events'][0]['child_name'] == ''
+    assert pd['events'][0]['_attribution_unlabeled'] is True
+    assert pd['events'][0]['child_name'] == 'Eddie'
 
 
-def test_blank_is_never_persisted_to_the_db(monkeypatch):
-    """THE EXPLICIT NON-GOAL (spec §2): apply_judge must not write attribution
-    back to the DB. The blank is a presentation decision taken fresh every
-    render; the stored label / rescue credential survives. A DB double that
-    records every attempted attribute proves no update-shaped call happens."""
+# ---------------------------------------------------------------------------
+# REGRESSION PINS — the two silent-drop paths the first cut opened. Both are
+# checked against the REAL downstream readers, not by argument.
+# ---------------------------------------------------------------------------
+
+def test_permanent_timeline_still_sees_the_real_label(monkeypatch):
+    """save_history_items reads item.get('child', 'Family'); a present-but-
+    empty key stored '' into child_history PERMANENTLY (its dedup on
+    (user_id, source_email_id, title) means a later correct run cannot repair
+    the row). After apply_judge the persistence read must still be the kid."""
     _on(monkeypatch)
+    db = _FakeDB()
+    pd = {'events': [{'event_id': 'e1', 'title': "Julietta's Bridal Shower",
+                      'child': 'Eddie', 'child_name': 'Eddie',
+                      'description': '', 'gmail_id': 'g1',
+                      '_attribution_evidence': 'inferred'}]}
+    jc.apply_judge(db, 'u1', pd, KIDS, _SeqClient([_v(audience='adult')]),
+                   'm', shadow=False)
+    ev = pd['events'][0]
+    # This is the EXACT expression save_history_items evaluates.
+    assert ev.get('child', 'Family') == 'Eddie'
+    assert ev.get('child_name', 'Family') == 'Eddie'
 
-    class _RecordingDB(_FakeDB):
-        def __init__(self):
-            super().__init__()
-            self.attempted = []
 
-        def __getattr__(self, name):
-            # Undefined attribute lookups land here — record and refuse.
-            self.attempted.append(name)
-            raise AttributeError(name)
+def test_unlabeled_row_stays_out_of_the_family_dedup_bucket(monkeypatch):
+    """_v2_effective_kid maps a blank child to 'family', which feeds
+    _v2_drop_dup_family — where a sibling row on the same date with >=75%
+    title overlap deletes a copy at render with NO hidden_at, no footer, no
+    Add button. Laura's two real Sapling consent-form rows are the live
+    shape: both must survive."""
+    import digest_sender as ds
+    _on(monkeypatch)
+    db = _FakeDB()
+    kids = [{'name': 'Tatum', 'grade': '2', 'school': 'Sapling', 'camp': ''},
+            {'name': 'Eleanor', 'grade': '4', 'school': 'Sapling',
+             'camp': ''}]
+    rows = [
+        {'event_id': 'e1', 'title': 'Sapling Consent Forms Due',
+         'child': 'Tatum', 'child_name': 'Tatum', 'date': '2026-09-04',
+         'description': '', '_attribution_evidence': 'inferred'},
+        {'event_id': 'e2', 'title': 'Sapling Consent Forms Due',
+         'child': 'Eleanor', 'child_name': 'Eleanor', 'date': '2026-09-04',
+         'description': '', '_attribution_evidence': 'named_in_source'},
+    ]
+    pd = {'events': rows}
+    jc.apply_judge(db, 'u1', pd, kids,
+                   _SeqClient([_v(audience='adult'), _v(audience='kid')]),
+                   'm', shadow=False)
+    # The unlabeled row keeps a NON-family dedup identity...
+    assert ds.DigestSender._v2_effective_kid(pd['events'][0]) == 'tatum'
+    # ...so the render-time family-dup collapse removes NEITHER row.
+    sender = ds.DigestSender.__new__(ds.DigestSender)
+    kept = sender._v2_drop_dup_family(list(pd['events']))
+    assert len(kept) == 2, [e.get('child') for e in kept]
 
-    db = _RecordingDB()
-    pd = _pd()
-    s = jc.apply_judge(db, 'u1', pd, KIDS,
-                       _SeqClient([_v(audience='adult')]), 'm', shadow=False)
-    assert s['adult_unlabeled'] == 1
-    assert pd['events'][0]['child_name'] == ''   # mutated in memory...
-    # ...but no persistence-shaped db call was even attempted.
-    assert not any(('update' in n.lower() or 'child' in n.lower()
-                    or 'attribut' in n.lower()) for n in db.attempted), \
-        db.attempted
+
+def test_renderer_suppresses_the_pill_but_only_with_the_flag_on(monkeypatch):
+    """The one place the marker is honored. With the flag off a stale marker
+    must not move a single byte."""
+    import digest_sender as ds
+    for f in ('PROGRAM_PREFIX_ENABLED', 'BLANK_ATTRIBUTION_ENABLED',
+              'UNKNOWN_PILLLESS_ENFORCED'):
+        monkeypatch.delenv(f, raising=False)
+    sender = ds.DigestSender.__new__(ds.DigestSender)
+    sender.db = None
+    sender.user_id = 'u1'
+    item = {'child': 'Eddie', '_attribution_unlabeled': True,
+            '_attribution_evidence': 'inferred',
+            'source_sender': 'invites@paperlesspost.com'}
+
+    # Flag OFF -> the pill renders exactly as today.
+    assert sender._v2_resolve_pill(dict(item), 'Bridal Shower')[0] == 'Eddie'
+    # Flag ON -> the row is treated as Unknown and loses the kid pill.
+    _on(monkeypatch)
+    assert sender._v2_resolve_pill(dict(item), 'Bridal Shower')[0] != 'Eddie'
+
+
+def test_renderer_untouched_for_rows_without_the_marker(monkeypatch):
+    import digest_sender as ds
+    _on(monkeypatch)
+    sender = ds.DigestSender.__new__(ds.DigestSender)
+    sender.db = None
+    sender.user_id = 'u1'
+    item = {'child': 'Eddie', '_attribution_evidence': 'inferred',
+            'source_sender': 'invites@paperlesspost.com'}
+    assert sender._v2_resolve_pill(item, 'Bridal Shower')[0] == 'Eddie'
 
 
 def test_off_state_shadow_counter_logs_would_unlabel(capsys):
@@ -224,3 +296,4 @@ def test_off_state_shadow_counter_logs_would_unlabel(capsys):
     assert 'would-unlabel' in out
     assert any(q.get('detail') == 'would-unlabel:adult' for q in db.quality)
     assert pd['events'][0]['child_name'] == 'Eddie'   # nothing moved
+    assert '_attribution_unlabeled' not in pd['events'][0]

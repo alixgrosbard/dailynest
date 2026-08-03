@@ -94,12 +94,29 @@ def test_provenance_value_registered():
     assert 'title_roster_contradiction' in PROFILE_RESOLUTION_SOURCES
 
 
-def test_single_named_kid_corrects_to_that_kid(monkeypatch):
+# ---------------------------------------------------------------------------
+# 1b. TWO OR MORE named kids required (narrowed 2026-08-03, adversarial
+# review). Every measured len-1 firing was a FALSE POSITIVE that moved a
+# CORRECT label onto a sibling, because a lone bare first name in a headline
+# is usually somebody ELSE with that name.
+# ---------------------------------------------------------------------------
+
+SINGLE_NAME_FALSE_POSITIVES = [
+    "RSVP to Charlie Bergman's birthday party",
+    'Return the signed permission slip to Ms. Charlie Wilson',
+    'Pay the deposit for the Charlie Parker jazz workshop',
+    'Confirm carpool: Charlie drives Tuesday',
+    'Charlie Swim Group Photos',
+]
+
+
+@pytest.mark.parametrize('title', SINGLE_NAME_FALSE_POSITIVES)
+def test_single_named_kid_never_fires(monkeypatch, title):
     monkeypatch.setenv(FLAG, '1')
-    res = _res(events=[{'title': 'Charlie Swim Group Photos', 'child': 'Eddie',
+    res = _res(events=[{'title': title, 'child': 'Eddie',
                         'source_sender': 'swim@ecfs.org'}])
-    assert apply_title_kid_override(res, KIDS) == 1
-    assert res['events'][0]['child_name'] == 'Charlie'
+    assert apply_title_kid_override(res, KIDS) == 0
+    assert res['events'][0]['child'] == 'Eddie'
 
 
 # ---------------------------------------------------------------------------
@@ -173,10 +190,13 @@ GRACE_KIDS = [{'name': 'Grace', 'school': 'PS 41'},
 
 def test_common_word_name_bare_mention_never_fires(monkeypatch):
     monkeypatch.setenv(FLAG, '1')
-    # "grace" as an ordinary word: never a roster claim.
-    res = _res(actions=[_ai('Grace period ends Friday for lunch balances',
-                            'Eddie')])
-    assert apply_title_kid_override(res, GRACE_KIDS) == 0
+    # "grace" as an ordinary word: never a roster claim. Pinned with a SECOND
+    # real name present so the >=2 floor is not what is doing the work — the
+    # _COMMON_WORD_NAMES protection has to be what abstains.
+    kids = GRACE_KIDS + [{'name': 'Louie', 'school': 'PS 41'}]
+    res = _res(actions=[
+        _ai('Grace period ends Friday; Louie lunch balances due', 'Eddie')])
+    assert apply_title_kid_override(res, kids) == 0
     assert res['action_items'][0]['child_name'] == 'Eddie'
 
 
@@ -237,6 +257,28 @@ def test_ownership_frame_branch_unchanged(monkeypatch, flag_on):
     it = res['events'][0]
     assert it['child_name'] == 'Charles'
     assert it['kid_resolution_source'] == 'title_explicit'
+
+
+def test_both_children_named_keeps_its_single_kid_label(monkeypatch):
+    """KNOWN ABSTAIN, pinned deliberately (reviewer's trace). "Consent Forms
+    for Tatum Fleck and for Eleanor Fleck" labelled Eleanor reaches the
+    branch (2 names) but abstains, because the labelled kid IS among them —
+    there is no CONTRADICTION, only an incomplete label.
+
+    Why abstain rather than union the label: this branch's licence is to
+    CORRECT a claim the item's own text contradicts. Widening a label to the
+    union would let it MANUFACTURE a claim, and the union is wrong whenever
+    the second name is context rather than a second subject ("Consent form
+    for Tatum, due before Eleanor's trip"). Multi-subject expansion is a
+    different class and needs its own measurement, not a free ride here."""
+    monkeypatch.setenv(FLAG, '1')
+    kids = [{'name': 'Tatum', 'school': 'Sapling'},
+            {'name': 'Eleanor', 'school': 'Sapling'},
+            {'name': 'Sawyer', 'school': 'Sapling'}]
+    res = _res(actions=[_ai('Consent Forms for Tatum Fleck and for '
+                            'Eleanor Fleck', 'Eleanor')])
+    assert apply_title_kid_override(res, kids) == 0
+    assert res['action_items'][0]['child_name'] == 'Eleanor'
 
 
 def test_no_names_in_title_is_a_noop(monkeypatch):

@@ -16932,14 +16932,13 @@ def admin_judge_dry_run_live():
                             'school': c.get('school') or '',
                             'camp': c.get('camp') or ''})
                     # READ-ONLY ENRICHMENT (2026-08-03): kid first names + the
-                    # family-org list, so each row can also report its stored
-                    # attribution evidence and its participation signal under
-                    # the GUESS_NOT_A_CREDENTIAL semantics (row's own evidence
-                    # passed in). One run then separates would-hide
-                    # (participant_reason == '') from kept/shown rows without
-                    # a DB join. Deterministic + read-only; live behavior is
-                    # untouched (the flag itself decides what the consumer
-                    # passes at send time).
+                    # family-org list, so each row can report its stored
+                    # attribution evidence alongside TWO participation reads —
+                    # the LIVE one (what the floor actually does today) and
+                    # the counterfactual with a guessed label refused. The
+                    # counterfactual is the instrument that measured, and
+                    # killed, GUESS_NOT_A_CREDENTIAL; it drives no behavior.
+                    # Deterministic + read-only.
                     _jc_kid_names = []
                     for _k in kids:
                         _nm = str(_k.get('name') or '').strip()
@@ -17053,12 +17052,12 @@ def admin_judge_dry_run_live():
                                     print(f"[judge-retro] hide failed "
                                           f"{kind}:{row.get('id')}: {_he}")
 
-                        # Read-only: the row's stored evidence class + its
-                        # participation signal with the row's own evidence
-                        # passed (GUESS_NOT_A_CREDENTIAL semantics — an
-                        # 'inferred' label does not count as a credential
-                        # here, so '' means "nothing but a guess protects
-                        # this row": would-hide if dropped).
+                        # Read-only. participant_reason = the LIVE floor read
+                        # (a guessed label still counts, as in production).
+                        # participant_reason_if_guess_refused = the
+                        # counterfactual; '' there means "nothing but a guess
+                        # protects this row", the population the killed
+                        # credential narrowing would have exposed.
                         _row_ev = (row.get('attribution_evidence') or '')
                         try:
                             _preason = _jc.participation_reason(
@@ -17066,14 +17065,21 @@ def admin_judge_dry_run_live():
                                 sender=row.get('source_sender') or '',
                                 kid_names=_jc_kid_names,
                                 child_name=row.get('child_name') or '',
+                                org_names=_jc_orgs)
+                            _preason_sans = _jc.participation_reason(
+                                title, description=desc,
+                                sender=row.get('source_sender') or '',
+                                kid_names=_jc_kid_names,
+                                child_name=row.get('child_name') or '',
                                 org_names=_jc_orgs,
                                 evidence=_row_ev)
                         except Exception:  # noqa: BLE001 — enrichment only
-                            _preason = ''
+                            _preason = _preason_sans = ''
                         results.append({
                             'id': row.get('id'), 'before': before,
                             'evidence': _row_ev,
                             'participant_reason': _preason,
+                            'participant_reason_if_guess_refused': _preason_sans,
                             'after': {
                                 'relevance': v['relevance'],
                                 'audience': v['audience'],
@@ -34481,6 +34487,18 @@ _KNOWN_FLAGS = (
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
     ('UNKNOWN_PILLLESS_ENFORCED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
+    # Blanket "inferred evidence => pill-less" (founder policy 2026-07-08,
+    # built and never flipped). Registered 2026-08-03: it was absent from this
+    # list for its entire life, so /admin/flags could not report it at all —
+    # and it now has a RETIREMENT gate, which makes an unreadable state worse.
+    # CROSS-FLAG COUPLING, read this before the rails A/B: digest_sender.
+    # _pill_evidence_bar_retired() makes this flag INERT once
+    # ADULT_GUESS_UNLABEL is effective, and ADULT_GUESS_UNLABEL is itself
+    # chained to JUDGE_RELEVANCE_RAILS_ENABLED. So flipping the rails for
+    # their A/B ALSO retires this bar if ADULT_GUESS_UNLABEL happens to be
+    # set. Check both before the rails flip; the 'effective' column here
+    # reflects only the UNKNOWN_PILLLESS chain, not the retirement.
+    ('PILL_EVIDENCE_BAR', 'bool', 'UNKNOWN_PILLLESS_ENFORCED'),
     # Name the kid from stored enrollment when the row names a program/venue/
     # division/grade. Chained to NOTHING on purpose (see
     # digest_sender._enrollment_pill_enabled).
@@ -34669,20 +34687,17 @@ _KNOWN_FLAGS = (
     # in-digest consumer and the after-send sweep. NOT chained: the sweep
     # honors it under DURABLE_JUDGMENT_ENABLED even when the consumer is off.
     ('JUDGE_PARTICIPANT_FLOOR', 'bool', None),
-    # A rescue credential must be evidence; 'inferred' is not evidence
-    # (2026-08-03). Narrows the participant floor's attributed_kid credential:
-    # a guessed label no longer vetoes a judge drop by itself; the grounded
-    # signals (kid_named/enrolled_org/program_context/marker_activity) still
-    # protect. DIRECTION: HIDES MORE — hand-inspect the show->hide set of a
-    # dry-run A/B before any flip (judge_consumer.guess_not_a_credential_
-    # enabled). In-digest consumer only; the sweep + recovery endpoint keep
-    # the generous default on purpose.
-    ('GUESS_NOT_A_CREDENTIAL', 'bool', 'JUDGE_PARTICIPANT_FLOOR'),
-    # Show-path twin (never hides, relabels only): the judge may blank a
-    # GUESSED prior kid when audience is parent/adult AND evidence is
-    # 'inferred'. In-memory only — never persisted. Chained to the rails
-    # because today's un-railed judge over-calls audience=adult on
-    # parent-addressed kid content (judge_consumer.adult_guess_unlabel_
+    # NOTE: GUESS_NOT_A_CREDENTIAL was built 2026-08-03 and KILLED before
+    # shipping (it reduced visibility on inability to attribute). No flag, no
+    # entry — see the block comment in judge_consumer.py so it is not
+    # re-proposed.
+    # Show-path only (never hides, suppresses the PILL): when audience is
+    # parent/adult AND evidence is 'inferred', the row renders without a kid
+    # pill while child/child_name keep their real value (blanking the stored
+    # keys corrupted the permanent kid timeline and silently deleted sibling
+    # rows via the 'family' dedup bucket — see the flag's docstring). Chained
+    # to the rails because today's un-railed judge over-calls audience=adult
+    # on parent-addressed kid content (judge_consumer.adult_guess_unlabel_
     # enabled). Arming it also retires the blanket PILL_EVIDENCE_BAR
     # demotion (digest_sender._pill_evidence_bar_retired).
     ('ADULT_GUESS_UNLABEL', 'bool', 'JUDGE_RELEVANCE_RAILS_ENABLED'),

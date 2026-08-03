@@ -9192,6 +9192,27 @@ class DigestSender:
         # This is the same `child or child_name` fallback used throughout the
         # renderer. Byte-identical when `child` is set.
         raw = (item.get('child') or item.get('child_name') or '').strip()
+        # ADULT_GUESS_UNLABEL (default OFF, judge_consumer): the judge ruled an
+        # ADULT is the subject of this row and the row's kid label is a guess
+        # ('inferred'), so the PILL is suppressed here — at the one chokepoint
+        # that decides the printed label — while child/child_name keep the real
+        # value everywhere else. That separation is load-bearing: blanking the
+        # stored keys instead corrupted the permanent kid timeline
+        # (save_history_items) and silently deleted a sibling's row via the
+        # 'family' dedup bucket (_v2_drop_dup_family). Treated exactly like a
+        # stored 'Unknown', so it reuses the LIVE BLANK_ATTRIBUTION /
+        # UNKNOWN_PILLLESS org-forced pill-less path — no new render behavior.
+        # Gated on the flag as well as the marker, so a stale marker can never
+        # move bytes when the flag is off. Fail-open: any error keeps the pill.
+        try:
+            if item.get('_attribution_unlabeled') and raw:
+                from judge_consumer import adult_guess_unlabel_enabled as _agu
+                if _agu():
+                    print(f"[adult-unlabel] pill suppressed child={raw!r} "
+                          f"(label retained on the row)")
+                    raw = 'Unknown'
+        except Exception as _au_e:
+            print(f"[adult-unlabel] pill branch skipped (non-fatal): {_au_e}")
         # UNKNOWN_LABEL_BLANK_ENABLED: the literal stored marker 'Unknown' is a
         # real (if absent) signal, distinct from a truly blank attribution —
         # see _unknown_label_blank_enabled for why that distinction matters.

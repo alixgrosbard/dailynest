@@ -1515,10 +1515,38 @@ def apply_title_kid_override(parsed_data, known_children,
                         if cur_l not in registered_lowers:
                             continue  # only corrects a specific registered kid
                         names = _registered_names_in_text(title, first_names)
-                        if not names:
-                            continue  # headline names nobody: no claim
+                        # TWO OR MORE named kids required (narrowed 2026-08-03,
+                        # adversarial review). At len 1 every measured firing
+                        # was a FALSE POSITIVE that moved a CORRECT label onto
+                        # a sibling, because a lone bare first name in a
+                        # headline is usually somebody ELSE with that name:
+                        # "RSVP to Charlie Bergman's birthday party", "Return
+                        # the signed permission slip to Ms. Charlie Wilson",
+                        # "Pay the deposit for the Charlie Parker jazz
+                        # workshop", "Confirm carpool: Charlie drives
+                        # Tuesday". >=2 also matches the branch's own class
+                        # statement — a SET of registered kids that excludes
+                        # the labelled one — and a set is much harder to
+                        # produce by coincidence. The anchor names Charlie AND
+                        # Louie, so it survives the narrowing.
+                        if len(names) < 2:
+                            continue
                         if cur_l in {n.lower() for n in names}:
-                            continue  # current kid IS named: no contradiction
+                            # The labelled kid IS among the named set, so
+                            # there is no CONTRADICTION and this branch
+                            # abstains — even though the headline names a
+                            # sibling too ("Consent Forms for Tatum Fleck and
+                            # for Eleanor Fleck" labelled Eleanor keeps its
+                            # single-kid label). Deliberate: widening the
+                            # label to the union would make this branch
+                            # MANUFACTURE a claim rather than correct a
+                            # contradicted one, and the union is wrong
+                            # whenever the second name is context rather than
+                            # a second subject ("Consent form for Tatum, due
+                            # before Eleanor's trip"). Multi-subject expansion
+                            # is a different class with its own risk; it needs
+                            # its own measurement, not a free ride here.
+                            continue
                         # User-correction guard — same as the frame branch.
                         if corrected_bindings and extract_domain:
                             try:
@@ -1531,8 +1559,7 @@ def apply_title_kid_override(parsed_data, known_children,
                                     continue  # current label is user-backed
                             except Exception:
                                 pass
-                        new_label = (names[0] if len(names) == 1
-                                     else ','.join(names))
+                        new_label = ','.join(names)
                         if not _title_roster_contradiction_enabled():
                             # OFF-state shadow counter (evidence-bar idiom):
                             # blast radius measurable from logs before a flip.
