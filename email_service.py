@@ -661,12 +661,18 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
 def _grade_pill_link(url: str, label: str) -> str:
     """One tappable grade pill for the ask email. White card pill with the
     warm border + blue Nunito 700 label — a row of 13 full-blue CTAs would
-    shout; this reads as a picker."""
+    shout; this reads as a picker.
+
+    Sizing is a correctness concern, not a cosmetic one: a mis-tap on this
+    row WRITES a grade. 12px padding + 20px line-height lands ~46px, over
+    the 44px iOS / 48dp Android minimums (the first cut was ~39px). Still
+    ~4 pills per row at 320px, so no layout cost."""
     return (
         f'<a href="{url}" style="display:inline-block;background:#FFFFFF;'
         'border:1px solid #E4DCD0;color:#4A7AE5;font-family:Nunito,sans-serif;'
-        'font-size:14px;font-weight:700;padding:9px 14px;border-radius:100px;'
-        f'text-decoration:none;margin:0 6px 8px 0;">{label}</a>'
+        'font-size:14px;font-weight:700;padding:12px 15px;line-height:20px;'
+        'border-radius:100px;'
+        f'text-decoration:none;margin:0 8px 10px 0;">{label}</a>'
     )
 
 
@@ -678,40 +684,90 @@ def build_grade_ask_email(first_name: str, kid_rows: list):
     (grade_ask.signed_grade_set_url, mode='ask'). Multi-kid parents get all
     kids in this ONE email.
 
-    Copy asks for the CURRENT school year's grade (grades just rolled over;
-    "this school year" in plain words). Calm, founder-voiced, one sentence
-    of why, no pricing. PURE BUILDER: sending is the admin route's job, and
-    only with founder approval.
+    Copy asks for the FALL grade, and that is a correctness requirement,
+    not a style choice. The ask goes out in early August, before target-geo
+    schools start, so "what grade is she in this school year" can honestly
+    be answered with the year that just ENDED. And the answer would stick:
+    the write path stamps children.grade_confirmed_at, and
+    database.plan_grade_advance_for_child SKIPS any kid confirmed within
+    GRADE_ADVANCE_IDEMPOTENCE_DAYS (305) with reason
+    'parent_confirmed_this_season' — so a low August answer suppresses the
+    September auto-advance and leaves the kid one grade low until June.
+    Asking "starting this fall" is the only phrasing that cannot be
+    answered with the old year. The pill header carries it too, because a
+    skimmer reads that line at the moment of the tap.
+
+    Calm, founder-voiced, one sentence of why, no pricing. PURE BUILDER:
+    sending is the admin route's job, and only with founder approval.
     """
-    safe_first = (first_name or '').strip() or 'there'
-    names = [(k.get('name') or '').strip() for k in kid_rows
-             if (k.get('name') or '').strip()]
+    # Kid names and the parent's first name are customer-supplied and land
+    # in HTML (and the Subject header) by f-string, with no autoescaping
+    # anywhere in this builder. An apostrophe is common and a stray angle
+    # bracket would break the markup, so escape at the boundary. The SUBJECT
+    # keeps the raw text (a header is not HTML; escaping there would show a
+    # literal &amp; to the reader) and is newline-stripped so a name can
+    # never inject a header.
+    from html import escape as _esc
+
+    def _hdr(s):
+        return ' '.join((s or '').split())
+
+    safe_first = _esc((first_name or '').strip() or 'there')
+    raw_names = [(k.get('name') or '').strip() for k in kid_rows
+                 if (k.get('name') or '').strip()]
+    names = [_esc(n) for n in raw_names]
+    def _join_names(seq):
+        if len(seq) == 1:
+            return seq[0]
+        if len(seq) == 2:
+            return f"{seq[0]} or {seq[1]}"
+        return ", ".join(seq[:-1]) + f", or {seq[-1]}"
+
     if len(names) == 1:
-        subject = f"What grade is {names[0]} in this school year?"
-        name_list = names[0]
+        subject = _hdr(f"What grade is {raw_names[0]} starting this fall?")
+        # "each of them" is ungrammatical for one kid; same meaning, named.
+        tap_line = f"Tap the grade {names[0]} starts this fall."
     else:
-        subject = "What grades are your kids in this school year?"
-        if len(names) == 2:
-            name_list = f"{names[0]} or {names[1]}"
-        else:
-            name_list = ", ".join(names[:-1]) + f", or {names[-1]}"
+        subject = "What grade is each kid starting this fall?"
+        tap_line = "Tap the grade each of them starts this fall."
+    name_list = _join_names(names)          # HTML body (escaped)
+    raw_name_list = _join_names(raw_names)  # plain-text body (unescaped)
 
     kid_blocks = []
     for k in kid_rows:
-        kname = (k.get('name') or '').strip()
+        kname = _esc((k.get('name') or '').strip())
         if not kname:
             continue
-        pills = ''.join(_grade_pill_link(url, label)
-                        for (label, url) in (k.get('links') or []) if url)
+        # &nbsp; between pills: Outlook's Word engine ignores inline-block,
+        # border-radius and margins, flattening the row into touching words.
+        # A real space character collapses; the entity survives.
+        pills = '&nbsp;'.join(_grade_pill_link(url, label)
+                              for (label, url) in (k.get('links') or []) if url)
         kid_blocks.append(
             '<div style="background:#FFFFFF;border:1px solid #E4DCD0;'
             'border-radius:14px;padding:18px 20px 12px;margin:0 0 14px 0;">'
             '<div style="font-family:Nunito,sans-serif;font-size:16px;'
             'font-weight:800;color:#1A1A1F;margin:0 0 12px 0;">'
-            f'{kname} is in&hellip;</div>'
+            f'{kname} is starting&hellip;</div>'
             f'<div>{pills}</div>'
             '</div>'
         )
+
+    # Escape hatch. The picker is K-12, but the product's own vocabulary
+    # (web_server.GRADE_LABELS) runs down to Pre-K / preschool / not-in-
+    # school-yet, and the advance planner handles those negative grades. A
+    # parent with a preschool sibling has no correct pill, and combined with
+    # the 305-day confirm lock a guessed "K" is worse than no tap at all.
+    # Lives in the HTML body, not just the plain-text part — almost nobody
+    # reads the text part.
+    escape_line = (
+        '<p style="font-family:Nunito,sans-serif;font-size:13px;'
+        'line-height:1.5;color:#8a8a94;margin:2px 0 0 0;">'
+        'Not in school yet? '
+        '<a href="https://dailynest.io/settings/children" '
+        'style="color:#8a8a94;text-decoration:underline;">Tell us here.</a>'
+        '</p>'
+    )
 
     headline = (
         "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -733,29 +789,34 @@ def build_grade_ask_email(first_name: str, kid_rows: list):
         + headline
         + _para(f"Hi {safe_first},")
         + _para(
-            f"We don't have a grade on file for {name_list}. Knowing the "
-            "grade helps us match school emails to the right kid, so "
-            "nothing lands under the wrong name."
+            f"We don't have a grade on file for {name_list}. The grade is "
+            "what keeps each school email under the right kid's name."
         )
         + _para(
-            "Tap the grade for this school year. No login, no form. "
+            f"{tap_line} No login, no form. "
             "Tapped the wrong one? The next page lets you fix it."
         )
         + ''.join(kid_blocks)
+        + escape_line
         + _signoff_alix()
     )
     html_body = _branded_shell(content)
 
+    # Plain-text part uses the RAW names: an escaped entity would render
+    # literally as "O&#x27;Brien" in a text-only client.
     text_lines = [
-        f"Hi {safe_first},",
+        f"Hi {(first_name or '').strip() or 'there'},",
         "",
-        f"We don't have a grade on file for {name_list}. Knowing the grade "
-        "helps us match school emails to the right kid.",
+        f"We don't have a grade on file for {raw_name_list}. The grade is what "
+        "keeps each school email under the right kid's name.",
         "",
-        "The full version of this email has one-tap grade buttons. If you "
-        "don't see them, you can set grades anytime at "
-        "https://dailynest.io/settings/children, or just reply with each "
-        "kid's grade and I'll set it for you.",
+        "The full version of this email has one-tap buttons for the grade "
+        "each kid is STARTING THIS FALL. If you don't see them, you can set "
+        "grades anytime at https://dailynest.io/settings/children, or just "
+        "reply with each kid's fall grade and I'll set it for you.",
+        "",
+        "Not in school yet? Tell us at "
+        "https://dailynest.io/settings/children and we'll set it correctly.",
         "",
         "Alix",
     ]

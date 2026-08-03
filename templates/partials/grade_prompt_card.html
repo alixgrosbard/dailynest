@@ -1,0 +1,57 @@
+{# Dashboard grade prompt card (roadmap item 3, 2026-08-03).
+
+   ONE copy of this card, included by BOTH live home templates
+   (home_v4_kids.html, which is what actually renders once the kids-layout
+   flag is on, and home_v4.html, the rollback target). It started as an
+   inline block in home_v4.html only, which meant flipping
+   GRADE_PROMPT_CARD_ENABLED would have rendered nothing at all for the
+   fleet. A partial rather than two copies so the copy cannot drift.
+
+   Renders only when GRADE_PROMPT_CARD_ENABLED is on AND this parent has
+   grade-missing kids AND hasn't dismissed it (grade_prompt_dismissed_at)
+   — the route hands us an empty grade_prompt_kids in every other case.
+
+   Each pill is a one-tap POST to the existing inline grade setter with
+   return_to=dashboard (session auth, no token needed here). Pills are
+   sized ~46px tall: a mis-tap WRITES a grade.
+
+   Copy asks for the FALL grade on purpose. The ask lands in early August,
+   before target-geo schools start, so "this school year" could honestly be
+   answered with the year that just ended — and the write stamps
+   grade_confirmed_at, which makes database.plan_grade_advance_for_child
+   skip the September auto-advance for 305 days. A low answer would stick
+   until June. Keep this wording in sync with email_service.
+   build_grade_ask_email. #}
+<div class="{{ grade_card_class|default('home4-card') }}"
+     style="border-left: 3px solid var(--coral); padding: 18px 20px; margin-bottom: 12px;">
+    <div style="font-family: Nunito, sans-serif; font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 4px;">
+        {% if grade_prompt_kids|length > 1 %}What grade is each kid starting this fall?{% else %}What grade is {{ grade_prompt_kids[0].first_name }} starting this fall?{% endif %}
+    </div>
+    <p style="font-family: Nunito, sans-serif; font-size: 13.5px; color: var(--text-dim); line-height: 1.55; margin: 0 0 4px;">
+        The grade is what keeps each school email under the right kid's name.</p>
+    {% for gk in grade_prompt_kids %}
+    <form action="{{ url_for('settings_set_child_grade', child_id=gk.id) }}" method="POST" style="margin: 10px 0 0;">
+        <input type="hidden" name="return_to" value="dashboard">
+        {% if grade_prompt_kids|length > 1 %}
+        <div style="font-family: Nunito, sans-serif; font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 6px;">{{ gk.first_name }} is starting&hellip;</div>
+        {% endif %}
+        <div>
+        {% for val, label in grade_pill_options %}
+            <button type="submit" name="grade" value="{{ val }}"
+                    style="display:inline-block;background:var(--paper);border:1px solid var(--line);color:var(--blue);font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:12px 14px;line-height:20px;border-radius:100px;margin:0 5px 8px 0;cursor:pointer;">{{ label }}</button>
+        {% endfor %}
+        </div>
+    </form>
+    {% endfor %}
+    {# Escape hatch: the picker is K-12, but the product's own vocabulary
+       (GRADE_LABELS) runs down to Pre-K / preschool / not-in-school-yet,
+       and a guessed "K" would lock the wrong grade in for the season. #}
+    <p style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: 6px 0 0;">
+        Not in school yet?
+        <a href="{{ url_for('settings_children') }}" style="color: var(--text-mute); text-decoration: underline;">Tell us here.</a>
+    </p>
+    <form action="{{ url_for('grade_prompt_dismiss') }}" method="POST" style="margin: 10px 0 0;">
+        <button type="submit"
+                style="background:none;border:none;padding:0;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;color:var(--text-mute);cursor:pointer;">Not now</button>
+    </form>
+</div>

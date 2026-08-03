@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{# Grade-ask CONFIRM step (roadmap item 3, 2026-08-03).
+
+   This page exists because the write must not happen on a GET. Link
+   scanners (Outlook/M365 Safe Links, corporate mail gateways, the
+   unfurlers in Messages/Slack/WhatsApp) follow every href in a forwarded
+   email, and a GET-write let them set a kid's grade and stamp it as a
+   parental confirmation for 305 days. Scanners do not POST. So the tap in
+   the email lands here, and the button below is what writes.
+
+   It also carries the conflict case honestly: when we already hold a
+   different grade, this page says what we have and what the tap would
+   change it to, and lets the human decide. That is what makes a later
+   human tap win over an earlier one without silent clobbering. #}
+
+{% block title %}Confirm {{ child_name }}'s grade - DailyNest{% endblock %}
+
+{% block content %}
+<div style="max-width:520px;margin:60px auto 80px;">
+
+  {% if already_set %}
+  <div style="font-family:'Fraunces',Georgia,serif;font-size:30px;line-height:1.2;
+              color:var(--ink);margin-bottom:14px;">
+    {{ child_name }} is already down for
+    <em style="font-style:italic;color:var(--blue);">{{ grade_label }}.</em>
+  </div>
+  <p style="font-family:Nunito,sans-serif;font-size:16px;line-height:1.6;
+            color:var(--text-dim);margin:0 0 26px;">
+    Nothing to change. Tap below if you want to confirm it anyway.
+  </p>
+  {% elif changes_existing %}
+  <div style="font-family:'Fraunces',Georgia,serif;font-size:30px;line-height:1.2;
+              color:var(--ink);margin-bottom:14px;">
+    Change {{ child_name }} to
+    <em style="font-style:italic;color:var(--blue);">{{ grade_label }}?</em>
+  </div>
+  <p style="font-family:Nunito,sans-serif;font-size:16px;line-height:1.6;
+            color:var(--text-dim);margin:0 0 26px;">
+    We have {{ existing_label }} on file right now. Tapping below changes it to
+    {{ grade_label }} for this school year.
+  </p>
+  {% else %}
+  <div style="font-family:'Fraunces',Georgia,serif;font-size:30px;line-height:1.2;
+              color:var(--coral);margin-bottom:14px;">
+    {{ child_name }} is starting
+    <em style="font-style:italic;color:var(--blue);">{{ grade_label }}?</em>
+  </div>
+  <p style="font-family:Nunito,sans-serif;font-size:16px;line-height:1.6;
+            color:var(--text-dim);margin:0 0 26px;">
+    Confirm and we'll keep {{ child_name }}'s school email under the right name.
+  </p>
+  {% endif %}
+
+  <form action="{{ url_for('grade_set_email_link', child_id=child_id) }}"
+        method="POST" style="margin:0;">
+    {# The signed token rides through untouched; the POST re-verifies it
+       exactly as the GET did. Nothing here is trusted. #}
+    <input type="hidden" name="u" value="{{ u }}">
+    <input type="hidden" name="g" value="{{ g }}">
+    <input type="hidden" name="m" value="{{ m }}">
+    <input type="hidden" name="ts" value="{{ ts }}">
+    <input type="hidden" name="t" value="{{ t }}">
+    <button type="submit"
+            style="display:inline-block;background:var(--blue);color:#fff;border:none;
+                   font-family:Nunito,sans-serif;font-weight:700;font-size:15px;
+                   padding:14px 30px;line-height:20px;border-radius:100px;
+                   cursor:pointer;">
+      {% if changes_existing %}Yes, change it{% else %}Yes, that's right{% endif %}
+    </button>
+  </form>
+
+  <p style="font-family:Nunito,sans-serif;font-size:13px;line-height:1.5;
+            color:var(--text-mute);margin:18px 0 0;">
+    Wrong kid or wrong grade? <a href="{{ url_for('settings_children') }}"
+       style="color:var(--text-mute);text-decoration:underline;">Set it yourself here.</a>
+  </p>
+</div>
+{% endblock %}

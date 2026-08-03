@@ -71,10 +71,18 @@ def _payload(user_id: str, child_id: str, grade_key: str, mode: str,
 
 def signed_grade_set_url(base_url: str, user_id: str, child_id: str,
                          grade_key: str, mode: str = 'ask',
-                         ts: int = None) -> str:
+                         ts: int = None, html_escaped: bool = False) -> str:
     """Tamper-proof one-tap URL that sets THIS kid's grade to THIS value
     for THIS parent. Empty string on any bad input so a mint-time bug
-    renders a dead pill, never a mis-signed one."""
+    renders a dead pill, never a mis-signed one.
+
+    html_escaped joins the query params with `&amp;` instead of `&`. It
+    defaults to FALSE, and that default is load-bearing: the fixup page
+    renders these through Jinja (`{{ link.url }}`), which autoescapes, so a
+    pre-escaped URL would arrive as `&amp;amp;` and every pill on the
+    correction surface would lose its params. Only the EMAIL builder — an
+    f-string with no autoescaping — passes True, where `&amp;` is the
+    correct thing to put inside an href."""
     if not user_id or not child_id:
         return ''
     if grade_key not in GRADE_KEYS or mode not in _MODES:
@@ -83,8 +91,10 @@ def signed_grade_set_url(base_url: str, user_id: str, child_id: str,
         ts = int(time.time())
     sig = hmac.new(_secret(), _payload(user_id, child_id, grade_key, mode, ts),
                    hashlib.sha256).hexdigest()[:32]
-    return (f"{base_url.rstrip('/')}/grade/set/{child_id}"
-            f"?u={user_id}&g={grade_key}&m={mode}&ts={ts}&t={sig}")
+    amp = '&amp;' if html_escaped else '&'
+    query = amp.join([f"u={user_id}", f"g={grade_key}", f"m={mode}",
+                      f"ts={ts}", f"t={sig}"])
+    return f"{base_url.rstrip('/')}/grade/set/{child_id}?{query}"
 
 
 def verify_grade_set_token(user_id: str, child_id: str, grade_key: str,
