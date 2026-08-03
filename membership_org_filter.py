@@ -37,6 +37,30 @@ _MEMBERSHIP_ORG_SENDERS = frozenset({
     'piedmonteducationfoundation.ccsend.com',    # Piedmont Education Foundation
     'email.girlscouts.org',                      # Girl Scouts council newsletters
     'girlscoutsla.org',
+    # --- 2026-08-03, francesmfontaine fleet audit -------------------------
+    # Her 1am digest carried "Cocktails and Calypso ($85)", "Gimlets and
+    # Gammon Backgammon Evening ($75)", a Hallmark Channel anniversary talk,
+    # and NYC Aging's "Talent is Timeless" (a SENIORS' competition). Same
+    # shape as the JCC/synagogue cluster this filter was built for: a
+    # membership org whose one weekly newsletter carries both adult social
+    # programming and real kid programming, so the SENDER can never be
+    # blocked and the call has to be per-item.
+    # Each verified against her real items before listing (see
+    # tests/test_membership_org_venues.py): the adult rows lose their hook
+    # and drop, "First day of theater" keeps its hook and survives.
+    'colonyclub.org',                            # private social club (adult programming)
+    '92ny.org',                                  # 92nd Street Y — adult talks + kids classes
+    'mannycantor.org',                           # Manny Cantor Center — community center
+    # DELIBERATELY NOT LISTED: sagharborcinema.org. Verified failing in BOTH
+    # directions, so adding it would trade one leak for two:
+    #   * "Summer Noir: PICKUP On South Street" — an adult film — KEEPS its
+    #     hook, because _ENROLLED_LOGISTICS_RE's carpool pattern
+    #     (pick[\s-]?up) fires on the film's TITLE;
+    #   * "Bend It Like Beckham (35mm) - Kids & Families Matinee" — the one
+    #     genuinely kid row — has NO hook and would be dropped.
+    # The vocabulary here is tuned for scouting/religious-ed/enrolled
+    # programs, not film titles. Revisit only with a hook for
+    # "kids/families/all ages" plus a fix for the pickup false-positive.
 })
 
 # "Ages 6-9", "grades K-2", "5th grade", "eighth grade", "kindergarten" → child age-band.
