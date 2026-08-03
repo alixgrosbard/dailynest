@@ -68,8 +68,12 @@
     </p>
 
     <form action="{{ url_for('onboard_children') }}" method="POST">
+        {#- "Your kid's first name", not "First name": the founder watched a
+            live signup where the bare label read as asking for the PARENT's
+            name (2026-08-03). This is the first field on the first screen,
+            so the ambiguity is expensive. -#}
         <div class="form-group">
-            <label for="name">First name</label>
+            <label for="name">Your kid's first name</label>
             <input type="text" id="name" name="name" required placeholder="e.g., Emma"
                    value="{{ form_values.name or '' }}" autofocus>
         </div>
