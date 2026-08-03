@@ -34527,6 +34527,14 @@ _KNOWN_FLAGS = (
     # fine-print opener list to the protasis grammar. One destination, a to-do;
     # hides nothing, and a row loses only a date the source email cannot support.
     ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
+    # Parent-local anchor day for the two durable read-filters
+    # (database.get_week_ahead_events / get_open_action_items, whose SQL
+    # anchors on date('now') = the server's UTC day). Gates ONLY the digest
+    # call sites in main.py; the DB parameter defaults to date('now'), so OFF
+    # is byte-identical. Exposure grows from 1 user to ~20 on 2026-11-01 with
+    # no deploy, when the ET rollover moves 20:00 -> 19:00 and the 7 PM ET
+    # cohort crosses it (time_utils.user_local_as_of_enabled).
+    ('USER_LOCAL_AS_OF', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),

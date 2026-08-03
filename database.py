@@ -7212,25 +7212,41 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
         """
         Get all upcoming pending events for a user (next 60 days).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
+
+        `as_of` ('YYYY-MM-DD', optional): the day this window is anchored on.
+        Defaults to `date('now')` — the SERVER clock, UTC on Render — which is
+        what every caller got before this parameter existed. That default is
+        wrong for an evening digest: UTC is never behind a US timezone, so
+        between the UTC rollover in the parent's zone and her local midnight
+        `date('now')` is already tomorrow and every event dated TODAY is
+        dropped here, before the renderer's (correct, per-user) bucketing can
+        see it — a silent loss with no Hidden-footer entry, because the row is
+        never selected. Digest callers pass the parent's local day. Anything
+        that isn't a valid ISO day is ignored (see time_utils.normalize_as_of):
+        a bad value must never turn into a NULL comparison that drops
+        everything.
         """
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT * FROM pending_events
                    WHERE user_id = ?
-                   AND (start_time >= date('now') OR end_time >= date('now'))
-                   AND start_time < date('now', '+61 days')
+                   AND (start_time >= date(COALESCE(?, 'now'))
+                        OR end_time >= date(COALESCE(?, 'now')))
+                   AND start_time < date(COALESCE(?, 'now'), '+61 days')
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
-                (user_id,)
+                (user_id, _as_of, _as_of, _as_of)
             )
             rows = [dict(row) for row in cursor.fetchall()]
 
@@ -7790,7 +7806,8 @@ class Database:
 
     def get_open_action_items(self, user_id: str, horizon_days: int = 61,
                               overdue_grace_days: int = 0,  # no grace: a past-deadline to-do never surfaces (founder, 2026-06-02)
-                              undated_recent_days: int = 30) -> List[Dict]:
+                              undated_recent_days: int = 30,
+                              as_of: str = None) -> List[Dict]:
         """Durable OPEN action items for the holistic briefing, analogous to
         get_week_ahead_events (events). The per-email pipeline's action_items
         were never fed to the new system, so deadline-bound to-dos (e.g. a
@@ -7799,7 +7816,19 @@ class Database:
         PLUS undated items created within undated_recent_days (deadline-less
         RSVPs/forms). Unlike get_open_decisions this has NO glance LIMIT and a
         wider horizon. Child-filtered with parity to get_week_ahead_events.
-        Read-only; fail-safe (returns [] on any error)."""
+        Read-only; fail-safe (returns [] on any error).
+
+        `as_of` ('YYYY-MM-DD', optional): the day the window is anchored on,
+        same contract and same reason as get_week_ahead_events. It matters
+        most here because `overdue_grace_days` is 0 by deliberate founder
+        rule, so there is nothing to absorb a one-day skew: on a server date
+        one day ahead of the parent, a to-do due TODAY reads as overdue and
+        vanishes. (Its near-twin get_open_decisions runs the same expression
+        but with a 3-day grace, which is the only thing standing between it
+        and this defect.) Defaults to `date('now')` = server clock, byte-
+        identical to the pre-parameter behavior."""
+        from time_utils import normalize_as_of as _norm_as_of
+        _as_of = _norm_as_of(as_of)
         rows: List[Dict] = []
         try:
             with self._connection() as conn:
@@ -7814,12 +7843,12 @@ class Database:
                          AND (
                            (deadline IS NOT NULL AND deadline != ''
                             AND date(substr(deadline, 1, 10)) IS NOT NULL
-                            AND date(substr(deadline, 1, 10)) >= date('now', ?)
-                            AND date(substr(deadline, 1, 10)) <= date('now', ?))
+                            AND date(substr(deadline, 1, 10)) >= date(COALESCE(?, 'now'), ?)
+                            AND date(substr(deadline, 1, 10)) <= date(COALESCE(?, 'now'), ?))
                            OR
                            ((deadline IS NULL OR deadline = ''
                              OR date(substr(deadline, 1, 10)) IS NULL)
-                            AND date(substr(created_at, 1, 10)) >= date('now', ?))
+                            AND date(substr(created_at, 1, 10)) >= date(COALESCE(?, 'now'), ?))
                          )
                        ORDER BY
                          CASE WHEN deadline IS NOT NULL
@@ -7828,9 +7857,9 @@ class Database:
                          date(substr(deadline, 1, 10)) ASC,
                          created_at DESC""",
                     (user_id,
-                     f'-{int(overdue_grace_days)} days',
-                     f'+{int(horizon_days)} days',
-                     f'-{int(undated_recent_days)} days'))
+                     _as_of, f'-{int(overdue_grace_days)} days',
+                     _as_of, f'+{int(horizon_days)} days',
+                     _as_of, f'-{int(undated_recent_days)} days'))
                 rows = [dict(r) for r in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_open_action_items failed: {e}")

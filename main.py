@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 import pytz
-from time_utils import today_iso
+from time_utils import today_iso, user_local_as_of_enabled
 
 from database import Database
 from gmail_client import GmailClient
@@ -32,6 +32,37 @@ from claude_parser import ClaudeParser
 from calendar_client import CalendarClient
 from digest_sender import DigestSender
 from smart_scanner import SmartScanner
+
+
+def _user_local_as_of(tz_name, now=None):
+    """The `as_of` day to hand the durable read-filters
+    (db.get_week_ahead_events / db.get_open_action_items), or None.
+
+    Those queries anchor on SQLite's `date('now')`, which on Render is the UTC
+    day. UTC is never BEHIND a US timezone, so from the UTC rollover in the
+    parent's zone (20:00 ET in August; 19:00 ET from 2026-11-01, which is when
+    the whole 7 PM ET cohort crosses the line) until her local midnight, every
+    event and to-do dated TODAY is filtered out in SQL — before the renderer's
+    correct per-user bucketing can see it, and with no Hidden-footer entry,
+    because the row is never selected. One-directional: it can only drop.
+
+    Returns None (= keep today's server-clock behavior, byte-identical) when
+    USER_LOCAL_AS_OF is off or the local day can't be computed. Uses the
+    existing tz mechanism (time_utils.today_iso, the same helper the pipeline
+    already anchors its parent-local "today" on) rather than adding a second
+    way to compute a user-local date.
+
+    `now` is an optional injected instant (test-only; no call site passes it),
+    which is what makes the evening boundary observable without waiting for
+    20:00 ET.
+    """
+    try:
+        if not user_local_as_of_enabled():
+            return None
+        return today_iso(tz_name, now) or None
+    except Exception as e:  # fail-open: never raise into the pipeline
+        print(f"[Digest] user-local as_of unavailable, using server day: {e}")
+        return None
 
 
 # A3 — pre-send distribution sanity check thresholds.
@@ -1424,7 +1455,12 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     # impossible to truncate a near-term kid row) + a SEPARATE, tightly-budgeted
     # EXCERPTS block keyed by roster index, + the durable OPEN TASKS block.
     kid_names = {(c.get('name') or '').strip().lower() for c in children}
-    events = db.get_week_ahead_events(user_id) or []  # dismissed-excluded, deduped, child-filtered, chrono
+    # USER_LOCAL_AS_OF (default OFF): anchor the durable reads on the PARENT's
+    # local day, not the server's UTC day (`tz` is the same value `now` above
+    # was built from). OFF -> None -> the getters keep using date('now'),
+    # byte-identical.
+    _as_of = _user_local_as_of(tz)
+    events = db.get_week_ahead_events(user_id, as_of=_as_of) or []  # dismissed-excluded, deduped, child-filtered, chrono
     roster = []
     _excerpt_cands = []  # (priority, n, source_email_id)
     for n, ev in enumerate(events):
@@ -1467,7 +1503,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
     excerpts_json = _json.dumps(excerpts, separators=(',', ':'))[:9000]
     # Durable OPEN tasks — never fed to the new system before, so deadline-bound
     # to-dos (e.g. a recital costume) had no path in.
-    _open_tasks = db.get_open_action_items(user_id) or []
+    _open_tasks = db.get_open_action_items(user_id, as_of=_as_of) or []
     tasks = []
     for _i, a in enumerate(_open_tasks):
         _tc = a.get('child_name') or 'Family'
@@ -2266,7 +2302,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             _todo_surface_on = bool(force_todo_surface)
         if _todo_list_on or _todo_surface_on:
             try:
-                _durable_open = db.get_open_action_items(user_id) or []
+                # USER_LOCAL_AS_OF (default OFF): parent-local anchor day, so a
+                # to-do due TODAY isn't read as overdue on an evening digest.
+                # This getter's overdue grace is 0 by founder rule, so nothing
+                # else absorbs the skew. OFF -> None -> byte-identical.
+                _durable_open = db.get_open_action_items(
+                    user_id, as_of=_user_local_as_of(user_tz)) or []
                 if _todo_surface_on and not _todo_list_on:
                     # Dated rows always resurface. Undated rows resurface ONLY
                     # when they pass the SHARED 'On your list' membership test
@@ -2610,7 +2651,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Fetch upcoming events from pending_events for "Coming Up" section
         try:
-            upcoming = db.get_week_ahead_events(user_id)
+            # USER_LOCAL_AS_OF (default OFF): the Coming Up source. This is the
+            # load-bearing one — it filters BEFORE the renderer, so the
+            # renderer's correct per-user bucketing cannot rescue a row this
+            # already dropped. OFF -> None -> byte-identical.
+            upcoming = db.get_week_ahead_events(
+                user_id, as_of=_user_local_as_of(user_tz))
             # Build per-date sets of normalized titles + word-sets for today's
             # events so we can suppress fuzzy duplicates in Coming Up. The old
             # version used strict-string match, which let "VV's 8th Birthday
@@ -4807,7 +4853,11 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             raise ValueError("No recipients configured")
 
         # Get upcoming events from the database (next 7 days)
-        events = db.get_week_ahead_events(user_id)
+        # USER_LOCAL_AS_OF (default OFF): same parent-local anchor as the daily
+        # digest. This is a scheduled customer send too (scheduler.py), so the
+        # identical evening-window drop applies. OFF -> None -> byte-identical.
+        events = db.get_week_ahead_events(
+            user_id, as_of=_user_local_as_of(user_tz))
         print(f"[WeekAhead] Found {len(events)} upcoming events for user {user.get('email')}")
 
         # Re-scan recent emails to find action items with upcoming deadlines
