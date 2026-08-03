@@ -32068,7 +32068,8 @@ def admin_set_child_school(email):
     }
 
 
-def _grade_ask_kid_rows(user_id: str, children: list, base_url: str) -> list:
+def _grade_ask_kid_rows(user_id: str, children: list, base_url: str,
+                        ts: int = None) -> list:
     """Signed 'ask'-mode link rows for each kid MISSING a grade — the
     payload build_grade_ask_email renders. Per-user HMAC tokens, never the
     admin key, so the email works logged-out.
@@ -32078,7 +32079,19 @@ def _grade_ask_kid_rows(user_id: str, children: list, base_url: str) -> list:
     The claim that used to sit here ("touches exactly one pair") was false
     as built, because the landing page then minted fix links for EVERY kid
     in the household — one Eleanor token yielded 36 links across 3 kids.
-    The fixup surface is now scoped to the kid in the token."""
+    The fixup surface is now scoped to the kid in the token.
+
+    `ts` (redteam fix, 2026-08-03): without it, every call mints a fresh
+    time.time(), so a rebuild of the SAME email for a retry (after a
+    dropped-connection send whose success is unknown) produces a different
+    signed payload under the SAME Resend idempotency key -- Resend then
+    409s the retry as invalid_idempotent_request, which the route surfaces
+    as a false "email delivered" error, and the parent can never actually
+    be sent to. Callers pass an hour-bucketed timestamp computed ONCE at
+    the top of the route so any retry within the same send attempt (or
+    within the same clock hour) rebuilds byte-identical links -- the
+    payload is genuinely stable, so Resend's own same-key/same-payload
+    dedup does the retry-safety work it was meant to do."""
     import grade_ask as ga
     rows = []
     for c in ga.kids_missing_grade(children):
@@ -32094,7 +32107,7 @@ def _grade_ask_kid_rows(user_id: str, children: list, base_url: str) -> list:
             # escapes for us and would double-escape).
             'links': [(ga.GRADE_KEY_LABELS[k],
                        ga.signed_grade_set_url(base_url, user_id, c['id'],
-                                               k, mode='ask',
+                                               k, mode='ask', ts=ts,
                                                html_escaped=True))
                       for k in ga.GRADE_KEYS],
         })
@@ -32176,8 +32189,10 @@ def admin_preview_grade_ask():
     if not user:
         return {'error': f'User {email} not found'}, 404
     children = db.get_user_children(user['id']) or []
+    import time as _time_mod
+    _preview_ts = (int(_time_mod.time()) // 3600) * 3600
     kid_rows = _grade_ask_kid_rows(user['id'], children,
-                                   'https://dailynest.io')
+                                   'https://dailynest.io', ts=_preview_ts)
     if not kid_rows:
         return {'error': f'No kids missing a grade for {email}',
                 'registered_children': [c.get('name') for c in children]}, 400
@@ -32224,8 +32239,17 @@ def admin_send_grade_ask():
     if not user.get('is_active'):
         return {'error': f'{email} is not an active account'}, 403
     children = db.get_user_children(user['id']) or []
+    # Hour-bucketed, not time.time(): a rebuild of this same email (a
+    # retry after a send whose outcome was unknown) must mint the SAME
+    # signed links, or a changed payload under the SAME Resend
+    # idempotency key below 409s as invalid_idempotent_request and the
+    # route would misreport that as a delivered email (redteam finding,
+    # 2026-08-03). An hour bucket survives any realistic retry gap while
+    # keeping ts close enough to real time for the TTL/skew checks.
+    import time as _time_mod
+    _ask_ts = (int(_time_mod.time()) // 3600) * 3600
     kid_rows = _grade_ask_kid_rows(user['id'], children,
-                                   'https://dailynest.io')
+                                   'https://dailynest.io', ts=_ask_ts)
     if not kid_rows:
         return {'error': f'No kids missing a grade for {email}',
                 'registered_children': [c.get('name') for c in children]}, 400

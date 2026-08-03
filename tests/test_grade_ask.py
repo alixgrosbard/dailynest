@@ -1106,3 +1106,36 @@ def test_card_write_negative_grades_safe(app, temp_db):
     c = _child(temp_db, uid, cid)
     assert c['grade'] == -1
     assert c['current_grade'] == 'pre-k'
+
+
+def test_kid_rows_are_byte_stable_across_rebuilds_with_the_same_ts(temp_db):
+    # Redteam finding (2026-08-03): without an explicit, stable ts, every
+    # rebuild of the ask email mints a fresh time.time() into each signed
+    # link, so a retry after an ambiguous send failure produces a DIFFERENT
+    # payload under the SAME Resend idempotency key. Resend then 409s the
+    # retry as invalid_idempotent_request, and the route would misreport
+    # that as a delivered email -- the parent can never actually be sent
+    # to. ts is now computed once per route call and threaded through, so
+    # two builds with the same ts must be byte-identical.
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Eleanor')
+    children = temp_db.get_user_children(uid)
+    ts = int(time.time())
+    rows_a = ws._grade_ask_kid_rows(uid, children, 'https://dailynest.io', ts=ts)
+    rows_b = ws._grade_ask_kid_rows(uid, children, 'https://dailynest.io', ts=ts)
+    assert rows_a == rows_b
+
+
+def test_kid_rows_differ_without_a_pinned_ts(temp_db, monkeypatch):
+    # The failure mode itself, reproduced directly: two calls with NO ts
+    # pinned (the pre-fix call shape) mint different signed URLs because
+    # signed_grade_set_url defaults ts to time.time().
+    uid = _make_user(temp_db)
+    temp_db.add_child(uid, 'Eleanor')
+    children = temp_db.get_user_children(uid)
+    real_time = time.time
+    ticks = iter([1000000000.0, 1000000001.0])
+    monkeypatch.setattr(ga.time, 'time', lambda: next(ticks, real_time()))
+    rows_a = ws._grade_ask_kid_rows(uid, children, 'https://dailynest.io')
+    rows_b = ws._grade_ask_kid_rows(uid, children, 'https://dailynest.io')
+    assert rows_a != rows_b
