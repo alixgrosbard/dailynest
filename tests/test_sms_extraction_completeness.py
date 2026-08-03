@@ -224,6 +224,24 @@ def test_dedicated_prompt_is_short_and_has_no_curation_language():
         assert banned not in lowered
 
 
+def test_dedicated_prompt_instructs_save_the_date_as_an_event():
+    """Founder incident 2026-08-02: "Save the date for One More Day of
+    Camp, Sun Oct 4" was captured as an ACTION ITEM ("Save the date for
+    One More Day of Camp at Ramapo", a to-do with no clear deadline
+    semantics) instead of an EVENT on Oct 4 -- "save the date" reads as an
+    instruction, but the thing to remember is the occasion, not the
+    phrase. The rule is prompt-only (a model instruction, not code logic),
+    so this test only proves the instruction is present and the fork
+    stays under its size budget -- it cannot verify the model follows it;
+    that's what /admin/sms/extraction-bench is for."""
+    p = _parser_with_fake_response('{}')
+    prompt = p._build_user_submitted_prompt({'body': 'test content'})
+    assert len(prompt) < 3000, 'the fork should stay small, not regrow'
+    lowered = prompt.lower()
+    assert 'save the date' in lowered
+    assert 'is an event' in lowered or 'event on that date' in lowered
+
+
 def test_fork_point_routes_user_submitted_away_from_the_shared_prompt(
         monkeypatch):
     monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '1')

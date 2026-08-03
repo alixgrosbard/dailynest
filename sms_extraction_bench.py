@@ -112,6 +112,24 @@ CASES = [
         'expect_dates': [],
         'expect_min_items': 2,       # the practice change + shin guards
     },
+    {
+        'name': 'save_the_date_camp_flyer',
+        'note': ("Founder screenshot 2026-08-02. 'Save the date for One "
+                 "More Day of Camp, Sun Oct 4' landed as an ACTION ITEM "
+                 "(a to-do with no real deadline) instead of an EVENT on "
+                 "Oct 4 -- 'save the date' reads as an instruction, but "
+                 "the occasion is the thing to remember."),
+        'text': (
+            "One More Day of Camp\n"
+            "this Fall!\n"
+            "Join us for one more day of sports, arts & crafts, "
+            "rockclimbing, air games, matrix, go-carts, archery, "
+            "ramazone, hayrides, and much more!\n"
+            "SUNDAY, OCTOBER 4TH\n"
+            "Save the Date!"),
+        'expect_dates': ['2026-10-04'],
+        'expect_events_not_actions': ['camp'],
+    },
 ]
 
 
@@ -230,7 +248,20 @@ def run_bench(db, user, only=None, parser_factory=None,
         n = _count_items(parsed)
         min_items = case.get('expect_min_items',
                              len(case.get('expect_dates') or []))
-        passed = (not missing) and n >= min_items
+        # Bucket check: some content is date-complete but classified into
+        # the wrong list entirely (a "save the date" mistaken for a to-do).
+        # A missing date wouldn't have caught that -- the date is present,
+        # just on an action_item instead of an event.
+        event_titles = ' | '.join(
+            (it.get('title') or '') for it in (parsed.get('events') or [])
+            if isinstance(it, dict)).lower()
+        action_tasks = ' | '.join(
+            (it.get('task') or '') for it in (parsed.get('action_items') or [])
+            if isinstance(it, dict)).lower()
+        wrong_bucket = [
+            s for s in (case.get('expect_events_not_actions') or [])
+            if s.lower() not in event_titles or s.lower() in action_tasks]
+        passed = (not missing) and n >= min_items and not wrong_bucket
         results.append({
             'case': case['name'],
             'note': case.get('note', ''),
@@ -240,6 +271,7 @@ def run_bench(db, user, only=None, parser_factory=None,
             'expected_dates': case.get('expect_dates') or [],
             'got_dates': sorted(set(got_dates)),
             'missing_dates': missing,
+            'wrong_bucket': wrong_bucket,
             'titles': _titles(parsed),
             # The diagnosis: if raw has the date and final doesn't, a GUARD
             # dropped it. If raw is missing it too, the MODEL under-extracted

@@ -6647,6 +6647,9 @@ RULES:
 5. A schedule change (a time or day moving) goes in schedule_changes with
    the NEW day/time; note what it changed FROM in the "change" text only
    if the content makes it unambiguous.
+6. "Save the date for X, [date]" is an EVENT on that date, never an
+   action item — "save the date" is not itself the thing to do. Title it
+   "X" (strip "save the date" per rule 3).
 
 Return ONLY this JSON shape, no other text:
 {{
