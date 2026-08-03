@@ -278,6 +278,87 @@ def _is_age_band_match(title: str, start: int, end: int) -> bool:
     return False
 
 
+# ---- FIX 1: an explicit AGE qualifier disqualifies a numeric range from
+# being read as a GRADE range (2026-08-03 measurement: 50 of 107 rows hidden
+# as grade_mismatch over 30 days across 16 users were age bands read as grade
+# bands — "Ages 6-10" expanded to grades 6,7,8,9,10 and excluded the 1st
+# grader the program is exactly for).
+#
+# THE RULE, stated once: a numeric range carrying an explicit AGE qualifier is
+# an age band, never a grade range. "Explicit age qualifier" is one of exactly
+# two attachments, and both must be ADJACENT to the range (separators and
+# brackets only in between), so a title can carry both kinds and each range is
+# judged on its own attachment ("Grades K-5 (ages 5-11)"):
+#   - an age WORD immediately before it   -> age / ages / aged, optionally
+#     followed by range|group|band ("Age range: 6-10")
+#   - an age UNIT immediately after it    -> year(s) / yr(s) / y.o. / yo /
+#     month(s) / mo(s) / week(s) / wk(s)
+# GRADE markers are decisive the other way and are checked FIRST, so
+# "Grades 3-8" and "3rd-5th Grade" keep expanding exactly as they do today:
+#   - the word grade(s) immediately before the range, or
+#   - an ordinal suffix / a K endpoint ON the range itself.
+# This replaces, but is NOT a superset of, the older `_is_age_band_match` above
+# (an 8-char lookback for the SUBSTRING 'age' plus a 6-char lookahead for
+# yr/year/yo). Neither contains the other: the old one misses months, "y/o" and
+# any age word a token further out, while its substring lookback also fires on
+# "Coverage 6-10" / "Stage 3-7", which this one does not. Both effects are
+# KEEPS, so the two vetoes are OR'd in `_all_grades_in_title` and running both
+# is strictly safer than running either. See _age_qualifier_veto_enabled.
+_GRADE_WORD_BEFORE_RE = re.compile(
+    r'\bgrades?\b[\s:=\-–—/()\[\]]*$', re.IGNORECASE)
+
+_GRADE_MARKER_IN_RANGE_RE = re.compile(
+    r'\d\s*(?:st|nd|rd|th)\b|\bpre[\s\-]?k\b|\bk\b', re.IGNORECASE)
+
+_AGE_WORD_BEFORE_RE = re.compile(
+    r'\b(?:ages?|aged)\b'
+    r'(?:\s+(?:range|ranges|group|groups|band|bands))?'
+    r'[\s:=\-–—/()\[\]]*$',
+    re.IGNORECASE)
+
+# Longest-first alternation so "months" isn't eaten by "mo". The trailing
+# negative lookahead does the job of \b without tripping over a trailing dot
+# ("y.o."), and stops "yo" matching inside "yoga" / "mo" inside "Monday".
+_AGE_UNIT_AFTER_RE = re.compile(
+    r'^[\s\-–—]*'
+    r'(?:years?|yrs?|months?|mos?|weeks?|wks?|y[/.]?o\.?)'
+    r'(?![a-z])',
+    re.IGNORECASE)
+
+
+def _age_qualifier_veto_enabled() -> bool:
+    """General age-qualifier veto (2026-08-03). DEFAULT OFF — flip on with
+    GRADE_AGE_QUALIFIER_VETO=1/true/yes/on. Read at call time so a Render env
+    flip takes effect on the next digest with no redeploy. OFF is
+    byte-identical. Independent of the older, narrower GRADE_AGE_VETO_ENABLED
+    so that flipping this one can never change behavior for a deployment where
+    the old flag is already set."""
+    return os.environ.get('GRADE_AGE_QUALIFIER_VETO', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def _range_is_age_qualified(title: str, m) -> bool:
+    """True when the numeric range matched at `m` carries an explicit AGE
+    qualifier and must NOT be expanded into grades. Grade markers win.
+    Fail-open: any error returns False (the range expands, i.e. today's
+    behavior), so this can never become a new source of hiding."""
+    try:
+        span = title[m.start():m.end()]
+        # Grade markers are decisive: "3rd-5th", "K-5", "pre-k to 2".
+        if _GRADE_MARKER_IN_RANGE_RE.search(span):
+            return False
+        before = title[:m.start()]
+        if _GRADE_WORD_BEFORE_RE.search(before):
+            return False
+        if _AGE_WORD_BEFORE_RE.search(before):
+            return True
+        if _AGE_UNIT_AFTER_RE.match(title[m.end():]):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def _all_grades_in_title(title: Optional[str]) -> List[str]:
     """Return EVERY grade a title names or spans, so the guard can check whether
     ANY matches the family.
@@ -293,6 +374,7 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
         return []
     grades = set()
     age_veto = _age_band_veto_enabled()
+    age_qual_veto = _age_qualifier_veto_enabled()
     # (A) Grade RANGES — expand to every grade spanned, independent of a single
     # primary grade. The END endpoint must be a DIGIT so "3-K" (a single pre-K
     # token) is never mis-read as a 3->K range; "K-12"/"K-5"/"1st-3rd"/"6 to 8"
@@ -305,6 +387,10 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
         # Age-band veto: "Ages 3-7" / "3-7 yrs" is an AGE range, not a grade
         # range. Expanding it would hide real camp items off in-range kids.
         if age_veto and _is_age_band_match(title, rm.start(), rm.end()):
+            continue
+        # General age-qualifier veto (the one rule; supersedes the narrow
+        # match above once GRADE_AGE_QUALIFIER_VETO is on).
+        if age_qual_veto and _range_is_age_qualified(title, rm):
             continue
         lo_r, hi_r = _endpoint_rank(rm.group(1)), _endpoint_rank(rm.group(2))
         if lo_r is None or hi_r is None:
@@ -659,6 +745,111 @@ def resolve_grade_to_single_kid(grade_token, kid_grades):
     return None  # ambiguous
 
 
+# ---- FIX 2: abstain on a STALE, UNCONFIRMED grade (2026-08-03) ----
+# Measured three-way replay of the same 107 hidden rows through the real guard
+# with real child records: stale-as-stored -> 94 stay hidden; stale + 1 bump ->
+# 80 stay hidden (rescues 14 but NEWLY hides 7, concentrated on the Pre-K/K
+# cohort where a repeated year is most common); ABSTAIN -> 0 stay hidden.
+# Abstain strictly dominates because it is KEEP-ONLY: it can never introduce a
+# hide, whatever the staleness predicate turns out to catch.
+#
+# Do NOT reintroduce "bump the grade by one and re-judge". The hypothesis that
+# a higher grade is more exclusionary on range-shaped items was REFUTED:
+# _all_grades_in_title("Grades 3-8") expands to the whole set and matching is a
+# set intersection, so an item spanning both the stale and the bumped grade
+# matches either way.
+#
+# The school year rolls at Aug 20, the same boundary the dashboard's
+# grade-advance prompt uses (web_server._grade_advance_prompts). A kid's grade
+# is FRESH when the newest provenance stamp we hold for it lands on or after
+# that boundary, and CONFIRMED when the parent's own grade_confirmed_at does.
+_SCHOOL_YEAR_START = (8, 20)
+
+# Provenance for "when was this kid's grade last known good", newest wins:
+#   grade_confirmed_at — the parent said so (Settings edit, or answering the
+#                        September prompt either way). This is CONFIRMATION.
+#   grade_advanced_at  — the September batch bumped it for the new year. Makes
+#                        the value current-year by construction, but it is our
+#                        guess, not hers, so it is freshness without confirmation.
+#   created_at         — the row was written, i.e. the grade was typed then.
+_GRADE_FRESHNESS_STAMPS = ('grade_confirmed_at', 'grade_advanced_at', 'created_at')
+
+
+def _parse_stamp(raw):
+    """Parse a SQLite/ISO timestamp to a datetime, or None. Accepts
+    'YYYY-MM-DD HH:MM:SS', ISO 'YYYY-MM-DDTHH:MM:SS...', and bare dates."""
+    from datetime import datetime as _dt
+    s = str(raw or '').strip()
+    if not s:
+        return None
+    s = s.replace('T', ' ')
+    for fmt, width in (('%Y-%m-%d %H:%M:%S', 19), ('%Y-%m-%d', 10)):
+        try:
+            return _dt.strptime(s[:width], fmt)
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def school_year_start(now=None):
+    """Start of the school year `now` falls in (Aug 20 boundary)."""
+    from datetime import datetime as _dt
+    now = now or _dt.now()
+    m, d = _SCHOOL_YEAR_START
+    year = now.year if (now.month, now.day) >= (m, d) else now.year - 1
+    return _dt(year, m, d)
+
+
+def stale_unconfirmed_kid_names(children, now=None) -> set:
+    """Lowercased names of the kids whose stored grade is STALE (no provenance
+    stamp inside the current school year) AND UNCONFIRMED (the parent has not
+    stamped grade_confirmed_at inside it either).
+
+    A child dict with no parseable stamp at all — a plain-string children list,
+    a synthetic record, a row written before the columns existed — counts as
+    stale. That is the fail-open direction: the only consequence of being in
+    this set is that the grade-mismatch guard KEEPS the item.
+
+    Pure + deterministic; `now` is injectable for tests. Reads no env: the flag
+    is read once, inside apply_grade_mismatch_guard."""
+    out = set()
+    try:
+        start = school_year_start(now)
+        for c in (children or []):
+            if isinstance(c, str):
+                nm, stamps = c, {}
+            elif isinstance(c, dict):
+                nm, stamps = (c.get('name') or ''), c
+            else:
+                continue
+            nm = (nm or '').strip().lower()
+            if not nm:
+                continue
+            confirmed = _parse_stamp(stamps.get('grade_confirmed_at'))
+            if confirmed is not None and confirmed >= start:
+                continue  # parent confirmed this season — full strength
+            newest = None
+            for key in _GRADE_FRESHNESS_STAMPS:
+                dt = _parse_stamp(stamps.get(key))
+                if dt is not None and (newest is None or dt > newest):
+                    newest = dt
+            if newest is not None and newest >= start:
+                continue  # grade value dates from this school year — not stale
+            out.add(nm)
+    except Exception as e:
+        print(f"[grade-staleness] scan failed, no abstain (non-fatal): {e}")
+        return set()
+    return out
+
+
+def _staleness_abstain_enabled() -> bool:
+    """Stale-grade abstain (2026-08-03). DEFAULT OFF — flip on with
+    GRADE_STALENESS_ABSTAIN=1/true/yes/on. Read at call time. OFF is
+    byte-identical: the guard drops the stale set on the floor."""
+    return os.environ.get('GRADE_STALENESS_ABSTAIN', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def _named_failopen_enabled() -> bool:
     """Named-kid grade fail-open (Area 1, 2026-06-04). ON by default; flip off
     without a redeploy with GRADE_GUARD_NAMED_FAILOPEN=0/false/no/off. Read at
@@ -675,6 +866,7 @@ def apply_grade_mismatch_guard(
     item_kind: str = 'event',
     kid_grades: Optional[Dict[str, str]] = None,
     kid_schools: Optional[Dict[str, str]] = None,
+    stale_grade_kids: Optional[Iterable[str]] = None,
 ):
     """When an item's title (events) or task (actions) names a grade
     that doesn't match ANY registered grade, FILTER THE ITEM OUT of
@@ -701,6 +893,17 @@ def apply_grade_mismatch_guard(
     Items tagged 'Family' / unattributed, or to a kid with no grade on record,
     keep the union behavior. kid_grades=None reproduces the old behavior
     exactly (backward-compatible).
+
+    stale_grade_kids is the set of kid names (any case) whose stored grade is
+    stale + unconfirmed — build it with stale_unconfirmed_kid_names(children).
+    Honored ONLY when GRADE_STALENESS_ABSTAIN is on; otherwise it is ignored
+    and behavior is byte-identical. When honored, the guard hides an item only
+    if that item is attributed to exactly ONE registered kid whose grade the
+    parent has confirmed this school year. Everything else — an item tagged to
+    a stale kid, tagged 'Family', unattributed, tagged to multiple kids, or
+    tagged to a name we don't recognize — ABSTAINS (keeps), because those are
+    all judged against a grade (or a union of grades) we have no current
+    evidence for. Keep-only: this branch can never hide anything.
 
     item_kind controls which field carries the title text:
       'event'         -> item['title']
@@ -742,6 +945,13 @@ def apply_grade_mismatch_guard(
             if name and tok:
                 norm_kid_grades[name] = tok
     named_failopen = _named_failopen_enabled()
+
+    # Stale-grade abstain (2026-08-03). One flag read, at call time; OFF drops
+    # the caller's set on the floor so the guard is byte-identical.
+    stale_kids: set = set()
+    if stale_grade_kids and _staleness_abstain_enabled():
+        stale_kids = {(n or '').strip().lower() for n in stale_grade_kids if n}
+        stale_kids.discard('')
 
     # Sibling-rescue map: every registered kid's DISPLAY name -> rescue token.
     # Uses the rescue normalizer (parses legacy -1/-2 ints too) so pre-K and
@@ -813,6 +1023,24 @@ def apply_grade_mismatch_guard(
                        for p in _parts):
                     kept.append(it)
                     continue
+
+        # Stale-grade abstain. Hiding requires CURRENT evidence about exactly
+        # the kid the item is about: one registered kid, whose grade the parent
+        # confirmed this school year. Anything else is judged against a grade
+        # (or a union) we can't stand behind, so we keep. Placed after the
+        # effective-grade resolution so it covers BOTH the explicit-grade path
+        # and the school-level (division) path below.
+        if stale_kids:
+            _attr = (it.get('child_name') or it.get('child') or '').strip().lower()
+            _parts = [p.strip() for p in _attr.split(',') if p.strip()]
+            _one_confirmed_kid = (
+                len(_parts) == 1
+                and _parts[0] in norm_kid_grades
+                and _parts[0] not in stale_kids
+            )
+            if not _one_confirmed_kid:
+                kept.append(it)
+                continue
 
         grades_named = _all_grades_in_title(title)
         if not grades_named:

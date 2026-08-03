@@ -19203,9 +19203,11 @@ class DigestSender:
                 pass
 
             try:
-                from grade_utils import apply_grade_mismatch_guard
+                from grade_utils import (apply_grade_mismatch_guard,
+                                         stale_unconfirmed_kid_names)
                 rg, kg = [], {}
-                for c in (self.db.get_user_children(self.user_id) or []):
+                _kids = self.db.get_user_children(self.user_id) or []
+                for c in _kids:
                     g = (c.get('current_grade') or '').strip()
                     if not g and c.get('grade') not in (None, ''):
                         g = str(c.get('grade')).strip()
@@ -19214,9 +19216,17 @@ class DigestSender:
                         rg.append(g)
                         if nm:
                             kg[nm] = g
+                # Kids whose stored grade predates this school year and whom the
+                # parent hasn't confirmed for it. Honored only under
+                # GRADE_STALENESS_ABSTAIN; keep-only when it is.
+                _stale = stale_unconfirmed_kid_names(_kids)
                 if rg:
-                    ev, _ = apply_grade_mismatch_guard(ev, rg, item_kind='event', kid_grades=kg)
-                    ac, _ = apply_grade_mismatch_guard(ac, rg, item_kind='action', kid_grades=kg)
+                    ev, _ = apply_grade_mismatch_guard(
+                        ev, rg, item_kind='event', kid_grades=kg,
+                        stale_grade_kids=_stale)
+                    ac, _ = apply_grade_mismatch_guard(
+                        ac, rg, item_kind='action', kid_grades=kg,
+                        stale_grade_kids=_stale)
             except Exception as _ge:
                 print(f"[today safety-net] grade guard skipped: {_ge}")
 

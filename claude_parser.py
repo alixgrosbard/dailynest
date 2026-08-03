@@ -5395,18 +5395,26 @@ class ClaudeParser:
                 (c.get('name') or '').strip(): (c.get('school') or '').strip()
                 for c in (self.known_children or [])
                 if (c.get('name') or '').strip()}
+            # Kids whose stored grade predates this school year and whom the
+            # parent hasn't confirmed for it. Honored only under
+            # GRADE_STALENESS_ABSTAIN; keep-only when it is.
+            from grade_utils import stale_unconfirmed_kid_names
+            stale_kids = stale_unconfirmed_kid_names(self.known_children or [])
             if registered_grades:
                 kept_events, hidden_events = apply_grade_mismatch_guard(
                     all_results['events'], registered_grades,
-                    item_kind='event', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='event', kid_grades=kid_grades, kid_schools=kid_schools,
+                    stale_grade_kids=stale_kids
                 )
                 kept_actions, hidden_actions = apply_grade_mismatch_guard(
                     all_results['action_items'], registered_grades,
-                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools,
+                    stale_grade_kids=stale_kids
                 )
                 kept_brings, hidden_brings = apply_grade_mismatch_guard(
                     all_results['items_to_bring'], registered_grades,
-                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='action', kid_grades=kid_grades, kid_schools=kid_schools,
+                    stale_grade_kids=stale_kids
                 )
                 # 2026-07-17 coverage audit: schedule changes were the one
                 # item kind this guard skipped — a "5th Grade Early
@@ -5418,7 +5426,8 @@ class ClaudeParser:
                 kept_sc, hidden_sc = apply_grade_mismatch_guard(
                     all_results.get('schedule_changes') or [],
                     registered_grades,
-                    item_kind='schedule_change', kid_grades=kid_grades, kid_schools=kid_schools
+                    item_kind='schedule_change', kid_grades=kid_grades,
+                    kid_schools=kid_schools, stale_grade_kids=stale_kids
                 )
                 # Cardinal-rule guard: undated/past filtered SCs return to
                 # render (the sidecar can't persist them -> silent delete).
@@ -6061,7 +6070,10 @@ class ClaudeParser:
                         _kid_grades[_nm] = g
             if (_reg_grades and _kid_grades
                     and not getattr(self, 'user_submitted', False)):
-                from grade_utils import apply_grade_mismatch_guard
+                from grade_utils import (apply_grade_mismatch_guard,
+                                         stale_unconfirmed_kid_names)
+                _stale_kids = stale_unconfirmed_kid_names(
+                    self.known_children or [])
                 for _key, _kind, _dst in (
                     ('events', 'event', '_hidden_events'),
                     ('action_items', 'action', '_hidden_actions'),
@@ -6071,7 +6083,8 @@ class ClaudeParser:
                     if isinstance(_lst, list) and _lst:
                         _kept, _hidden = apply_grade_mismatch_guard(
                             _lst, _reg_grades, item_kind=_kind,
-                            kid_grades=_kid_grades)
+                            kid_grades=_kid_grades,
+                            stale_grade_kids=_stale_kids)
                         all_results[_key] = _kept
                         if _hidden:
                             all_results.setdefault(_dst, []).extend(_hidden)

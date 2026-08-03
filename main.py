@@ -3393,7 +3393,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # already prevents the common false drops that fed this.
                 try:
                     if _reg_grades:
-                        from grade_utils import apply_grade_mismatch_guard
+                        from grade_utils import (apply_grade_mismatch_guard,
+                                                 stale_unconfirmed_kid_names)
+                        # Kids whose stored grade predates this school year and
+                        # whom the parent hasn't confirmed for it. Honored only
+                        # under GRADE_STALENESS_ABSTAIN; keep-only when it is.
+                        _stale_kids = stale_unconfirmed_kid_names(_children)
                         for _key, _kind in (('events', 'event'), ('coming_up', 'event'),
                                             ('action_items', 'action'),
                                             ('items_to_bring', 'action')):
@@ -3401,7 +3406,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             if isinstance(_lst, list) and _lst:
                                 _kept, _ = apply_grade_mismatch_guard(
                                     _lst, _reg_grades, item_kind=_kind,
-                                    kid_grades=_kid_grades)
+                                    kid_grades=_kid_grades,
+                                    stale_grade_kids=_stale_kids)
                                 parsed_data[_key] = _kept
                 except Exception as _e:
                     print(f"[canonical] grade guard skipped (non-fatal): {_e}")
