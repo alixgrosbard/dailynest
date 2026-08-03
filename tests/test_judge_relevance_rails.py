@@ -6,7 +6,32 @@ adult-or-personal vs parent-as-addressee).
 HONESTY NOTE: a prompt change cannot be unit-tested offline — the model's
 behavior under the rails is validated via /admin/judge/dry-run-live A/B
 (flag off vs on, diff the drop sets) and the Haiku shadow machinery, not
-here. What this file CAN pin is the plumbing:
+here.
+
+THE A/B GATE (reviewer-tightened, 2026-08-02 — the flag never flips
+without all of these):
+  1. Sample floor: ALL active users with items (&all=1), or at minimum the
+     30 busiest via &sample=30 — never just the anchor titles.
+  2. Hand-inspect the ENTIRE show->drop set (the only harmful direction).
+     It must be EMPTY or every member individually justified.
+  3. Pre-state a soft-marketing leak budget for newly-shown promos,
+     measured over the whole sample — and include a cold
+     "Fall X Registration Open!" specimen to measure the Rail 2 edge
+     directly (a named activity in a marker title must NOT auto-show;
+     Rail 1's cold-catalog test still governs it).
+  Anchors that MUST flip to show: the 384-item class (Southampton Soccer,
+  ODP Tryouts, Metro North pass for GCDS, required football equipment,
+  Suzuki Wednesdays, Dance with Miss Rachel, Greatest Showman workshop,
+  Storytime at the Pool) + the named casualties in the rails. Anchors that
+  MUST remain drops: the mayoral fundraiser, "Raebo's Rooftop Bar & Grille
+  Summerfest", news briefings ("AM: Budget vote..."), "Trauma and the
+  Brain (Live CE)", "CBT Strategies for Suicide (Live CE)".
+  OPERATIONAL: there is no per-request rails override — the ON arm means
+  the global env var is on for the whole process. Run it in a quiet
+  window, unset immediately after, and NEVER combine either arm with
+  &execute=1.
+
+What this file CAN pin is the plumbing:
 
   * OFF (default) = byte-identical system prompt, unchanged
     judge_prompt_version() -> pre-existing verdict-cache entries stay valid.

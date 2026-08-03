@@ -534,8 +534,9 @@ The schedule-marker drop applies ONLY when the bare marker is the whole
 content: "Week 3 ends", "Session 2 begins". If ANY named activity, theme,
 program, event, or milestone appears anywhere in the title — "Week Start -
 Explorers: Woodworking", "Cheers and Tears - Last Day of Camp (Week 8 End)",
-"Flag Football League Season Begins" — judge the NAMED thing, which shows.
-CONTAINING a week / session / season word never makes a title a bare marker.
+"Flag Football League Season Begins" — judge the NAMED thing on its own
+merits under the other rules. CONTAINING a week / session / season word
+never makes a title a bare marker.
 
 RAIL 3 — THE PARENT IS THE ADDRESSEE; THE CHILD IS THE SUBJECT.
 Nearly ALL kid mail is addressed to the parent: the parent is the registrant,
