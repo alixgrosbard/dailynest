@@ -734,7 +734,7 @@ def test_two_kid_household_asks_after_committing(temp_db):
     assert result['status'] == 'added'          # committed, not blocked
     body = sink.bodies[0]
     assert 'Got it. Added:' in body
-    assert 'Which kid? Reply Jack or Lucie.' in body
+    assert 'Which kid? Reply Jack, Lucie, or both.' in body
     with temp_db._connection() as conn:
         n = conn.execute(
             "SELECT COUNT(*) FROM action_items WHERE user_id = ?",
@@ -1548,3 +1548,153 @@ def test_unhide_repair_clears_our_guess_but_never_her_decision(temp_db):
     assert state['her_text_judge_hidden'][0] is None      # un-hidden
     assert state['her_text_she_dismissed'][0] is not None  # HER call, kept
     assert state['scanned_email_hidden'][0] is not None    # out of scope
+
+
+# ---------------------------------------------------------------------------
+# Red-team regression pins, 2026-08-03 (pre-CEO-demo sweep). Each test is
+# one confirmed finding from running the real pipeline; see the commit
+# message for the full report.
+# ---------------------------------------------------------------------------
+
+def test_compound_kid_reply_jack_and_lucie_attributes_both(temp_db):
+    """Red-team #1: the prompt says "Reply Jack, Lucie, or both" -- so
+    "Jack and Lucie" (and & / + / comma joins) must work, not apologize."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-09-29',
+         'child': ''}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='field trip form Sep 29 2026-09-29', message_sid='SMrt1a'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Jack and Lucie', message_sid='SMrt1b'), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'kid_attributed'
+    with temp_db._connection() as conn:
+        kid = conn.execute(
+            "SELECT child_name FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert kid == 'Jack,Lucie'
+
+
+def test_compound_kid_reply_variants():
+    kids = ['Jack', 'Lucie']
+    for phrase in ('Jack and Lucie', 'jack & lucie', 'jack+lucie',
+                   'Jack, Lucie', 'both of my kids'):
+        assert sms_inbound._match_kid_reply(phrase, kids) == 'Jack,Lucie', phrase
+    # Non-answers must still fall through.
+    for phrase in ('call Jack and the plumber', 'Jack and dinner Friday',
+                   'jackie', 'my son'):
+        assert sms_inbound._match_kid_reply(phrase, kids) is None, phrase
+
+
+def test_past_dated_content_gets_honest_reply_not_already_lie(temp_db):
+    """Red-team #2: an old flyer said "already in your Digest" while
+    storing NOTHING. Must say the date passed instead."""
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [
+        {'title': 'Spring Fair', 'date': '2025-05-10', 'child': ''}],
+        'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Spring Fair May 10 2025-05-10', message_sid='SMrt2'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] == 'past_dated'
+    assert 'already in your digest' not in sink.bodies[0].lower()
+    assert 'passed' in sink.bodies[0].lower()
+    with temp_db._connection() as conn:
+        n = conn.execute("SELECT COUNT(*) FROM pending_events "
+                         "WHERE user_id = ?", (uid,)).fetchone()[0]
+    assert n == 0
+
+
+def test_kid_answer_prefers_the_batch_still_missing_a_kid(temp_db):
+    """Red-team #3: flyer A asks "Which kid?"; flyer B arrives already
+    attributed; her "Jack" answer must land on A (the open question), not
+    relabel B (the newest)."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser_a = _FakeParser({'events': [
+        {'title': 'Book Fair', 'date': '2026-09-10', 'child': ''}],
+        'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='Book Fair Sep 10 2026-09-10', message_sid='SMrt3a'),
+        temp_db, parser_factory=lambda u, d: parser_a, send_sms=_SmsSink())
+    parser_b = _FakeParser({'events': [
+        {'title': 'Science Night', 'date': '2026-09-12', 'child': 'Lucie'}],
+        'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='Science Night Sep 12 2026-09-12', message_sid='SMrt3b'),
+        temp_db, parser_factory=lambda u, d: parser_b, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Jack', message_sid='SMrt3c'), temp_db, send_sms=sink)
+    assert result['status'] == 'kid_attributed'
+    with temp_db._connection() as conn:
+        rows = dict(conn.execute(
+            "SELECT title, child_name FROM pending_events "
+            "WHERE user_id = ?", (uid,)).fetchall())
+    assert rows['Book Fair'] == 'Jack'
+    assert rows['Science Night'] == 'Lucie'
+
+
+def test_bare_kid_name_corrects_a_wrong_attribution(temp_db):
+    """Red-team #4: parser guessed Jack; she texts "Lucie"; the row must
+    flip to Lucie (scoped to her latest message), not apologize."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [
+        {'title': 'Soccer Practice', 'date': '2026-09-15', 'child': 'Jack'}],
+        'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='Soccer Practice Sep 15 2026-09-15',
+                message_sid='SMrt4a'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Lucie', message_sid='SMrt4b'), temp_db, send_sms=sink)
+    assert result['status'] == 'kid_corrected'
+    assert 'changed that to Lucie' in sink.bodies[0]
+    with temp_db._connection() as conn:
+        kid = conn.execute(
+            "SELECT child_name FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert kid == 'Lucie'
+
+
+def test_one_yes_commits_every_pending_batch(temp_db):
+    """Red-team #5: two dateless reminders each parked a confirm; one
+    "yes" committed only the newest and silently stranded the first."""
+    uid = _opted_in_user(temp_db)
+    p1 = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Email the coach', 'deadline': '', 'urgency': 'low'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, message_sid='SMrt5a',
+                media_url='https://mcs.us1.twilio.com/Content/ME5a',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: p1, send_sms=_SmsSink(),
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: 'Please email the coach about the roster')
+    p2 = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Buy cleats', 'deadline': '', 'urgency': 'low'}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, message_sid='SMrt5b',
+                media_url='https://mcs.us1.twilio.com/Content/ME5b',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: p2, send_sms=_SmsSink(),
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: 'New cleats needed before the season')
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='yes', message_sid='SMrt5c'), temp_db, send_sms=sink)
+    assert result['status'] == 'yes_added'
+    with temp_db._connection() as conn:
+        tasks = {r[0] for r in conn.execute(
+            "SELECT task FROM action_items WHERE user_id = ?",
+            (uid,)).fetchall()}
+    assert 'Email the coach' in tasks
+    assert 'Buy cleats' in tasks
