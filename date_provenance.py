@@ -113,18 +113,36 @@ def provenance_enabled(user_email):
     """Gate: ON for allowlisted users (the founder), with `DATE_PROVENANCE_ENABLED`
     as an explicit kill switch. Fails closed for non-allowlisted users.
 
-    Re-enabled 2026-06-07 (S5) now that the prerequisite is built: a date-stripped
-    event no longer vanishes — the digest renders it in a visible "Date to confirm"
-    section (_v2_render_undated_block). Set DATE_PROVENANCE_ENABLED=off in Render to
-    kill it instantly without a deploy.
+    Re-enabled 2026-06-07 (S5) on the belief that the prerequisite was built: the
+    digest renders a stripped event in a visible "Date to confirm" section
+    (_v2_render_undated_block). Set DATE_PROVENANCE_ENABLED=off in Render to kill
+    it instantly without a deploy.
+
+    THAT PREREQUISITE WAS ONLY HALF BUILT (corrected 2026-08-03). Rendering is not
+    survival. main.py's persist loop (main.py:2318-2320, and the identical gate on
+    the hidden-events loop at main.py:2379-2381) skipped any event with an empty
+    date, so a stripped event NEVER got a pending_events row. No row means no
+    event_id, no Hidden-footer entry, no un-hide, and no way back into a later
+    digest — the source email is already in processed_emails and is never
+    re-parsed. The guarantee this flag actually bought was ONE digest: a parent who
+    didn't open that particular email never saw the item again. forward_in.py:575-586
+    got the storage half right for the forward/SMS path; the digest path did not.
+
+    UNDATED_EVENT_PERSIST (default OFF, database.undated_event_persist_enabled) is
+    the port of that shape into the digest path. **Until that flag is ON, do not
+    read a strip here as "recoverable" — read it as "rendered once."** With it ON,
+    the row persists with start_time='' + date_stripped=1, resurfaces under "Date
+    to confirm" for 21 days, and is tombstoned into the recoverable Hidden footer
+    rather than hard-deleted.
 
     FLEET RAMP (env, no deploy): set DATE_PROVENANCE_ENABLED to a truthy value
     ('1'/'true'/'yes'/'on') to enable for EVERY user, not just the allowlist. This
     turns the fleet ramp into a single Render env flip. Unset (the default) keeps
     the established friendly-cohort behavior; 'off' is the kill switch. Read at call
     time. Only flip to fleet after the "[Digest] date-provenance stripped …" log
-    shows the cohort lost no REAL dates — a wrong strip is bounded (event becomes
-    undated/recoverable, never wrong-dated), but validate before widening."""
+    shows the cohort lost no REAL dates — and note that a wrong strip is bounded
+    only in the sense that the date is never WRONG; the item itself is at risk
+    until UNDATED_EVENT_PERSIST is on."""
     v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
     if v in ('0', 'false', 'no', 'off'):
         return False                            # explicit kill switch
@@ -228,6 +246,10 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
                     ev['start_time'] = ''
                     ev['all_day'] = True
                     ev['_date_stripped'] = True   # breadcrumb for logging/debug
+                    # Producer breadcrumb read by main._log_date_stripped_events
+                    # so the ONE quality-event write point can name which of the
+                    # four guards stripped this date. Transient; never rendered.
+                    ev['_date_stripped_by'] = 'date_provenance.strip_guessed_dates'
                     stripped += 1
                 # Defense-in-depth for multi-month camp ranges (task #30):
                 # strip_guessed_dates historically grounded only the START, so a
@@ -316,8 +338,15 @@ def demote_implausible_session_dates(parsed_data, emails, list_keys=('events',))
     camp-START event dated on a WEEKEND (Sat/Sun) has its date DEMOTED to undated
     UNLESS the SOURCE email explicitly puts the start on that weekend day (an
     explicit 'starts Saturday' / 'first day is Sat' cue, or the explicit calendar
-    date sitting next to a start cue). The event survives as an undated 'Date to
-    confirm' row (recoverable), never a wrong Saturday.
+    date sitting next to a start cue). The event surfaces as an undated 'Date to
+    confirm' row, never a wrong Saturday.
+
+    "RECOVERABLE" IS CONDITIONAL (corrected 2026-08-03): the demoted event is only
+    durably recoverable when UNDATED_EVENT_PERSIST is ON. With it OFF, main.py's
+    persist loop (main.py:2318-2320 / :2379-2381) drops the row for having an
+    empty date, so it renders in exactly ONE digest and then cannot be reached
+    again — no event_id, no Hidden footer, no un-hide, no re-parse. The correct
+    storage shape is forward_in.py:575-586. See provenance_enabled above.
 
     Anchor (nehaleelaruch): 'Camp Southampton late July/August session' dated
     Saturday Jul 25 — a mis-bound date (plausibly Bodie's Camp-Walden return),
@@ -371,6 +400,9 @@ def demote_implausible_session_dates(parsed_data, emails, list_keys=('events',))
                 ev['all_day'] = True
                 ev['_date_stripped'] = True
                 ev['_session_weekend_demoted'] = True
+                # Producer breadcrumb (see strip_guessed_dates above).
+                ev['_date_stripped_by'] = \
+                    'date_provenance.demote_implausible_session_dates'
                 demoted += 1
         return demoted
     except Exception:

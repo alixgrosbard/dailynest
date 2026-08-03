@@ -6429,11 +6429,57 @@ class DigestSender:
         """S5: the date-provenance guard strips a GUESSED date (_date_stripped)
         rather than show a fabricated day. This renders those items in a visible
         'Date to confirm' section so they never silently vanish. Returns '' when
-        there are none — dormant unless the guard is active (founder-gated)."""
+        there are none — dormant unless the guard is active (founder-gated).
+
+        UNDATED_EVENT_PERSIST (default OFF) adds `_undated_carryover`: the same
+        class of row, persisted with start_time='' and resurfaced from
+        pending_events by main.py for 30 days (cleanup_old_records' own
+        tombstone cutoff). Before that flag this block was a ONE-DIGEST
+        guarantee — the item rendered once, was never persisted, and a parent
+        who didn't open that digest never saw it again. OFF, the carryover
+        list is always empty and this renders exactly as before."""
         try:
             items = [e for e in (parsed_data.get('events') or [])
                      if isinstance(e, dict) and e.get('_date_stripped')
                      and not e.get('dismissed_at') and not e.get('hidden_at')]
+            # Carried-over rows, deduped against anything freshly stripped in
+            # THIS run so a re-parse can't render the same item twice. Key on
+            # event_id FIRST when present -- main.py stamps every persisted
+            # event with its row id, and two emails about the same session
+            # with slightly reworded titles are the same event_id but would
+            # NOT collide on a title-only key (redteam finding #5: double
+            # render). Title normalization is the fallback for the rare row
+            # with no id yet, using the same normalizer pending_events' unique
+            # dedup index is built on rather than a fourth private one.
+            from database import _normalize_event_title as _nt
+            def _dedup_keys(e):
+                keys = set()
+                eid = e.get('event_id')
+                if eid:
+                    keys.add(('id', eid))
+                # main.py's persist path defaults an empty title to 'Event'
+                # before writing the row, so the same day-0 item can reach
+                # this function once from the parser (title '') and once
+                # from get_week_ahead_events (title 'Event') with no shared
+                # id yet. Match main.py's fallback here so both land on the
+                # same title key (redteam finding #3: day-0 double render).
+                title = _nt((e.get('title') or '').strip() or 'Event')
+                if title:
+                    keys.add(('title', title))
+                return keys
+            _seen = set()
+            for e in items:
+                _seen |= _dedup_keys(e)
+            for e in (parsed_data.get('_undated_carryover') or []):
+                if not isinstance(e, dict):
+                    continue
+                if e.get('dismissed_at') or e.get('hidden_at'):
+                    continue
+                _k = _dedup_keys(e)
+                if _k & _seen:
+                    continue
+                _seen |= _k
+                items.append(e)
             if not items:
                 return ''
             # NEW VARIANT (brief item 10 cool-gray cleanup): swap the cool
@@ -6463,6 +6509,19 @@ class DigestSender:
                     url = signed_email_url(self.base_url, self.user_id, gid)
                     link = (f' &nbsp;<a href="{url}" style="color:{_c_link};font-size:11px;'
                             f'text-decoration:underline;letter-spacing:0.3px;">See email</a>')
+                # A carried-over row (has a real event_id -- it's a
+                # pending_events row, not a same-run parser dict) can resurface
+                # for up to 30 days with no way to act on it otherwise. Give it
+                # the same Dismiss affordance every other event row gets
+                # (redteam finding: a persistent nag with no way to say "stop").
+                eid = e.get('event_id')
+                if (eid and getattr(self, 'user_id', None) and self._dismiss_enabled()
+                        and self._dismiss_eligible(e)):
+                    dismiss_url = signed_dismiss_url(self.base_url, self.user_id, eid)
+                    if dismiss_url:
+                        link += (f' &nbsp;<a href="{dismiss_url}" style="color:{_c_link};'
+                                 'font-size:11px;text-decoration:underline;'
+                                 'letter-spacing:0.3px;">Dismiss</a>')
                 rows.append(
                     '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                     f'Helvetica,Arial,sans-serif;font-size:14px;color:{_c_title};'

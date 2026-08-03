@@ -1654,6 +1654,59 @@ def _date_auth_of(ev):
         return None
 
 
+def _undated_event_persist_enabled() -> bool:
+    """UNDATED_EVENT_PERSIST (default OFF) — see
+    database.undated_event_persist_enabled for the full class writeup. Read at
+    call time; fail-open to OFF (today's behavior) so a bad import can never
+    change what gets persisted."""
+    try:
+        from database import undated_event_persist_enabled
+        return undated_event_persist_enabled()
+    except Exception:
+        return False
+
+
+def _log_date_stripped_events(db, user_id, user_email, parsed_data):
+    """HALF C — the durable counter for the date-stripped class.
+
+    There was NO counter for this at all: date_provenance.py and main.py never
+    called log_quality_event, so guard-stripped events had been happening
+    fleet-wide with zero measurement (the hub had to proxy it off dateless
+    child_history rows). One write point instead of four, because all FOUR
+    producers converge on the same in-memory shape — a dict in
+    parsed_data['events'] / ['_hidden_events'] carrying `_date_stripped`:
+
+      (a) date_provenance.strip_guessed_dates            (DATE_PROVENANCE_ENABLED)
+      (b) date_provenance.demote_implausible_session_dates (SESSION_START_WEEKEND_ABSTAIN)
+      (c) claude_parser._strip_fabricated_transport_dates  (ungated, fleet-wide)
+      (d) claude_parser wrong-session guard                (CAMP_SESSION_SAFE_DATE)
+
+    Each stamps `_date_stripped_by` so `detail` names the producer. Runs
+    UNGATED and BEFORE the persist loop on purpose: we have to be able to size
+    the class from the DB while UNDATED_EVENT_PERSIST is still off, which is
+    the whole point of shipping a counter. Pure write, no output effect,
+    fail-soft."""
+    try:
+        rows = []
+        for _key in ('events', '_hidden_events'):
+            for _e in (parsed_data.get(_key) or []):
+                if isinstance(_e, dict) and _e.get('_date_stripped'):
+                    rows.append((_key, _e))
+        for _key, _e in rows:
+            producer = (_e.get('_date_stripped_by') or 'unknown').strip()
+            title = ((_e.get('title') or '') or 'Event').strip()[:120]
+            db.log_quality_event(
+                user_id=user_id, user_email=user_email,
+                kind='date_stripped',
+                detail=f'{producer}|{_key}|{title}',
+                severity=None)
+        if rows:
+            print(f"[date-stripped] uid={user_id} count={len(rows)} "
+                  f"persist_flag={'on' if _undated_event_persist_enabled() else 'off'}")
+    except Exception as e:                            # noqa: BLE001 — fail-soft
+        print(f"[date-stripped] counter skipped (non-fatal): {e}")
+
+
 def _is_reauth_error(exc) -> bool:
     """True iff `exc` is the revoked/expired/missing-token class that means the
     user must reconnect Google (raised by token_manager.get_credentials). Every
@@ -2358,11 +2411,35 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # save_history_items below, leaving pending_events orphans
         # whose affordance buttons silently dropped at render time.
         today_str_persist = today_iso(user_tz)  # V11: parent-local day, not server UTC
+        # HALF C: durable counter for the date-stripped class (ungated,
+        # measurement-only, fail-soft). Must run BEFORE the persist loop so it
+        # counts what the guards produced, not what survived persistence.
+        _log_date_stripped_events(db, user_id, user_email, parsed_data)
         for event in parsed_data.get('events', []) or []:
             try:
                 e_date = (event.get('date') or '').strip()
-                if not e_date or e_date[:10] < today_str_persist:
+                # UNDATED_EVENT_PERSIST — verbatim port of the shape
+                # forward_in.py:575-586 already ships. A guard-stripped event
+                # (date_provenance.strip_guessed_dates /
+                # demote_implausible_session_dates /
+                # claude_parser._mark_event_date_to_confirm) carries
+                # _date_stripped with an emptied date. It must SURVIVE as an
+                # undated pending_events row (start_time='' -> the digest's
+                # "Date to confirm" surface), not be dropped by the empty-date
+                # skip below — without a row it has no event_id, can't reach
+                # the Hidden footer, can't be un-hidden, and can never re-enter
+                # a later digest, because the source email is already in
+                # processed_emails and is never re-parsed. Any OTHER empty-date
+                # event (one that never had a date) still skips exactly as
+                # before, and a real past date still skips. Flag OFF never
+                # takes the branch, so behavior is byte-identical.
+                date_stripped = (bool(event.get('_date_stripped'))
+                                 and _undated_event_persist_enabled())
+                if not e_date and not date_stripped:
                     continue
+                if e_date and e_date[:10] < today_str_persist:
+                    continue
+                start_time = '' if date_stripped else e_date
                 title = (event.get('title') or '').strip() or 'Event'
                 memory_type = (event.get('memory_type') or 'durable').strip().lower()
                 if memory_type not in ('durable', 'milestone', 'transactional'):
@@ -2370,7 +2447,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 persisted_id = db.add_pending_event(
                     event_id=str(uuid.uuid4()),
                     title=title,
-                    start_time=e_date,
+                    start_time=start_time,
                     end_time=event.get('end_date'),
                     description=event.get('description') or '',
                     all_day=event.get('all_day', True),
@@ -2386,6 +2463,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     event_group_id=event.get('event_group_id'),
                     date_authority=_date_auth_of(event),
                     attribution_evidence=event.get('_attribution_evidence'),
+                    date_stripped=date_stripped,
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -2422,8 +2500,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         for h_event in parsed_data.get('_hidden_events', []) or []:
             try:
                 e_date = (h_event.get('date') or '').strip()
-                if not e_date or e_date[:10] < today_str_persist:
+                # Same UNDATED_EVENT_PERSIST gate as the visible-events loop
+                # above. Leaving it out would keep guard-stripped events out of
+                # the Hidden footer entirely — the one surface that makes a
+                # wrong hide recoverable.
+                date_stripped = (bool(h_event.get('_date_stripped'))
+                                 and _undated_event_persist_enabled())
+                if not e_date and not date_stripped:
                     continue
+                if e_date and e_date[:10] < today_str_persist:
+                    continue
+                start_time = '' if date_stripped else e_date
                 title = (h_event.get('title') or '').strip() or 'Event'
                 memory_type = (h_event.get('memory_type') or 'durable').strip().lower()
                 if memory_type not in ('durable', 'milestone', 'transactional'):
@@ -2431,7 +2518,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 persisted_id = db.add_pending_event(
                     event_id=str(uuid.uuid4()),
                     title=title,
-                    start_time=e_date,
+                    start_time=start_time,
                     end_time=h_event.get('end_date'),
                     description=h_event.get('description') or '',
                     all_day=h_event.get('all_day', True),
@@ -2447,6 +2534,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     event_group_id=h_event.get('event_group_id'),
                     date_authority=_date_auth_of(h_event),
                     attribution_evidence=h_event.get('_attribution_evidence'),
+                    date_stripped=date_stripped,
                 )
                 if persisted_id:
                     reason = h_event.get('_filter_reason') or 'unknown'
@@ -2654,6 +2742,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             )
 
         # Fetch upcoming events from pending_events for "Coming Up" section
+        parsed_data.setdefault('_undated_carryover', [])
         try:
             # USER_LOCAL_AS_OF (default OFF): the Coming Up source. This is the
             # load-bearing one — it filters BEFORE the renderer, so the
@@ -2661,6 +2750,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             # already dropped. OFF -> None -> byte-identical.
             upcoming = db.get_week_ahead_events(
                 user_id, as_of=_user_local_as_of(user_tz))
+            # UNDATED_EVENT_PERSIST render half. get_week_ahead_events now also
+            # returns guard-stripped rows (start_time='' AND date_stripped=1)
+            # for 30 days (matching cleanup_old_records' own tombstone cutoff,
+            # so there's no dead zone between "still carried" and "tombstoned
+            # into the Hidden footer"). They must NOT ride the Coming Up path
+            # — every pass below (dup-vs-today by date, cultural collapse, the
+            # near/far cap) keys off a date these rows deliberately don't
+            # have, and the renderer would have to invent a day for them. So
+            # they are split off HERE, before any of it, into their own key
+            # that only _v2_render_undated_block reads. That gives them the
+            # SAME "Date to confirm" surface a freshly-stripped event gets on
+            # day 0, which is the whole point: one digest becomes every
+            # digest for 30 days.
+            # OFF, the query returns no such rows and this is a no-op.
+            _undated_carryover = []
+            if _undated_event_persist_enabled():
+                _undated_carryover = [
+                    e for e in upcoming
+                    if not (e.get('start_time') or '').strip()]
+                if _undated_carryover:
+                    upcoming = [e for e in upcoming
+                                if (e.get('start_time') or '').strip()]
+                    print(f"[undated-carryover] uid={user_id} "
+                          f"resurfaced={len(_undated_carryover)}")
+            parsed_data['_undated_carryover'] = _undated_carryover
             # Build per-date sets of normalized titles + word-sets for today's
             # events so we can suppress fuzzy duplicates in Coming Up. The old
             # version used strict-string match, which let "VV's 8th Birthday

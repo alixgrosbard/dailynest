@@ -2587,7 +2587,8 @@ def recover_camp_guide_events(all_results, emails, known_children=None,
                 }
                 if _fl_suppress and _camp_session_ambiguous(
                         _btext, _bhits, known_children, sp['date'], _banchor):
-                    _mark_event_date_to_confirm(ev)
+                    _mark_event_date_to_confirm(
+                        ev, by='claude_parser.camp_guide_wrong_session')
                 events.append(ev)
                 added.append(ev)
 
@@ -3062,7 +3063,8 @@ def _strip_fabricated_transport_dates(events, gid, body):
             continue  # already undated / already handled
         if _date_corroborated_in_body(d, body):
             continue  # legit dated line — keep it
-        _mark_event_date_to_confirm(e)  # shared undated mechanism (_date_stripped)
+        _mark_event_date_to_confirm(   # shared undated mechanism (_date_stripped)
+            e, by='claude_parser._strip_fabricated_transport_dates')
         n += 1
     return n
 
@@ -3477,18 +3479,31 @@ def _camp_session_safe_date_enabled():
     return env_flag('CAMP_SESSION_SAFE_DATE', default_on=False)
 
 
-def _mark_event_date_to_confirm(e):
+def _mark_event_date_to_confirm(e, by='claude_parser'):
     """Clear a would-be-guessed date off an event and mark it `_date_stripped`
     so the digest renders it under 'Date to confirm' (digest_sender's
     _v2_render_undated_block) instead of on a guessed day. The ONE undated
     mechanism — shared by _strip_fabricated_transport_dates and the wrong-session
-    guard; never forked. Recoverable: the row still surfaces with its 'See email'
-    link, nothing is dropped."""
+    guard; never forked.
+
+    RECOVERABILITY (corrected 2026-08-03): the mark alone only bought ONE
+    digest. main.py's persist loop skipped an empty date, so no pending_events
+    row existed, the item had no event_id, and it could never re-enter a later
+    digest — the source email is already in processed_emails and is never
+    re-parsed. UNDATED_EVENT_PERSIST (default OFF) closes that: ON, the row is
+    persisted with start_time='' and date_stripped=1, resurfaces for 21 days,
+    and is tombstoned into the recoverable Hidden footer rather than deleted.
+    With the flag OFF this is still a one-digest guarantee, not a durable one.
+
+    `by` names the producer for the quality counter
+    (main._log_date_stripped_events); it is a transient dict key, never
+    rendered."""
     e['date'] = ''
     e['start_time'] = ''
     e.pop('end_date', None)
     e['all_day'] = True
     e['_date_stripped'] = True
+    e['_date_stripped_by'] = by
 
 
 def _camp_dates_near_name(text, hits, name, anchor=None, window=120):
@@ -3696,7 +3711,8 @@ def recover_camp_dates(all_results, emails, known_children=None,
         if (_camp_session_safe_date_enabled()
                 and _camp_session_ambiguous(text, hits, known_children,
                                             (ev.get('date') or ''), anchor)):
-            _mark_event_date_to_confirm(ev)
+            _mark_event_date_to_confirm(
+                ev, by='claude_parser.camp_session_safe_date')
         events.append(ev)
         have_event.add(gid)
         added.append(ev)

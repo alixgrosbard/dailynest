@@ -478,6 +478,34 @@ def _dedup_resurrect_machine_hides_enabled() -> bool:
         .strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def undated_event_persist_enabled() -> bool:
+    """UNDATED_EVENT_PERSIST (default OFF). The one gate for the "shown once,
+    then gone" class: when a guard cannot trust an event's date it strips the
+    date and marks `_date_stripped`, the digest renders it ONCE under "Date to
+    confirm" (digest_sender._v2_render_undated_block), and then main.py's
+    persist loop SKIPS it because the date is empty. No pending_events row is
+    ever created, so the item has no event_id, cannot reach the Hidden footer,
+    cannot be un-hidden, and can never re-enter a later digest — the source
+    email is already in processed_emails and is never re-parsed. A parent who
+    doesn't open that one digest never sees the item again.
+
+    ON, the persist loops keep the row with start_time='' (the shape
+    forward_in.py:575-586 already ships for the forward/SMS path), stamp
+    pending_events.date_stripped=1, and the row keeps resurfacing under "Date
+    to confirm" for 30 days -- matching cleanup_old_records' own 30-day
+    tombstone cutoff exactly, so there is no gap between "still carried in
+    the digest" and "tombstoned into the recoverable Hidden footer" (redteam
+    finding: a 21-day carry against a 30-day tombstone left days 21-30
+    invisible in every surface).
+
+    Read at call time so a Render env flip needs no redeploy. OFF = no
+    date_stripped rows are written, every gate below is inert, and rendered
+    output is byte-identical."""
+    import os as _os
+    return (_os.environ.get('UNDATED_EVENT_PERSIST', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 # Which hidden_reason values a fresh dedup hit may resurrect. EXPLICIT
 # ALLOWLIST on purpose: an unknown/future reason defaults to today's behavior
 # (keep suppressing) — the conservative direction. Full live vocabulary as of
@@ -2793,6 +2821,21 @@ class Database:
             try:
                 cursor.execute("ALTER TABLE action_items ADD COLUMN date_authority INTEGER")
                 print("[DB Migration] Added date_authority column to action_items")
+            except sqlite3.OperationalError:
+                pass
+            # date_stripped (2026-08-03, UNDATED_EVENT_PERSIST): 1 iff this row
+            # was persisted with an EMPTY start_time because a guard stripped a
+            # date it could not trust (date_provenance.strip_guessed_dates /
+            # demote_implausible_session_dates / claude_parser
+            # ._mark_event_date_to_confirm). It is the DISCRIMINATOR that keeps
+            # this class apart from the OTHER empty-start_time population:
+            # demote_event_dateless() also writes start_time='' and those rows
+            # are deliberately out of the week-ahead set. Additive; existing
+            # rows read 0, so every gate below is inert until the flag writes a 1.
+            try:
+                cursor.execute(
+                    "ALTER TABLE pending_events ADD COLUMN date_stripped INTEGER DEFAULT 0")
+                print("[DB Migration] Added date_stripped column to pending_events")
             except sqlite3.OperationalError:
                 pass
             try:
@@ -6505,7 +6548,8 @@ class Database:
                           thread_id: str = '',
                           event_group_id: int = None,
                           date_authority: int = None,
-                          attribution_evidence: str = None) -> str:
+                          attribution_evidence: str = None,
+                          date_stripped: bool = False) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -6517,6 +6561,13 @@ class Database:
         under the registered kid's canonical name ("Vivienne"). Prevents
         the Kid Timeline and On Deck picker from fragmenting across name
         variants of the same kid.
+
+        date_stripped (UNDATED_EVENT_PERSIST, 2026-08-03): pass True ONLY when
+        start_time is '' because a guard stripped a date it could not trust.
+        Stamps pending_events.date_stripped=1, which is what separates this row
+        from the OTHER empty-start_time population (demote_event_dateless), so
+        get_week_ahead_events can resurface it without dragging demoted rows
+        back in. Default False = today's behavior exactly.
         """
         if user_id and child_name:
             child_name = self._canonicalize_for_write(
@@ -6824,15 +6875,15 @@ class Database:
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
-                    attribution_evidence)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    attribution_evidence, date_stripped)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
-                 attribution_evidence)
+                 attribution_evidence, 1 if date_stripped else 0)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -7277,23 +7328,47 @@ class Database:
         that isn't a valid ISO day is ignored (see time_utils.normalize_as_of):
         a bad value must never turn into a NULL comparison that drops
         everything.
+
+        UNDATED_EVENT_PERSIST (default OFF) adds ONE more arm: a row whose date
+        a guard stripped (start_time='' AND date_stripped=1) keeps coming back
+        for 30 days -- the same cutoff cleanup_old_records tombstones it at, so
+        it renders under "Date to confirm" on every digest up to the day it is
+        tombstoned into the Hidden footer, with no dead zone in between. Same
+        idiom get_open_action_items already ships for undated ACTIONS
+        (undated_recent_days). The date_stripped=1 predicate is load-bearing:
+        demote_event_dateless() also writes start_time='', and those rows are
+        deliberately OUT of this set. A confirmed (calendar-added) row is
+        excluded too -- once she's added it, it should stop nagging her to
+        confirm a date. This arm's created_at check is a real wall-clock age,
+        not the digest's as_of day, so it is left on datetime('now') on purpose.
+        OFF, no row carries date_stripped=1 and the arm is not even in the SQL.
         """
         from time_utils import normalize_as_of as _norm_as_of
         _as_of = _norm_as_of(as_of)
+        _undated_arm = ''
+        if undated_event_persist_enabled():
+            _undated_arm = (
+                " OR (COALESCE(start_time, '') = ''"
+                "     AND COALESCE(date_stripped, 0) = 1"
+                "     AND COALESCE(confirmed, 0) = 0"
+                "     AND created_at >= datetime('now', '-30 days'))")
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute(
-                """SELECT * FROM pending_events
+            # Plain string concatenation, not an f-string -- _as_of is bound
+            # ONLY via the `?` placeholders below. _undated_arm is a static,
+            # flag-selected literal with no interpolated value of its own
+            # (test_as_of_is_not_interpolated_into_the_sql_text guards this).
+            query = ("""SELECT * FROM pending_events
                    WHERE user_id = ?
-                   AND (start_time >= date(COALESCE(?, 'now'))
-                        OR end_time >= date(COALESCE(?, 'now')))
-                   AND start_time < date(COALESCE(?, 'now'), '+61 days')
+                   AND ((start_time >= date(COALESCE(?, 'now'))
+                         OR end_time >= date(COALESCE(?, 'now')))""" + _undated_arm + """)
+                   AND (start_time IS NULL
+                        OR start_time < date(COALESCE(?, 'now'), '+61 days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
-                   ORDER BY start_time ASC""",
-                (user_id, _as_of, _as_of, _as_of)
-            )
+                   ORDER BY start_time ASC""")
+            cursor.execute(query, (user_id, _as_of, _as_of, _as_of))
             rows = [dict(row) for row in cursor.fetchall()]
 
         # Dedupe by (date, normalized_title) — keep the row with the longest description
@@ -13261,9 +13336,57 @@ class Database:
         until they actually happen, then are kept for a 3-day grace
         before purge so a user can see "yesterday" briefly. Records
         with no usable date fall back to the original created_at rule.
+
+        UNDATED_EVENT_PERSIST third leg (2026-08-03): that dateless fallback is
+        a SECOND silent-loss surface one layer down. get_week_ahead_events
+        resurfaces a date-stripped row for exactly 30 days -- the same cutoff
+        this DELETE fires at -- so a date_stripped row is never hard-deleted
+        by the dateless rule: it is first HIDDEN with reason
+        'undated_unconfirmed', which puts it in the digest's recoverable "We hid
+        the following items" footer with an Add button, and only the normal
+        post-hide retention deletes it. A parent's explicit "Add" recovery
+        (user_unhidden_at) is never re-tombstoned by a later run of this
+        cleanup (redteam finding: un-hiding a row only to have the very next
+        cleanup silently hide it again). Deliberately NOT flag-gated — it has
+        to keep protecting rows the flag already created if the flag is
+        rolled back, and it touches nothing on a DB with no date_stripped=1
+        rows.
         """
+        # Tombstone-before-delete for date-stripped rows. Same statement for
+        # the per-user and fleet branches; a no-op when no such row exists.
+        _tombstone_sql = (
+            "UPDATE pending_events "
+            "   SET hidden_at = datetime('now'), "
+            "       hidden_reason = 'undated_unconfirmed' "
+            " WHERE confirmed = 0 "
+            "   AND (start_time IS NULL OR start_time = '') "
+            "   AND COALESCE(date_stripped, 0) = 1 "
+            "   AND hidden_at IS NULL "
+            "   AND dismissed_at IS NULL "
+            # A parent who tapped Add in the Hidden footer already recovered
+            # this row (unhide_event stamps user_unhidden_at). Re-tombstoning
+            # it here would silently undo her tap on the very next digest —
+            # redteam-verified: without this guard the row comes back hidden
+            # within one cleanup pass. Her explicit recovery must be permanent.
+            "   AND user_unhidden_at IS NULL "
+            "   AND created_at < datetime('now', ?)")
+        # A date_stripped row only becomes deletable once it HAS a tombstone
+        # (hidden_at) that has itself aged out. Never "never rendered and never
+        # hidden, then gone."
+        _undated_delete_guard = (
+            " AND (COALESCE(date_stripped, 0) = 0"
+            "      OR (hidden_at IS NOT NULL"
+            f"          AND hidden_at < datetime('now', '-{days} days')))")
         with self._connection() as conn:
             cursor = conn.cursor()
+            try:
+                if user_id:
+                    cursor.execute(_tombstone_sql + " AND user_id = ?",
+                                   (f'-{days} days', user_id))
+                else:
+                    cursor.execute(_tombstone_sql, (f'-{days} days',))
+            except Exception as e:                    # noqa: BLE001 — fail-open
+                print(f"[cleanup] undated tombstone skipped (non-fatal): {e}")
             if user_id:
                 cursor.execute(
                     """DELETE FROM processed_emails
@@ -13274,14 +13397,15 @@ class Database:
                 # events whose start_time has already passed (3-day grace).
                 # Defensive: nuke truly orphaned dateless rows after 30 days.
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0 AND user_id = ?
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < date('now', '-3 days'))
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < datetime('now', ?))
+                            AND created_at < datetime('now', ?)
+                            {_undated_delete_guard})
                          )""",
                     (user_id, f'-{days} days')
                 )
@@ -13319,14 +13443,15 @@ class Database:
                     (f'-{days} days',)
                 )
                 cursor.execute(
-                    """DELETE FROM pending_events
+                    f"""DELETE FROM pending_events
                        WHERE confirmed = 0
                          AND (
                            (start_time IS NOT NULL AND start_time != ''
                             AND substr(start_time, 1, 10) < date('now', '-3 days'))
                            OR
                            ((start_time IS NULL OR start_time = '')
-                            AND created_at < datetime('now', ?))
+                            AND created_at < datetime('now', ?)
+                            {_undated_delete_guard})
                          )""",
                     (f'-{days} days',)
                 )
