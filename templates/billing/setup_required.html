@@ -70,6 +70,26 @@
     </div>
     <p class="text-muted mb-20">Your first briefing is already on its way. Add a card to keep them coming.</p>
     {% endif %}
+
+    {#- TOP CTA (2026-08-03, founder: "button should be at the top or more
+        prominent. People are dropping off here"). The page's only job is one
+        tap, and the button used to sit below two paragraphs of body copy plus
+        a trial-promise line -- more scroll than a one-action page should ask
+        for. Same form/button as the bottom one (that one stays for anyone who
+        reads all the way down before deciding), so a screenshot of just this
+        block still shows a real, working submit. -#}
+    <form action="{{ url_for('billing_checkout') }}" method="POST" style="margin-top: 4px;">
+        <button type="submit" class="btn btn-primary">{% if card_free_on %}Add card{% else %}Add card and keep my briefings{% endif %}</button>
+    </form>
+    <p style="color: #AEAEB2; font-size: 12px; margin-top: 10px;">
+        {% if card_free_on and trial_view and trial_view.state == 'active' %}
+        Nothing is charged until {{ trial_view.ends }}.
+        {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
+        $20/month, billed annually. Cancel anytime.
+        {% else %}
+        $0 today. Cancel anytime before your trial ends.
+        {% endif %}
+    </p>
 </div>
 
 <div class="card" style="text-align: center;">
