@@ -741,7 +741,46 @@ def build_kids_context(db, user_id):
                 k["camp"] = (k["camp"] + "; " + _extra) if k.get("camp") else _extra
     except Exception as _dce:  # noqa: BLE001
         print(f"[judge] detected-camps context skipped: {_dce}")
+    # RELATIONSHIP LEDGER fold (LEDGER_JUDGE_ORGS, default OFF — consumer 1,
+    # 2026-08-03). Same shape as the detected-camps fold directly above:
+    # ledger org NAMES (enrollment-confirmed only — a mention-only org proves
+    # no family tie) join every roster kid's camp field, so family_org_names
+    # picks them up, _org_match does the distinctive-token match, and
+    # participation_reason returns 'enrolled_org' — protecting a generic
+    # "Fall Session starts!" from a ledger org against a judge drop. This is
+    # the Miss Rachel "must SHOW" half: ONE historical payment row keeps every
+    # later never-names-Lucie email visible. Fail-open; OFF = byte-identical.
+    try:
+        if _ledger_judge_orgs_enabled():
+            _lentries = []
+            if hasattr(db, "get_ledger_entries_for_user"):
+                _lentries = db.get_ledger_entries_for_user(user_id) or []
+            if _lentries:
+                import family_ledger as _fl
+                _lorgs = _fl.org_names_from_entries(
+                    _lentries, enrollment_only=True)
+                if _lorgs:
+                    _lextra = "; ".join(dict.fromkeys(_lorgs))
+                    for k in kids:
+                        k["camp"] = (k["camp"] + "; " + _lextra) \
+                            if k.get("camp") else _lextra
+    except Exception as _fle:  # noqa: BLE001
+        print(f"[judge] ledger-orgs context skipped: {_fle}")
     return kids
+
+
+def _ledger_judge_orgs_enabled() -> bool:
+    """Consumer-1 gate: BOTH the ledger master (LEDGER_ENABLED) and
+    LEDGER_JUDGE_ORGS must be on (mirrors the /admin/flags chain, so the
+    registry's 'effective' readout is the truth). Read at call time; fail-open
+    False (= today's context, byte-identical)."""
+    try:
+        def _on(name):
+            return (os.environ.get(name, "") or "").strip().lower() \
+                in ("1", "true", "yes", "on")
+        return _on("LEDGER_ENABLED") and _on("LEDGER_JUDGE_ORGS")
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
 
 
 def render_enabled() -> bool:

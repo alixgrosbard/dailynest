@@ -16,9 +16,9 @@ Landed in database.py's SQLite _init_db in the same change; this migration
 mirrors it into the Postgres side so the two backends don't drift. Caught by
 tests/test_schema_drift.py.
 
-See migrations/sql/0018_pending_events_date_stripped.sql for the DDL.
+See migrations/sql/0019_pending_events_date_stripped.sql for the DDL.
 
-Revision ID: 0018
+Revision ID: 0019
 Revises: 0017
 Create Date: 2026-08-03 00:00:00.000000
 
@@ -31,13 +31,13 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '0018'
-down_revision: Union[str, Sequence[str], None] = '0017'
+revision: str = '0019'
+down_revision: Union[str, Sequence[str], None] = '0018'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0018_pending_events_date_stripped.sql')
+                         '0019_pending_events_date_stripped.sql')
 
 
 def _statements():

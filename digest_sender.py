@@ -2801,6 +2801,22 @@ def _enrollment_pill_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _ledger_kid_attribution_enabled() -> bool:
+    """RELATIONSHIP LEDGER consumer 2 (default OFF): ledger-bound org names
+    augment the roster handed to enrollment_attribution.resolve_enrolled_kids,
+    so a generic row from a ledger org with exactly ONE bound kid gets that
+    kid's name (Miss Rachel -> Lucie, off one historical billing email).
+    Chained to the LEDGER_ENABLED master, matching the /admin/flags registry.
+    Read at call time; fail-open False; OFF = byte-identical render."""
+    try:
+        def _on(name):
+            return (os.environ.get(name) or '').strip().lower() \
+                in ('1', 'true', 'yes', 'on')
+        return _on('LEDGER_ENABLED') and _on('LEDGER_KID_ATTRIBUTION')
+    except Exception:
+        return False
+
+
 # Deterministic title cleanup, applied at render time by
 # DigestSender._v2_sanitize_title to event titles + action tasks. Fixes
 # mechanical garbage that the parser passes through verbatim.
@@ -9214,6 +9230,27 @@ class DigestSender:
         except Exception as e:
             print(f"[enrollment-pill] context load skipped (non-fatal): {e}")
             children, profiles, bindings = [], {}, {}
+        # RELATIONSHIP LEDGER consumer 2 (LEDGER_KID_ATTRIBUTION, default
+        # OFF): augment each kid's roster values with the org names of ledger
+        # orgs bound to EXACTLY that kid, so resolve_enrolled_kids — which
+        # already refuses to touch a row carrying a real name, and already
+        # abstains on ambiguity — can name the kid on a ledger org's generic
+        # mail. No new matcher; family_ledger.augment_children_with_ledger
+        # enforces enrollment-confirmed + single-bound-kid. Fail-open to the
+        # unaugmented roster; OFF = byte-identical.
+        try:
+            if (children and _ledger_kid_attribution_enabled()
+                    and self.db and self.user_id
+                    and hasattr(self.db, 'get_ledger_entries_for_user')):
+                import family_ledger as _fl
+                _lentries = self.db.get_ledger_entries_for_user(
+                    self.user_id) or []
+                if _lentries:
+                    children = _fl.augment_children_with_ledger(
+                        children, _lentries)
+        except Exception as _fle:
+            print(f"[enrollment-pill] ledger augment skipped (non-fatal): "
+                  f"{_fle}")
         self._enrollment_ctx_cache = (children, profiles, bindings)
         return self._enrollment_ctx_cache
 

@@ -35943,6 +35943,265 @@ def _enum_flag_state(name, raw_set):
 # chain: effective only when the named sibling flag is also effective
 # (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
 # "on" in Render while doing nothing).
+# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) ============
+# The founder-legible audit + seed + revoke endpoints for family_ledger.
+# All pure DB work (no Gmail, no AI) — safe inside the deploy freeze. The
+# lookback (Gmail + classifier) is the SEPARATE /admin/ledger/lookback.
+
+
+@app.route('/admin/ledger/inspect')
+def admin_ledger_inspect():
+    """READ-ONLY: every ledger entry for a user's household, grouped by org,
+    with the evidence subject/sender/kind/kid/date — the "why is this in my
+    ledger" audit surface. Usage: /admin/ledger/inspect?key=...&user=<email>
+    [&include_revoked=1]."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+    include_revoked = (request.args.get('include_revoked') or '') in (
+        '1', 'true', 'yes')
+    entries = db.get_ledger_entries_for_user(
+        uid, include_revoked=include_revoked) or []
+    import family_ledger as _fl
+    orgs = {}
+    for e in entries:
+        k = e.get('org_key') or '?'
+        rec = orgs.setdefault(k, {
+            'org_key': k,
+            'org_domain': e.get('org_domain'),
+            'org_name': e.get('org_name'),
+            'family_uses_org': False,
+            'kids': [],
+            'entries': [],
+        })
+        if not rec.get('org_name') and e.get('org_name'):
+            rec['org_name'] = e.get('org_name')
+        if (not e.get('revoked_at')
+                and (e.get('evidence_kind') or '')
+                in _fl.ENROLLMENT_GRADE_KINDS):
+            rec['family_uses_org'] = True
+        kid = (e.get('kid_name') or '').strip()
+        if kid and not e.get('revoked_at') and kid not in rec['kids']:
+            rec['kids'].append(kid)
+        rec['entries'].append({
+            'id': e.get('id'),
+            'kind': e.get('evidence_kind'),
+            'kid': e.get('kid_name'),
+            'subject': e.get('evidence_subject'),
+            'sender': e.get('evidence_sender'),
+            'date': e.get('evidence_date'),
+            'source': e.get('source'),
+            'created_at': e.get('created_at'),
+            'revoked_at': e.get('revoked_at'),
+            'revoked_reason': e.get('revoked_reason'),
+        })
+    return jsonify({
+        'user': email,
+        'total_entries': len(entries),
+        'orgs': sorted(orgs.values(), key=lambda o: o['org_key']),
+        'note': ('family_uses_org=true means >=1 unrevoked enrollment-grade '
+                 'row (payment/registration/waiver/assignment). mention rows '
+                 'only complete kid bindings.'),
+    }), 200
+
+
+@app.route('/admin/ledger/seed')
+def admin_ledger_seed():
+    """FREE seeding (spec 4a): populate the ledger from detected_camps,
+    children.school, and correction-sourced sender_kid_bindings. NO AI, NO
+    Gmail — pure DB reads/writes, bounded, idempotent (dedup index). DRY-RUN
+    by default. Usage:
+      /admin/ledger/seed?key=...&user=<email>[&execute=1]
+      /admin/ledger/seed?key=...&all=1[&execute=1][&limit=N]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    email = (request.args.get('user') or '').strip().lower()
+    all_users = (request.args.get('all') or '') in ('1', 'true', 'yes')
+    if not email and not all_users:
+        return {'error': 'pass &user=<email> or &all=1'}, 400
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 300), 1000))
+    except (TypeError, ValueError):
+        limit = 300
+    db = Database()
+    from family_ledger_seed import seed_ledger_for_user
+    targets = []
+    if email:
+        user = db.get_user_by_email(email)
+        if not user:
+            return {'error': f'no user for {email}'}, 404
+        targets = [(user.get('id') or user.get('user_id'), email)]
+    else:
+        import sqlite3 as _sq
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            targets = [(r['id'], r['email']) for r in conn.execute(
+                "SELECT id, email FROM users "
+                "WHERE (is_active IS NULL OR is_active = 1) "
+                "ORDER BY created_at LIMIT ?", (limit,)).fetchall()]
+    reports = []
+    totals = {'candidates': 0, 'inserted': 0, 'skipped_existing': 0}
+    for uid, uemail in targets:
+        try:
+            rep = seed_ledger_for_user(db, uid, execute=execute)
+            rep['email'] = uemail
+            for k in totals:
+                totals[k] += int(rep.get(k) or 0)
+            # Keep the fleet response readable: per-user rows only for
+            # single-user calls.
+            if all_users:
+                rep.pop('rows', None)
+            reports.append(rep)
+        except Exception as e:  # noqa: BLE001 — one user must not stop a fleet run
+            reports.append({'email': uemail, 'error': str(e)})
+    return jsonify({
+        'mode': 'execute' if execute else 'dry_run',
+        'users': len(targets),
+        'totals': totals,
+        'reports': reports,
+    }), 200
+
+
+_LEDGER_LOOKBACK_JOBS = {}
+
+
+@app.route('/admin/ledger/lookback')
+def admin_ledger_lookback():
+    """Twelve-month relationship lookback for ONE user (spec 4c) — targeted
+    Gmail SEARCH for receipts/confirmations/waivers, classified into ledger
+    evidence. DRY-RUN by default (search + report only; the once-only claim is
+    untouched); &execute=1 hydrates + classifies + writes, exactly once per
+    user. Background daemon thread + job token (single-worker safety — the
+    same pattern as /admin/judge/dry-run). Usage:
+      /admin/ledger/lookback?key=...&user=<email>[&execute=1]  -> {job, poll}
+      /admin/ledger/lookback?key=...&job=<token>               -> poll
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    job = request.args.get('job', '')
+    if job:
+        rec = _LEDGER_LOOKBACK_JOBS.get(job)
+        if not rec:
+            return {'error': 'unknown job token'}, 404
+        return jsonify(rec), 200
+
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'pass &user=<email>'}, 400
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'no user for {email}'}, 404
+    uid = user.get('id') or user.get('user_id')
+
+    import uuid as _uuid
+    token = _uuid.uuid4().hex[:12]
+    _LEDGER_LOOKBACK_JOBS[token] = {'status': 'running', 'user': email,
+                                    'mode': 'execute' if execute else 'dry_run'}
+
+    def _run(uid, addr, execute):
+        try:
+            from auth import get_user_credentials
+            from main import _build_gmail_client_from_creds
+            from family_ledger_lookback import lookback_for_user
+            _db = Database()
+            creds = get_user_credentials(uid)
+            if not creds:
+                _LEDGER_LOOKBACK_JOBS[token] = {
+                    'status': 'error', 'user': addr,
+                    'error': 'no OAuth credentials (re-auth needed)'}
+                return
+            gmail_client = _build_gmail_client_from_creds(creds)
+
+            llm = None
+            if execute:
+                import anthropic as _an
+                _model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '')
+                          or '').strip() or 'claude-haiku-4-5-20251001'
+                _client = _an.Anthropic(
+                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+
+                def llm(prompt_text):
+                    resp = _client.messages.create(
+                        model=_model, max_tokens=1500,
+                        messages=[{'role': 'user', 'content': prompt_text}])
+                    try:
+                        from claude_usage import log as _log_claude
+                        _log_claude(resp, caller='family_ledger.lookback',
+                                    model=_model, user_id=uid)
+                    except Exception:
+                        pass
+                    return resp.content[0].text
+
+            rep = lookback_for_user(
+                _db, uid, gmail_client=gmail_client, execute=execute,
+                llm_call=llm)
+            rep['status'] = 'done'
+            rep['user'] = addr
+            _LEDGER_LOOKBACK_JOBS[token] = rep
+        except Exception as e:  # noqa: BLE001
+            import traceback as _tb
+            _LEDGER_LOOKBACK_JOBS[token] = {
+                'status': 'error', 'user': addr, 'error': str(e),
+                'traceback': _tb.format_exc()[:2000]}
+
+    threading.Thread(target=_run, args=(uid, email, execute),
+                     daemon=True).start()
+    return jsonify({'status': 'running', 'job': token, 'user': email,
+                    'mode': 'execute' if execute else 'dry_run',
+                    'poll': f'/admin/ledger/lookback?key=...&job={token}'}), 202
+
+
+@app.route('/admin/ledger/revoke')
+def admin_ledger_revoke():
+    """Revoke one ledger evidence row ('permanent until contradicted' —
+    contradiction is a human act; there is NO automatic revoker). Shows the
+    row on dry-run; &execute=1 revokes. Usage:
+      /admin/ledger/revoke?key=...&id=<entry_id>[&reason=...][&execute=1]"""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        entry_id = int(request.args.get('id') or '')
+    except (TypeError, ValueError):
+        return {'error': 'pass &id=<entry_id>'}, 400
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    reason = (request.args.get('reason') or 'admin_revoke').strip()[:200]
+    db = Database()
+    import sqlite3 as _sq
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        row = conn.execute("SELECT * FROM family_ledger WHERE id = ?",
+                           (entry_id,)).fetchone()
+    if not row:
+        return {'error': f'no ledger entry id={entry_id}'}, 404
+    row = dict(row)
+    if not execute:
+        return jsonify({'mode': 'dry_run', 'entry': row,
+                        'note': 'add &execute=1 to revoke'}), 200
+    ok = db.revoke_ledger_entry(entry_id, reason)
+    return jsonify({'mode': 'execute', 'revoked': bool(ok),
+                    'entry_id': entry_id, 'reason': reason}), 200
+
+
 _KNOWN_FLAGS = (
     # extraction / parser
     ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
@@ -36367,10 +36626,32 @@ _KNOWN_FLAGS = (
     # in both states. Default OFF. Nothing enters the digest BODY either way --
     # the footer is a count plus a Review link.
     ('MARKETING_EVENTS_IN_HIDDEN_FOOTER', 'bool', None),
+    # THE RELATIONSHIP LEDGER (2026-08-03, roadmap item 2). Master + one flag
+    # per consumer/writer, every child chained so /admin/flags reports
+    # effective=false while the master is off. All default OFF = byte-identical.
+    #   LEDGER_ENABLED         master kill switch for everything ledger.
+    #   LEDGER_JUDGE_ORGS      consumer 1: fold ledger org names into the
+    #                          judge's kids context (judge_consumer.
+    #                          build_kids_context) -> participation_reason
+    #                          'enrolled_org' protects enrolled-org items.
+    #   LEDGER_KID_ATTRIBUTION consumer 2: ledger-bound orgs augment the
+    #                          enrollment-pill resolver's roster + the
+    #                          'ledger_binding' evidence stamp.
+    #   LEDGER_BEATS_MARKETING consumer 3: an org in this household's ledger
+    #                          is exempt from the scanner marketing guards
+    #                          (smart_scanner call sites).
+    #   LEDGER_WRITE_ENABLED   writer: scan-time evidence classification
+    #                          (fail-CLOSED writes; fail-open pipeline).
+    ('LEDGER_ENABLED', 'bool', None),
+    ('LEDGER_JUDGE_ORGS', 'bool', 'LEDGER_ENABLED'),
+    ('LEDGER_KID_ATTRIBUTION', 'bool', 'LEDGER_ENABLED'),
+    ('LEDGER_BEATS_MARKETING', 'bool', 'LEDGER_ENABLED'),
+    ('LEDGER_WRITE_ENABLED', 'bool', 'LEDGER_ENABLED'),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
     ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
+    ('LEDGER_MAX_CLASSIFY_PER_RUN', 'int', None),
 )
 
 
