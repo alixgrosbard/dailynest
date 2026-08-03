@@ -143,14 +143,26 @@ def extract_domain(sender: str) -> str:
 
 def is_platform_domain(domain: str) -> bool:
     """True if this domain belongs to a multi-tenant platform we should
-    never auto-bind to a school or kid."""
+    never auto-bind to a school or kid.
+
+    Consults BOTH platform lists (2026-08-03). ACTIVITY_PLATFORM_DOMAINS
+    (CampMinder, iClassPro, TeamSnap...) are exactly as multi-tenant as the
+    PLATFORM_DENYLIST entries, but only the denylist was checked here — so
+    the Relationship Ledger's first live dry-run proposed 'd:campminder.com'
+    and 'd:iclasspro.com' as org identities, which would have blessed mail
+    from EVERY camp and gym on those platforms as "this family's org." All
+    four callers of this function exist to prevent auto-binding multi-tenant
+    senders, so the fix belongs at this chokepoint, not per-caller."""
     domain = (domain or '').lower().strip('>').strip()
     if not domain:
         return False
-    if domain in PLATFORM_DENYLIST:
+    if domain in PLATFORM_DENYLIST or domain in ACTIVITY_PLATFORM_DOMAINS:
         return True
     # Match a parent platform (e.g. 'click.list-manage.com' under 'list-manage.com')
-    return any(domain == p or domain.endswith('.' + p) for p in PLATFORM_DENYLIST)
+    return any(domain == p or domain.endswith('.' + p)
+               for p in PLATFORM_DENYLIST) or \
+        any(domain == p or domain.endswith('.' + p)
+            for p in ACTIVITY_PLATFORM_DOMAINS)
 
 
 def is_school_like_domain(domain: str) -> bool:
