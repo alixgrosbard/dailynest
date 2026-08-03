@@ -7816,6 +7816,30 @@ class Database:
                                 row['item_id'])
                             return row['item_id']
 
+            # THE UNDATED-MINT INVARIANT, durable half (2026-08-03,
+            # UNDATED_ACTION_MINT_INVARIANT, default OFF). A row written UNDATED
+            # with no parent_actionable decision on it is UNREACHABLE: an
+            # undated action renders only when
+            # todo_promotion.on_your_list_member passes it, and that requires
+            # parent_actionable == '1', so a NULL is treated exactly like a
+            # deliberate 0 even though nobody decided anything. Not hidden, no
+            # hidden_reason, absent from the Hidden footer and every count.
+            # This is the ONE place that covers the producers which never pass
+            # through parse_emails: the items_to_bring persist loops (which have
+            # no such field by construction), forward-in/SMS ingest (whose
+            # dedicated prompt omits the field entirely), the initial scan, and
+            # the reparse endpoint. Fills an ABSENCE only — an explicit 0 is a
+            # real verdict and survives untouched, exactly as
+            # repair_availability_actionable already draws that line.
+            # Gate-checked + fail-open inside the helper; OFF is byte-identical.
+            try:
+                from todo_promotion import resolve_minted_parent_actionable
+                parent_actionable = resolve_minted_parent_actionable(
+                    deadline, parent_actionable)
+            except Exception as _mint_e:      # noqa: BLE001
+                print(f"[DB] undated-mint invariant skipped (non-fatal): "
+                      f"{_mint_e}")
+
             # INSERT — same connection so the dedup SELECTs and the
             # INSERT are one atomic unit.
             cursor.execute(
@@ -13869,6 +13893,56 @@ class Database:
             " AND (COALESCE(date_stripped, 0) = 0"
             "      OR (hidden_at IS NOT NULL"
             f"          AND hidden_at < datetime('now', '-{days} days')))")
+        # THE UNREACHABLE-ROW DELETE GUARD (2026-08-03,
+        # PRESERVE_UNREACHABLE_ACTIONS, default OFF). The undated branch of the
+        # action_items DELETE below destroys rows that were never shown to the
+        # customer and never hidden with a reason.
+        #
+        # HOW A ROW GETS THERE: an undated action item renders only when
+        # todo_promotion.on_your_list_member passes it, which requires
+        # parent_actionable == '1'. A row minted undated with NULL (nobody
+        # decided) or 0 renders in no digest, appears in no Hidden footer,
+        # carries no hidden_reason, and is excluded from the family timeline
+        # (/api/history passes exclude_undated_actions=True). Measured against
+        # prod 2026-08-03: 969 such rows across 45 customers, ~41% of a sampled
+        # 100 real parent obligations (school health-form portals, 2026-27
+        # enrollment, camp balances). main.py calls this cleanup after EVERY
+        # digest delivery, so the whole population is on a 30-day clock — the
+        # oldest survivor was created exactly 30 days ago, which means
+        # everything older has already been destroyed and is uncountable.
+        #
+        # WHAT THE GUARD DOES: refuses the delete for undated rows that are
+        # unreachable (parent_actionable != 1) AND were never hidden AND were
+        # never dismissed. Deleting a row that was never shown and never
+        # recorded as suppressed is the one operation with no recovery path;
+        # a hidden row went through the recoverable Hidden footer, a dismissed
+        # row the parent acted on, and both stay collectable.
+        #
+        # ZERO CUSTOMER-VISIBLE CHANGE, on purpose: these rows render nowhere
+        # today, so preserving them alters no digest. This flag is preservation
+        # only and is deliberately INDEPENDENT of
+        # UNDATED_ACTION_MINT_INVARIANT, so it can be turned on alone without
+        # surfacing anything. Read at CALL TIME. OFF interpolates to the empty
+        # string, so the statement differs from today's only in whitespace and
+        # deletes exactly the same rows (pinned by
+        # test_cleanup_sql_is_unchanged_with_the_preserve_flag_off).
+        _preserve_unreachable = False
+        try:
+            from user_config import env_flag
+            _preserve_unreachable = env_flag('PRESERVE_UNREACHABLE_ACTIONS',
+                                             default_on=False)
+        except Exception as _pe:              # noqa: BLE001
+            print(f"[DB] PRESERVE_UNREACHABLE_ACTIONS read failed "
+                  f"(defaulting OFF): {_pe}")
+        # Appended INSIDE the undated branch of the DELETE only. Note the SQL
+        # NULL semantics do the right thing unaided: `parent_actionable = 1` is
+        # NULL (not true) for a NULL column, so an untagged row is preserved.
+        _undated_keep = (
+            " AND (parent_actionable = 1"
+            "      OR hidden_at IS NOT NULL"
+            "      OR dismissed_at IS NOT NULL)"
+        ) if _preserve_unreachable else ""
+
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
@@ -13924,7 +13998,8 @@ class Database:
                                 AND substr(deadline, 1, 10) < date('now', '-{days} days'))
                             OR ((deadline IS NULL OR deadline = '')
                                 AND done = 0
-                                AND created_at < datetime('now', '-{days} days'))
+                                AND created_at < datetime('now', '-{days} days')
+                                {_undated_keep})
                           )""",
                     (user_id,)
                 )
@@ -13965,7 +14040,8 @@ class Database:
                               AND substr(deadline, 1, 10) < date('now', '-{days} days'))
                           OR ((deadline IS NULL OR deadline = '')
                               AND done = 0
-                              AND created_at < datetime('now', '-{days} days'))""",
+                              AND created_at < datetime('now', '-{days} days')
+                              {_undated_keep})""",
                 )
             conn.commit()
 

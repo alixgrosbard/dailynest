@@ -2297,6 +2297,19 @@ class PostgresDatabase:
                             )
                             return row['item_id']
 
+            # THE UNDATED-MINT INVARIANT, durable half — the Postgres twin of
+            # the block in database.add_action_item. Same helper, same rule, so
+            # the two backends cannot drift on an invariant whose entire failure
+            # mode is invisibility. Gate-checked + fail-open inside the helper
+            # (UNDATED_ACTION_MINT_INVARIANT, default OFF = byte-identical).
+            try:
+                from todo_promotion import resolve_minted_parent_actionable
+                parent_actionable = resolve_minted_parent_actionable(
+                    deadline, parent_actionable)
+            except Exception as _mint_e:      # noqa: BLE001
+                print(f"[DB] undated-mint invariant skipped (non-fatal): "
+                      f"{_mint_e}")
+
             # INSERT — same connection/transaction as the dedup SELECTs
             # above (psycopg2 autocommits at _connection()'s exit, matching
             # database.py's single-connection-per-call atomicity here).
@@ -3713,7 +3726,15 @@ class PostgresDatabase:
         a date_stripped row is TOMBSTONED into the recoverable Hidden footer
         before it is ever eligible for the dateless hard-delete, so the 21-day
         render window closing can't quietly destroy it. Not flag-gated (it must
-        keep protecting rows the flag already created after a rollback)."""
+        keep protecting rows the flag already created after a rollback).
+
+        Also carries the UNREACHABLE-ROW DELETE GUARD
+        (PRESERVE_UNREACHABLE_ACTIONS, default OFF) — the Postgres twin of the
+        block in database.cleanup_old_records. See that docstring for why
+        deleting an undated parent_actionable != 1 row is unrecoverable. The
+        two backends must not drift on this: the SQLite side is what runs today
+        and the Postgres side is what runs after the migration, and the failure
+        mode is silent either way."""
         _tombstone_sql = (
             "UPDATE pending_events "
             "   SET hidden_at = (NOW() AT TIME ZONE 'UTC'), "
@@ -3729,6 +3750,20 @@ class PostgresDatabase:
             "      OR (hidden_at IS NOT NULL"
             f"          AND hidden_at < (NOW() AT TIME ZONE 'UTC')"
             f"              + INTERVAL '-{int(days)} days'))")
+        _preserve_unreachable = False
+        try:
+            from user_config import env_flag
+            _preserve_unreachable = env_flag('PRESERVE_UNREACHABLE_ACTIONS',
+                                             default_on=False)
+        except Exception as _pe:              # noqa: BLE001
+            print(f"[DB-PG] PRESERVE_UNREACHABLE_ACTIONS read failed "
+                  f"(defaulting OFF): {_pe}")
+        _undated_keep = (
+            " AND (parent_actionable = 1"
+            "      OR hidden_at IS NOT NULL"
+            "      OR dismissed_at IS NOT NULL)"
+        ) if _preserve_unreachable else ""
+
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
@@ -3777,7 +3812,8 @@ class PostgresDatabase:
                                 AND substr(deadline, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - {int(days)})::text)
                             OR ((deadline IS NULL OR deadline = '')
                                 AND done = 0
-                                AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days')
+                                AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                                {_undated_keep})
                           )""",
                     (user_id,)
                 )
@@ -3818,7 +3854,8 @@ class PostgresDatabase:
                               AND substr(deadline, 1, 10) < ((NOW() AT TIME ZONE 'UTC')::date - {int(days)})::text)
                           OR ((deadline IS NULL OR deadline = '')
                               AND done = 0
-                              AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days')""",
+                              AND created_at < (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                              {_undated_keep})""",
                 )
 
 

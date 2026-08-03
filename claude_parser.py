@@ -6226,6 +6226,38 @@ class ClaudeParser:
         all_results['action_items'] = self._dedupe_actions_by_full_key(all_results['action_items'], 'task')
         all_results['schedule_changes'] = self._dedupe_actions_by_full_key(all_results['schedule_changes'], 'change')
         all_results['items_to_bring'] = self._dedupe_actions_by_full_key(all_results['items_to_bring'], 'item')
+
+        # 8. THE UNDATED-MINT INVARIANT (UNDATED_ACTION_MINT_INVARIANT, default
+        #    OFF). An action item minted UNDATED with no parent_actionable
+        #    decision on it renders NOWHERE — on_your_list_member requires
+        #    parent_actionable == '1', and NULL is treated exactly like a
+        #    deliberate 0 even though nobody decided anything. Not hidden, no
+        #    hidden_reason, absent from the Hidden footer and from every count.
+        #    See the block comment in todo_promotion.py. The stamp fills the
+        #    ABSENCE only: a row the model tagged 0 keeps its 0.
+        #
+        #    Runs LAST in the SHARED post-extraction pipeline — after every
+        #    filter/route/dedup pass above, so no pass sees a value the model
+        #    did not produce and the OFF path stays byte-identical, and inside
+        #    the pipeline the september_class_audit replay instrument also runs
+        #    so the instrument keeps measuring what ships. The in-memory list is
+        #    what THIS digest renders; the durable half lives in
+        #    database.add_action_item.
+        #
+        #    Fully fail-open — this can never raise into the parse.
+        try:
+            from todo_promotion import mint_undated_actionable as _mint_pa
+            _stamped = 0
+            for _it in (all_results.get('action_items') or []):
+                if _mint_pa(_it):
+                    _stamped += 1
+            if _stamped:
+                print(f"[parser] undated-mint invariant (8): stamped "
+                      f"parent_actionable=1 on {_stamped} undated to-do(s) "
+                      f"that carried no decision")
+        except Exception as e:
+            print(f"[parser] undated-mint invariant (8) skipped: {e}")
+
         return all_results
 
     @staticmethod
