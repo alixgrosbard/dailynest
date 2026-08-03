@@ -33,6 +33,53 @@ What "right" means, in order: (1) never miss anything real, (2) correct kid on
 every item, (3) correct date from the actual email, (4) junk stays out. A wrong
 show costs a glance; a wrong drop costs the obligation and the customer.
 
+## OUR GOALS, STATED PLAINLY — nothing here is optional
+
+1. **The business goal:** trial parents become paying customers. They pay when
+   they trust the digest; they trust it when it never misses and never lies.
+   Every technical goal below exists to serve this one.
+
+2. **The product promise:** a parent reads ONE email a day and knows
+   everything about her kids' lives — every form, deadline, first day, change.
+   She stops checking her inbox in fear. That feeling is the product.
+
+3. **September must be perfect.** Back-to-school is when the product proves
+   itself or dies: registrations, phase-ins, supply lists, first days, all at
+   once. Every decision weighs against "does this make September digests
+   right?"
+
+4. **Never miss anything real.** The cardinal sin is silent loss — an item
+   deleted, hidden without recovery, or invisible through a side door. When
+   unsure, show. Noise costs a glance; a miss costs the customer.
+
+5. **Right kid on every item, and never guess.** A kid's name now determines
+   whether content survives filtering, so wrong-name is wrong-visibility.
+   No evidence → no name. Unlabeled beats wrong, always.
+
+6. **Right date from the actual email.** A date that appears nowhere in the
+   source is fabricated, and a wrong date is worse than no item. Dates must be
+   grounded in the text.
+
+7. **Build a better brain, not patches.** No phrase lists, no per-customer
+   special cases, no N+1th filter tier. General rules that understand; rule
+   count goes down or stays flat with every fix. (Full section below.)
+
+8. **The brain's memory is the family, not the email.** The system should KNOW
+   each family — who the kids are, their grades, their schools, which programs
+   they actually use (the Relationship Ledger) — and judge every email against
+   that knowledge, the way the parent herself would. Per-email cleverness is
+   the old way; accumulated family context is the new way. And it learns:
+   receipts build the ledger, dismissals teach the filters, corrections stick.
+
+9. **No claim without a measurement.** Accuracy statements come from the fleet
+   audit on real mail (pooled math, same window before/after), fixes are
+   proven on real specimens, and "done" requires database- or Resend-level
+   proof. A number from a broken instrument is worse than no number.
+
+10. **Never hurt the running product.** One worker serves live ad traffic:
+    deploys only in founder-approved windows, heavy work backgrounded,
+    everything reversible in one switch, suite stays at zero failures.
+
 ## Working with the founder (Alix — non-technical, moves fast)
 
 - **Explain like she's 5.** Plain words, no jargon, lead with the answer.
@@ -60,6 +107,71 @@ row THE SAME SESSION (What / Date / Type / Status / Commit / Theme / AI Summary
 (`b9c83210-b7a4-4ecb-972e-e8d127fd81ec`) gets Done ticked + ship date on
 completion, a Backlog row for anything named-but-deferred. If it touched the
 product and isn't in Notion, it didn't ship.
+
+## HISTORY — what we already tried, and how each approach failed
+
+Learn these or repeat them. Each is a real incident with its record in the
+Production Log.
+
+**1. Keyword and sender filters (the first brain).** We enumerated marketing
+words, boilerplate phrases, and bad-sender domains. It failed both ways:
+school newsletters sent via Mailchimp carried "marketing" fingerprints and got
+SILENTLY DROPPED (the B-13/"945" incident — real school mail deleted at scale),
+while dual-use senders defeat sender rules entirely (Paperless Post sends both
+kids' birthday invites and adult cocktail parties; the same Girl Scouts
+newsletter bundles troop events and senior fitness classes). Sender identity
+and surface vocabulary cannot classify intent. Residue: tier upon tier of
+scanner filters and dead-but-parked allowlists that CONVERGENCE_PLAN's
+moratorium now walls off.
+
+**2. Per-customer special cases.** Hardcoded the founder's kids' names as
+stopwords — every other family lost those words AND lost the protection
+(fixed via KID_NAME_STOPWORDS_DERIVED). Allowlisted features per-friendly-user
+until nobody remembered which gates were load-bearing. Anecdote-fixes
+("this email broke, add a clause for it") accreted a 9,500-line parser prompt
+whose rules interact unpredictably — the "save the date" phrase rule was
+almost the N+1th; the founder rejected it by name.
+
+**3. Vocabulary lists pretending to be rules.** The conditional-policy guard
+listed openers: "if you need" caught, "if you have" missed — a split no one
+could defend. Grammar (protasis/apodosis) replaced it and caught everything
+the list missed. Same lesson as save-the-date: enumerate surface forms, lose;
+state the underlying distinction, win.
+
+**4. The judge (the second brain) — right idea, wrong grounding.** Built an
+AI relevance judge so semantics, not keywords, decide. But its drop rules were
+written from the SENDER'S perspective ("registration language = solicitation")
+without family context, so it deleted 1,740 real items across 49 customers —
+gymnastics classes, last-day-of-camp, after-school starts — the exact content
+the product exists to catch. Its own prompt literally said dropping "register
+for the fall" from YOUR OWN child's camp was correct. It ran unmonitored for
+5 weeks because its flags weren't even registered as readable. The floors and
+rescue nets we built are band-aids; the rails are the premise correction; the
+LEDGER is the real fix, because the judge's true failure was judging emails
+without knowing the family.
+
+**5. Instruments that lied.** The v1 fleet audit measured the wrong field
+entirely (reported meaningless "capture rate"); the class-audit tagger
+silently dropped whole batches on one JSON error and reported a confident
+0%; the hidden-rows query silently returned events-only for its entire life
+(a column that never existed, swallowed by try/except); per-user averaging
+inflated small samples; a 500-row default limit made a half-done recovery
+read as complete. Every wrong number drove a wrong priority. Hence goal 9:
+validated instruments, pooled math, DB-verified completion — a broken ruler
+is worse than none.
+
+**6. Silent deletion as a failure CLASS.** Four separate code sites nulled a
+deadline without setting the flag that lets undated items render — each one a
+"safe cleanup" that invisibly deleted customer tasks (a required physics
+calculator, a tutoring confirmation). Nobody named the invariant, so it
+recurred. Now it's named, chokepointed, and enforced by a repo-scan test. The
+meta-lesson: when the same bug appears twice, stop fixing instances and name
+the class.
+
+**The through-line:** every failure came from judging emails one at a time
+with rules about SURFACES (words, senders, phrasings) instead of knowledge
+about the FAMILY. That is why the Relationship Ledger is the centerpiece —
+it's the first mechanism that gives the system what the parent has: memory.
 
 ## NO PATCHES — we are building a better brain
 
