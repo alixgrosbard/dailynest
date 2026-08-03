@@ -4248,6 +4248,48 @@ def _domain_in_denylist(sender: str, denylist) -> bool:
     return False
 
 
+def _extract_json_from_response(text: str) -> dict:
+    """Robustly pull a JSON object out of a model response that may not be
+    pure JSON, despite every extraction prompt saying "return ONLY JSON,
+    no commentary." Tries, in order:
+      1. The whole response IS JSON (the compliant, fast-path case).
+      2. A ```json ... ``` or ``` ... ``` fenced block ANYWHERE in the
+         text, not just at position 0. Bench incident 2026-08-03 (Maple
+         Room capture): the model reasoned in prose first ("I need to
+         work through each message carefully...", correctly identifying
+         all 4 real dates in that reasoning), THEN fenced the correct
+         JSON starting mid-response. The old check only stripped a fence
+         when the response STARTED with backticks, so it never found
+         this one -- json.loads choked on the leading prose and silently
+         returned {}, and the customer-facing reply claimed "I couldn't
+         find a date or to-do in that one" despite the model having
+         gotten every date right internally.
+      3. The substring from the first '{' to the last '}', as a last
+         resort for an unfenced trailing JSON blob.
+    Returns {} if nothing parses -- every caller already treats {} as
+    "extracted nothing" and fails open, so this never raises."""
+    text = (text or '').strip()
+    if not text:
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    fence = re.search(r'```(?:json)?\s*\n?(.*?)```', text, re.DOTALL)
+    if fence:
+        try:
+            return json.loads(fence.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+    start, end = text.find('{'), text.rfind('}')
+    if start != -1 and end > start:
+        try:
+            return json.loads(text[start:end + 1])
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
 class _BatchOverflow(Exception):
     """Raised by the single-shot batch parse when the model response hit
     max_tokens (truncated JSON). The orchestrator catches this to split the
@@ -6824,23 +6866,14 @@ Return ONLY this JSON shape, no other text:
             'stop_reason': getattr(response, 'stop_reason', None),
             'text': response_text[:1500],
         }
-        if response_text.startswith('```'):
-            lines = response_text.split('\n')
-            end_idx = -1
-            for i, line in enumerate(lines[1:], 1):
-                if line.strip() == '```':
-                    end_idx = i
-                    break
-            response_text = '\n'.join(
-                lines[1:end_idx] if end_idx > 0 else lines[1:])
         if getattr(response, 'stop_reason', None) == 'max_tokens':
             raise _BatchOverflow()
-        try:
-            parsed = json.loads(response_text)
-        except json.JSONDecodeError as e:
-            print(f"    [parser] user_submitted JSON parse failed: {e}")
-            self._last_user_submitted_raw['parse_error'] = str(e)
-            parsed = {}
+        parsed = _extract_json_from_response(response_text)
+        if not parsed:
+            print(f"    [parser] user_submitted JSON extraction found "
+                  f"nothing in a {len(response_text)}-char response")
+            self._last_user_submitted_raw['parse_error'] = (
+                'no JSON object found in response')
         return {k: (parsed.get(k) or []) for k in
                 ('events', 'action_items', 'schedule_changes',
                  'items_to_bring')}
@@ -8055,24 +8088,11 @@ Return ONLY the JSON object, no other text."""
 
         response_text = response.content[0].text.strip()
 
-        # Handle potential markdown code blocks
-        if response_text.startswith('```'):
-            lines = response_text.split('\n')
-            end_idx = -1
-            for i, line in enumerate(lines[1:], 1):
-                if line.strip() == '```':
-                    end_idx = i
-                    break
-            if end_idx > 0:
-                response_text = '\n'.join(lines[1:end_idx])
-            else:
-                response_text = '\n'.join(lines[1:])
-
         stop = getattr(response, 'stop_reason', None)
         # V2 (finding #8): a max_tokens truncation means the JSON is cut off.
         # Signal the orchestrating _parse_batch to split the batch in half and
-        # retry each half, instead of zeroing all ~10 emails. Raise BEFORE the
-        # json.loads so a truncated-but-coincidentally-parseable prefix can't
+        # retry each half, instead of zeroing all ~10 emails. Raise BEFORE
+        # extraction so a truncated-but-coincidentally-parseable prefix can't
         # slip through as a partial result. Genuinely malformed JSON from a
         # NON-truncated response still falls to the durable-drop path below.
         if stop == 'max_tokens':
@@ -8080,9 +8100,12 @@ Return ONLY the JSON object, no other text."""
                   f"— signaling split-retry")
             raise _BatchOverflow()
 
-        try:
-            return json.loads(response_text)
-        except json.JSONDecodeError as e:
+        # _extract_json_from_response (bench incident 2026-08-03) finds the
+        # JSON wherever it is -- a fence at position 0, a fence appearing
+        # after the model reasoned in prose first, or an unfenced trailing
+        # blob -- instead of only stripping a fence that starts the response.
+        result = _extract_json_from_response(response_text)
+        if not result:
             # V1 (audit 2026-05-29): make the drop observable. A genuinely
             # malformed (non-truncated) response used to return an empty dict
             # with a stdout-only print — invisible data loss. Emit a greppable
@@ -8093,9 +8116,10 @@ Return ONLY the JSON object, no other text."""
                 self._dropped_email_ids.extend(ids)
             except AttributeError:
                 self._dropped_email_ids = list(ids)
-            print(f"    [parser] BATCH_JSON_MALFORMED ({len(emails)} emails) gmail_ids={ids}: {e}")
+            print(f"    [parser] BATCH_JSON_MALFORMED ({len(emails)} emails) gmail_ids={ids}: no JSON object found")
             print(f"    Response snippet: {response_text[:200]}...")
             return {'events': [], 'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
+        return result
 
     def _build_child_assignment_block(self) -> tuple:
         """

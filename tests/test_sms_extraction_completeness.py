@@ -342,3 +342,72 @@ def test_bench_force_flag_restores_the_environment_after(monkeypatch):
 
 def test_dedicated_prompt_defaults_off():
     assert claude_parser._dedicated_user_submitted_prompt_enabled() is False
+
+
+# ---------------------------------------------------------------------------
+# _extract_json_from_response, 2026-08-03 (Maple Room bench incident).
+# ---------------------------------------------------------------------------
+
+def test_extracts_json_when_response_is_pure_json():
+    text = '{"events": [{"title": "Field Day", "date": "2026-08-14"}]}'
+    result = claude_parser._extract_json_from_response(text)
+    assert result == {"events": [{"title": "Field Day", "date": "2026-08-14"}]}
+
+
+def test_extracts_fenced_json_at_the_start():
+    text = '```json\n{"events": []}\n```'
+    assert claude_parser._extract_json_from_response(text) == {"events": []}
+
+
+def test_extracts_json_from_a_fence_that_appears_mid_response():
+    """The exact real shape from the bench incident: the model reasons in
+    prose first, correctly identifying every date, then fences the JSON
+    starting well past character 0. The old check only stripped a fence
+    that STARTED the response, so this silently returned {} and the
+    customer-facing reply falsely claimed nothing was found."""
+    text = (
+        "I need to work through each message carefully.\n\n"
+        "**Dana Whitfield - Birthday party:**\n"
+        "- Event: Maya's 8th birthday party, Sunday Nov 8 = 2026-11-08\n\n"
+        "```json\n"
+        '{"events": [{"title": "Maya\'s 8th birthday party", '
+        '"date": "2026-11-08"}], "action_items": [], '
+        '"schedule_changes": [], "items_to_bring": []}\n'
+        "```")
+    result = claude_parser._extract_json_from_response(text)
+    assert result['events'][0]['title'] == "Maya's 8th birthday party"
+    assert result['events'][0]['date'] == '2026-11-08'
+
+
+def test_extracts_unfenced_trailing_json_blob():
+    text = 'Here is my answer:\n{"events": [], "action_items": []}'
+    result = claude_parser._extract_json_from_response(text)
+    assert result == {"events": [], "action_items": []}
+
+
+def test_returns_empty_dict_when_nothing_parses():
+    assert claude_parser._extract_json_from_response(
+        "Sorry, I don't understand.") == {}
+    assert claude_parser._extract_json_from_response('') == {}
+    assert claude_parser._extract_json_from_response(None) == {}
+
+
+def test_user_submitted_batch_recovers_from_prose_before_fence(monkeypatch):
+    """End-to-end through _parse_user_submitted_batch: a response shaped
+    exactly like the bench incident must still yield the real items, not
+    an empty result."""
+    monkeypatch.setenv('SMS_DEDICATED_EXTRACTION_PROMPT', '1')
+    prose_then_json = (
+        "Let me work through this.\n\n"
+        "- Party Nov 8, RSVP by Oct 30\n\n"
+        "```json\n"
+        '{"events": [{"title": "Maya\'s birthday party", '
+        '"date": "2026-11-08", "child": "Family", "all_day": false}], '
+        '"action_items": [{"task": "RSVP to the party", '
+        '"deadline": "2026-10-30", "child": "Family", "urgency": "medium"}], '
+        '"schedule_changes": [], "items_to_bring": []}\n'
+        "```")
+    p = _parser_with_fake_response(prose_then_json)
+    result = p._parse_batch_single([{'body': 'party invite text'}])
+    assert result['events'][0]['title'] == "Maya's birthday party"
+    assert result['action_items'][0]['deadline'] == '2026-10-30'
