@@ -34484,6 +34484,13 @@ _KNOWN_FLAGS = (
     # (september_class_audit._phase_in_floor_enabled, 2026-08-02).
     ('CLASS_AUDIT_PHASE_IN_FLOOR', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
+    # Description/detail line: short sentences ("Uniform required.", "Cash
+    # only.") were silently deleted by a >=25-char length floor, and the same
+    # splitter stripped "Ms." / "Dr." / "St." off names. On, one shared
+    # abbreviation-aware splitter + a shape test replace the floor and the
+    # actionable lead no longer discards the other sentences
+    # (digest_sender._desc_sentence_fidelity_enabled, 2026-08-03).
+    ('DESC_SENTENCE_FIDELITY', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     # Deadline-vs-occurrence bucket rule. One rubric (todo_promotion.
     # event_vs_task_rubric) shared by the shared inbox prompt AND the SMS

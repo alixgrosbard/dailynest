@@ -632,14 +632,30 @@ def _split_camp_logistics(text: str) -> 'list[str]':
          the '&' after 'St.' is not a capital, so no split).
 
     Returns a de-duplicated, stripped list of non-empty lines. Callers decide
-    whether >= 2 lines warrants a bullet render."""
+    whether >= 2 lines warrants a bullet render.
+
+    DESC_SENTENCE_FIDELITY (default OFF): rule 2's capital/digit lookahead does
+    NOT save "Ms. Alvarez" (the following word IS capitalised), so this splitter
+    breaks honorifics into a 3-char bullet exactly like the description path
+    did. ON, the inner split is delegated to the ONE shared splitter
+    (description_hygiene.split_sentences), which re-joins abbreviation periods.
+    OFF is the shipped regex, byte-identical."""
     out: list = []
     seen: set = set()
+    _fidelity = _desc_sentence_fidelity_enabled()
     for chunk in re.split(r'\n+', text or ''):
         chunk = chunk.strip()
         if not chunk:
             continue
-        for sent in re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk):
+        if _fidelity:
+            try:
+                from description_hygiene import split_sentences as _split_sents
+                _pieces = _split_sents(chunk)
+            except Exception:
+                _pieces = re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk)
+        else:
+            _pieces = re.split(r'(?<=[.!?…])\s+(?=[A-Z0-9])', chunk)
+        for sent in _pieces:
             sent = sent.strip()
             if not sent:
                 continue
@@ -2065,6 +2081,43 @@ def _fact_preserving_truncation_enabled() -> bool:
     plain truncate_at_word. Read at call time. OFF = byte-identical to today.
     """
     v = (os.environ.get('FACT_PRESERVING_TRUNCATION') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _desc_sentence_fidelity_enabled() -> bool:
+    """DESC_SENTENCE_FIDELITY — DEFAULT OFF. Two silent content-loss defects in
+    the description/detail line, one root cause: the render-time sentence split
+    at `_v2_why_subtitle` filtered its sentences by LENGTH (`>= 25` chars).
+
+    1. SHORT SENTENCES WERE DELETED. In school mail, sentences under 25
+       characters are the most actionable content there is: "Uniform required."
+       "Cash only." "Wear school t-shirt." "No nut products." "Bring $5."
+       Paired with a longer sentence, the short one vanished and the long one
+       rendered alone, so the row LOOKED complete — no ellipsis, no gap, no
+       signal. (A description that was ONLY a short sentence survived by
+       accident, via the `_sents[0] if _sents else desc` fallback, which is why
+       nobody caught it.)
+    2. HONORIFICS WERE STRIPPED. The same splitter broke after "Ms." /
+       "Dr." / "St." because the next character is a capital; the 3-char
+       remnant then failed the length test and was dropped, turning
+       "Ms. Alvarez will cover..." into "Alvarez will cover...".
+
+    When ON, three things change and all three only ever SHOW MORE:
+      - one shared splitter (`description_hygiene.split_sentences`) that treats
+        an abbreviation-period as a non-boundary, so honorifics survive;
+      - the arbitrary length floor is replaced by a SHAPE test
+        (`description_hygiene.is_sentence_shaped`) whose only job is to keep a
+        trailing fragment from being CHOSEN as the lead — it never deletes;
+      - the actionable sentence still LEADS, but the remaining sentences are
+        appended after it instead of being discarded, so the 180-char cap (not
+        an invisible filter) is the only thing that can shorten the line.
+
+    `_split_camp_logistics` shares the same splitter under the same flag, since
+    the honorific break is the same defect on the camp-bullet path.
+
+    Read at call time. OFF = byte-identical to today.
+    """
+    v = (os.environ.get('DESC_SENTENCE_FIDELITY') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
 
 
@@ -9427,7 +9480,28 @@ class DigestSender:
                 # email's own description, so it asserts nothing new and can't
                 # hallucinate. Falls back to the first sentence when no actionable
                 # marker exists, so non-actionable items render exactly as before.
-                _sents = [s.strip() for s in _re.split(r'(?<=[.!?])\s+', desc) if len(s.strip()) >= 25]
+                # DESC_SENTENCE_FIDELITY (default OFF, read at call time).
+                # OFF keeps the shipped `>= 25` length floor VERBATIM. ON
+                # replaces it with the shared abbreviation-aware splitter plus a
+                # SHAPE test, and stops the lead-selection from throwing the
+                # other sentences away. See _desc_sentence_fidelity_enabled for
+                # the two defects and the specimens.
+                _fidelity = _desc_sentence_fidelity_enabled()
+                if _fidelity:
+                    try:
+                        from description_hygiene import (
+                            split_sentences as _split_sents,
+                            is_sentence_shaped as _is_sent)
+                        _parts = _split_sents(desc)
+                    except Exception:
+                        _fidelity, _parts = False, []
+                if _fidelity:
+                    # Only a closed sentence may LEAD. A trailing fragment
+                    # ("... this Saturday. RSVP") still renders in place — it is
+                    # never deleted — it just cannot be hoisted to the front.
+                    _sents = [s for s in _parts if _is_sent(s)]
+                else:
+                    _sents = [s.strip() for s in _re.split(r'(?<=[.!?])\s+', desc) if len(s.strip()) >= 25]
                 _act = _re.compile(
                     r'\$\s?\d|\bdue\b|\bdeadline\b|\brsvp\b|\bregister\b|\bsign[\s-]?up\b'
                     r'|\bbring\b|\bpermission slip\b|\bdeposit\b|\bpay(?:ment)?\b'
@@ -9436,7 +9510,30 @@ class DigestSender:
                 _lead = next((s for s in _sents if _act.search(s)), None)
                 # Word-boundary cut + ellipsis — the flat [:180] slice shipped
                 # dangling fragments like "...the arts and re" (2026-06-10 QA).
-                _lead_text = (_lead or (_sents[0] if _sents else desc)).strip()
+                if _fidelity:
+                    # EVERY actionable sentence LEADS (source order among
+                    # them), then everything else follows in source order,
+                    # instead of the rest being DISCARDED. Hoisting only the
+                    # FIRST actionable sentence was reviewed and rejected
+                    # (2026-08-03): with strict source order after one lead,
+                    # long filler got budget ahead of a SECOND actionable
+                    # sentence — "Register by Friday. <picnic prose> Bring $40
+                    # cash for the bus deposit." rendered the prose and lost
+                    # the $40 line that the OFF path displayed. Grouping all
+                    # actionable sentences at the front puts every deadline /
+                    # amount / bring-item inside the cap before any filler.
+                    # Only closed sentences are hoisted — a fragment still
+                    # renders in place, it just cannot lead. The same 180-char
+                    # cap then applies to the whole line, so the only thing
+                    # that can shorten a description is the cap — which says
+                    # so with an ellipsis. Nothing disappears without a signal.
+                    _hoist = [i for i in range(len(_parts))
+                              if _is_sent(_parts[i]) and _act.search(_parts[i])]
+                    _rest = [i for i in range(len(_parts)) if i not in _hoist]
+                    _lead_text = ' '.join(
+                        _parts[i] for i in (_hoist + _rest)).strip() or desc
+                else:
+                    _lead_text = (_lead or (_sents[0] if _sents else desc)).strip()
                 # FIX 3 (default OFF): on the actionable-lead path, keep the
                 # deadline/amount the sentence was selected FOR instead of
                 # amputating it at 180 chars. Fail-open to the plain cut.
@@ -9447,7 +9544,29 @@ class DigestSender:
                 # ellipsis, since a truncated description SHOULD say so.
                 if _lead and _fact_preserving_truncation_enabled():
                     try:
-                        why = truncate_preserving_fact(_lead_text, 180)
+                        if _fidelity:
+                            # DELIBERATE INTERACTION (review 2026-08-03, and
+                            # FACT_PRESERVING_TRUNCATION is ON in prod): with
+                            # fidelity ON, _lead_text is the WHOLE description,
+                            # so FPT's default hard_cap=260 would extend the
+                            # line to chase a date sitting in FILLER 250 chars
+                            # downstream — measured 258-char lines against a
+                            # 142-char max under OFF. FPT's purpose is "don't
+                            # amputate the fact the sentence was SELECTED for",
+                            # and under fidelity every selected (actionable)
+                            # sentence is already hoisted to the front. So the
+                            # extension may reach ONLY to the end of that
+                            # hoisted actionable region (still ceilinged by
+                            # FPT's own 260): a multi-actionable line may run
+                            # past 180 to finish its last deadline/amount, but
+                            # a fact in trailing filler never stretches the
+                            # line — the cap cuts there and says so.
+                            _hcap = max(180, min(260, len(' '.join(
+                                _parts[i] for i in _hoist))))
+                            why = truncate_preserving_fact(
+                                _lead_text, 180, hard_cap=_hcap)
+                        else:
+                            why = truncate_preserving_fact(_lead_text, 180)
                     except Exception:
                         why = truncate_clean(_lead_text, 180)
                 else:
