@@ -10901,7 +10901,10 @@ def hidden_items_review_route():
     db = Database()
     # Wide window so the page shows everything currently hidden, not just
     # the last digest cycle. get_hidden_items_for_user_since already filters
-    # out dismissed + marketing_sender rows.
+    # out dismissed rows, and marketing_sender rows unless
+    # MARKETING_EVENTS_IN_HIDDEN_FOOTER is on (events only; actions always
+    # excluded). NOTE the window here is 365 days, not the footer's 25 hours --
+    # with that flag on, this page shows a year of marketing-hidden events.
     from datetime import datetime as _dt, timedelta as _td
     since_iso = (_dt.now() - _td(days=365)).strftime('%Y-%m-%d %H:%M:%S')
     try:
@@ -34647,6 +34650,14 @@ _KNOWN_FLAGS = (
     # full inline base -- risk is a client that doesn't honor the <style>
     # block, particularly dn-tier-gap collapsing to zero width).
     ('DIGEST_CSS_CLASS_LINKS_ENABLED', 'bool', None),
+    # Recoverability of marketing_sender hides on the EVENT path only
+    # (database._marketing_events_in_hidden_footer_enabled, 2026-08-02).
+    # Measured: 226 events / 26 users / 60 days hidden with NO customer-visible
+    # recovery path, ~12% of them real. ON puts them in the collapsed Hidden
+    # footer + /digest/hidden review page; the ACTIONS side keeps the exclusion
+    # in both states. Default OFF. Nothing enters the digest BODY either way --
+    # the footer is a count plus a Review link.
+    ('MARKETING_EVENTS_IN_HIDDEN_FOOTER', 'bool', None),
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),

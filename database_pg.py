@@ -54,6 +54,7 @@ from database import (
     _grade_int_to_current_grade_text_full,
     grade_label_for,
     _row_signals,
+    _hidden_footer_marketing_sql,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -9879,12 +9880,15 @@ class PostgresDatabase:
         return res
 
     def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+        # Same asymmetry as the SQLite backend, via the SHARED fragment helper
+        # so the two cannot drift on which hides stay recoverable:
+        # MARKETING_EVENTS_IN_HIDDEN_FOOTER drops the exclusion for EVENTS only.
         out = {'events': [], 'actions': []}
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    """SELECT event_id, title, start_time, end_time, child_name,
+                    f"""SELECT event_id, title, start_time, end_time, child_name,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id, description
                        FROM pending_events
@@ -9892,7 +9896,7 @@ class PostgresDatabase:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= %s
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {_hidden_footer_marketing_sql('event')}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -9910,6 +9914,7 @@ class PostgresDatabase:
                         'gmail_id': row['source_email_id'],
                         'description': row['description'],
                     })
+                # ACTIONS: exclusion stays in BOTH flag states (see database.py).
                 cursor.execute(
                     """SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
