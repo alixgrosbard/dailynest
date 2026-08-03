@@ -17409,6 +17409,7 @@ def admin_judge_dry_run_live():
         with app_context:
             try:
                 import judgment_layer as _jl
+                import judge_consumer as _jc
                 import yaml as _yaml
                 import anthropic as _an
                 model = (_yaml.safe_load(open('config.yaml')).get(
@@ -17650,7 +17651,15 @@ def admin_judge_dry_run_live():
                         # The deterministic participation-floor signal that
                         # would protect this row from a drop, or ''. Regex
                         # only, no model call; fail-open to '' (no signal).
+                        # participant_reason = the LIVE floor read (a guessed
+                        # label still counts, as production does).
+                        # participant_reason_if_guess_refused = the
+                        # counterfactual with a guessed label refused; '' there
+                        # means "nothing but a guess protects this row" -- the
+                        # population the killed GUESS_NOT_A_CREDENTIAL would
+                        # have exposed. Measurement only; drives no behavior.
                         _preason = ''
+                        _preason_sans = ''
                         try:
                             if _jc:
                                 _preason = _jc.participation_reason(
@@ -17659,8 +17668,16 @@ def admin_judge_dry_run_live():
                                     kid_names=_kid_first,
                                     child_name=row.get('child_name') or '',
                                     org_names=_org_names) or ''
+                                _preason_sans = _jc.participation_reason(
+                                    title, description=desc,
+                                    sender=row.get('source_sender') or '',
+                                    kid_names=_kid_first,
+                                    child_name=row.get('child_name') or '',
+                                    org_names=_org_names,
+                                    evidence=(row.get('attribution_evidence')
+                                              or '')) or ''
                         except Exception:  # noqa: BLE001 — reporting only
-                            _preason = ''
+                            _preason = _preason_sans = ''
                         # SHOWN, but the kid name came off. Rail 3 moves
                         # `audience`; a parent/adult audience blanks
                         # attribution; ADULT_GUESS_UNLABEL is chained to the
@@ -17674,6 +17691,9 @@ def admin_judge_dry_run_live():
 
                         _out.append({
                             'id': row.get('id'), 'before': before,
+                            'evidence': _ev,
+                            'participant_reason': _preason,
+                            'participant_reason_if_guess_refused': _preason_sans,
                             'after': {
                                 'relevance': v['relevance'],
                                 'audience': v['audience'],
@@ -17693,6 +17713,7 @@ def admin_judge_dry_run_live():
                             'attribution_evidence': _ev,
                             'attribution_grounded': _grounded,
                             'participant_reason': _preason,
+                            'participant_reason_if_guess_refused': _preason_sans,
                             'name_lost': _name_lost,
                         })
                         (ids_walked if cohort == 'live'
@@ -36257,6 +36278,12 @@ _KNOWN_FLAGS = (
     # registered kid -> that kid wins over email-level attribution. Family
     # never touched; the ONLY pass allowed to flip a specific label.
     ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
+    # Second branch of the override pass (2026-08-03): the item's own headline
+    # bare-names registered kid(s) that EXCLUDE the labelled kid -> the item's
+    # own text outranks email-level inference (anchor: "Register Charlie
+    # and/or Louie..." labelled Eddie). Chained: the branch only runs when the
+    # pass itself runs (attribution_rules._title_roster_contradiction_enabled).
+    ('TITLE_ROSTER_CONTRADICTION', 'bool', 'TITLE_KID_OVERRIDE_ENABLED'),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
     # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
@@ -36283,6 +36310,18 @@ _KNOWN_FLAGS = (
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
     ('UNKNOWN_PILLLESS_ENFORCED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
+    # Blanket "inferred evidence => pill-less" (founder policy 2026-07-08,
+    # built and never flipped). Registered 2026-08-03: it was absent from this
+    # list for its entire life, so /admin/flags could not report it at all —
+    # and it now has a RETIREMENT gate, which makes an unreadable state worse.
+    # CROSS-FLAG COUPLING, read this before the rails A/B: digest_sender.
+    # _pill_evidence_bar_retired() makes this flag INERT once
+    # ADULT_GUESS_UNLABEL is effective, and ADULT_GUESS_UNLABEL is itself
+    # chained to JUDGE_RELEVANCE_RAILS_ENABLED. So flipping the rails for
+    # their A/B ALSO retires this bar if ADULT_GUESS_UNLABEL happens to be
+    # set. Check both before the rails flip; the 'effective' column here
+    # reflects only the UNKNOWN_PILLLESS chain, not the retirement.
+    ('PILL_EVIDENCE_BAR', 'bool', 'UNKNOWN_PILLLESS_ENFORCED'),
     # Name the kid from stored enrollment when the row names a program/venue/
     # division/grade. Chained to NOTHING on purpose (see
     # digest_sender._enrollment_pill_enabled).
@@ -36536,6 +36575,20 @@ _KNOWN_FLAGS = (
     # in-digest consumer and the after-send sweep. NOT chained: the sweep
     # honors it under DURABLE_JUDGMENT_ENABLED even when the consumer is off.
     ('JUDGE_PARTICIPANT_FLOOR', 'bool', None),
+    # NOTE: GUESS_NOT_A_CREDENTIAL was built 2026-08-03 and KILLED before
+    # shipping (it reduced visibility on inability to attribute). No flag, no
+    # entry — see the block comment in judge_consumer.py so it is not
+    # re-proposed.
+    # Show-path only (never hides, suppresses the PILL): when audience is
+    # parent/adult AND evidence is 'inferred', the row renders without a kid
+    # pill while child/child_name keep their real value (blanking the stored
+    # keys corrupted the permanent kid timeline and silently deleted sibling
+    # rows via the 'family' dedup bucket — see the flag's docstring). Chained
+    # to the rails because today's un-railed judge over-calls audience=adult
+    # on parent-addressed kid content (judge_consumer.adult_guess_unlabel_
+    # enabled). Arming it also retires the blanket PILL_EVIDENCE_BAR
+    # demotion (digest_sender._pill_evidence_bar_retired).
+    ('ADULT_GUESS_UNLABEL', 'bool', 'JUDGE_RELEVANCE_RAILS_ENABLED'),
     ('DURABLE_JUDGMENT_ENABLED', 'killsw', None),
     # Postgres migration Phase 3 (dual_write.py). Default OFF, dark per
     # docs/postgres/CHARTER.md -- does not enable before the fall capture
