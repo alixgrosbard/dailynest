@@ -3455,6 +3455,16 @@ class DigestSender:
                     self, '_v2_rendered_op_row_count', 0),
                 rendered_count_available=bool(getattr(
                     self, '_v2_rendered_count_available', False)),
+                # First-digest camp/school coverage gate (founder directive
+                # 2026-08-03, FIRST_DIGEST_COVERAGE_GATE_ENABLED, default
+                # OFF): set by main.run_digest_for_user from the digest_jobs
+                # row's trigger_source, ONLY when that flag is on (so a dark
+                # flag costs this attribute lookup nothing). A dedicated
+                # attribute, not the pre-existing `_trigger_source` used by
+                # the idempotency key above, so this stays fully decoupled
+                # from that unrelated path.
+                trigger_source=getattr(
+                    self, '_first_digest_gate_trigger_source', None),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "

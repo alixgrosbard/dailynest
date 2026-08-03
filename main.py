@@ -3969,6 +3969,27 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
+        # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Looked up ONLY
+        # when the flag is on, so a dark flag adds zero DB work to every
+        # regular send. Reads trigger_source straight off the digest_jobs
+        # row for this job_id (a single indexed SELECT by primary key) —
+        # deliberately NOT db.get_digest_job(), whose expire_stale_digest_jobs
+        # side effect would run a fleet-wide stale-job sweep on every digest
+        # if called here. Fail-open: any error leaves the gate unable to see
+        # trigger_source, which is the same as every other existing caller.
+        try:
+            import digest_safety_gate as _dsg_first
+            if _dsg_first.first_digest_coverage_gate_enabled() and job_id:
+                with db._connection() as _ts_conn:
+                    _ts_row = _ts_conn.execute(
+                        "SELECT trigger_source FROM digest_jobs WHERE id = ?",
+                        (job_id,)).fetchone()
+                    sender._first_digest_gate_trigger_source = (
+                        _ts_row[0] if _ts_row else None)
+        except Exception as _ts_err:
+            print(f"[first-digest-gate] trigger_source lookup skipped "
+                  f"(non-fatal): {_ts_err}")
         # A/B render variant ('prod' default = byte-identical to deployed).
         # 'new' renames the lower sections (This Week / Coming Up); 'old' is
         # the pre-overhaul baseline. Subject gets a matching label prefix.

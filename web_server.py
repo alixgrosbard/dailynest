@@ -37465,6 +37465,15 @@ _KNOWN_FLAGS = (
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
     ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
     ('LEDGER_MAX_CLASSIFY_PER_RUN', 'int', None),
+    # First-digest camp/school coverage gate (founder directive 2026-08-03,
+    # after a hand audit caught real attribution bugs on two brand-new
+    # signups). Default OFF. Graduates digest_qa_checks.check_camp_coverage
+    # into the pre-send gate, ONLY for a user's first digest (trigger_source
+    # in digest_safety_gate.FIRST_DIGEST_TRIGGER_SOURCES). Maps to the gate's
+    # existing MAJOR tier -- no new hold mechanism, so it only actually HOLDS
+    # when DIGEST_GATE_STRICT is also on; otherwise it sends + alerts the
+    # founder like any other major finding. See digest_safety_gate.py.
+    ('FIRST_DIGEST_COVERAGE_GATE_ENABLED', 'bool', None),
 )
 
 

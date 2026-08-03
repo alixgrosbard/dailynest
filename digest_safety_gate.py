@@ -42,7 +42,7 @@ import re
 import threading
 import time
 
-from digest_qa_checks import Finding   # the graduation seam's shared shape
+from digest_qa_checks import Finding, check_camp_coverage   # the graduation seam's shared shape
 
 # ---------------------------------------------------------------- thresholds
 
@@ -177,6 +177,73 @@ def strict_mode_enabled() -> bool:
     if v in ('1', 'true', 'yes', 'on'):
         return True
     return False
+
+
+def first_digest_coverage_gate_enabled() -> bool:
+    """Kill switch for the first-digest camp/school coverage check (founder
+    directive 2026-08-03, after a hand audit caught real attribution bugs
+    on two brand-new signups: a wrong-kid theater performance + an
+    unattributed camp on andrea.mana2, and beckygorlin under audit the same
+    night). Default OFF (ships dark, per this project's convention for
+    anything that can change send timing/behavior for a real customer).
+    Read at call time so a Render flip takes effect on the next first
+    digest, no redeploy. FIRST_DIGEST_COVERAGE_GATE_ENABLED=1/true/yes/on."""
+    v = (os.environ.get('FIRST_DIGEST_COVERAGE_GATE_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# Trigger sources that represent a brand-new customer's FIRST digest (the
+# _fire_first_digest_async call sites in web_server.py, plus initial_scan —
+# the same 30-day-backfill pipeline all four run). Mirrors database.py's
+# SLOW_TRIGGERS list (expire_stale_digest_jobs), which groups these exact
+# five sources for the same reason: they're the "first send" pipeline, not
+# a regular daily digest. Kept as its own constant here (not imported —
+# that list is a local var inside a method) so this module has no new
+# coupling to database.py's internals.
+FIRST_DIGEST_TRIGGER_SOURCES = frozenset({
+    'onboarding', 'connect_attach', 'billing_success', 'onboarding_no_card',
+    'initial_scan',
+})
+
+
+def check_first_digest_camp_coverage(db, user_id, parsed_data):
+    """MAJOR: on a user's FIRST digest ONLY, a kid who HAS a camp/school on
+    file but shows ZERO matching ingested content this run.
+
+    Graduates digest_qa_checks.check_camp_coverage — the check itself is not
+    reinvented here, only wired into the pre-send gate for the one scenario
+    this directive is scoped to. check_camp_coverage already:
+      - filters ingested items down to camp-candidate events internally, so
+        an unrelated event can't falsely "cover" a real gap;
+      - matches on token overlap, so word-order variants match ("Camp
+        Ramapo" vs "Ramapo Country Day Camp");
+      - skips any kid with NO camp/school on file entirely (nothing to
+        check coverage against) — count_kids_without_camp is the separate,
+        non-blocking signal for that case, and is not used here.
+
+    GATING bias is the opposite of the check's own ("when unsure, flag
+    missing"): fail OPEN. Any error reading children, calling
+    check_camp_coverage, or reading parsed_data returns [] so a bug in this
+    new check can never cost a real customer her first digest.
+    """
+    try:
+        children = db.get_user_children(user_id) or []
+        if not children:
+            return []
+        pd = parsed_data or {}
+        events = list(pd.get('events') or []) + list(pd.get('action_items') or [])
+        raw = check_camp_coverage(children, events)
+        findings = []
+        for f in raw:
+            if f.check_id not in ('camp_coverage_missing', 'camp_extraction_gap'):
+                continue
+            findings.append(Finding(
+                check_id='first_digest_' + f.check_id, layer='pre_send',
+                severity='major', message=f.message, can_pre_send=True))
+        return findings
+    except Exception as e:
+        print(f'[safety-gate] first-digest coverage check failed open: {e}')
+        return []
 
 
 def digests_paused() -> bool:
@@ -803,16 +870,40 @@ def _send_founder_alert(subject, body):
         return False
 
 
-def _hold_alert_body(user_email, findings, hold_id, user_id, base_url):
+def _is_first_digest_hold(findings) -> bool:
+    """True iff any of these findings came from
+    check_first_digest_camp_coverage (its check_ids are prefixed
+    'first_digest_' — a namespace no other check in this module uses).
+    Drives the alert wording branch below: a first-digest hold reads as
+    "review this new signup," never as "something broke.\""""
+    return any((f.check_id or '').startswith('first_digest_')
+               for f in (findings or []))
+
+
+def _hold_alert_body(user_email, findings, hold_id, user_id, base_url,
+                     is_first_digest=False):
     # Deliberately credential-free: the RELEASE link is HMAC-signed (binds
     # this hold only) and the RE-RUN path is described in words. The
     # ADMIN_KEY must never sit in an inbox.
     release = signed_release_url(base_url, hold_id, user_id)
-    lines = [
-        f'DailyNest held a digest for {user_email} instead of sending it.',
-        '',
-        'Why:',
-        *_reason_lines(findings),
+    if is_first_digest:
+        opening = [
+            f'This is a brand-new customer\'s FIRST digest for {user_email}, '
+            'and it looks like something is missing:',
+            '',
+            *_reason_lines(findings),
+            '',
+            'This is a new-signup quality check, not a system failure — '
+            'take a look before it goes out.',
+        ]
+    else:
+        opening = [
+            f'DailyNest held a digest for {user_email} instead of sending it.',
+            '',
+            'Why:',
+            *_reason_lines(findings),
+        ]
+    lines = opening + [
         '',
         f'RELEASE (send the held email as-is): {release}',
         f'RE-RUN (fresh scan + render): trigger a send for {user_email} '
@@ -865,10 +956,18 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      subject=None, parsed_data=None, recipients=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
-                     render_horizon_date=None):
+                     render_horizon_date=None, trigger_source=None):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
+
+    trigger_source (e.g. 'onboarding', 'scheduled', 'catch_up' — the same
+    values digest_jobs.trigger_source carries): used ONLY to scope the
+    first-digest camp/school coverage check (see
+    check_first_digest_camp_coverage) to a user's actual first digest —
+    every other check/severity/hold path in this function is unaffected by
+    it and unchanged for a regular daily send. None (the default, and what
+    every other existing caller passes) never runs that check.
 
     Verdicts (all logged with the greppable '[safety-gate]' prefix):
       - PASS            -> send; auto-release any stale open hold (a fresh
@@ -908,6 +1007,18 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         except Exception as e:
             print(f'[safety-gate] check check_subject_count_mismatch '
                   f'failed open: {e}')
+        # FIRST-DIGEST CAMP/SCHOOL COVERAGE (founder directive 2026-08-03).
+        # Scoped narrowly to a user's actual FIRST digest — never a nightly
+        # gate on a regular send. See FIRST_DIGEST_TRIGGER_SOURCES +
+        # check_first_digest_camp_coverage. Fail-open: any error here never
+        # blocks a send.
+        try:
+            if (first_digest_coverage_gate_enabled()
+                    and trigger_source in FIRST_DIGEST_TRIGGER_SOURCES):
+                findings.extend(
+                    check_first_digest_camp_coverage(db, user_id, parsed_data))
+        except Exception as e:
+            print(f'[safety-gate] first-digest coverage wiring failed open: {e}')
         result['findings'] = findings
         catastrophic = [f for f in findings if f.severity == 'catastrophic']
         major = [f for f in findings if f.severity == 'major']
@@ -1068,7 +1179,11 @@ def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
         reasons=json.dumps([f.message for f in hold_findings]),
         html=html, subject=subject, text_body=text_body,
         recipients=json.dumps(list(recipients or [])))
-    if strict_major:
+    is_first_digest = _is_first_digest_hold(hold_findings)
+    if is_first_digest:
+        alert_subject = (f"DailyNest held a NEW CUSTOMER'S FIRST digest: "
+                         f'{user_email} — review needed')
+    elif strict_major:
         checks = ', '.join(f.check_id for f in hold_findings)
         alert_subject = (f'DailyNest held a digest (strict mode): '
                          f'{user_email} — {checks}')
@@ -1077,7 +1192,8 @@ def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
                          f'{hold_findings[0].check_id}')
     _send_founder_alert(
         alert_subject,
-        _hold_alert_body(user_email, findings, hold_id, user_id, base_url))
+        _hold_alert_body(user_email, findings, hold_id, user_id, base_url,
+                         is_first_digest=is_first_digest))
     print(f'[safety-gate] HOLD{" (strict)" if strict_major else ""} '
           f'user={user_email} hold_id={hold_id} '
           f'checks={[f.check_id for f in hold_findings]}')
