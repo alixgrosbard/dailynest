@@ -1698,3 +1698,34 @@ def test_one_yes_commits_every_pending_batch(temp_db):
             (uid,)).fetchall()}
     assert 'Email the coach' in tasks
     assert 'Buy cleats' in tasks
+
+
+def test_yes_against_dateless_event_keeps_the_hold_and_asks_for_date(temp_db):
+    """QA finding 2026-08-03: YES against a dateless-EVENT hold consumed
+    the hold while committing nothing (the grounding gate drops a dateless
+    event on re-ingest), silently dropping the item forever with a
+    "Nothing waiting" reply. The hold must survive so her date reply can
+    still rescue it."""
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({'events': [
+        {'title': 'Book Fair', 'date': '', 'child': ''}], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body='book fair coming up', message_sid='SMdl1'), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='YES', message_sid='SMdl2'), temp_db, send_sms=sink)
+    assert result['status'] == 'yes_needs_date'
+    assert 'need a date' in sink.bodies[0]
+    assert temp_db.get_newest_pending_confirm(uid), 'hold must survive'
+    # The date reply still rescues it.
+    date_sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Oct 4', message_sid='SMdl3'), temp_db,
+        send_sms=date_sink)
+    assert result['status'] == 'date_reply_added'
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT title, start_time FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchone()
+    assert row == ('Book Fair', '2026-10-04')

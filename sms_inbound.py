@@ -2573,6 +2573,24 @@ def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result)
             ingest_errored = True
             break
 
+        if not (events or actions):
+            # Nothing from this hold could commit (a dateless EVENT can't
+            # clear the grounding gate). Consuming anyway would silently
+            # burn the item forever, with the reply claiming "nothing
+            # waiting" (QA finding 2026-08-03). Leave the hold intact so
+            # her date reply can still rescue it, and re-ask for the date.
+            _titles = _pending_titles(parsed)
+            if _titles and not consumed_any:
+                _reply(send_sms, user,
+                       (f"I still need a date for {_fit_title(_titles[0], 40)} "
+                        f"before I can add it. Text me the date."),
+                       log, result)
+                _mark_processed(db, owner_uid, sms_id, 'YES',
+                                user.get('phone'))
+                result['status'] = 'yes_needs_date'
+                return result
+            break
+
         db.mark_pending_confirm_consumed(pending.get('id'))
         consumed_any = True
         total_events += events
