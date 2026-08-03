@@ -15,13 +15,98 @@ original string on any exception.
 import re
 
 __all__ = ['dedup_repeated_sentences', 'suppress_sentences_present_in',
-           'title_restatement_norm', 'restates_title']
+           'title_restatement_norm', 'restates_title',
+           'split_sentences', 'is_sentence_shaped']
 
 
 # A sentence splitter that keeps the terminator with the sentence so we can
 # re-join without inventing punctuation. Splits on sentence-final .!? followed
 # by whitespace, and on hard newlines.
 _SENT_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
+
+
+# ---- THE sentence splitter (DESC_SENTENCE_FIDELITY) ------------------------
+# One implementation, shared by every render-time caller that needs to know
+# where one sentence ends and the next begins. Two boundary conditions, both
+# structural:
+#
+#   1. A terminal stop (. ! ? ...) followed by whitespace and a SENTENCE
+#      OPENER: a capital, a digit, a currency symbol, or an opening quote or
+#      bracket. The opener class is the guard that already lived in
+#      digest_sender._split_camp_logistics ("79th St. & Columbus" — the '&'
+#      after 'St.' is not an opener, so no split); currency is in the class
+#      because "Check in 30 min before start. $1,269 total." is two sentences
+#      and gluing them makes the $ amount look like part of the check-in line.
+#   2. ...UNLESS the period belongs to an abbreviation. That lookahead alone
+#      cannot save "Ms. Alvarez", because the following word IS capitalised.
+#      An abbreviation-period is not a sentence boundary, so chunks whose last
+#      word is a title/street abbreviation or a single-letter initial are
+#      re-joined with the chunk that follows.
+#
+# The abbreviation set is deliberately structural, not a content vocabulary:
+# personal titles, street-type abbreviations, and (by SHAPE, no list) any
+# single capital letter used as an initial ("J. Kaplan").
+_SENTENCE_BOUNDARY_RE = re.compile(r'(?<=[.!?…])\s+(?=[A-Z0-9$£€"“\'(])')
+
+_NON_TERMINAL_ABBREV = frozenset("""
+mr mrs ms mx dr prof fr rev sr jr
+st ave rd blvd
+""".split())
+
+_TRAILING_ABBREV_RE = re.compile(r'([A-Za-z]+)\.["\')\]]?\s*$')
+
+# A sentence CLOSES. Anything that does not close is a trailing fragment
+# (the tail the splitter could not terminate: "... this Saturday. RSVP").
+_SENTENCE_CLOSE_RE = re.compile(r'[.!?…]["\')\]]?\s*$')
+
+
+def _ends_with_abbreviation(chunk) -> bool:
+    """True when `chunk`'s final period is an abbreviation period rather than a
+    sentence terminator — a personal/street title, or a single-letter initial."""
+    m = _TRAILING_ABBREV_RE.search(chunk or '')
+    if not m:
+        return False
+    w = m.group(1)
+    if len(w) == 1 and w.isupper():
+        return True          # "J. Kaplan" — shape, not vocabulary
+    return w.lower() in _NON_TERMINAL_ABBREV
+
+
+def split_sentences(text):
+    """Split `text` into sentences and (at most one) trailing fragment.
+
+    Never drops anything: every non-empty chunk of the input comes back, in
+    order, so joining the result loses no content. Whitespace between chunks is
+    normalised to a single space. Fail-open: returns the whole input as one
+    chunk on any error.
+    """
+    try:
+        parts: list = []
+        for raw in _SENTENCE_BOUNDARY_RE.split((text or '').strip()):
+            s = (raw or '').strip()
+            if not s:
+                continue
+            if parts and _ends_with_abbreviation(parts[-1]):
+                parts[-1] = parts[-1] + ' ' + s
+            else:
+                parts.append(s)
+        return parts
+    except Exception:
+        t = (text or '').strip()
+        return [t] if t else []
+
+
+def is_sentence_shaped(s) -> bool:
+    """True when `s` is a SENTENCE rather than a trailing fragment.
+
+    The test is SHAPE, never length. "Wear cleats." / "Cash only." /
+    "No nut products." close with a terminal stop and are real, load-bearing
+    school-email content; "RSVP" (the tail the splitter could not terminate)
+    does not close and is a fragment. Callers use this to decide what may LEAD
+    a rendered line — a fragment is never chosen as the lead, and is never
+    deleted either.
+    """
+    return bool(_SENTENCE_CLOSE_RE.search((s or '').strip()))
 
 
 def _normalize_sentence(s: str) -> str:
