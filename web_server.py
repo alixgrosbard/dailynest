@@ -29915,6 +29915,128 @@ def admin_family_noise_preview(email):
     }
 
 
+@app.route('/admin/family-noise-replay')
+def admin_family_noise_replay():
+    """DRY-RUN A/B: replay ALREADY-HIDDEN 'family_noise' events through the
+    residue classifier under BOTH prompt states (FAMILY_NOISE_SUBJECT_RULE off
+    and on) and diff. No mutation, no send, no un-hide.
+
+    This is the ONLY thing that can size that flag's blast radius: a prompt
+    change cannot be unit-tested, so the offline tests pin prompt identity and
+    flag plumbing only. The go/no-go read is this endpoint's `flips_to_keep`
+    (the over-drops we intend to recover) against `still_dropped` (the
+    alumni-reunion / golf-dinner / Delta / Amex / IKEA class, which MUST stay
+    dropped).
+
+    Already-hidden rows bypass apply_family_noise_guard's early-exit, so the
+    replay calls deterministic_verdict + the residue classifier DIRECTLY.
+    Deterministic drops are reported separately and are unaffected by the flag
+    (they rest on positive evidence and are untouched by this change).
+
+    Usage: /admin/family-noise-replay?key=...&days=60&limit=120[&user=EMAIL]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    try:
+        days = max(1, min(90, int(request.args.get('days', '60'))))
+    except Exception:
+        days = 60
+    try:
+        limit = max(1, min(400, int(request.args.get('limit', '120'))))
+    except Exception:
+        limit = 120
+    db = Database()
+    uid = None
+    email = (request.args.get('user') or '').strip()
+    if email:
+        u = db.get_user_by_email(email)
+        if not u:
+            return {'error': f'User {email} not found'}, 404
+        uid = u['id']
+    rows = db.get_hidden_family_noise_events(days=days, limit=limit, user_id=uid) or []
+    if not rows:
+        return {'days': days, 'rows': 0,
+                'note': 'no hidden family_noise events in this window'}
+
+    from family_filters import (deterministic_verdict, _classify_residue_llm,
+                                build_residue_prompt)
+
+    det_drop, residue = [], []
+    for r in rows:
+        try:
+            v = deterministic_verdict(r, 'event')
+        except Exception:
+            v = 'unsure'
+        (det_drop if v == 'drop' else residue).append((r, v))
+    # 'keep' rows are rows the CURRENT deterministic fences would already spare
+    # — they were hidden by the LLM before a fence was added. Still residue for
+    # reporting purposes, but never re-sent to the model.
+    det_keep = [(r, v) for r, v in residue if v == 'keep']
+    residue = [(r, v) for r, v in residue if v == 'unsure']
+
+    # Explicit per-call prompt-state override, never an os.environ flip: this
+    # process also runs the digest scheduler in threads, so a temporary env
+    # mutation would change a real customer's prompt mid-run.
+    #
+    # Chunked at 40. The classifier answers one '<i>:<keep|drop>' line per item
+    # inside max_tokens=600, and it DISTRUSTS a reply covering under half the
+    # batch (returns keep-all). A single 400-item call would blow that ceiling
+    # and silently report "nothing drops" for both prompts — a replay that
+    # cannot fail is worse than no replay.
+    _CHUNK = 40
+
+    def _verdicts(on: bool):
+        items = [r for r, _ in residue]
+        out = {}
+        for base in range(0, len(items), _CHUNK):
+            part = items[base:base + _CHUNK]
+            v = _classify_residue_llm(part, 'event', subject_rule=on)
+            for j in range(len(part)):
+                out[base + j] = bool(v.get(j, True))
+        return out, build_residue_prompt(items[:1], 'event', subject_rule=on)
+
+    v_off, p_off = _verdicts(False)
+    v_on, p_on = _verdicts(True)
+
+    def _t(r):
+        return ((r.get('title') or '')[:80] + '  ⟨'
+                + str(r.get('source_sender') or '')[:45] + '⟩')
+
+    flips_to_keep, still_dropped, flips_to_drop, kept_by_both = [], [], [], []
+    for i, (r, _) in enumerate(residue):
+        off_keep = bool(v_off.get(i, True))
+        on_keep = bool(v_on.get(i, True))
+        if on_keep and not off_keep:
+            flips_to_keep.append(_t(r))
+        elif not on_keep and not off_keep:
+            still_dropped.append(_t(r))
+        elif not on_keep and off_keep:
+            flips_to_drop.append(_t(r))
+        else:
+            kept_by_both.append(_t(r))
+    return {
+        'days': days, 'user': email or 'ALL',
+        'rows_replayed': len(rows),
+        'prompts_identical': p_off == p_on,
+        'deterministic_drop_unaffected': len(det_drop),
+        'deterministic_keep_now_fenced': len(det_keep),
+        'residue_sent_to_model': len(residue),
+        'flips_to_keep_count': len(flips_to_keep),
+        'still_dropped_count': len(still_dropped),
+        'flips_to_drop_count': len(flips_to_drop),
+        'flips_to_keep': flips_to_keep[:120],
+        'still_dropped': still_dropped[:120],
+        # A row the NEW prompt drops that the old one kept is the alarm case:
+        # this change is only supposed to move drops toward keep.
+        'flips_to_drop': flips_to_drop[:60],
+        'kept_by_both': kept_by_both[:40],
+        'deterministic_drop_sample': [_t(r) for r, _ in det_drop[:40]],
+        'deterministic_keep_sample': [_t(r) for r, _ in det_keep[:40]],
+    }
+
+
 @app.route('/admin/membership-org-preview/<email>')
 def admin_membership_org_preview(email):
     """DRY-RUN: what the membership-org content filter WOULD hide for a user's
@@ -34552,6 +34674,25 @@ _KNOWN_FLAGS = (
     # scanner
     ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
+    # family-noise residue prompt (family_filters.family_noise_subject_rule_
+    # enabled, 2026-08-02). The family_noise guard is 89% of the
+    # unattributed-vs-attributed hide gap and structurally only ever RUNS on
+    # rows we failed to attribute, so its over-drops land exclusively on the
+    # items the founder said must never disappear. ON deletes the
+    # "vague fragments" drop clause, flips the tie-break to KEEP, and replaces
+    # four enumerated institution/format categories with Rail 3's one
+    # child-is-the-subject discriminator. NOT chained: the deterministic
+    # cascade (FAMILY_NOISE_FILTER / FAMILY_NOISE_LLM are its kill switches)
+    # drops regardless. Default OFF = byte-identical prompt. Size it first with
+    # /admin/family-noise-replay.
+    ('FAMILY_NOISE_SUBJECT_RULE', 'bool', None),
+    # The two kill switches the guard above rides on, registered 2026-08-02
+    # alongside it: absent from this registry, /admin/flags could not answer
+    # "is the family-noise guard even running?" — the first question anyone
+    # asks when sizing its 671 drops. Both default ON in main.py
+    # (os.environ.get(..., '1')), so 'killsw' is the honest kind.
+    ('FAMILY_NOISE_FILTER', 'killsw', None),
+    ('FAMILY_NOISE_LLM', 'killsw', 'FAMILY_NOISE_FILTER'),
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
     # Escape hatch out of the Instagram/Facebook webview on the sign-in
     # screen (inapp_browser.handoff_enabled). Default OFF; ?inapp=1 forces

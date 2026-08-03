@@ -937,7 +937,9 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     #     activity-platform sender is kid-relevant even when activity_type was
     #     stored NULL. Live: Meg's Camp Takajo Family rows (stored activity_type
     #     =None) were falling through to the residue LLM, which is prompted to drop
-    #     "vague fragments" — silently losing real camp milestones. Keyed on the
+    #     "vague fragments" (that clause is deleted when FAMILY_NOISE_SUBJECT_RULE
+    #     is on; this fence is belt-and-braces either way) — silently losing real
+    #     camp milestones. Keyed on the
     #     trustworthy SENDER, never the bidirectionally-corrupted column. Runs AFTER
     #     the marketing/promo/package drops above, so a camp PROMO blast still drops;
     #     only genuine camp content is fence-kept.
@@ -958,9 +960,127 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     return 'unsure'
 
 
-def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool]:
+# ---------------------------------------------------------------------------
+# FAMILY_NOISE_SUBJECT_RULE — the residue prompt, in two states.
+#
+# WHY (2026-08-02, unattributed-visibility finding): this filter is the single
+# biggest producer of the unattributed-vs-attributed hide gap (family_noise =
+# 89% of it; 671 events / 49 users in 60d). It is structurally only ever RUN on
+# items we FAILED to attribute (see the immunity gate in
+# apply_family_noise_guard) — so every over-drop here lands exclusively on the
+# rows the founder said must never disappear: "not being able to assign a kid to
+# an event should never make the event go away."
+#
+# THE PRINCIPLE: a drop must rest on POSITIVE EVIDENCE that the item is noise.
+# Absence of a kid signal, and failure to understand an item, are not evidence.
+# (Same rule as "a rescue credential must be evidence" in the attribution work.)
+#
+# The OFF prompt broke that principle in three places:
+#   1. it dropped "vague, uninformative fragments" — hiding an item BECAUSE WE
+#      COULD NOT UNDERSTAND IT. Measured casualties: "Outside The Box: First
+#      class", "BetterPlayer Weekly Practices End", and by its own examples
+#      "Final session", "Term 2 starts", "First week".
+#   2. its tie-break resolved ambiguity toward DROP.
+#   3. it enumerated INSTITUTIONS and FORMATS (museum / gallery / concert /
+#      bookstore / library programs, festivals, tournament circuits, retail-brand
+#      store parties) with no child-subject discriminator — the exact defect Rail
+#      3 was written to fix in the judge. Casualties: "Wreck it, Rex! at Hampton
+#      Library", "Fairy Princess Play Date", "Ice Cream with the Ice Queen".
+# ON deletes all three and replaces (3) with Rail 3's one general discriminator.
+# Net rule count goes DOWN.
+#
+# The deterministic cascade (deterministic_verdict) is untouched in both states:
+# marketing-domain, promo-title, package-pickup and broadcaster drops already
+# rest on positive evidence, and the adult-life / promotions drop clauses stay
+# in the prompt so the alumni-reunion / golf-dinner / Delta / Amex / IKEA class
+# still drops.
+#
+# Read at call time. OFF = byte-identical prompt (pinned in
+# tests/test_family_noise_subject_rule.py). Rollback: unset the env var.
+
+_RESIDUE_PROMPT_HEAD_OFF = (
+    "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
+    "For EACH numbered item decide KEEP or DROP.\n"
+    "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
+    "sports/arts/activities, playdates, kid parties, child medical/care, and school "
+    "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
+    "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
+    "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
+    "planning meetings); cultural-institution events for a general audience "
+    "(museum / gallery / concert / bookstore / library programs, festivals); adult or "
+    "'open' tournament CIRCUITS (a chess 'Open'/championship series for a general/adult "
+    "field — but KEEP a kids'/youth/under-age event); retail-brand store events & parties "
+    "(store craft/painting/tea 'parties' that are really marketing); promotions "
+    "and membership/loyalty notices; and vague, uninformative fragments that are not a "
+    "concrete dated child event (e.g. 'First week', 'Cupcake pickup', 'Final session', "
+    "'Term 2 starts', 'Full season', 'Program A').\n"
+    "When unsure: KEEP a concrete, specific child event; DROP an adult-sounding, generic, "
+    "or vague item.\n\n"
+)
+
+_RESIDUE_PROMPT_HEAD_ON = (
+    "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
+    "For EACH numbered item decide KEEP or DROP.\n"
+    "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
+    "sports/arts/activities, playdates, kid parties, child medical/care, and school "
+    "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
+    "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
+    "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
+    "planning meetings); and promotions and membership/loyalty notices.\n"
+    "THE PARENT IS THE ADDRESSEE; THE CHILD IS THE SUBJECT. Nearly all kid mail is "
+    "addressed to the parent: the parent is the registrant, the payer, the account holder, "
+    "the one who RSVPs. Being addressed to the parent NEVER makes an item adult. An item is "
+    "adult ONLY when the parent (or another adult) is the SUBJECT of the thing itself. If "
+    "the thing that happens is done BY or FOR a child, it is kid content no matter which "
+    "institution sends it or who it is addressed to.\n"
+    "When unsure, KEEP. Drop only when an ADULT is plainly the subject; an item you cannot "
+    "characterize is not grounds to drop it.\n\n"
+)
+
+_RESIDUE_PROMPT_TAIL = (
+    "\n\nReply with ONLY one line per item in the form '<index>:<keep|drop>', nothing else."
+)
+
+
+def family_noise_subject_rule_enabled() -> bool:
+    """FAMILY_NOISE_SUBJECT_RULE — default OFF, read at call time so a Render
+    env flip takes effect on the next digest run, no redeploy. Fail-open to OFF
+    (the byte-identical legacy prompt)."""
+    try:
+        return (os.environ.get('FAMILY_NOISE_SUBJECT_RULE', '') or '') \
+            .strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:  # noqa: BLE001 — fail-open OFF
+        return False
+
+
+def build_residue_prompt(residue: List[Dict], item_kind: str,
+                         subject_rule: Optional[bool] = None) -> str:
+    """The exact prompt string sent to the model. Pure, so the OFF-state
+    byte-identity can be pinned in a test without a model call.
+
+    `subject_rule` FORCES a prompt state for the A/B replay
+    (/admin/family-noise-replay). None = read the env flag at call time, which
+    is what the pipeline always does. The override exists so the replay never
+    has to mutate os.environ — this process also runs the digest scheduler in
+    threads, and a temporary env flip would change a real customer's prompt
+    mid-run."""
+    lines = []
+    for i, it in enumerate(residue):
+        t = _title_of(it, item_kind)[:140]
+        at = str(it.get('activity_type') or '').strip().lower() or '?'
+        snd = str(it.get('source_sender') or it.get('sender') or '')[:60]
+        lines.append(f"{i}. title={t!r} type={at} sender={snd!r}")
+    on = family_noise_subject_rule_enabled() if subject_rule is None else bool(subject_rule)
+    head = _RESIDUE_PROMPT_HEAD_ON if on else _RESIDUE_PROMPT_HEAD_OFF
+    return head + "\n".join(lines) + _RESIDUE_PROMPT_TAIL
+
+
+def _classify_residue_llm(residue: List[Dict], item_kind: str,
+                          subject_rule: Optional[bool] = None) -> Dict[int, bool]:
     """Return {index_in_residue: keep_bool}. Bias to KEEP. Fail-open: on ANY
-    error (no key, API failure, parse mismatch) returns keep=True for all."""
+    error (no key, API failure, parse mismatch) returns keep=True for all.
+    `subject_rule` is the replay-only prompt-state override (see
+    build_residue_prompt); the pipeline never passes it."""
     keep_all = {i: True for i in range(len(residue))}
     if not residue:
         return {}
@@ -970,33 +1090,7 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str) -> Dict[int, bool
     try:
         import anthropic
         client = anthropic.Anthropic(api_key=api_key)
-        lines = []
-        for i, it in enumerate(residue):
-            t = _title_of(it, item_kind)[:140]
-            at = str(it.get('activity_type') or '').strip().lower() or '?'
-            snd = str(it.get('source_sender') or it.get('sender') or '')[:60]
-            lines.append(f"{i}. title={t!r} type={at} sender={snd!r}")
-        prompt = (
-            "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
-            "For EACH numbered item decide KEEP or DROP.\n"
-            "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
-            "sports/arts/activities, playdates, kid parties, child medical/care, and school "
-            "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
-            "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
-            "fitness/yoga/bootcamp/'wine down', happy hours/mixers, fundraisers/galas, work or "
-            "planning meetings); cultural-institution events for a general audience "
-            "(museum / gallery / concert / bookstore / library programs, festivals); adult or "
-            "'open' tournament CIRCUITS (a chess 'Open'/championship series for a general/adult "
-            "field — but KEEP a kids'/youth/under-age event); retail-brand store events & parties "
-            "(store craft/painting/tea 'parties' that are really marketing); promotions "
-            "and membership/loyalty notices; and vague, uninformative fragments that are not a "
-            "concrete dated child event (e.g. 'First week', 'Cupcake pickup', 'Final session', "
-            "'Term 2 starts', 'Full season', 'Program A').\n"
-            "When unsure: KEEP a concrete, specific child event; DROP an adult-sounding, generic, "
-            "or vague item.\n\n"
-            + "\n".join(lines)
-            + "\n\nReply with ONLY one line per item in the form '<index>:<keep|drop>', nothing else."
-        )
+        prompt = build_residue_prompt(residue, item_kind, subject_rule=subject_rule)
         resp = client.messages.create(
             model=_MODEL, max_tokens=600, temperature=0,
             messages=[{"role": "user", "content": prompt}],
@@ -1029,7 +1123,15 @@ def apply_family_noise_guard(
     it['_filter_reason']='family_noise'. Only Family-attributed items are
     candidates; kid-attributed items are always kept. Items already marked
     hidden (hidden_at set) are kept here (caller handles them) so the LLM never
-    re-classifies an already-decided row. Fail-open."""
+    re-classifies an already-decided row. Fail-open.
+
+    Every filtered item also carries it['_family_noise_path'] =
+    'deterministic' | 'llm' (measurement, 2026-08-02). Both paths write the same
+    hidden_reason string 'family_noise' — which is matched EXACTLY at
+    database.py:_reason_is_floored, so a sub-reason would break that check —
+    leaving us unable to size which path produced a drop. The caller logs the
+    path via db.log_quality_event(kind='family_noise_path'). Advisory only: no
+    read path consumes this key."""
     items = items or []
     kept: List[Dict] = []
     candidates: List[Dict] = []  # Family items needing a verdict
@@ -1048,6 +1150,7 @@ def apply_family_noise_guard(
                 it.get('source_subject') or it.get('source_subject_full') or '',
         ):
             it['_filter_reason'] = 'family_noise'
+            it['_family_noise_path'] = 'deterministic'
             deterministic_drops.append(it)
             continue
         # kid-attributed OR already-hidden → not our business here. (Grouping
@@ -1061,6 +1164,7 @@ def apply_family_noise_guard(
             kept.append(it)
         elif v == 'drop':
             it['_filter_reason'] = 'family_noise'
+            it['_family_noise_path'] = 'deterministic'
             deterministic_drops.append(it)
         else:
             candidates.append(it)
@@ -1077,5 +1181,6 @@ def apply_family_noise_guard(
                     kept.append(it)
                 else:
                     it['_filter_reason'] = 'family_noise'
+                    it['_family_noise_path'] = 'llm'
                     filtered.append(it)
     return kept, filtered

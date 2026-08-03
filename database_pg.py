@@ -9758,6 +9758,44 @@ class PostgresDatabase:
             print(f"[DB] get_hidden_judge_relevance_rows (actions) failed: {e}")
         return out
 
+    def get_hidden_family_noise_events(self, days: int = 60, limit: int = 800,
+                                       user_id: str = None) -> list:
+        """Mirrors database.py — currently-hidden EVENTS with hidden_reason
+        exactly 'family_noise', for the FAMILY_NOISE_SUBJECT_RULE A/B replay."""
+        from database import judge_hide_window_start
+        out = []
+        since = judge_hide_window_start(days)
+        if not since:
+            return out
+        _uf = " AND user_id = %s" if user_id else ""
+        _args = [since] + ([user_id] if user_id else []) + [int(limit)]
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    f"""SELECT event_id, title, child_name, source_sender,
+                              source_subject, description, activity_type,
+                              start_time, user_id, hidden_at
+                       FROM pending_events
+                       WHERE hidden_reason = 'family_noise'
+                         AND hidden_at IS NOT NULL AND hidden_at >= %s
+                         AND dismissed_at IS NULL{_uf}
+                       ORDER BY hidden_at DESC LIMIT %s""",
+                    _args)
+                for r in cursor.fetchall():
+                    out.append({'event_id': r['event_id'], 'title': r['title'],
+                                'child_name': r['child_name'],
+                                'source_sender': r['source_sender'],
+                                'source_subject': r['source_subject'],
+                                'description': r['description'],
+                                'activity_type': r['activity_type'],
+                                'start_time': r['start_time'],
+                                'user_id': r['user_id'],
+                                'hidden_at': r['hidden_at']})
+        except Exception as e:
+            print(f"[DB] get_hidden_family_noise_events failed: {e}")
+        return out
+
     def get_oldest_judge_relevance_hidden_at(self, user_id: str = None) -> str:
         """Mirrors database.py: the earliest hidden_at across currently-hidden,
         non-dismissed 'judge_relevance' rows, window ignored. '' when none.
