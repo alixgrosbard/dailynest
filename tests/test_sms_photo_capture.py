@@ -1036,6 +1036,12 @@ def test_undated_items_sort_last():
 # ---- long lists: confirm the count, don't recite (founder 2026-07-28) ------
 
 def test_long_list_summarizes_instead_of_reciting():
+    """An EVENT always leads over an action item, even one with an earlier
+    date (founder incident 2026-08-02: pure soonest-date-wins named an
+    Oct 16 order-form deadline ahead of the Oct 17 Fall Harvest Festival it
+    was actually about -- an event is stronger proof of correct capture
+    than an administrative deadline). Was 'Mon Aug 3' (the action item)
+    before that fix; now the soonest EVENT leads."""
     parsed = {'events': [
         {'title': 'Visiting Day - Riverside Day Camp', 'date': '2026-08-09'},
         {'title': 'Color War - Riverside Day Camp', 'date': '2026-08-11'},
@@ -1046,8 +1052,7 @@ def test_long_list_summarizes_instead_of_reciting():
         'schedule_changes': [], 'items_to_bring': []}
     body = sms_inbound._added_reply(parsed, 'America/New_York')
     assert 'added 4 things' in body
-    # The SOONEST is named so a wrong date is still catchable.
-    assert 'Mon Aug 3' in body
+    assert 'Visiting Day' in body
     assert 'Color War' not in body
     assert len(body) <= 160
 
@@ -1060,6 +1065,209 @@ def test_short_list_still_names_every_item():
     body = sms_inbound._added_reply(parsed, 'America/New_York')
     assert 'cupcakes' in body and 'brownies' in body
     assert 'things' not in body
+
+
+# ---------------------------------------------------------------------------
+# Holistic scenario sweep, 2026-08-03 (founder: "think about various
+# scenarios a parent would experience... fix it before it's flagged").
+# Each test below is a distinct real-world shape an SMS/photo capture can
+# take; together they pin the three defect classes found in the Fall
+# Harvest Festival incident (event deleted by over-eager dedup, wrong lead
+# item, inflated count) against every plausible variant, not just the one
+# screenshot that surfaced them.
+# ---------------------------------------------------------------------------
+
+def test_lead_selection_falls_back_when_there_are_no_events_at_all():
+    """An events-free batch (just to-dos) must still pick a sensible lead
+    -- the event-priority rule must never leave 'First up' empty just
+    because there happen to be no events this time."""
+    parsed = {'events': [], 'schedule_changes': [], 'items_to_bring': [],
+              'action_items': [
+                  {'task': 'Return the medication form',
+                   'deadline': '2026-08-03'},
+                  {'task': 'Pay the balance', 'deadline': '2026-08-05'},
+                  {'task': 'RSVP for the trip', 'deadline': '2026-08-01'},
+                  {'task': 'Sign the waiver', 'deadline': '2026-08-10'}]}
+    body = sms_inbound._added_reply(parsed, 'America/New_York')
+    assert 'added 4 things' in body
+    assert 'Sign the waiver' not in body
+    assert 'RSVP for the trip' in body    # soonest deadline, Aug 1
+
+
+def test_lead_selection_picks_soonest_among_multiple_events():
+    """All-events batch: lead is the earliest event, not just any event."""
+    parsed = {'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+              'events': [
+                  {'title': 'Color War', 'date': '2026-08-11'},
+                  {'title': 'Visiting Day', 'date': '2026-08-09'},
+                  {'title': 'Last Day of Camp', 'date': '2026-08-14'},
+                  {'title': 'Talent Show', 'date': '2026-08-12'}]}
+    body = sms_inbound._added_reply(parsed, 'America/New_York')
+    assert 'Visiting Day' in body
+    assert 'Color War' not in body and 'Talent Show' not in body
+
+
+def test_event_survives_when_an_unrelated_action_item_mentions_its_name():
+    """Generalizes the Fall Harvest Festival incident beyond that one
+    flyer: ANY event whose name is echoed inside a longer, genuinely
+    different action item must survive the collapse."""
+    parsed = {
+        'events': [{'title': 'Back to School Night', 'date': '2026-09-10'}],
+        'action_items': [
+            {'task': 'Buy a folder and pencils for Back to School Night '
+                     'sign-in table', 'deadline': '2026-09-10'}],
+        'schedule_changes': [], 'items_to_bring': [],
+    }
+    dropped = sms_inbound._collapse_cross_bucket_dupes(parsed)
+    assert dropped == 0
+    assert len(parsed['events']) == 1
+    assert parsed['events'][0]['title'] == 'Back to School Night'
+
+
+def test_high_urgency_deadline_still_loses_the_lead_to_a_low_stakes_event():
+    """Documents a deliberate, known tradeoff (not a bug): once a batch is
+    big enough to summarize (>3 items), an EVENT always leads over an
+    action item for 'first up', even a high-urgency one. A parent who
+    wants to be sure a MEDICATION FORM specifically isn't missed still
+    sees it named in the digest -- it just isn't the headline of the
+    confirmation text. If this tradeoff ever needs revisiting (e.g.
+    urgency-aware lead selection), this test is where that design
+    conversation should start. (With <=3 items every one is named
+    individually and this tradeoff doesn't arise -- see
+    test_short_list_still_names_every_item.)"""
+    parsed = {
+        'events': [{'title': 'Visiting Day', 'date': '2026-08-09'}],
+        'action_items': [
+            {'task': 'Submit signed medication form', 'deadline': '2026-08-03',
+             'urgency': 'high'},
+            {'task': 'Pack sunscreen', 'deadline': '2026-08-08',
+             'urgency': 'low'},
+            {'task': 'RSVP headcount', 'deadline': '2026-08-07',
+             'urgency': 'low'}],
+        'schedule_changes': [], 'items_to_bring': [],
+    }
+    body = sms_inbound._added_reply(parsed, 'America/New_York')
+    assert 'added 4 things' in body
+    assert 'Visiting Day' in body
+    assert 'medication form' not in body.lower()
+
+
+def test_count_override_never_exceeds_or_understates_what_actually_landed():
+    """Direct unit coverage of the n_override plumbing: the displayed
+    count must be whatever the DB truly stored, regardless of how many
+    items the pre-insert dict still lists."""
+    parsed = {'events': [
+        {'title': 'A', 'date': '2026-08-09'}, {'title': 'B', 'date': '2026-08-10'},
+        {'title': 'C', 'date': '2026-08-11'}, {'title': 'D', 'date': '2026-08-12'}],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': []}
+    body = sms_inbound._added_reply(parsed, 'America/New_York', n_override=2)
+    assert 'added 2 things' in body
+    assert 'added 4 things' not in body
+
+
+def test_yes_confirm_path_also_reports_the_true_stored_count(temp_db):
+    """The count fix must apply on the YES-confirm branch too, not just
+    the direct-commit branch -- a held multi-item batch where the DB's
+    own fuzzy dedup silently absorbs one item into another must still
+    report an accurate count once she replies YES."""
+    uid = _opted_in_user(temp_db)
+    parser = _FakeParser({
+        'events': [],
+        'action_items': [
+            {'task': 'Submit picture retake order form',
+             'deadline': '2026-10-16', 'urgency': 'medium'},
+            {'task': 'Submit picture retake order form if your child '
+                     'wants a redo', 'deadline': '2026-10-16',
+             'urgency': 'medium'},
+            {'task': 'Sign up for the bake sale', 'deadline': '2026-08-01',
+             'urgency': 'low'}]})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='', num_media=1, message_sid='SMyesdup',
+                media_url='https://mcs.us1.twilio.com/Content/MEyd',
+                media_ctype='image/png'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink,
+        fetch_media=lambda u, c: (_image('convo_early_dismissal.png'),
+                                  'image/png'),
+        ocr=lambda b, c: BAKE_SALE_OCR)
+    assert result['status'] == 'confirm_asked'
+    yes_sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body='YES', message_sid='SMyesdupconfirm'), temp_db,
+        send_sms=yes_sink)
+    reply = yes_sink.bodies[0]
+    with temp_db._connection() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert n == 2, f'the near-duplicate must be absorbed, not double-stored: {n}'
+    if 'things' in reply:
+        assert 'added 2 things' in reply, reply
+    else:
+        assert reply.count('Submit picture retake order form') <= 1, reply
+
+
+def test_fall_harvest_festival_incident_end_to_end(temp_db):
+    """The frozen regression for the exact founder capture (2026-08-02,
+    WhatsApp screenshot forwarded via SMS). Pins all three defects at
+    once: the event must survive collapse, the count must match what's
+    truly in the digest, and the event must lead -- not the Oct 16
+    order-form deadline."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    body = (
+        "Priya Patel\n\nLINCOLN ELEMENTARY PTA\nFall Harvest Festival\n"
+        "Saturday, October 17th\n4:00 - 6:30 PM - School Yard\n\n"
+        "Hi all! Flyer went home in backpacks today. Bring the kids Sat "
+        "Oct 17, 4-6:30pm - pumpkin decorating, cake walk, food trucks. "
+        "They still need 3 volunteers for the dunk tank 3-4pm if "
+        "anyone's free!\n\nPriya Patel\nAlso heads up - picture retake day "
+        "got moved to that same week, Thurs Oct 22. Order forms are due "
+        "the Friday before (Oct 16) if your kid wants a redo.")
+    parsed = {
+        'action_items': [
+            {'child': 'Family', 'deadline': '2026-10-16',
+             'task': 'Submit picture retake order form', 'urgency': 'medium'},
+            {'child': 'Jack,Lucie', 'deadline': '2026-10-16',
+             'task': 'Submit picture retake order form if your child '
+                     'wants a redo', 'urgency': 'medium'},
+            {'child': 'Jack,Lucie', 'deadline': '2026-10-17',
+             'task': 'Sign up to volunteer for dunk tank (3-4 PM) at Fall '
+                     'Harvest Festival if available - 2 slots still needed',
+             'urgency': 'low'},
+        ],
+        'events': [
+            {'all_day': False, 'child': 'Family', 'date': '2026-10-17',
+             'title': 'Fall Harvest Festival'},
+            {'all_day': False, 'child': 'Jack,Lucie', 'date': '2026-10-17',
+             'title': "Dunk tank volunteer slot (Jack's dad)"},
+            {'all_day': True, 'child': 'Family', 'date': '2026-10-22',
+             'title': 'Picture retake day'},
+        ],
+        'schedule_changes': [
+            {'change': 'Picture retake day moved to Thu Oct 22 (same week '
+                      'as Fall Harvest Festival)', 'child': 'Family',
+             'date': '2026-10-22', 'new_time': ''},
+        ],
+        'items_to_bring': [],
+    }
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body=body, message_sid='SMfallharvest'), temp_db,
+        parser_factory=lambda u, d: _FakeParser(parsed), send_sms=sink)
+    assert result['status'] == 'added'
+    reply = sink.bodies[0]
+
+    with temp_db._connection() as conn:
+        events = conn.execute(
+            "SELECT title FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchall()
+    titles = [e[0] for e in events]
+    assert 'Fall Harvest Festival' in titles, (
+        f"the actual event must survive -- got {titles}")
+    assert 'Fall Harvest Festival' in reply, reply
+    assert 'order form' not in reply.lower(), (
+        f"the order-form deadline must not lead over the event: {reply}")
 
 
 def test_extraction_bench_fails_when_dates_are_missing():

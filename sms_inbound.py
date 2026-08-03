@@ -1264,8 +1264,18 @@ def _collapse_cross_bucket_dupes(parsed: dict) -> int:
             dates_agree = (not a[3] or not b[3] or a[3] == b[3])
             # (i) a is a restatement of b when a's words are contained in
             # b's and b is the richer phrasing ("Cupcakes" inside "Bring
-            # cupcakes for the bake sale").
-            if a[2] < b[2] and a[4] < b[4] and dates_agree:
+            # cupcakes for the bake sale"). Scoped to items_to_bring as the
+            # shorter side ONLY (founder incident 2026-08-02): a longer
+            # action_item that merely MENTIONS an event's name as context
+            # ("Sign up to volunteer... at Fall Harvest Festival") is not a
+            # restatement of that event -- it's a different fact that
+            # happens to reference it. The unscoped version deleted "Fall
+            # Harvest Festival" outright because its 3 words all appeared
+            # inside the longer, unrelated dunk-tank action item. A bring
+            # item ("Cupcakes") never carries an independent fact the way
+            # an event or another action does, so it alone is safe to fold.
+            if (a[2] < b[2] and a[4] < b[4] and dates_agree
+                    and a[0] == 'items_to_bring'):
                 drop.add((a[0], a[1]))
                 break
             # (ii) An EVENT and its own SCHEDULE_CHANGE on the same date are
@@ -1436,16 +1446,82 @@ def _name_all(parsed: dict, tz_name: str = None, limit: int = 8) -> str:
 NAME_EVERY_ITEM_UP_TO = 3
 
 
-def _added_reply(parsed: dict, tz_name: str = None) -> str:
-    n = _count_items(parsed)
-    if n > NAME_EVERY_ITEM_UP_TO:
-        # Name the SOONEST one so she can spot a wrong date immediately,
-        # and count the rest. The digest carries the detail.
-        rows = _dated_items_listing(parsed, tz_name)
+def _count_stored_by_source(db, user_id, source_id, log=None) -> int:
+    """TRUE count of rows actually persisted for one inbound message,
+    queried straight from the DB rather than trusted from the pre-insert
+    parsed dict. A dedup layer (cross-bucket collapse here, or the DB's
+    own fuzzy-dedup inside add_action_item) can silently absorb an item
+    into an existing row -- the parsed dict has no way to know that
+    happened, so counting IT overstates what she actually got. Fail-open
+    to None (caller keeps its old, over-claiming wording) rather than
+    wrongly saying nothing was added."""
+    try:
+        with db._connection() as _c:
+            return (
+                _c.execute("SELECT COUNT(*) FROM pending_events "
+                           "WHERE user_id = ? AND source_email_id = ?",
+                           (user_id, source_id)).fetchone()[0]
+                + _c.execute("SELECT COUNT(*) FROM action_items "
+                             "WHERE user_id = ? AND source_email_id = ?",
+                             (user_id, source_id)).fetchone()[0])
+    except Exception as e:                            # noqa: BLE001
+        if log:
+            log(f"newly-stored check failed (non-fatal): {type(e).__name__}: {e}")
+        return None
+
+
+def _dated_items_listing_by_kind(parsed: dict, tz_name: str = None) -> list:
+    """[(title, iso_date, is_event)] for every item that carries a date.
+
+    is_event distinguishes the 'events' bucket for lead-selection priority.
+    Founder screenshot 2026-08-02: an Oct 16 order-form deadline (an
+    action_item) was named "First up" ahead of the Oct 17 Fall Harvest
+    Festival (an event) it was actually about -- pure date-sort has no
+    concept of which item she was actually told about. An event is always
+    more reassuring proof of correct capture than an administrative
+    deadline, so it leads regardless of which sorts earlier."""
+    out = []
+    for key, text_fields, date_field, is_event in (
+            ('events', ('title', 'event', 'name'), 'date', True),
+            ('schedule_changes', ('change', 'title'), 'date', False),
+            ('action_items', ('task', 'title'), 'deadline', False),
+            ('items_to_bring', ('item', 'title'), 'deadline', False)):
+        for it in (parsed.get(key) or []):
+            if not isinstance(it, dict):
+                continue
+            title = next((it.get(f) for f in text_fields
+                          if (it.get(f) or '').strip()), '') or ''
+            d = (it.get(date_field) or '').strip()
+            if title and d:
+                out.append((title.strip(), d, is_event))
+    return out
+
+
+def _added_reply(parsed: dict, tz_name: str = None,
+                 n_override: int = None) -> str:
+    raw_n = _count_items(parsed)
+    n = n_override if n_override is not None else raw_n
+    # If the true stored count disagrees with what the pre-insert dict
+    # lists, naming every item by name is unsafe: a DB-level dedup layer
+    # (add_action_item's fuzzy match, e.g.) can silently absorb one item
+    # into an existing row with no way for this dict to know which one.
+    # Fall back to the honest count+lead phrasing rather than an
+    # "Added: A, B, C" enumeration that claims completeness it can't back
+    # up (founder incident 2026-08-02: exactly this drift undercounted a
+    # duplicate-absorbed action item).
+    _count_disagrees = n_override is not None and n_override != raw_n
+    if n > NAME_EVERY_ITEM_UP_TO or _count_disagrees:
+        # Name the lead item so she can spot a wrong date immediately, and
+        # count the rest. The digest carries the detail. An EVENT always
+        # leads over an action item/deadline when both exist -- it's what
+        # she was actually told about, not administrative fallout of it.
+        rows = _dated_items_listing_by_kind(parsed, tz_name)
         soonest = ''
         if rows:
-            rows = sorted(rows, key=lambda r: _sortable_date(r[1]))
-            title, d = rows[0]
+            event_rows = [r for r in rows if r[2]]
+            lead_pool = sorted(event_rows or rows,
+                               key=lambda r: _sortable_date(r[1]))
+            title, d, _is_event = lead_pool[0]
             soonest = (f"{_sms_phrase(title)} "
                        f"{_friendly_date(d, tz_name)}").strip()
         if soonest:
@@ -2096,21 +2172,7 @@ def _process_inbound_sms(params: dict, db, *,
     # (founder question 2026-07-30; the dedup itself is correct, the reply
     # was the lie). Ground truth: count rows carrying THIS message's
     # source id. Zero means everything was already known.
-    _newly_stored = None
-    try:
-        with db._connection() as _c:
-            _newly_stored = (
-                _c.execute("SELECT COUNT(*) FROM pending_events "
-                           "WHERE user_id = ? AND source_email_id = ?",
-                           (owner_uid, sms_id)).fetchone()[0]
-                + _c.execute("SELECT COUNT(*) FROM action_items "
-                             "WHERE user_id = ? AND source_email_id = ?",
-                             (owner_uid, sms_id)).fetchone()[0])
-    except Exception as e:                            # noqa: BLE001
-        # Fail-open: if we can't tell, keep the old (over-claiming) wording
-        # rather than wrongly telling her nothing was added.
-        log(f"newly-stored check failed (non-fatal): {type(e).__name__}: {e}")
-        _newly_stored = None
+    _newly_stored = _count_stored_by_source(db, owner_uid, sms_id, log)
 
     if (events or actions) and _newly_stored == 0 and not has_held:
         # Everything she sent was already in her digest. Say so — that's
@@ -2130,13 +2192,13 @@ def _process_inbound_sms(params: dict, db, *,
             # (2026-07-27).
             _held_listing = _name_all(held, _tz)
             _reply(send_sms, user,
-                   f"{_added_reply(grounded, _tz)} "
+                   f"{_added_reply(grounded, _tz, n_override=_newly_stored)} "
                    f"Also waiting: {_held_listing}. Reply YES to add "
                    f"{'those' if _count_items(held) > 1 else 'that'} too.",
                    log, result)
         else:
             _reply(send_sms, user,
-                   _added_reply(grounded, _tz)
+                   _added_reply(grounded, _tz, n_override=_newly_stored)
                    + _kid_question(db, owner_uid, grounded),
                    log, result)
         result['status'] = 'added'
@@ -2336,7 +2398,9 @@ def _handle_yes(db, user, owner_uid, message_sid, sms_id, send_sms, log, result)
     _mark_processed(db, owner_uid, sms_id, 'YES', user.get('phone'))
 
     if events or actions:
-        _reply(send_sms, user, _added_reply(parsed), log, result)
+        _yes_stored = _count_stored_by_source(db, owner_uid, held_source, log)
+        _reply(send_sms, user,
+              _added_reply(parsed, n_override=_yes_stored), log, result)
         result['status'] = 'yes_added'
     else:
         _reply(send_sms, user, REPLY_YES_NOTHING, log, result)
