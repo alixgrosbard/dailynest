@@ -2065,6 +2065,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
                               headline_lead: str = None,
                               headline_em: str = None,
                               intro_line: str = None,
+                              intro_line_2: str = None,
                               closing_line: str = None,
                               cta_label: str = None,
                               cta_url: str = None,
@@ -2089,6 +2090,11 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
         headline_em = "A quick check before it starts."
     if intro_line is None:
         intro_line = _grade_advance_intro(bool(kid_block_html))
+    intro_2_html = (
+        '<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+        'line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">'
+        + intro_line_2 + '</p>'
+    ) if intro_line_2 else ''
     return f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2131,6 +2137,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
           {intro_line}
         </p>
+        {intro_2_html}
 
         {kid_block_html}
         {unknown_para_html}
@@ -2167,6 +2174,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
 
 def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
                               settings_url: str, intro: str = None,
+                              intro_2: str = '',
                               closing_line: str = None,
                               extras_text: str = '',
                               cta_label_text: str = None,
@@ -2174,12 +2182,16 @@ def _build_grade_advance_text(first_name: str, text_lines, unknown_para_text,
     """Plain-text fallback for the grade-advance email. No em-dashes.
 
     `intro` defaults to the September grade-advance opener; the early
-    fall-check email passes its own."""
+    fall-check email passes its own. `intro_2` is an optional second
+    paragraph (empty string = no-op, byte-identical to before)."""
     safe_first = first_name or 'there'
     if intro is None:
         intro = _grade_advance_intro(bool(text_lines))
     body = "\n".join(text_lines) if text_lines else ''
     parts = [f"Hi {safe_first},", "", intro, ""]
+    if intro_2:
+        parts.append(intro_2)
+        parts.append("")
     if body:
         parts.append(body)
         parts.append("")
@@ -2245,10 +2257,12 @@ FALL_CHECK_SUBJECT = "The school email avalanche is coming. One quick check firs
 
 FALL_CHECK_INTRO = (
     "Believe it or not, summer is almost over, and the back-to-school email "
-    "avalanche is about to start. Supply lists, forms, picture day, early "
-    "dismissals, all at once. We will read every one of them for you, as "
-    "long as we have your kids right. Thirty seconds now saves a season of "
-    "things landing under the wrong name:")
+    "avalanche is already starting. Phase-in schedules, holiday lists, "
+    "forms, picture day, all at once.")
+
+FALL_CHECK_INTRO_2 = (
+    "We need to confirm your kid's new grade and make sure they haven't "
+    "switched schools. Here's what we have:")
 
 
 # Surfaces named in the fall-check email. Every URL here was verified live
@@ -2265,17 +2279,18 @@ FALL_CHECK_UPLOAD_URL = 'https://dailynest.io/upload'
 FALL_CHECK_ADD_CHILD_URL = 'https://dailynest.io/settings/children#add-child'
 
 FALL_CHECK_EDIT_LINE_TEXT = (
-    "Adding a school, fixing a name, or adding another kid takes thirty "
-    "seconds: " + FALL_CHECK_EDIT_URL)
+    "Click here if anything looks wrong and edit in your dashboard: "
+    + FALL_CHECK_EDIT_URL)
 
 FALL_CHECK_EXTRAS_TEXT = (
     "We spent the summer making the digest itself sharper, and building a "
     "way to capture things that never show up as an email at all.\n\n"
-    "New: text us anything you want to remember. Text reminders the "
-    "evening before something needs you. And send DailyNest a photo of "
-    "a flyer, a screenshot of the parent WhatsApp thread, or anything "
-    "else you don't want to forget, and it lands in your digest. Opt "
-    "in on your dashboard: "
+    "Text us\n"
+    "Text reminders are sent to you the evening before something needs "
+    "you. And you can now send DailyNest a photo of a flyer, a "
+    "screenshot of the parent WhatsApp thread, or anything else you "
+    "don't want to forget, and it lands in your digest. Opt in on "
+    "your dashboard: "
     + FALL_CHECK_SMS_URL + "\n\n"
     "Upload the calendar they never emailed you. The paper year-at-a-"
     "glance from the folder, the class list PDF, the sports schedule. "
@@ -2318,8 +2333,8 @@ def _fall_check_edit_line_html() -> str:
         '<p style="font-family:Nunito,sans-serif;font-size:13.5px;'
         'line-height:1.5;margin:2px 0 8px 0;">'
         '<a href="' + FALL_CHECK_EDIT_URL + '" style="color:#4A7AE5;'
-        'font-weight:700;text-decoration:none;">Adding a school, fixing a '
-        'name, or adding another kid? Edit everything at once &rarr;</a>'
+        'font-weight:700;text-decoration:none;">Click here if anything '
+        'looks wrong and edit in your dashboard</a>'
         '</p>')
 
 
@@ -2327,12 +2342,12 @@ FALL_CHECK_SUMMER_LINE = (
     "We spent the summer making the digest itself sharper, and building a "
     "way to capture things that never show up as an email at all.")
 
-FALL_CHECK_SMS_CARD_TITLE = 'Text us anything you want to remember'
+FALL_CHECK_SMS_CARD_TITLE = 'Text us'
 FALL_CHECK_SMS_CARD_BODY = (
-    "Text reminders the evening before something needs you. And send "
-    "DailyNest a photo of a flyer, a screenshot of the parent WhatsApp "
-    "thread, or anything else you don't want to forget, and it lands "
-    "in your digest.")
+    "Text reminders are sent to you the evening before something needs "
+    "you. And you can now send DailyNest a photo of a flyer, a "
+    "screenshot of the parent WhatsApp thread, or anything else you "
+    "don't want to forget, and it lands in your digest.")
 
 
 def _fall_check_extras_html() -> str:
@@ -2392,6 +2407,7 @@ def build_fall_check_email(first_name: str, kid_lines,
         headline_lead="Summer's almost over.",
         headline_em="The school email avalanche is coming.",
         intro_line=FALL_CHECK_INTRO,
+        intro_line_2=FALL_CHECK_INTRO_2,
         closing_line=closing,
         cta_label='Open your dashboard &rarr;',
         cta_url=dash_url,
@@ -2400,6 +2416,7 @@ def build_fall_check_email(first_name: str, kid_lines,
     text = _build_grade_advance_text(
         safe_first, surfaces['text_lines'], surfaces['unknown_para_text'],
         settings_url, intro=FALL_CHECK_INTRO,
+        intro_2=FALL_CHECK_INTRO_2,
         closing_line=closing,
         extras_text=FALL_CHECK_EDIT_LINE_TEXT + "\n\n" + FALL_CHECK_EXTRAS_TEXT,
         cta_label_text='Open your dashboard',

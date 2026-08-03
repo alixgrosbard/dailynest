@@ -99,11 +99,11 @@ class TestBuilder:
         assert "summer is almost over" in text
 
     def test_stakes_sentence_present_in_text_and_html(self):
-        # Founder rewording 2026-08-01: the stakes sentence now foregrounds
-        # confirming as the ask ("thirty seconds now saves a season..."),
-        # per the "optimize for people confirming their info" direction.
-        stakes = ("as long as we have your kids right. Thirty seconds now "
-                  "saves a season of things landing under the wrong name:")
+        # Founder rewording 2026-08-03: the ask now lives in a second intro
+        # paragraph naming grade + school explicitly, leading into "Here's
+        # what we have:".
+        stakes = ("We need to confirm your kid's new grade and make sure "
+                  "they haven't switched schools. Here's what we have:")
         _s, html, text = build_fall_check_email('Sarah', [_advancing()])
         assert stakes in text
         assert stakes in html
@@ -317,7 +317,7 @@ class TestEditLinkAndSmsHighlight:
     def test_sms_card_appears_before_upload_card(self):
         kids = [_advancing()]
         _s, _h, text = build_fall_check_email('Rae', kids)
-        sms_pos = text.index('text us anything you want to remember')
+        sms_pos = text.index('Text us')
         upload_pos = text.index('Upload the calendar')
         assert sms_pos < upload_pos
 
@@ -325,7 +325,7 @@ class TestEditLinkAndSmsHighlight:
         kids = [_advancing()]
         _s, html, _t = build_fall_check_email('Rae', kids)
         # The badge sits between the SMS card's opening and the upload card.
-        sms_idx = html.index('Text us anything you want to remember')
+        sms_idx = html.index('>Text us <span')
         upload_idx = html.index('Upload the calendar')
         badge_idx = html.index('>New<')
         assert sms_idx < badge_idx < upload_idx
