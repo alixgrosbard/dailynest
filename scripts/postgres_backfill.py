@@ -106,6 +106,19 @@ DB_PATH_DEFAULT = os.environ.get('DATABASE_PATH', '/var/data/dailynest.db')
 # in a given environment.
 SKIP_TABLES = set()
 
+CONNECTION_FATAL_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
+
+
+class BackfillFatalError(Exception):
+    """Raised when the Postgres connection itself dies mid-run (dropped
+    socket, not a per-row data problem). Carries whatever partial report was
+    built so far so main() can still write it to disk instead of losing all
+    visibility into how far the run got."""
+
+    def __init__(self, message, report):
+        super().__init__(message)
+        self.report = report
+
 
 def _sqlite_connect_readonly(path: str) -> sqlite3.Connection:
     """Open SQLite in mode=ro so a bug in this script structurally cannot
@@ -249,7 +262,12 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
 
     fks = _pg_foreign_keys(pcur)
     identity_cols = _pg_identity_columns(pcur)
-    order = _topological_order(common_tables, fks)
+    # Only edges between tables THIS RUN actually backfills matter for
+    # ordering -- an FK from a Postgres-only table (no SQLite source, so
+    # never in common_tables) would otherwise reference a "dependent" that
+    # _topological_order was never told about, raising a KeyError.
+    common_fks = [f for f in fks if f[0] in common_tables and f[2] in common_tables]
+    order = _topological_order(common_tables, common_fks)
 
     # Pre-load every parent key set this run will need, straight from SQLite
     # -- this is what makes dry-run's skip predictions exact without ever
@@ -257,10 +275,9 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
     # insert.
     fks_by_table = defaultdict(list)  # table -> [(column, foreign_table, foreign_column)]
     parent_keys_needed = set()
-    for table, col, foreign_table, foreign_col in fks:
-        if table in common_tables and foreign_table in common_tables:
-            fks_by_table[table].append((col, foreign_table, foreign_col))
-            parent_keys_needed.add((foreign_table, foreign_col))
+    for table, col, foreign_table, foreign_col in common_fks:
+        fks_by_table[table].append((col, foreign_table, foreign_col))
+        parent_keys_needed.add((foreign_table, foreign_col))
 
     valid_keys = {}
     for (foreign_table, foreign_col) in parent_keys_needed:
@@ -284,9 +301,31 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         use_cols = [c for c in cols if c in pg_cols]
         dropped_cols = [c for c in cols if c not in pg_cols]
 
+        source_count = sconn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+        if execute and source_count > 0:
+            # Resumability: each table commits as one transaction (below), so
+            # a prior run that got this table fully committed leaves an exact
+            # count here. A retry after a dropped connection (see
+            # CONNECTION_FATAL_ERRORS below) can skip straight past it
+            # instead of re-attempting inserts that would all fail as
+            # duplicates.
+            pcur.execute(f"SELECT COUNT(*) FROM {table}")
+            dest_count_before = pcur.fetchone()[0]
+            if dest_count_before >= source_count:
+                report['per_table'][table] = {
+                    'source_count': source_count,
+                    'inserted_count': 0,
+                    'skipped_count': 0,
+                    'dropped_columns_not_in_postgres': dropped_cols,
+                    'skip_reasons': {},
+                    'already_migrated': True,
+                    'dest_count_before_this_run': dest_count_before,
+                }
+                continue
+
         cur = sconn.execute(f"SELECT {', '.join(use_cols)} FROM {table}")
         rows = cur.fetchall()
-        source_count = len(rows)
 
         table_fks = fks_by_table.get(table, [])
         col_index = {c: i for i, c in enumerate(use_cols)}
@@ -340,6 +379,26 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                 pcur.execute(insert_sql, row)
                 pcur.execute("RELEASE SAVEPOINT row_sp")
                 inserted += 1
+            except CONNECTION_FATAL_ERRORS as e:
+                # The socket itself is gone -- issuing ROLLBACK TO SAVEPOINT
+                # on a dead connection just raises a second, more confusing
+                # error on top of this one (seen in practice: "cursor already
+                # closed"). Stop here instead. Prior tables already committed
+                # (each table is its own transaction) stay committed and are
+                # skipped as already-migrated on the next attempt.
+                report['per_table'][table] = {
+                    'source_count': source_count,
+                    'inserted_count': inserted,
+                    'skipped_count': skipped,
+                    'dropped_columns_not_in_postgres': dropped_cols,
+                    'skip_reasons': dict(skip_reasons),
+                    'incomplete_connection_lost': True,
+                }
+                raise BackfillFatalError(
+                    f"lost the Postgres connection mid-table ({table}: "
+                    f"{inserted}/{source_count} inserted before the drop): {e}",
+                    report,
+                ) from e
             except Exception as e:
                 pcur.execute("ROLLBACK TO SAVEPOINT row_sp")
                 skipped += 1
@@ -436,7 +495,26 @@ def main():
     print(f"[postgres_backfill] mode={'EXECUTE' if args.execute else 'DRY RUN'} "
           f"sqlite={args.sqlite_path}")
 
-    report = run_backfill(args.sqlite_path, args.database_url, args.execute)
+    try:
+        report = run_backfill(args.sqlite_path, args.database_url, args.execute)
+    except BackfillFatalError as e:
+        report = e.report
+        report['started_at'] = started_at
+        report['finished_at'] = datetime.now(timezone.utc).isoformat()
+        report['fatal_error'] = str(e)
+        ts = started_at.replace(':', '').replace('-', '').split('.')[0]
+        out_path = os.path.join(args.report_dir,
+                                 f"postgres_backfill_report_{ts}_FATAL.json")
+        os.makedirs(args.report_dir, exist_ok=True)
+        with open(out_path, 'w') as f:
+            json.dump(report, f, indent=2, default=str)
+        print(f"[postgres_backfill] FATAL: {e}")
+        print("[postgres_backfill] Tables completed before this point are committed "
+              "and safe -- each table is its own transaction. Re-run the identical "
+              "command: already-migrated tables are detected and skipped "
+              f"automatically. Partial report: {out_path}")
+        sys.exit(1)
+
     report['started_at'] = started_at
     report['finished_at'] = datetime.now(timezone.utc).isoformat()
 
