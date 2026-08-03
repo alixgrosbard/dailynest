@@ -16452,15 +16452,17 @@ class Database:
             return 0
         return n
 
-    def undo_sms_source(self, user_id: str, source_email_id: str) -> int:
+    def undo_sms_source(self, user_id: str, source_email_id: str,
+                        reason: str = 'user_undo') -> int:
         """Remove every row minted from ONE inbound message (the UNDO
         escape hatch, founder 2026-07-28).
 
         Uses the same recoverable HIDE the digest uses for filtered items
-        rather than a hard delete, with reason 'user_undo' — so an
-        accidental UNDO is recoverable and the provenance trail survives.
-        Scoped to a single source_email_id so it can never reach anything
-        she did not just send. Returns rows affected."""
+        rather than a hard delete — so an accidental UNDO (or a free-text
+        correction misfire, reason='user_correction') is recoverable and
+        the provenance trail survives. Scoped to a single source_email_id
+        so it can never reach anything she did not just send. Returns rows
+        affected."""
         if not (user_id and source_email_id):
             return 0
         n = 0
@@ -16469,15 +16471,76 @@ class Database:
                 for table in ('pending_events', 'action_items'):
                     cur = conn.execute(
                         f"UPDATE {table} SET hidden_at = CURRENT_TIMESTAMP, "
-                        f"hidden_reason = 'user_undo' "
+                        f"hidden_reason = ? "
                         f"WHERE user_id = ? AND source_email_id = ? "
                         f"AND hidden_at IS NULL",
-                        (user_id, source_email_id))
+                        (reason, user_id, source_email_id))
                     n += cur.rowcount or 0
         except Exception as e:                        # noqa: BLE001
             print(f"[sms] undo failed (non-fatal): {e}")
             return 0
         return n
+
+    def rename_sms_source_title(self, user_id: str, source_email_id: str,
+                                new_title: str) -> int:
+        """Rewrite the title/task of every un-hidden row minted from ONE
+        inbound SMS (the free-text correction path, e.g. "it's not tie-dye
+        day, it's just called X"). Same source_email_id scoping discipline
+        as undo_sms_source — can never reach a row from a different
+        message. Returns rows affected."""
+        new_title = (new_title or '').strip()
+        if not (user_id and source_email_id and new_title):
+            return 0
+        n = 0
+        try:
+            with self._connection() as conn:
+                for table, col in (('pending_events', 'title'),
+                                   ('action_items', 'task')):
+                    cur = conn.execute(
+                        f"UPDATE {table} SET {col} = ? "
+                        f"WHERE user_id = ? AND source_email_id = ? "
+                        f"AND hidden_at IS NULL",
+                        (new_title, user_id, source_email_id))
+                    n += cur.rowcount or 0
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] rename failed (non-fatal): {e}")
+            return 0
+        return n
+
+    def get_sms_source_items(self, user_id: str,
+                             source_email_id: str) -> List[Dict]:
+        """Un-hidden rows minted from ONE inbound SMS, normalized to a
+        common shape (kind/title/date/child_name), for the free-text
+        correction classifier's prompt context. Never touches a different
+        message's rows."""
+        if not (user_id and source_email_id):
+            return []
+        out = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                for row in conn.execute(
+                        "SELECT title, start_time AS date, child_name "
+                        "FROM pending_events "
+                        "WHERE user_id = ? AND source_email_id = ? "
+                        "AND hidden_at IS NULL",
+                        (user_id, source_email_id)).fetchall():
+                    d = dict(row)
+                    d['kind'] = 'event'
+                    out.append(d)
+                for row in conn.execute(
+                        "SELECT task AS title, deadline AS date, child_name "
+                        "FROM action_items "
+                        "WHERE user_id = ? AND source_email_id = ? "
+                        "AND hidden_at IS NULL",
+                        (user_id, source_email_id)).fetchall():
+                    d = dict(row)
+                    d['kind'] = 'action'
+                    out.append(d)
+        except Exception as e:                        # noqa: BLE001
+            print(f"[sms] source items lookup failed (non-fatal): {e}")
+            return []
+        return out
 
     # ============ RIGHT-MOMENT SMS (SMS PRD Phase 1) ============
 

@@ -763,6 +763,161 @@ def test_replying_with_a_kid_name_attributes_it(temp_db):
     assert kid == 'Jack'
 
 
+def test_replying_both_kids_attributes_to_every_registered_kid(temp_db):
+    """Founder incident 2026-08-02: replying 'Both kids' to 'Which kid?
+    Reply Jack or Lucie.' was silently dropped -- the item stayed
+    unattributed forever because _match_kid_reply had no concept of
+    'both'. Assign to every registered kid, comma-joined, same
+    convention the digest already uses for multi-kid items from email."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    parser = _FakeParser({'events': [], 'action_items': [
+        {'task': 'Send in the field trip form', 'deadline': '2026-07-29',
+         'child': ''}]})
+    sms_inbound.process_inbound_sms(
+        _params(body='field trip form Wednesday', message_sid='SMboth1'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='Both kids', message_sid='SMboth2'), temp_db,
+        send_sms=sink)
+    assert result['status'] == 'kid_attributed'
+    assert "that's Jack and Lucie" in sink.bodies[0]
+    with temp_db._connection() as conn:
+        kid = conn.execute(
+            "SELECT child_name FROM action_items WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert kid == 'Jack,Lucie'
+
+
+def test_all_kids_phrase_variants_all_attribute_to_everyone(temp_db):
+    kids = ['Jack', 'Lucie']
+    for phrase in ('both', 'Both kids', 'all of them', 'ALL', 'everyone',
+                   'every kid', 'them both', 'the kids'):
+        assert sms_inbound._match_kid_reply(phrase, kids) == 'Jack,Lucie'
+
+
+# ---------------------------------------------------------------------------
+# Free-text correction (Bug B, 2026-08-02, flag-gated) -----------------------
+# ---------------------------------------------------------------------------
+
+def _mint_one_event(temp_db, uid, body='Sunday, October 4th. Save the date!',
+                    message_sid='SMcorr1', title='Tie-Dye Day / One More '
+                    'Day of Camp', date='2026-10-04'):
+    """Land one SMS-sourced event, the shape the correction path scopes to.
+    Body text must actually carry the date (mirroring a real flyer's OCR
+    text) so the grounding gate commits it directly instead of parking it
+    behind a 'Reply YES' confirm-hold."""
+    parser = _FakeParser({'events': [
+        {'title': title, 'date': date, 'child': ''}], 'action_items': []})
+    sms_inbound.process_inbound_sms(
+        _params(body=body, message_sid=message_sid), temp_db,
+        parser_factory=lambda u, d: parser, send_sms=_SmsSink())
+
+
+def test_freetext_correction_is_off_by_default(temp_db, monkeypatch):
+    """The flag defaults off: a correction-shaped reply must fall through
+    to today's (imperfect but unchanged) fresh-parse behavior, never touch
+    _classify_correction at all."""
+    monkeypatch.delenv('SMS_FREETEXT_CORRECTION_ENABLED', raising=False)
+    uid = _opted_in_user(temp_db)
+    _mint_one_event(temp_db, uid)
+    called = []
+    monkeypatch.setattr(sms_inbound, '_classify_correction',
+                        lambda *a, **k: called.append(1) or {'action': 'none'})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body="ignore tie dye day, it's just called X",
+               message_sid='SMcorr2'), temp_db, send_sms=sink)
+    assert not called
+    assert result['status'] not in ('corrected_rename', 'corrected_remove')
+
+
+def test_freetext_correction_renames_the_recent_item(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_FREETEXT_CORRECTION_ENABLED', '1')
+    uid = _opted_in_user(temp_db)
+    _mint_one_event(temp_db, uid)
+    monkeypatch.setattr(
+        sms_inbound, '_classify_correction',
+        lambda *a, **k: {'action': 'rename',
+                         'new_title': 'One More Day of Camp'})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body="it's not tie dye day, it's just called One More Day "
+               "of Camp", message_sid='SMcorr3'), temp_db, send_sms=sink)
+    assert result['status'] == 'corrected_rename'
+    assert 'One More Day of Camp' in sink.bodies[0]
+    with temp_db._connection() as conn:
+        title = conn.execute(
+            "SELECT title FROM pending_events WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+    assert title == 'One More Day of Camp'
+
+
+def test_freetext_correction_remove_hides_not_deletes(temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_FREETEXT_CORRECTION_ENABLED', '1')
+    uid = _opted_in_user(temp_db)
+    _mint_one_event(temp_db, uid)
+    monkeypatch.setattr(sms_inbound, '_classify_correction',
+                        lambda *a, **k: {'action': 'remove'})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='remove that, it was wrong', message_sid='SMcorr4'),
+        temp_db, send_sms=sink)
+    assert result['status'] == 'corrected_remove'
+    assert 'removed' in sink.bodies[0].lower()
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT hidden_at, hidden_reason FROM pending_events "
+            "WHERE user_id = ?", (uid,)).fetchone()
+    assert row[0] is not None                      # hidden, not deleted
+    assert row[1] == 'user_correction'
+
+
+def test_freetext_correction_none_falls_through_to_fresh_parse(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('SMS_FREETEXT_CORRECTION_ENABLED', '1')
+    uid = _opted_in_user(temp_db)
+    _mint_one_event(temp_db, uid)
+    monkeypatch.setattr(sms_inbound, '_classify_correction',
+                        lambda *a, **k: {'action': 'none'})
+    parser = _FakeParser({'events': [], 'action_items': []})
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body='something unrelated entirely', message_sid='SMcorr5'),
+        temp_db, parser_factory=lambda u, d: parser, send_sms=sink)
+    assert result['status'] not in ('corrected_rename', 'corrected_remove')
+
+
+def test_freetext_correction_respects_the_freshness_window(
+        temp_db, monkeypatch):
+    """A correction-shaped reply arriving long after the item it might be
+    about must NOT reattribute -- only something texted moments ago is
+    plausibly a correction to it."""
+    monkeypatch.setenv('SMS_FREETEXT_CORRECTION_ENABLED', '1')
+    uid = _opted_in_user(temp_db)
+    _mint_one_event(temp_db, uid)
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE pending_events SET created_at = datetime('now', "
+            "'-2 hours') WHERE user_id = ?", (uid,))
+    called = []
+    monkeypatch.setattr(
+        sms_inbound, '_classify_correction',
+        lambda *a, **k: called.append(1) or {'action': 'remove'})
+    sms_inbound.process_inbound_sms(
+        _params(body='remove that', message_sid='SMcorr6'), temp_db,
+        send_sms=_SmsSink())
+    assert not called
+
+
+def test_correction_candidate_gate_rejects_long_messages():
+    assert sms_inbound._looks_like_correction_candidate('remove that') is True
+    assert sms_inbound._looks_like_correction_candidate('') is False
+    assert sms_inbound._looks_like_correction_candidate('x' * 201) is False
+    assert sms_inbound._looks_like_correction_candidate('x' * 200) is True
+
+
 def test_ignoring_the_kid_question_costs_nothing(temp_db):
     """It never blocks: the item stays saved, just without a kid."""
     uid = _opted_in_user(temp_db)

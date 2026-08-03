@@ -110,6 +110,21 @@ def sms_inbound_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def freetext_correction_enabled() -> bool:
+    """OFF by default (2026-08-02, Bug B). A message that isn't a bare kid
+    reply, date reply, or undo phrase currently falls through to fresh
+    parsing and can mint a bogus NEW item from a correction sentence
+    (founder incident: "ignore tie dye day, remove that" became a new task
+    needing its own date). This flag gates a narrow, tight-schema model
+    call that classifies such a message as rename/remove/none against the
+    item(s) just texted in, before it falls through. Needs bench-testing
+    against real founder screenshots before flipping -- see
+    docs/handoffs/SMS_KID_ATTRIBUTION_AND_CORRECTION_PLAN_2026-08-02.md.
+    Read at call time."""
+    v = (os.environ.get('SMS_FREETEXT_CORRECTION_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
@@ -938,12 +953,36 @@ def _is_not_a_kid_answer(text: str) -> bool:
     return raw in _NOT_A_KID_ANSWERS
 
 
+_ALL_KIDS_ANSWERS = frozenset({
+    'both', 'both kids', 'both of them', 'both my kids', 'them both',
+    'all', 'all kids', 'all of them', 'all my kids', 'the kids', 'my kids',
+    'everyone', 'every kid', 'each of them', 'each kid',
+})
+
+
 def _match_kid_reply(text: str, kids: list):
-    """Is this whole message just one of her kids' first names? Tolerates
-    "Jack", "jack.", "it's Jack", "for Jack"."""
+    """Is this whole message just one of her kids' first names, or a
+    generic "both"/"all" reply meaning every registered kid?
+
+    Tolerates "Jack", "jack.", "it's Jack", "for Jack" (a single kid), and
+    "both", "both kids", "all of them" etc. (every registered kid, returned
+    comma-joined -- the digest's kid-pill renderer already splits on comma,
+    same convention as multi-kid items minted from email). Founder incident
+    2026-08-02: replying "Both kids" to "Which kid? Reply Jack or Lucie" was
+    silently dropped, leaving the item unattributed forever -- there was
+    simply no path for "both" to mean anything.
+
+    Deliberately whole-message-only: a compound reply that ALSO carries a
+    correction ("Both kids, and it's not tie-dye day") is real content
+    beyond a bare answer and must fall through to fresh parsing rather than
+    silently eating the correction."""
     raw = (text or '').strip().lower().strip('.!,')
     raw = re.sub(r"^(it'?s|its|for|that'?s|thats)\s+", '', raw).strip()
-    if not raw or len(raw.split()) > 2:
+    if not raw:
+        return None
+    if kids and raw in _ALL_KIDS_ANSWERS:
+        return ','.join(kids)
+    if len(raw.split()) > 2:
         return None
     for k in kids or []:
         if raw == k.lower():
@@ -976,6 +1015,131 @@ def _latest_sms_source(db, owner_uid):
         return row[0] if row else None
     except Exception:
         return None
+
+
+def _latest_sms_source_with_age(db, owner_uid):
+    """(source_email_id, minutes_old) for the most recent SMS-minted item,
+    or (None, None). Same latest-wins tie-break as _latest_sms_source; also
+    returns how long ago it landed, since a free-text correction is only
+    plausible shortly after the item that prompted it -- an unrelated
+    message hours later should never be reinterpreted as a correction."""
+    try:
+        with db._connection() as conn:
+            row = conn.execute(
+                "SELECT source_email_id, created_at FROM ("
+                "  SELECT source_email_id, created_at, rowid AS rid"
+                "    FROM action_items"
+                "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
+                "  UNION ALL"
+                "  SELECT source_email_id, created_at, rowid AS rid"
+                "    FROM pending_events"
+                "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
+                ") ORDER BY created_at DESC, rid DESC LIMIT 1",
+                (owner_uid, owner_uid)).fetchone()
+        if not row:
+            return None, None
+        src, created_at = row[0], row[1]
+        try:
+            created = datetime.strptime(str(created_at)[:19],
+                                        '%Y-%m-%d %H:%M:%S')
+            age_minutes = (datetime.utcnow() - created).total_seconds() / 60.0
+        except Exception:
+            age_minutes = None
+        return src, age_minutes
+    except Exception:
+        return None, None
+
+
+# ---------------------------------------------------------------------------
+# Free-text correction classifier (Bug B, 2026-08-02, flag-gated)
+# ---------------------------------------------------------------------------
+
+CORRECTION_WINDOW_MINUTES = 30
+CORRECTION_MAX_CHARS = 200
+
+_CORRECTION_SYSTEM_PROMPT = """You help fix mistakes in a parent's just-texted-in reminder or event. You are shown the CURRENT item(s) DailyNest just saved from her last message, and the NEW message that arrived right after. Decide what she wants.
+
+"rename": she is correcting the title/name of the item (examples: "it's not tie dye day, it's just called X", "actually it's called X", "typo, should be X"). Reply with the corrected title using HER wording -- never invent details she did not say.
+
+"remove": she wants the item deleted entirely (examples: "remove that", "delete it", "ignore that one", "that's wrong, get rid of it").
+
+"none": her message is NOT a correction to the shown item(s) -- a new note, a question, a reply to something unrelated, or genuinely ambiguous. When in doubt, choose "none": a missed correction just falls through to normal handling, but a wrong rename/remove touches real data.
+
+Reply with ONLY a JSON object, nothing else:
+{"action": "rename", "new_title": "the corrected title"}
+{"action": "remove"}
+{"action": "none"}
+"""
+
+
+def _looks_like_correction_candidate(text: str) -> bool:
+    """Cheap pre-filter before spending a model call: a correction is
+    always short. A long message (a forwarded flyer, a multi-item note) is
+    never a one-line fix to something just texted in."""
+    raw = (text or '').strip()
+    return bool(raw) and len(raw) <= CORRECTION_MAX_CHARS
+
+
+def _correction_model() -> str:
+    try:
+        import yaml
+        return (yaml.safe_load(open('config.yaml')).get('claude', {})
+               .get('model')) or 'claude-sonnet-4-6'
+    except Exception:
+        return 'claude-sonnet-4-6'
+
+
+def _correction_client():
+    try:
+        import anthropic
+        return anthropic.Anthropic(
+            api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=30.0)
+    except Exception as e:                                # noqa: BLE001
+        print(f"[sms-correction] client unavailable (skip): "
+              f"{type(e).__name__}")
+        return None
+
+
+def _classify_correction(client, model: str, current_items: list,
+                         body_text: str, caller: str = 'sms_correction',
+                         user_id=None) -> dict:
+    """ONE narrow, tight-schema model call: is this free-text message a
+    correction (rename/remove) to the item(s) just texted in, or an
+    unrelated new message? Fail-open to {'action': 'none'} on ANY error --
+    the fallback is always "treat as a fresh message", today's behavior,
+    so a classify failure can never block or corrupt anything."""
+    if not client or not current_items:
+        return {'action': 'none'}
+    try:
+        lines = [
+            f"- {it.get('kind', 'item')}: \"{it.get('title', '')}\" "
+            f"(date: {it.get('date') or 'none'}, "
+            f"kid: {it.get('child_name') or 'unattributed'})"
+            for it in current_items
+        ]
+        user_message = ("CURRENT ITEM(S):\n" + "\n".join(lines) +
+                        f"\n\nHER NEW MESSAGE:\n\"{body_text}\"")
+        resp = client.messages.create(
+            model=model, max_tokens=200,
+            system=_CORRECTION_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_message}])
+        try:
+            from claude_usage import log as _log_claude
+            _log_claude(resp, caller=caller, model=model, user_id=user_id)
+        except Exception:
+            pass
+        text = resp.content[0].text
+        from judgment_layer import _extract_json_object
+        obj = _extract_json_object(text) or {}
+        action = (obj.get('action') or 'none').strip().lower()
+        if action not in ('rename', 'remove', 'none'):
+            action = 'none'
+        return {'action': action,
+                'new_title': (obj.get('new_title') or '').strip()}
+    except Exception as e:                                # noqa: BLE001
+        print(f"[sms-correction] classify failed (fail-open to none): "
+              f"{type(e).__name__}: {e}")
+        return {'action': 'none'}
 
 
 def _kid_names(db, owner_uid) -> list:
@@ -1585,7 +1749,8 @@ def _process_inbound_sms(params: dict, db, *,
             _n = db.attribute_sms_items_to_kid(owner_uid, _last_src,
                                                _kid_reply)
             if _n:
-                _reply(send_sms, user, f"Got it, that's {_kid_reply}.",
+                _kid_said = ' and '.join(_kid_reply.split(','))
+                _reply(send_sms, user, f"Got it, that's {_kid_said}.",
                        log, result)
                 _mark_processed(db, owner_uid, sms_id, 'Kid reply',
                                 user.get('phone'))
@@ -1622,6 +1787,51 @@ def _process_inbound_sms(params: dict, db, *,
     # MessageSid processed BEFORE the slow work makes every retry a no-op.
     # _mark_processed is idempotent, so the later per-path marks are harmless.
     _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
+
+    # ---- FREE-TEXT CORRECTION to the item(s) just texted in (Bug B) ----------
+    # Founder incident 2026-08-02: "ignore tie dye day, it's just called X" is
+    # not a bare kid name, date, or undo phrase, so without this it falls all
+    # the way through to fresh parsing and mints a bogus NEW item from the
+    # correction sentence itself. Default OFF pending bench-testing -- see
+    # docs/handoffs/SMS_KID_ATTRIBUTION_AND_CORRECTION_PLAN_2026-08-02.md.
+    # Scoped like the kid-reply/date-reply paths above: only the most recent
+    # SMS-sourced item(s), only within a short freshness window, only when
+    # short enough to plausibly be a one-line fix. "none" (or any classify
+    # failure) falls through unchanged to today's behavior below -- this can
+    # only ever ADD a correction, never block one that already worked.
+    if (freetext_correction_enabled()
+            and not (params.get('NumMedia') or '0').strip('0 ')
+            and _looks_like_correction_candidate(body_text)):
+        _corr_src, _corr_age = _latest_sms_source_with_age(db, owner_uid)
+        if (_corr_src and _corr_age is not None
+                and _corr_age <= CORRECTION_WINDOW_MINUTES):
+            _corr_items = db.get_sms_source_items(owner_uid, _corr_src)
+            if _corr_items:
+                _verdict = _classify_correction(
+                    _correction_client(), _correction_model(), _corr_items,
+                    body_text, user_id=owner_uid)
+                if (_verdict.get('action') == 'rename'
+                        and _verdict.get('new_title')):
+                    _n = db.rename_sms_source_title(
+                        owner_uid, _corr_src, _verdict['new_title'])
+                    if _n:
+                        _reply(send_sms, user,
+                               f"Got it, updated to: {_verdict['new_title']}.",
+                               log, result)
+                        _mark_processed(db, owner_uid, sms_id, 'Correction',
+                                        user.get('phone'))
+                        result['status'] = 'corrected_rename'
+                        return result
+                elif _verdict.get('action') == 'remove':
+                    _n = db.undo_sms_source(owner_uid, _corr_src,
+                                            reason='user_correction')
+                    if _n:
+                        _reply(send_sms, user, "Got it, removed.", log,
+                               result)
+                        _mark_processed(db, owner_uid, sms_id, 'Correction',
+                                        user.get('phone'))
+                        result['status'] = 'corrected_remove'
+                        return result
 
     # ---- MEDIA ---------------------------------------------------------------
     try:
