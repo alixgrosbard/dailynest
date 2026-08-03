@@ -23,6 +23,7 @@ _SURFACES = [
     'templates/landing.html',
     'templates/billing/setup_required.html',
     'templates/onboard/schedule.html',
+    'templates/onboard/plan.html',
     'templates/onboard/start.html',
     'templates/pair.html',
     'templates/faq.html',
@@ -143,8 +144,15 @@ class TestBillingIsReachableFromTheDashboard:
 
 
 class TestScheduleScreenAgreesWithItsOwnHandler:
-    """onboard/schedule.html's card_free_on branches must describe what
-    web_server.onboard_schedule actually does next, in BOTH flag states.
+    """onboard/plan.html's card_free_on branches must describe what
+    web_server.onboard_plan actually does next, in BOTH flag states.
+
+    This box (and the class name) predates the 2026-08-03 two-screen split --
+    it lived on onboard/schedule.html when that route did everything from
+    picking a time to redirecting to Stripe. The box moved to onboard/plan.html
+    along with the rest of the plan/payment logic; the class name is kept
+    because the property under test (the box agrees with its handler) did not
+    change.
 
     Asked directly during review: "if that flag ever flips back on, that screen
     would say 'Next: payment setup' while the handler returns straight to the
@@ -163,7 +171,7 @@ class TestScheduleScreenAgreesWithItsOwnHandler:
         # in a {#- -#} note right above the code it describes, so a scan of the
         # raw source finds the explanation before the copy and asserts about
         # the wrong text.
-        return _strip_jinja_comments(_read('templates/onboard/schedule.html'))
+        return _strip_jinja_comments(_read('templates/onboard/plan.html'))
 
     def test_both_branches_of_the_next_step_box_still_exist(self):
         src = self._src()

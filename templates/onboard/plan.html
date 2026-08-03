@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block title %}Choose Your Plan - DailyNest{% endblock %}
+
+{% block content %}
+<div class="page-header" style="padding-top: 20px;">
+    {#- "Last step" is only true when CARD_FREE_TRIAL_ENABLED is on. With the
+        flag off (card required, the state after the 2026-07-30 reversal) Stripe
+        comes next, and the box below this line says so: "Next: payment
+        setup". Two-screen split 2026-08-03: this is now always the third and
+        final onboarding screen either way -- Stripe's own screen isn't ours
+        to number. -#}
+    <div class="step-indicator">{% if card_free_on %}Last step &middot; 3 of 3{% else %}Step 3 of 3{% endif %}</div>
+    <h1>Choose your <em>plan.</em></h1>
+    <p>Pick how you'd like to pay after your free trial.</p>
+</div>
+
+<div class="card">
+    <form action="{{ url_for('onboard_plan') }}" method="POST">
+        <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px;">
+            <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 10px;">Your plan</div>
+            {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
+                month" and put it at the TOP of anywhere we list pricing. It
+                leads the card because the prices below are the first numbers
+                she sees, and without this the card reads as a bill. trial_days
+                comes from billing.trial_days_for_cohort, so the number here
+                can never drift from the Stripe grant. -#}
+            <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px;">
+                <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">You pay $0 for the next month.</div>
+                <div style="font-size: 13px; color: #4A5568; line-height: 1.5; margin-top: 3px;">{% if card_free_on %}No credit card needed to start. Nothing to cancel if you decide it isn't for you.{% else %}Your card isn't charged until day {{ trial_days }}. Cancel any time before then and you pay nothing.{% endif %}</div>
+            </div>
+            <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 14px;">
+                {#- "Dashboard", not "Settings" (founder 2026-07-30: "It's all in
+                    Dashboard"). Billing is a row on the dashboard itself, which
+                    POSTs straight to the Stripe portal; there is no settings
+                    page to send her to. Both branches, so the wording is right
+                    whichever way CARD_FREE_TRIAL_ENABLED is set. -#}
+                {% if card_free_on %}Pick what you'd want after the free month. Nothing is charged now and you can switch later from your dashboard.{% else %}Pick what happens after that. You can switch later from your dashboard.{% endif %}
+            </p>
+
+            <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer;">
+                <input type="radio" name="billing_cadence" value="annual"
+                       {% if default_cadence != 'monthly' %}checked{% endif %}
+                       style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
+                <span style="flex: 1;">
+                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_annual_monthly }}/month, paid once a year</span>
+                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Billed annually. Save 17%.</span>
+                </span>
+            </label>
+
+            <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; cursor: pointer;">
+                <input type="radio" name="billing_cadence" value="monthly"
+                       {% if default_cadence == 'monthly' %}checked{% endif %}
+                       style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
+                <span style="flex: 1;">
+                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_monthly }}/month, paid monthly</span>
+                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Cancel any month.</span>
+                </span>
+            </label>
+        </div>
+
+        {#- CARD-FREE TRIAL: under the flag this screen is the LAST step, not the
+            one before Stripe, so "Next: payment setup" was describing a screen
+            that no longer exists at the highest-intent moment in the funnel. -#}
+        <div style="background: #F0F5FF; border: 1px solid #D6E0F5; border-radius: 12px; padding: 14px 16px; margin-top: 20px;">
+            {% if card_free_on %}
+            <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: your first briefing</div>
+            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">This is the last step. No card, no payment screen. After saving we read your inbox and your first briefing is on its way, free for <strong>{{ trial_days }} days</strong>.</p>
+            {% else %}
+            <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: payment setup</div>
+            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>{{ trial_days }}-day free trial</strong>. You won't be charged until day {{ charge_day }}, and you can cancel anytime from your dashboard.</p>
+            {% endif %}
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px;">
+            {# Back goes to the schedule step, the step that actually precedes
+               this one. #}
+            <a href="{{ url_for('onboard_schedule') }}" class="btn btn-secondary">Back</a>
+            <button type="submit" class="btn btn-primary">Start my free trial →</button>
+        </div>
+        <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">{% if card_free_on %}No credit card required.{% else %}$0 until day {{ charge_day }}, cancel anytime.{% endif %}</p>
+    </form>
+</div>
+
+<script>
+function syncCadenceCards() {
+    var opts = document.querySelectorAll('.cadence-opt');
+    for (var i = 0; i < opts.length; i++) {
+        var input = opts[i].querySelector('input[type=radio]');
+        var on = input && input.checked;
+        opts[i].style.borderColor = on ? 'var(--blue, #4A7AE5)' : 'var(--line, #E4DCD0)';
+        opts[i].style.background = on ? '#F0F5FF' : 'transparent';
+    }
+}
+document.addEventListener('change', function(e) {
+    if (e.target && e.target.name === 'billing_cadence') syncCadenceCards();
+});
+syncCadenceCards();
+</script>
+{% endblock %}

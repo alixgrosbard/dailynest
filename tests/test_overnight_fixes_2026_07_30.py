@@ -34,13 +34,19 @@ ROW_ANCHOR = '#sms-optin" class="home4-row"'
 
 
 class TestTextingFollowsTheChannel:
-    """Texting is open to EVERY customer (2026-07-30, founder), matching
-    onboarding, but every surface asks the same question first: is the channel
-    live. Gating on a cohort was wrong, since sms_moments.user_in_pilot has
-    returned True for everyone since the 07-18 open beta. Ungating entirely
-    would be worse: it promises texts nobody receives when SMS_ENABLED is off,
-    which is the 2026-07-13 defect where opting in produced a welcome text and
-    then silence.
+    """Texting is open to EVERY customer (2026-07-30, founder), matching the
+    dashboard opt-in card. Every surface that still offers it asks the same
+    question first: is the channel live. Gating on a cohort was wrong, since
+    sms_moments.user_in_pilot has returned True for everyone since the 07-18
+    open beta. Ungating entirely would be worse: it promises texts nobody
+    receives when SMS_ENABLED is off, which is the 2026-07-13 defect where
+    opting in produced a welcome text and then silence.
+
+    2026-08-03: the onboarding opt-in card was cut from onboarding entirely
+    (two-screen split). It is not lost, just relocated -- it already has a
+    full opt-in card on the live dashboard (home_v4_kids.html), reachable
+    post-signup once there is more trust. See TestOnboardingHasNoTextingCard
+    below for the guard that it stays gone.
     """
 
     def test_dashboard_row_and_blurb_follow_the_channel(self):
@@ -52,14 +58,7 @@ class TestTextingFollowsTheChannel:
         assert '{% if sms_channel_live %}' in html[:row], \
             'the texting row does not follow the channel flag'
 
-    def test_onboarding_uses_the_same_condition(self):
-        """The asymmetry the founder caught: onboarding offered texting to every
-        new signup with NO condition, so existing customers were the only ones
-        who could not see it."""
-        assert '{% if sms_channel_live %}' in _read('templates/onboard/schedule.html')
-
-    @pytest.mark.parametrize('marker', ["render_template('home_v4.html'",
-                                        "'onboard/schedule.html'"])
+    @pytest.mark.parametrize('marker', ["render_template('home_v4.html'"])
     def test_route_actually_supplies_the_flag(self, marker):
         """Gating on a variable a route never passes renders the block never,
         which is a different bug wearing the same clothes."""
@@ -70,6 +69,29 @@ class TestTextingFollowsTheChannel:
 
     def test_the_stale_beta_photo_claim_is_gone(self):
         assert 'Sending photos of flyers is in beta' not in _read('templates/home_v4.html')
+
+
+class TestOnboardingHasNoTextingCard:
+    """The SMS opt-in card left onboarding entirely 2026-08-03 (split into
+    /onboard/schedule + /onboard/plan). Home_v4_kids.html already offers the
+    same opt-in post-signup, so nothing was lost, just relocated to a moment
+    with more trust."""
+
+    def test_neither_onboarding_screen_offers_texting(self):
+        for tpl in ('templates/onboard/schedule.html', 'templates/onboard/plan.html'):
+            src = _read(tpl)
+            assert 'sms_channel_live' not in src, tpl
+            assert 'sms_beta_optin' not in src, tpl
+            assert 'sms_beta_phone' not in src, tpl
+
+    def test_neither_route_passes_the_flag(self):
+        src = _read('web_server.py')
+        for fn in ('def onboard_schedule():', 'def onboard_plan():'):
+            i = src.index(fn)
+            # Bounded to a generous window rather than the next `def`, since
+            # onboard_plan is a long function; sms_channel_live is nowhere in
+            # either one regardless.
+            assert 'sms_channel_live' not in src[i:i + 6000], fn
 
 
 class TestTestDigestPromiseIsKeepable:

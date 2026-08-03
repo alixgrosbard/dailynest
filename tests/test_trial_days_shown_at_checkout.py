@@ -7,9 +7,11 @@ so whichever way the fix goes, the change is visible as a diff here.
 The number Stripe renders comes from HOW we grant the trial, and the two call
 sites do it differently:
 
-  POST /onboard/schedule  -> create_checkout_session(... no existing_trial_ends_at)
+  POST /onboard/plan      -> create_checkout_session(... no existing_trial_ends_at)
                              -> subscription_data['trial_period_days'] = 30
                              -> Stripe renders "30 days free". Correct.
+                             (this call site lived on /onboard/schedule until
+                             the 2026-08-03 two-screen split)
 
   POST /billing/checkout  -> create_checkout_session(..., existing_trial_ends_at
                              = users.trial_ends_at)

@@ -240,10 +240,15 @@ class TestStartCollisionCases:
 # ------------------------------------------- what the signup session grants
 
 class TestSignupSessionGrantsAlmostNothing:
-    def test_it_reaches_the_two_screens_it_is_for(self, client, no_mail):
+    def test_it_reaches_the_screens_it_is_for(self, client, no_mail):
+        """Three screens as of the 2026-08-03 two-screen split: kids,
+        schedule, and the plan/payment step -- onboard_schedule now hands off
+        to onboard_plan instead of ending the funnel itself, so an
+        email-first session has to be able to reach it too."""
         _start(client, 'her@example.com')
         assert client.get('/onboard/children').status_code == 200
         assert client.get('/onboard/schedule').status_code == 200
+        assert client.get('/onboard/plan').status_code == 200
 
     @pytest.mark.parametrize('path', [
         '/dashboard', '/settings', '/digests', '/billing/setup-required',
@@ -506,7 +511,12 @@ class TestNoDigestWithoutAMailbox:
         """It used to mail the link here and park her on check-your-email,
         which forced the inbox detour on everyone including the people who
         could connect in one tap. Now it offers both and mails nothing until
-        she asks."""
+        she asks.
+
+        Two-screen split (2026-08-03): the fork redirect moved from
+        onboard_schedule's POST to onboard_plan's POST, so completing the
+        schedule step now hands off to the plan step, and completing THAT is
+        what reaches the fork."""
         import web_server
         fired = []
         monkeypatch.setattr(web_server, '_fire_first_digest_async',
@@ -514,9 +524,11 @@ class TestNoDigestWithoutAMailbox:
 
         _start(client, 'her@example.com')
         no_mail.clear()
-        resp = client.post('/onboard/schedule', data={
+        sched_resp = client.post('/onboard/schedule', data={
             'timezone': 'America/New_York', 'digest_frequency': 'daily',
             'digest_time': '07:00'})
+        assert '/onboard/plan' in sched_resp.headers['Location']
+        resp = client.post('/onboard/plan', data={'billing_cadence': 'annual'})
         assert '/signup/connect' in resp.headers['Location']
         assert no_mail == []
 
@@ -617,7 +629,9 @@ class TestAfterTheAttach:
 
     def test_a_normal_signup_still_ends_at_billing(self, client, monkeypatch):
         """The path everyone is on today. A logged-in user with a mailbox who
-        finishes the schedule step goes to Stripe, not to check-your-email."""
+        finishes the schedule step, then the plan step, goes to Stripe, not to
+        check-your-email. Two-screen split (2026-08-03): Stripe checkout now
+        happens on /onboard/plan, reached from /onboard/schedule."""
         import web_server
         from database import Database
         d = Database()
@@ -633,9 +647,11 @@ class TestAfterTheAttach:
         with client.session_transaction() as s:
             s['user_id'] = uid
 
-        resp = client.post('/onboard/schedule', data={
+        sched_resp = client.post('/onboard/schedule', data={
             'timezone': 'America/New_York', 'digest_frequency': 'daily',
             'digest_time': '07:00'})
+        assert '/onboard/plan' in sched_resp.headers['Location']
+        resp = client.post('/onboard/plan', data={'billing_cadence': 'annual'})
         assert 'checkout.stripe.test' in resp.headers['Location']
 
 

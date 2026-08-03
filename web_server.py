@@ -3392,6 +3392,7 @@ def onboard_children():
 
         return redirect(url_for('onboard_children'))
 
+    db.log_onboarding_step(user_id, 'children')
     if redesign:
         return render_template(
             'onboard/children_v2.html',
@@ -3707,7 +3708,11 @@ def onboard_recipients():
 @app.route('/onboard/schedule', methods=['GET', 'POST'])
 @login_required
 def onboard_schedule():
-    """Onboarding step 2: Set digest schedule."""
+    """Onboarding step 2 of 3: set digest schedule (frequency/time/timezone
+    only). Split 2026-08-03: texting opt-in and plan/payment moved out to
+    onboard_plan below. Texting is not lost, just relocated -- it already has
+    a full opt-in card on the live dashboard (home_v4_kids.html), reachable
+    post-signup once there is more trust."""
     db = Database()
     user_id = session['user_id']
 
@@ -3741,11 +3746,37 @@ def onboard_schedule():
         else:
             digest_days = 'everyday'
 
-        update_kwargs = dict(digest_time=digest_time, timezone=timezone,
-                             digest_frequency=digest_frequency,
-                             digest_days=digest_days, onboarding_complete=1)
+        # onboarding_complete is NOT set here -- that flip happens at the end
+        # of onboard_plan, the actual last screen. A parent who saves this
+        # screen and abandons before the plan step must not read as onboarded.
+        updated = db.update_user(user_id, digest_time=digest_time, timezone=timezone,
+                                 digest_frequency=digest_frequency,
+                                 digest_days=digest_days)
+        if not updated:
+            # User row not found (stale session). Force re-login.
+            session.clear()
+            flash('Session expired. Please log in again.', 'error')
+            return redirect(url_for('index'))
 
-        updated = db.update_user(user_id, **update_kwargs)
+        return redirect(url_for('onboard_plan'))
+
+    db.log_onboarding_step(user_id, 'schedule')
+    user = db.get_user(user_id)
+    return render_template('onboard/schedule.html', user=user)
+
+
+@app.route('/onboard/plan', methods=['GET', 'POST'])
+@login_required
+def onboard_plan():
+    """Onboarding step 3 of 3: plan/pricing and payment setup (or the
+    card-free finalize). Split from onboard_schedule 2026-08-03 -- the digest
+    fields (frequency/time/timezone) were already saved by that screen, so
+    this route never reads them off the request, only off the user row."""
+    db = Database()
+    user_id = session['user_id']
+
+    if request.method == 'POST':
+        updated = db.update_user(user_id, onboarding_complete=1)
         if not updated:
             # User row not found (stale session). Force re-login.
             session.clear()
@@ -3756,31 +3787,7 @@ def onboard_schedule():
         user = db.get_user(user_id)
         if not user or not user.get('onboarding_complete'):
             flash('Something went wrong saving your preferences. Please try again.', 'error')
-            return redirect(url_for('onboard_schedule'))
-
-        # Texting-beta opt-in (optional). Records a REQUEST into the same
-        # queue the public /texting page writes to; it deliberately does not
-        # flip the user into the SMS pilot, because sends are still
-        # allowlist-gated and promising texts we won't deliver is the exact
-        # failure the pilot guard exists to prevent. Wrapped so a bad number
-        # or a storage error can never block someone completing signup.
-        try:
-            if (request.form.get('sms_beta_optin') or '').strip():
-                _digits = re.sub(r'\D', '', request.form.get('sms_beta_phone', '') or '')
-                if len(_digits) == 11 and _digits.startswith('1'):
-                    _digits = _digits[1:]
-                if len(_digits) == 10:
-                    db.record_texting_beta_request(
-                        email=(user.get('email') or ''), phone=f"+1{_digits}")
-                    # Surfaces the "save us to your contacts" card on the next
-                    # screen they land on, so our first text isn't an unknown
-                    # number they ignore or report as spam.
-                    session['sms_optin_just_saved'] = True
-                    print(f"[SMS-beta] onboarding opt-in stored ***{_digits[-4:]}")
-                else:
-                    print("[SMS-beta] onboarding opt-in skipped: unusable phone")
-        except Exception as e:
-            print(f"[SMS-beta] onboarding opt-in failed: {e!r}")
+            return redirect(url_for('onboard_plan'))
 
         # Propagate the chosen schedule into the household row the scheduler
         # reads. The household was created at signup with placeholder defaults
@@ -3904,6 +3911,7 @@ def onboard_schedule():
             flash('Could not open billing setup. Please try again.', 'error')
             return redirect(url_for('billing_setup_required'))
 
+    db.log_onboarding_step(user_id, 'plan')
     user = db.get_user(user_id)
     # Cohort-aware trial length so the payment-setup copy on this screen can
     # never contradict the actual Stripe grant (billing.create_checkout_session
@@ -3925,11 +3933,7 @@ def onboard_schedule():
         _q.append('InitiateCheckout')
     session['fb_events'] = _q
     return render_template(
-        'onboard/schedule.html', user=user,
-        # 2026-07-30: the text-reminders block is gated on this, the same
-        # question the dashboard asks — is the channel live. Previously the
-        # block had no condition and offered texting even when it was off.
-        sms_channel_live=_sms_channel_live(),
+        'onboard/plan.html', user=user,
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
@@ -6877,9 +6881,13 @@ _SIGNUP_ALLOWED_ENDPOINTS = frozenset({
     # only from a signup session, which is exactly the session this guard is
     # about, so leaving them out would make the screen unreachable.
     'signup_connect_choice', 'signup_connect_now', 'signup_connect_email',
-    # The two screens she is here to fill in. Reused unchanged: the only thing
+    # The screens she is here to fill in. Reused unchanged: the only thing
     # this feature changes about them is what comes before and after.
+    # onboard_plan (2026-08-03 two-screen split) has to be listed too -- the
+    # schedule step now redirects there for every signup, and its own POST is
+    # what redirects an email-first session on to signup_connect_choice.
     'onboard_children', 'onboard_children_continue', 'onboard_schedule',
+    'onboard_plan',
     # The mailed link and the OAuth hop it hands off to. Reachable in the
     # same-browser case (she signed up and read her mail in one browser).
     'connect_landing', 'connect_start', 'connect_resend',
@@ -21757,6 +21765,16 @@ def _admin_health_metrics(db) -> dict:
         out['funnel'] = funnel
     except Exception as e:
         out['funnel'] = {'error': str(e)}
+
+    # -------- Onboarding step funnel (where within onboarding people stop) --------
+    # Distinct from the five-stage funnel above: that one only knows
+    # onboarding_complete y/n, not which screen someone was on when they
+    # left. Backed by onboarding_step_events, logged 2026-08-03; empty for
+    # any date range before that.
+    try:
+        out['onboarding_steps_last_14d'] = db.get_onboarding_funnel_by_step(days=14)
+    except Exception as e:
+        out['onboarding_steps_last_14d'] = {'error': str(e)}
 
     # -------- Acquisition source breakdown --------
     # Counts current customer base by utm_source. Helps see paid-vs-

@@ -79,7 +79,13 @@ class TestFirstDigestHelperSingleFire:
 
 
 class TestOnboardingFiresFirstDigest:
-    """The first digest now fires at the END of onboarding, for all users."""
+    """The first digest now fires at the END of onboarding, for all users.
+
+    Two-screen split (2026-08-03): the digest fields save on /onboard/schedule,
+    but onboarding_complete, the grandfathered/Stripe branch, and the first
+    digest fire all happen on /onboard/plan, the actual last screen. So these
+    drive schedule THEN plan, same as a real signup would.
+    """
 
     def _post_schedule(self, app, uid, form):
         from flask import session
@@ -88,6 +94,13 @@ class TestOnboardingFiresFirstDigest:
             session['user_id'] = uid
             return onboard_schedule()
 
+    def _post_plan(self, app, uid, form=None):
+        from flask import session
+        from web_server import onboard_plan
+        with app.test_request_context('/onboard/plan', method='POST', data=form or {}):
+            session['user_id'] = uid
+            return onboard_plan()
+
     def test_grandfathered_fires_once_then_dashboard(self, app, temp_db, monkeypatch):
         import web_server
         calls = []
@@ -95,10 +108,13 @@ class TestOnboardingFiresFirstDigest:
                             lambda uid, *a, **k: calls.append(uid))
         uid = temp_db.create_user("gf@example.com", "g-gf", "GF")
         temp_db.update_user(uid, grandfathered=1)
-        resp = self._post_schedule(app, uid, {
+        sched_resp = self._post_schedule(app, uid, {
             'timezone': 'America/New_York', 'digest_frequency': 'daily',
             'digest_time': '07:00',
         })
+        assert sched_resp.status_code == 302
+        assert '/onboard/plan' in sched_resp.location
+        resp = self._post_plan(app, uid)
         assert resp.status_code == 302
         assert '/dashboard' in resp.location
         assert calls == [uid]
@@ -111,10 +127,13 @@ class TestOnboardingFiresFirstDigest:
         monkeypatch.setattr(billing, "create_checkout_session",
                             lambda *a, **k: "https://stripe.test/checkout")
         uid = temp_db.create_user("pay@example.com", "g-pay", "Pay")
-        resp = self._post_schedule(app, uid, {
+        sched_resp = self._post_schedule(app, uid, {
             'timezone': 'America/Chicago', 'digest_frequency': 'daily',
             'digest_time': '07:00',
         })
+        assert sched_resp.status_code == 302
+        assert '/onboard/plan' in sched_resp.location
+        resp = self._post_plan(app, uid)
         assert resp.status_code == 302
         assert 'stripe.test' in resp.location
         assert calls == [uid]

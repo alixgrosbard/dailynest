@@ -39,6 +39,7 @@ _SURFACES = [
     'templates/emails/waitlist-confirmation.txt',
     'static/brand/index.html',
     'templates/onboard/schedule.html',
+    'templates/onboard/plan.html',
     'templates/sample_digest.html',
     'templates/texting_signup.html',
 ]

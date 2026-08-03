@@ -4,12 +4,10 @@
 
 {% block content %}
 <div class="page-header" style="padding-top: 20px;">
-    {#- "Last step" is only true when CARD_FREE_TRIAL_ENABLED is on. With the
-        flag off (card required, the state after the 2026-07-30 reversal) Stripe
-        comes next, and the box 150px below this line says so: "Next: payment
-        setup". The form chain is still 2 of 2 either way -- Stripe's screen
-        isn't ours to number. -#}
-    <div class="step-indicator">{% if card_free_on %}Last step &middot; 2 of 2{% else %}Step 2 of 2{% endif %}</div>
+    {#- Two-screen split 2026-08-03: plan/payment is now its own screen
+        (onboard/plan.html), so this one is always the middle step, never the
+        last, regardless of CARD_FREE_TRIAL_ENABLED. -#}
+    <div class="step-indicator">Step 2 of 3</div>
     <h1>When should we send your digest?</h1>
     {#- "This is the only step we actually need" deleted 2026-07-30, same reason
         as the two subheads cut from onboard/start.html: name, school and grade
@@ -89,117 +87,18 @@
             <p id="tz-note" class="text-muted" style="display: none; font-size: 13px; line-height: 1.5; margin: 8px 0 0;"></p>
         </div>
 
-        {#- 2026-07-30: this block had NO condition, so every new signup was
-            offered text reminders even if the channel was switched off. The
-            founder asked to open texting to everyone on the dashboard and to
-            confirm onboarding matched; it did offer it to everyone, but
-            unconditionally, which is the same defect in the other direction.
-            Both surfaces now share one question: is the channel live. -#}
-        {% if sms_channel_live %}
-        <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px; margin-top: 20px;">
-            <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 8px;">Text reminders (optional)</div>
-            <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 10px;">
-                We'll text you the night before your kid needs something, like a jersey for theme day or a form due at drop-off. You can text us back too: type &ldquo;remind me to return library books Friday&rdquo; and it lands in your digest.
-            </p>
-            <p style="font-size: 13px; color: var(--text-mute, #8A8A94); line-height: 1.5; margin: 0 0 16px;">
-                Sending screenshots and photos of flyers is in beta, so it's still learning.
-            </p>
-
-            <label for="sms_beta_phone" style="display: block; font-size: 13px; font-weight: 700; color: var(--ink); margin-bottom: 6px;">Mobile number</label>
-            <input type="tel" id="sms_beta_phone" name="sms_beta_phone" inputmode="tel" autocomplete="tel"
-                   placeholder="(555) 123-4567"
-                   style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; margin-bottom: 12px;">
-
-            <label style="display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.5; color: var(--text); cursor: pointer;">
-                <input type="checkbox" name="sms_beta_optin" value="1" style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
-                <span>Text me time-sensitive reminders (like tomorrow's theme day). Msg &amp; data rates may apply. Msg frequency varies. Reply STOP to unsubscribe, HELP for help.</span>
-            </label>
-
-            <p style="font-size: 13px; color: var(--text-mute, #8A8A94); margin: 12px 0 0;">Skip for now</p>
-        </div>
-        {% endif %}
-
-        <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px; margin-top: 20px;">
-            <div style="font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 10px;">Your plan</div>
-            {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
-                month" and put it at the TOP of anywhere we list pricing. It
-                leads the card because the prices below are the first numbers
-                she sees, and without this the card reads as a bill. trial_days
-                comes from billing.trial_days_for_cohort, so the number here
-                can never drift from the Stripe grant. -#}
-            <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px;">
-                <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">You pay $0 for the next month.</div>
-                <div style="font-size: 13px; color: #4A5568; line-height: 1.5; margin-top: 3px;">{% if card_free_on %}No credit card needed to start. Nothing to cancel if you decide it isn't for you.{% else %}Your card isn't charged until day {{ trial_days }}. Cancel any time before then and you pay nothing.{% endif %}</div>
-            </div>
-            <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 14px;">
-                {#- "Dashboard", not "Settings" (founder 2026-07-30: "It's all in
-                    Dashboard"). Billing is a row on the dashboard itself, which
-                    POSTs straight to the Stripe portal; there is no settings
-                    page to send her to. Both branches, so the wording is right
-                    whichever way CARD_FREE_TRIAL_ENABLED is set. -#}
-                {% if card_free_on %}Pick what you'd want after the free month. Nothing is charged now and you can switch later from your dashboard.{% else %}Pick what happens after that. You can switch later from your dashboard.{% endif %}
-            </p>
-
-            <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer;">
-                <input type="radio" name="billing_cadence" value="annual"
-                       {% if default_cadence != 'monthly' %}checked{% endif %}
-                       style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
-                <span style="flex: 1;">
-                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_annual_monthly }}/month, paid once a year</span>
-                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Billed annually. Save 17%.</span>
-                </span>
-            </label>
-
-            <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; cursor: pointer;">
-                <input type="radio" name="billing_cadence" value="monthly"
-                       {% if default_cadence == 'monthly' %}checked{% endif %}
-                       style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
-                <span style="flex: 1;">
-                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_monthly }}/month, paid monthly</span>
-                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Cancel any month.</span>
-                </span>
-            </label>
-        </div>
-
-        {#- CARD-FREE TRIAL: under the flag this screen is the LAST step, not the
-            one before Stripe, so "Next: payment setup" was describing a screen
-            that no longer exists at the highest-intent moment in the funnel. -#}
-        <div style="background: #F0F5FF; border: 1px solid #D6E0F5; border-radius: 12px; padding: 14px 16px; margin-top: 20px;">
-            {% if card_free_on %}
-            <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: your first briefing</div>
-            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">This is the last step. No card, no payment screen. After saving we read your inbox and your first briefing is on its way, free for <strong>{{ trial_days }} days</strong>.</p>
-            {% else %}
-            <div style="font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 4px;">Next: payment setup</div>
-            <p style="font-size: 13px; color: #4A5568; line-height: 1.5; margin: 0;">After saving, you'll be taken to Stripe to enter payment info for your <strong>{{ trial_days }}-day free trial</strong>. You won't be charged until day {{ charge_day }}, and you can cancel anytime from your dashboard.</p>
-            {% endif %}
-        </div>
-
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px;">
             {# Back goes to the kids screen, the step that actually precedes
                this one now. It pointed at onboard_recipients until
                2026-07-30, which dropped the parent onto the off-chain
                co-parent screen. #}
             <a href="{{ url_for('onboard_children') }}" class="btn btn-secondary">Back</a>
-            <button type="submit" class="btn btn-primary">Start my free trial →</button>
+            <button type="submit" class="btn btn-primary">Continue →</button>
         </div>
-        <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">{% if card_free_on %}No credit card required.{% else %}$0 until day {{ charge_day }}, cancel anytime.{% endif %}</p>
     </form>
 </div>
 
 <script>
-function syncCadenceCards() {
-    var opts = document.querySelectorAll('.cadence-opt');
-    for (var i = 0; i < opts.length; i++) {
-        var input = opts[i].querySelector('input[type=radio]');
-        var on = input && input.checked;
-        opts[i].style.borderColor = on ? 'var(--blue, #4A7AE5)' : 'var(--line, #E4DCD0)';
-        opts[i].style.background = on ? '#F0F5FF' : 'transparent';
-    }
-}
-document.addEventListener('change', function(e) {
-    if (e.target && e.target.name === 'billing_cadence') syncCadenceCards();
-});
-
 function toggleTimeFields() {
     var freq = document.getElementById('digest_frequency').value;
     document.getElementById('weekly-day').style.display = freq === 'weekly' ? '' : 'none';
@@ -298,7 +197,5 @@ function noteTimezone(message) {
         noteTimezone("We couldn't tell your timezone, so this is a guess. Please check it.");
     }
 })();
-
-syncCadenceCards();
 </script>
 {% endblock %}

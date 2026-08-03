@@ -1,12 +1,13 @@
 """The onboarding step indicators must agree with the actual chain.
 
-The chain is TWO screens: /onboard/children -> /onboard/schedule.
-`web_server.onboard_children_continue` redirects straight to
-`onboard_schedule` (co-parent screen moved to post-payment, 2026-07-30),
-but the indicators still read "Step 1 of 3" and "Last step - 3 of 3", so a
-new signup watched step 2 silently vanish.
+The chain is THREE screens: /onboard/children -> /onboard/schedule ->
+/onboard/plan (the plan/payment step split out of the schedule screen
+2026-08-03). `web_server.onboard_children_continue` redirects straight to
+`onboard_schedule` (co-parent screen moved to post-payment, 2026-07-30), and
+`onboard_schedule` now redirects to `onboard_plan` instead of ending the
+funnel itself.
 
-These assert on the template SOURCE rather than a rendered route: both
+These assert on the template SOURCE rather than a rendered route: all three
 screens are behind @login_required and the numbers are static text, so the
 source is the thing that can drift. Any future step added or removed has to
 touch this file, which is the point.
@@ -18,7 +19,7 @@ import re
 TEMPLATES = os.path.join(os.path.dirname(__file__), '..', 'templates', 'onboard')
 
 # The chain, in order. (template filename, 1-based position)
-CHAIN = [('children.html', 1), ('schedule.html', 2)]
+CHAIN = [('children.html', 1), ('schedule.html', 2), ('plan.html', 3)]
 
 
 def _source(name):
