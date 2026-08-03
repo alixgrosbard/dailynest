@@ -16747,6 +16747,105 @@ def admin_judge_dry_run():
                     'poll': f'/admin/judge/dry-run?key=...&job={token}'}), 202
 
 
+# ---------------------------------------------------------------------------
+# A/B GATE INSTRUMENTATION for /admin/judge/dry-run-live (2026-08-03).
+# All READ-ONLY. These exist because the item-1 rails gate, as first written,
+# structurally could not see the population it was authorizing:
+#   * both item queries carry `hidden_at IS NULL`, so the still-hidden
+#     `judge_relevance` rows the rails exist to RESCUE were invisible to it;
+#   * selection is `ORDER BY created_at DESC LIMIT ?`, and an env save + a
+#     deploy sit between the two arms, so new mail pushes older rows out and
+#     the arm-to-arm diff mixes the rails effect with sample drift;
+#   * `maybe_real_dropped` fires on ANY kid label, and a large minority of kid
+#     labels are `inferred` guesses — so the metric partly measures our own
+#     attribution error rather than the judge's.
+# ---------------------------------------------------------------------------
+
+# attribution_evidence values that mean the kid label is GROUNDED in something
+# we can point at. 'inferred' (a guess) and NULL (legacy row, parsed before the
+# column shipped) are NOT grounded. The gate's unwaivable hand-inspection floor
+# ("every show->drop row with a grounded kid attribution is read individually")
+# is defined on exactly this set.
+JUDGE_GROUNDED_EVIDENCE = frozenset({
+    'named_in_source', 'enrolled_program', 'user_binding',
+    'single_kid_household'})
+
+
+def _judge_evidence_grounded(evidence) -> bool:
+    """True iff this row's kid label is evidenced rather than guessed."""
+    return (evidence or '').strip().lower() in JUDGE_GROUNDED_EVIDENCE
+
+
+def _judge_parse_pinned_ids(raw, cap=2000):
+    """Parse `&ids=` into an ordered, de-duplicated list of (kind, id) pairs.
+
+    Accepts `event:<id>` / `action:<id>` (the `kind:id` key this endpoint emits
+    per row) and a bare `<id>`, which is looked up in BOTH tables. Order and
+    first-wins de-duplication are preserved so a pasted arm-1 id list replays in
+    the same order. Returns (pairs, requested_keys); `kind` is None for a bare
+    id. Capped so a pasted list can never make the job unbounded."""
+    pairs, seen, requested = [], set(), []
+    for tok in (raw or '').replace('\n', ',').replace(' ', ',').split(','):
+        tok = tok.strip()
+        if not tok:
+            continue
+        kind, rid = None, tok
+        if ':' in tok:
+            pre, rest = tok.split(':', 1)
+            pre, rest = pre.strip().lower(), rest.strip()
+            if pre in ('event', 'events', 'e') and rest:
+                kind, rid = 'event', rest
+            elif pre in ('action', 'actions', 'a') and rest:
+                kind, rid = 'action', rest
+        if not rid:
+            continue
+        key = f'{kind}:{rid}' if kind else rid
+        if key in seen:
+            continue
+        seen.add(key)
+        pairs.append((kind, rid))
+        requested.append(key)
+        if len(pairs) >= cap:
+            break
+    return pairs, requested
+
+
+def _judge_id_chunks(seq, n=400):
+    """Chunk an id list so the `IN (...)` placeholder count stays well under
+    SQLite's per-statement variable limit."""
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+def _judge_new_agg():
+    """One aggregate bucket. The first block is the ORIGINAL shape (unchanged
+    keys, unchanged meanings); the second is the A/B gate instrumentation."""
+    return {
+        'items': 0, 'show': 0, 'compress': 0, 'drop': 0,
+        'blank': 0, 'sensitive': 0, 'maybe_real_dropped': 0,
+        'enriched': 0,
+        # EXECUTE-mode counters (0 in read-only runs).
+        'hidden': 0, 'skipped_maybe_real': 0, 'hide_errors': 0,
+        'hide_noop': 0,
+        # --- A/B gate instrumentation (additive) ---
+        # maybe_real_dropped split by whether the kid label is EVIDENCED.
+        # Only the grounded half is an independent signal of realness.
+        'maybe_real_dropped_grounded': 0,
+        'maybe_real_dropped_guessed': 0,
+        # Drops carrying a grounded kid label: the hand-inspection floor.
+        'drop_grounded_kid': 0,
+        # Rows the judge SHOWS while taking the kid name off them. Rail 3
+        # moves `audience`, judgment_layer blanks attribution on a
+        # parent/adult audience, and ADULT_GUESS_UNLABEL is chained to the
+        # rails flag — so the rails flip is ALSO the unlabel flip. Diffing
+        # this count (and, on the id join, these rows) between the arms is
+        # how the second customer-visible behavior gets measured.
+        'shown_name_lost': 0,
+        'shown_audience_nonkid': 0,
+        'by_audience': {},
+    }
+
+
 @app.route('/admin/judge/dry-run-live')
 def admin_judge_dry_run_live():
     """READ-ONLY: run the judge over users' LIVE digest items (pending_events +
@@ -16767,6 +16866,34 @@ def admin_judge_dry_run_live():
       /admin/judge/dry-run-live?key=...&sample=30[&limit=25]         -> N busiest active users
       /admin/judge/dry-run-live?key=...&all=1[&limit=40]             -> ALL active users w/ items
       /admin/judge/dry-run-live?key=...&job=<token>                  -> poll
+
+    A/B GATE INSTRUMENTATION (all READ-ONLY, all additive; omitting them is
+    behaviorally identical to before they existed):
+      &include_hidden=1  ALSO walk the rows currently hidden with reason
+                         'judge_relevance' (dismissed_at NULL, done=0),
+                         reported as a SEPARATE cohort — `hidden_aggregate` +
+                         `per_user[].hidden_cohort`. NEVER merged into the live
+                         totals: they answer different questions ("what does the
+                         judge do to what she sees" vs "how many of the hidden
+                         rows would it now rescue"). The `show` count of that
+                         cohort is both the rails' recall proof and the sizing
+                         input for the still-hidden replay.
+      &ids=<csv>         PINNED REPLAY. Walk EXACTLY these rows instead of the
+                         newest-first window. Accepts the `kind:id` keys this
+                         endpoint emits (`event:abc,action:def`) or bare ids
+                         (looked up in both tables). `limit` does not apply.
+                         Arm 1 emits `ids_walked`; paste it into arm 2 so the
+                         two arms walk the same sample across the env save +
+                         deploy that must sit between them. `pinned.not_found`
+                         / `not_found_pct` IS the join loss — above ~10% the run
+                         is not a clean A/B.
+      Every row also carries `key` ("kind:id", the join key),
+      `attribution_evidence` + `attribution_grounded` (is the kid label
+      evidenced or guessed — `maybe_real_dropped` fires on ANY kid label, so
+      without this it partly measures our own attribution error),
+      `participant_reason` (the deterministic participation floor signal), and
+      `name_lost` (SHOWN, but the kid name came off).
+      &execute=1 is REFUSED in combination with either new param.
 
     RETROACTIVE CLEANUP (writes — recoverable-hide the judge's drops):
       add &execute=1 to any target above. It HIDES (reason 'judge_relevance',
@@ -16810,6 +16937,20 @@ def admin_judge_dry_run_live():
     include_maybe_real = (request.args.get('include_maybe_real') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
 
+    # ---- A/B gate instrumentation params (READ-ONLY) -----------------------
+    include_hidden = (request.args.get('include_hidden') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+    pinned_pairs, pinned_requested = _judge_parse_pinned_ids(
+        request.args.get('ids') or '')
+    # The instrumentation is for measuring, never for sweeping. Refused rather
+    # than silently ignored so nobody can believe a pinned/hidden-cohort run
+    # also cleaned something up: a hidden-cohort row is ALREADY hidden, and
+    # re-hiding it (or hiding an explicitly pasted id list) is not a thing this
+    # endpoint should be able to do by accident.
+    if execute and (include_hidden or pinned_pairs):
+        return {'error': 'read-only params: &include_hidden / &ids cannot be '
+                         'combined with &execute=1'}, 400
+
     import sqlite3 as _sq
     db = Database()
 
@@ -16820,6 +16961,22 @@ def admin_judge_dry_run_live():
     sample = request.args.get('sample')
     all_active = (request.args.get('all') or '').strip().lower() \
         in ('1', 'true', 'yes', 'on')
+    # &all= / &sample= pick users by LIVE item count. Under &include_hidden a
+    # user whose judge_relevance hides are the whole reason to look at her must
+    # not be dropped from the target set for having no live items, so the
+    # count widens to match what the run will actually walk. Empty string (and
+    # therefore an untouched query) in the default case.
+    _hidden_terms = ("""
+                     + (SELECT COUNT(*) FROM pending_events pe2
+                         WHERE pe2.user_id = u.id AND pe2.dismissed_at IS NULL
+                           AND pe2.hidden_at IS NOT NULL
+                           AND pe2.hidden_reason = 'judge_relevance')
+                     + (SELECT COUNT(*) FROM action_items ai2
+                         WHERE ai2.user_id = u.id AND ai2.done = 0
+                           AND ai2.dismissed_at IS NULL
+                           AND ai2.hidden_at IS NOT NULL
+                           AND ai2.hidden_reason = 'judge_relevance')
+""" if include_hidden else "")
     if all_active:
         # FLEET scope: every active user that has at least one live item.
         # Used for the one-time retroactive sweep. Ordered busiest-first so an
@@ -16828,7 +16985,7 @@ def admin_judge_dry_run_live():
         with db._connection() as conn:
             conn.row_factory = _sq.Row
             rows = conn.execute(
-                """
+                f"""
                 SELECT u.id AS uid, u.email AS email,
                        (SELECT COUNT(*) FROM pending_events pe
                          WHERE pe.user_id = u.id AND pe.dismissed_at IS NULL
@@ -16836,6 +16993,7 @@ def admin_judge_dry_run_live():
                      + (SELECT COUNT(*) FROM action_items ai
                          WHERE ai.user_id = u.id AND ai.done = 0
                            AND ai.dismissed_at IS NULL AND ai.hidden_at IS NULL)
+                       {_hidden_terms}
                        AS n_items
                   FROM users u
                  WHERE u.is_active = 1
@@ -16863,7 +17021,7 @@ def admin_judge_dry_run_live():
         with db._connection() as conn:
             conn.row_factory = _sq.Row
             rows = conn.execute(
-                """
+                f"""
                 SELECT u.id AS uid, u.email AS email,
                        (SELECT COUNT(*) FROM pending_events pe
                          WHERE pe.user_id = u.id AND pe.dismissed_at IS NULL
@@ -16871,6 +17029,7 @@ def admin_judge_dry_run_live():
                      + (SELECT COUNT(*) FROM action_items ai
                          WHERE ai.user_id = u.id AND ai.done = 0
                            AND ai.dismissed_at IS NULL AND ai.hidden_at IS NULL)
+                       {_hidden_terms}
                        AS n_items
                   FROM users u
                  WHERE u.is_active = 1
@@ -16892,6 +17051,8 @@ def admin_judge_dry_run_live():
         'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
         'mode': ('EXECUTE (recoverable-hide drops)' if execute else 'read-only'),
         'include_maybe_real': include_maybe_real,
+        'include_hidden': include_hidden,
+        'pinned_ids_requested': len(pinned_requested),
         'users_total': len(target_uids), 'users_done': 0}
 
     def _run(app_context, targets, lim):
@@ -16916,12 +17077,13 @@ def admin_judge_dry_run_live():
                     return bool(d and len(d) >= 8)
 
                 per_user = []
-                agg = {'items': 0, 'show': 0, 'compress': 0, 'drop': 0,
-                       'blank': 0, 'sensitive': 0, 'maybe_real_dropped': 0,
-                       'enriched': 0,
-                       # EXECUTE-mode counters (0 in read-only runs).
-                       'hidden': 0, 'skipped_maybe_real': 0, 'hide_errors': 0,
-                       'hide_noop': 0}
+                agg = _judge_new_agg()
+                # SEPARATE bucket for the hidden cohort. Never merged into
+                # `agg` — the two cohorts answer different questions, and the
+                # headline drop-rate must keep meaning what it meant.
+                agg_hidden = _judge_new_agg()
+                ids_walked, ids_walked_hidden = [], []
+                found_keys_all = set()
                 for idx, (uid, addr) in enumerate(targets):
                     kids = []
                     for c in (_db.get_user_children(uid) or []):
@@ -16930,25 +17092,109 @@ def admin_judge_dry_run_live():
                             'grade': str(c.get('grade') or c.get('current_grade') or ''),
                             'school': c.get('school') or '',
                             'camp': c.get('camp') or ''})
-                    items = []
+                    # ---- ITEM SELECTION --------------------------------------
+                    # DEFAULT (no new params) is the original pair of queries,
+                    # unchanged: visible rows only, newest-first, LIMIT lim,
+                    # events then actions. `attribution_evidence` is added to
+                    # the SELECT list but is NEVER fed to the judge (see
+                    # `_judge_row`, which builds its input from named fields),
+                    # so verdicts cannot move. `source_sender` is deliberately
+                    # NOT added to the action query for the same reason —
+                    # widening the judge's input is a behavior change, not
+                    # instrumentation.
+                    _EV_COLS = ("SELECT event_id AS id, title, description, "
+                                "start_time, child_name, source_subject, "
+                                "source_sender, activity_type, "
+                                "attribution_evidence FROM pending_events ")
+                    _AC_COLS = ("SELECT item_id AS id, task AS title, deadline, "
+                                "child_name, source_subject, "
+                                "attribution_evidence FROM action_items ")
+                    _EV_LIVE = "WHERE user_id=? AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    _AC_LIVE = ("WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
+                                "AND hidden_at IS NULL ")
+                    # The still-hidden judge_relevance population, EXACTLY the
+                    # predicate the post-flip replay targets (reason exactly
+                    # 'judge_relevance', so never a ':topic_rematch' child, a
+                    # marketing_sender hide or a parent dismissal).
+                    _EV_HID = ("WHERE user_id=? AND dismissed_at IS NULL "
+                               "AND hidden_at IS NOT NULL "
+                               "AND hidden_reason='judge_relevance' ")
+                    _AC_HID = ("WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
+                               "AND hidden_at IS NOT NULL "
+                               "AND hidden_reason='judge_relevance' ")
+                    items = []   # (kind, row, cohort)
                     with _db._connection() as conn:
                         conn.row_factory = _sq.Row
-                        for r in conn.execute(
-                            "SELECT event_id AS id, title, description, start_time, "
-                            "child_name, source_subject, source_sender, activity_type "
-                            "FROM pending_events WHERE user_id=? AND dismissed_at IS NULL "
-                            "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
-                                (uid, lim)).fetchall():
-                            items.append(('event', dict(r)))
-                        for r in conn.execute(
-                            "SELECT item_id AS id, task AS title, deadline, "
-                            "child_name, source_subject FROM action_items "
-                            "WHERE user_id=? AND done=0 AND dismissed_at IS NULL "
-                            "AND hidden_at IS NULL ORDER BY created_at DESC LIMIT ?",
-                                (uid, lim)).fetchall():
-                            items.append(('action', dict(r)))
+
+                        def _collect(sql, params, kind, cohort):
+                            for _r in conn.execute(sql, params).fetchall():
+                                _d = dict(_r)
+                                items.append((kind, _d, cohort))
+                                found_keys_all.add(f"{kind}:{_d.get('id')}")
+
+                        if pinned_pairs:
+                            # PINNED REPLAY: walk exactly these ids, scoped to
+                            # this user (a foreign id simply matches nothing).
+                            # No LIMIT — the id list is capped at parse time.
+                            _ev_ids = [i for (k, i) in pinned_pairs
+                                       if k in (None, 'event')]
+                            _ac_ids = [i for (k, i) in pinned_pairs
+                                       if k in (None, 'action')]
+                            for _c in _judge_id_chunks(_ev_ids):
+                                _ph = ','.join('?' * len(_c))
+                                _collect(_EV_COLS + _EV_LIVE +
+                                         f"AND event_id IN ({_ph}) "
+                                         "ORDER BY created_at DESC",
+                                         (uid, *_c), 'event', 'live')
+                                if include_hidden:
+                                    _collect(_EV_COLS + _EV_HID +
+                                             f"AND event_id IN ({_ph}) "
+                                             "ORDER BY created_at DESC",
+                                             (uid, *_c), 'event', 'hidden')
+                            for _c in _judge_id_chunks(_ac_ids):
+                                _ph = ','.join('?' * len(_c))
+                                _collect(_AC_COLS + _AC_LIVE +
+                                         f"AND item_id IN ({_ph}) "
+                                         "ORDER BY created_at DESC",
+                                         (uid, *_c), 'action', 'live')
+                                if include_hidden:
+                                    _collect(_AC_COLS + _AC_HID +
+                                             f"AND item_id IN ({_ph}) "
+                                             "ORDER BY created_at DESC",
+                                             (uid, *_c), 'action', 'hidden')
+                        else:
+                            _collect(_EV_COLS + _EV_LIVE +
+                                     "ORDER BY created_at DESC LIMIT ?",
+                                     (uid, lim), 'event', 'live')
+                            _collect(_AC_COLS + _AC_LIVE +
+                                     "ORDER BY created_at DESC LIMIT ?",
+                                     (uid, lim), 'action', 'live')
+                            if include_hidden:
+                                _collect(_EV_COLS + _EV_HID +
+                                         "ORDER BY created_at DESC LIMIT ?",
+                                         (uid, lim), 'event', 'hidden')
+                                _collect(_AC_COLS + _AC_HID +
+                                         "ORDER BY created_at DESC LIMIT ?",
+                                         (uid, lim), 'action', 'hidden')
+
+                    # Per-user context for the deterministic participation
+                    # floor signal, computed ONCE per user. Pure regex, no
+                    # model calls. Fail-open to no context.
+                    try:
+                        import judge_consumer as _jc
+                    except Exception:  # noqa: BLE001
+                        _jc = None
+                    _kid_first, _org_names = [], []
+                    try:
+                        _kid_first = [(k.get('name') or '').split()[0]
+                                      for k in kids if (k.get('name') or '').strip()]
+                        if _jc:
+                            _org_names = _jc.family_org_names(kids) or []
+                    except Exception:  # noqa: BLE001
+                        _kid_first, _org_names = [], []
 
                     results = []
+                    results_hidden = []
                     # PHASE 1: judge all of this user's items IN PARALLEL
                     # (2026-06-27) so the dry-run actually completes within the
                     # window; PHASE 2 applies execute/agg SEQUENTIALLY in order.
@@ -16984,7 +17230,12 @@ def admin_judge_dry_run_live():
                             for _f in _cf2.as_completed(_fmap):
                                 _verds[_fmap[_f]] = _f.result()
                     # PHASE 2: execute + collect, sequentially in original order.
-                    for _idx, (kind, row) in enumerate(items):
+                    for _idx, (kind, row, cohort) in enumerate(items):
+                        # The hidden cohort aggregates into its OWN bucket and
+                        # its own result list. Nothing about it can move a live
+                        # number.
+                        _a = agg if cohort == 'live' else agg_hidden
+                        _out = results if cohort == 'live' else results_hidden
                         title = row.get('title') or ''
                         desc = (row.get('description') or row.get('title') or '')
                         date = (row.get('start_time') or row.get('deadline') or '')
@@ -17003,8 +17254,11 @@ def admin_judge_dry_run_live():
                         # relevance=='drop' hides, reason 'judge_relevance', into
                         # the existing recoverable footer. NEVER delete. Skips
                         # maybe_real_dropped unless the operator opts in.
+                        # (`cohort == 'live'` is belt-and-braces: the route
+                        # already 400s on &execute=1 + &include_hidden=1, so a
+                        # hidden row can never reach the sweep.)
                         action_taken = None
-                        if execute and v['relevance'] == 'drop':
+                        if execute and cohort == 'live' and v['relevance'] == 'drop':
                             if maybe_real_dropped and not include_maybe_real:
                                 action_taken = 'skipped_maybe_real'
                                 agg['skipped_maybe_real'] += 1
@@ -17032,7 +17286,41 @@ def admin_judge_dry_run_live():
                                     print(f"[judge-retro] hide failed "
                                           f"{kind}:{row.get('id')}: {_he}")
 
-                        results.append({
+                        # ---- A/B GATE ENRICHMENT (read-only) --------------
+                        # `attribution_evidence` splits the contaminated
+                        # `maybe_real_dropped` oracle: it fires on ANY kid
+                        # label, and a large minority of labels are `inferred`
+                        # guesses, so without this the metric partly measures
+                        # our own attribution error. It also defines the gate's
+                        # unwaivable per-row inspection floor.
+                        _ev = row.get('attribution_evidence') or None
+                        _grounded = bool(bkids) and _judge_evidence_grounded(_ev)
+                        # The deterministic participation-floor signal that
+                        # would protect this row from a drop, or ''. Regex
+                        # only, no model call; fail-open to '' (no signal).
+                        _preason = ''
+                        try:
+                            if _jc:
+                                _preason = _jc.participation_reason(
+                                    title, description=desc,
+                                    sender=row.get('source_sender') or '',
+                                    kid_names=_kid_first,
+                                    child_name=row.get('child_name') or '',
+                                    org_names=_org_names) or ''
+                        except Exception:  # noqa: BLE001 — reporting only
+                            _preason = ''
+                        # SHOWN, but the kid name came off. Rail 3 moves
+                        # `audience`; a parent/adult audience blanks
+                        # attribution; ADULT_GUESS_UNLABEL is chained to the
+                        # rails flag. So this is the second customer-visible
+                        # behavior the rails flip carries, and it is invisible
+                        # to a relevance-only diff.
+                        _name_lost = bool(
+                            v['relevance'] == 'show' and bkids
+                            and (v['attribution_blank']
+                                 or not (v['attribution_kids'] or [])))
+
+                        _out.append({
                             'id': row.get('id'), 'before': before,
                             'after': {
                                 'relevance': v['relevance'],
@@ -17047,18 +17335,40 @@ def admin_judge_dry_run_live():
                             },
                             'maybe_real_dropped': maybe_real_dropped,
                             'action_taken': action_taken,
+                            # --- join + inspection affordances (additive) ---
+                            'key': f"{kind}:{row.get('id')}",
+                            'cohort': cohort,
+                            'attribution_evidence': _ev,
+                            'attribution_grounded': _grounded,
+                            'participant_reason': _preason,
+                            'name_lost': _name_lost,
                         })
-                        agg['items'] += 1
-                        agg[v['relevance']] = agg.get(v['relevance'], 0) + 1
+                        (ids_walked if cohort == 'live'
+                         else ids_walked_hidden).append(
+                            f"{kind}:{row.get('id')}")
+                        _a['items'] += 1
+                        _a[v['relevance']] = _a.get(v['relevance'], 0) + 1
                         if v['attribution_blank']:
-                            agg['blank'] += 1
+                            _a['blank'] += 1
                         if v['privacy_sensitive']:
-                            agg['sensitive'] += 1
+                            _a['sensitive'] += 1
                         if v.get('_enriched'):
-                            agg['enriched'] += 1
+                            _a['enriched'] += 1
                         if maybe_real_dropped:
-                            agg['maybe_real_dropped'] += 1
-                    per_user.append({
+                            _a['maybe_real_dropped'] += 1
+                            _a['maybe_real_dropped_grounded' if _grounded
+                               else 'maybe_real_dropped_guessed'] += 1
+                        if v['relevance'] == 'drop' and _grounded:
+                            _a['drop_grounded_kid'] += 1
+                        if _name_lost:
+                            _a['shown_name_lost'] += 1
+                        if v['relevance'] == 'show' and \
+                                v['audience'] in ('parent', 'adult'):
+                            _a['shown_audience_nonkid'] += 1
+                        _aud = v['audience']
+                        _a['by_audience'][_aud] = \
+                            _a['by_audience'].get(_aud, 0) + 1
+                    _pu = {
                         'user': addr, 'kids': [k['name'] for k in kids],
                         'items_judged': len(results),
                         'drop': sum(1 for r in results if r['after']['relevance'] == 'drop'),
@@ -17067,9 +17377,22 @@ def admin_judge_dry_run_live():
                         'hidden': sum(
                             1 for r in results if r.get('action_taken') == 'hidden'),
                         'results': results,
-                    })
+                    }
+                    if include_hidden:
+                        # SEPARATE, never folded into the numbers above.
+                        _pu['hidden_cohort'] = {
+                            'items_judged': len(results_hidden),
+                            'show': sum(
+                                1 for r in results_hidden
+                                if r['after']['relevance'] == 'show'),
+                            'drop': sum(
+                                1 for r in results_hidden
+                                if r['after']['relevance'] == 'drop'),
+                            'results': results_hidden,
+                        }
+                    per_user.append(_pu)
                     _JUDGE_DRYRUN_JOBS[token]['users_done'] = idx + 1
-                _JUDGE_DRYRUN_JOBS[token] = {
+                _done = {
                     'status': 'done',
                     'kind': ('retro-sweep-execute' if execute else 'dry-run-live'),
                     'note': (
@@ -17080,7 +17403,40 @@ def admin_judge_dry_run_live():
                     'include_maybe_real': include_maybe_real,
                     'users_total': len(targets),
                     'aggregate': agg, 'per_user': per_user,
+                    # The join key list, in walk order. Arm 1 emits it; paste it
+                    # into arm 2's &ids= so both arms walk the same sample
+                    # across the env save + deploy between them.
+                    'ids_walked': ids_walked,
+                    'ids_walked_count': len(ids_walked),
                 }
+                if include_hidden:
+                    _done['hidden_aggregate'] = agg_hidden
+                    _done['ids_walked_hidden'] = ids_walked_hidden
+                    _done['hidden_note'] = (
+                        "SEPARATE COHORT: rows currently hidden with reason "
+                        "'judge_relevance' (dismissed_at NULL, done=0). Never "
+                        "merged into `aggregate`. `hidden_aggregate.show` is "
+                        "how many of them the judge would now rescue.")
+                if pinned_requested:
+                    # A bare id counts as found if EITHER table matched it.
+                    _missing = [k for k in pinned_requested
+                                if k not in found_keys_all
+                                and f'event:{k}' not in found_keys_all
+                                and f'action:{k}' not in found_keys_all]
+                    _found_n = len(pinned_requested) - len(_missing)
+                    _done['pinned'] = {
+                        'requested': len(pinned_requested),
+                        'found': _found_n,
+                        'not_found': _missing[:500],
+                        'not_found_count': len(_missing),
+                        'not_found_pct': round(
+                            100.0 * len(_missing) / len(pinned_requested), 2),
+                        'note': ('not_found IS the join loss for this arm '
+                                 '(row dismissed / completed / hidden / '
+                                 'belongs to a user outside the target set). '
+                                 'Above ~10% the run is not a clean A/B.'),
+                    }
+                _JUDGE_DRYRUN_JOBS[token] = _done
             except Exception as e:  # noqa: BLE001
                 import traceback as _tb
                 _JUDGE_DRYRUN_JOBS[token] = {
