@@ -489,8 +489,8 @@ def _build_rescue_v2_html(
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -768,8 +768,8 @@ def _build_trial_ending_html(first_name: str, eyebrow: str, headline_lead: str,
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -1403,8 +1403,8 @@ def _build_reauth_rescue_html(first_name: str) -> str:
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -1553,8 +1553,8 @@ def build_recipient_removed_notice(holder_name: str, recipient_name: str,
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="https://dailynest.io/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -1905,8 +1905,8 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -2437,8 +2437,8 @@ def _build_mothers_day_referral_v2_html(first_name: str, referral_url: str) -> s
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -2609,8 +2609,8 @@ def _build_lup_announcement_v2_html(first_name: str) -> str:
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>
@@ -3075,8 +3075,8 @@ def _connect_email_shell(eyebrow: str, headline_lead: str, headline_em: str,
     <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
       <tr><td class="dn-pad" style="padding:0 28px;">
 
-        <div style="margin:0 0 32px 0;line-height:0;">
-          <img src="{base_url}/static/brand/logo-horizontal.svg" alt="DailyNest"
+        <div style="margin:0 0 32px 0;">
+          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
                width="168" height="44"
                style="display:block;width:168px;height:auto;max-width:168px;" />
         </div>

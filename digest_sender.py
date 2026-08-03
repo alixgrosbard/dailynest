@@ -21709,14 +21709,28 @@ class DigestSender:
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;"><tr><td align="center" style="padding:40px 16px;">\n'
             '<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">\n'
             '<tr><td class="dn-pad" style="padding:0 28px;">\n'
-            # Brand-kit Default horizontal lockup (logo-horizontal.svg).
-            # See static/brand/BRAND.md — labeled "Default. Web, email,
-            # nav bars." Width sized to 168px (~aspect 3.8:1 = 44px tall).
-            # SVG renders cleanly in Gmail, Apple Mail, and most modern
-            # email clients. Alt text falls back gracefully on Outlook
-            # desktop where SVG isn't supported.
-            '<div style="margin:0 0 36px 0;line-height:0;">\n'
-            '  <img src="https://dailynest.io/static/brand/logo-horizontal.svg" '
+            # Brand-kit Default horizontal lockup, PNG raster.
+            # See static/brand/BRAND.md. Width sized to 168px (~aspect
+            # 3.8:1 = 44px tall); the file is 336x88 so it stays crisp on
+            # 2x displays.
+            #
+            # PNG, NOT SVG, and this is an email-only rule: Gmail does not
+            # render SVG in email, and every customer is a Gmail user by
+            # construction (signup is Google OAuth). PNG renders in every
+            # client that renders SVG plus the ones that don't, so it is
+            # the strictly safer format here. The WEB surfaces keep the
+            # SVG (browsers render it fine and it is sharper).
+            # The raster is generated FROM logo-horizontal.svg by
+            # scripts/build_logo_png.py so the two cannot drift; re-run it
+            # after any brand refresh.
+            #
+            # No line-height:0 on the container: with a display:block img
+            # it does nothing on success, but on a failed load it collapses
+            # the alt text to a silent blank gap instead of showing
+            # "DailyNest". That is how the SVG problem went unreported for
+            # months.
+            '<div style="margin:0 0 36px 0;">\n'
+            '  <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" '
             'alt="DailyNest" width="168" height="44" '
             'style="display:block;width:168px;height:auto;max-width:168px;" />\n'
             '</div>\n'

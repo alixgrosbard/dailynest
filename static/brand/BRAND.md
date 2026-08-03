@@ -13,7 +13,8 @@ All logo files live in `/static/brand/`.
 
 | File | When to use |
 |---|---|
-| `logo-horizontal.svg` | Default. Web, email, nav bars |
+| `logo-horizontal.svg` | Default. **Web only** — nav bars, pages. Not email. |
+| `logo-horizontal-336.png` | **Every email.** Gmail does not render SVG in email. 336x88 (2x of the 168x44 display size), transparent. Generated from `logo-horizontal.svg` by `scripts/build_logo_png.py` — re-run it after any brand refresh so the two never drift. |
 | `logo-stacked.svg` | Social profile images, narrow contexts |
 | `icon-only.svg` | Favicons, avatars, small spaces |
 | `wordmark-only.svg` | When the icon doesn't fit |
