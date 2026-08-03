@@ -29329,6 +29329,186 @@ def admin_edit_item():
             'applied': changes, 'old': {k: row_d.get(k) for k in changes}}
 
 
+# ---------------------------------------------------------------------------
+# mode=regrade helpers for /admin/grade-rescue-sweep (2026-08-03).
+#
+# WHY THIS EXISTS: every content filter in this product runs at PARSE time on
+# freshly-extracted items and NEVER re-judges stored rows (apply_grade_mismatch_guard
+# is called from the parse path only, grade_utils.py:~824/~889). So the founder-
+# authorised grade correction (40 kids advanced) fixed the rule going forward and
+# repaired NOTHING already hidden. Anchor: "Nightingale-Bamford Class V: First Day
+# of Middle School" was hidden 2026-06-23 while Devon was recorded in grade 4, and
+# is still hidden now that Devon is correctly in grade 5.
+#
+# THE PROPERTY THAT MATTERS: the candidate list is COMPUTED AT RUN TIME by importing
+# and calling the REAL guard against CURRENT grades. No id list, no snapshot. Three
+# candidate lists were derived by hand and each was wrong in a different way; if the
+# guard changes, this endpoint changes with it for free.
+# ---------------------------------------------------------------------------
+
+# An AGE span in a title ("Ages 2-4", "18-24 months", "(ages 5 and up)"). Same
+# shape the age-vs-grade fix is being simulated with, so both read one class.
+_GRADE_AGE_SPAN_RE = re.compile(
+    r'\b(?:ages?|yrs?|years?\s*old|months?)\s*:?\s*\d{1,2}\s*(?:[-–—]|to|and)?\s*\d{0,2}\+?'
+    r'|\b\d{1,2}\s*[-–—]\s*\d{1,2}\s*(?:months?|yrs?|years?)\b'
+    r'|\(\s*ages?[^)]*\)', re.I)
+
+
+def _grade_age_fix_enabled() -> bool:
+    """Is the age-vs-grade fix LIVE? Layer (b) of the regrade repair is keyed off
+    this and nothing else — no date, no manual edit — so it self-retires the
+    moment the fix ships.
+
+    Resolution order, first hit wins:
+      1. a purpose-built gate on grade_utils, if the concurrent age fix lands one
+         under any of the names below (probe, not invention: it means the layer
+         updates itself with zero edits here);
+      2. today's real age-vs-grade gate, `grade_utils._age_band_veto_enabled`
+         (env `GRADE_AGE_VETO_ENABLED`), which is the only age-band flag that
+         exists in the tree as of 2026-08-03.
+    Fail-closed to False (layer stays ON, age-shaped rows stay excluded) — the
+    conservative direction for a repair that writes.
+    """
+    import grade_utils as _gu
+    for _name in ('age_span_fix_enabled', 'age_grade_fix_enabled',
+                  'age_span_guard_enabled', '_age_span_fix_enabled'):
+        _fn = getattr(_gu, _name, None)
+        if callable(_fn):
+            try:
+                return bool(_fn())
+            except Exception:               # noqa: BLE001
+                return False
+    _fn = getattr(_gu, '_age_band_veto_enabled', None)
+    try:
+        return bool(_fn()) if callable(_fn) else False
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def _grade_title_is_age_shaped(title: str) -> bool:
+    """True when the title carries an AGE span and names no grade independent of
+    it ("Ages 2-4 Art Class" — 2/3/4 are ages, not grades). Reporting/exclusion
+    only; the KEEP/HIDE decision is always the guard's.
+
+    Fail-open FALSE (row stays a candidate, founder sees it in the dry run)."""
+    t = (title or '').strip()
+    if not t or not _GRADE_AGE_SPAN_RE.search(t):
+        return False
+    try:
+        from grade_utils import _all_grades_in_title
+        return not _all_grades_in_title(_GRADE_AGE_SPAN_RE.sub(' ', t))
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def _grade_regrade_judge(entity, kids, user_id, client, model):
+    """Layer (c): ask the JUDGE whether this is adult-audience / droppable.
+
+    We do NOT write an adult detector — judgment_layer.JUDGE_SYSTEM_PROMPT already
+    owns that rule ("An adult-audience item is ALWAYS a drop") and duplicating it
+    would violate the rule moratorium. judge_entity is directly callable and is
+    independent of JUDGE_RENDER_SHADOW (that flag governs whether the RENDER path
+    ACTS on a verdict, not whether the judge may be asked).
+
+    Fail-open by construction: judge_entity catches every exception and returns
+    parse_judge_response("", kids), whose safe default is relevance='show' /
+    audience='kid' — so a model hiccup lets a candidate through to the founder's
+    review rather than silently dropping it from a repair meant to RESTORE
+    content. Kept as its own function so tests can inject a deterministic judge."""
+    import judgment_layer as _jl
+    return _jl.judge_entity(entity, kids, client, model, user_id=user_id)
+
+
+def _grade_regrade_context(kids):
+    """Current-grade context for the guard replay, read at run time from the DB
+    rows (current_grade first, legacy grade as fallback — same precedence the
+    parse path uses). Returns (registered_grades, kid_grades, kid_schools, meta)."""
+    reg, kid_grades, kid_schools, meta = [], {}, {}, {}
+    for c in (kids or []):
+        nm = (c.get('name') or '').strip()
+        g = (c.get('current_grade') or '').strip()
+        if not g and c.get('grade') not in (None, ''):
+            g = str(c.get('grade')).strip()
+        if g:
+            reg.append(g)
+        if nm:
+            kid_schools[nm] = (c.get('school') or '')
+            if g:
+                kid_grades[nm] = g
+            meta[nm.lower()] = {
+                'grade_now': g or '', 'grade_int': c.get('grade'),
+                'grade_advanced_at': c.get('grade_advanced_at') or '',
+                'school': (c.get('school') or '')}
+    return reg, kid_grades, kid_schools, meta
+
+
+def _grade_regrade_why_hidden(child_name, hidden_at, meta):
+    """Founder-readable "why was this hidden then". Derives the grade the guard
+    judged against at hide time from children.grade_advanced_at: if the kid was
+    advanced AFTER the row was hidden, the row was judged against the grade one
+    below today's. Says 'unknown' rather than guessing when we cannot tell."""
+    m = meta.get((child_name or '').strip().lower())
+    if not m:
+        return {'inferred_grade_at_hide': 'unknown',
+                'note': 'attributed name is not a registered kid we can grade'}
+    out = {'grade_now': m.get('grade_now') or 'unknown',
+           'grade_advanced_at': m.get('grade_advanced_at') or '',
+           'inferred_grade_at_hide': 'unknown'}
+    adv = str(m.get('grade_advanced_at') or '')
+    if adv and hidden_at and adv[:19] > str(hidden_at)[:19]:
+        try:
+            from database import _grade_int_to_current_grade_text_full
+            prior = int(m.get('grade_int')) - 1
+            out['inferred_grade_at_hide'] = (
+                _grade_int_to_current_grade_text_full(prior) or str(prior))
+            out['note'] = ('kid advanced after this row was hidden, so the guard '
+                           'judged it against the earlier grade')
+        except (TypeError, ValueError):
+            pass
+    elif not adv:
+        out['note'] = 'no grade_advanced_at stamp — grade at hide time unknown'
+    else:
+        out['note'] = 'grade was already current when this row was hidden'
+    return out
+
+
+def _grade_regrade_why_qualifies(title, kept_item, eff_grades, child_name, meta):
+    """Which rule put the row back in `kept`. REPORTING ONLY — mirrors the guard's
+    ladder for the dry-run text; the decision itself is always the guard's, so a
+    mislabel here can never change what gets repaired."""
+    m = meta.get((child_name or '').strip().lower()) or {}
+    who = f'{child_name or "this kid"} is now {m.get("grade_now") or "unknown"}'
+    try:
+        from grade_utils import (_ALL_SCHOOL_KEEP, _all_grades_in_title,
+                                 _normalize_grade_token)
+        if (kept_item or {}).get('_routing_source') == 'grade_sibling_rescue':
+            return (f'sibling_rescue — a registered sibling is in the grade the '
+                    f'title names; attribution left alone here (run mode=rescue '
+                    f'to reattribute). {who}')
+        if _ALL_SCHOOL_KEEP.search(title or ''):
+            return f'all_school_keep — applies to every grade. {who}'
+        named = sorted(set(_all_grades_in_title(title or '')))
+        if not named:
+            # No grade token: the guard's other lever is the SCHOOL LEVEL check,
+            # which is what hid the anchor row ("...First Day of Middle School"
+            # read as middle while Devon was recorded in a lower-school grade).
+            from grade_utils import title_school_level
+            lvl = title_school_level(title or '')
+            if lvl:
+                return (f'school_level_match — the title reads as {lvl} school '
+                        f'and that now matches. {who}')
+            return f'no_grade_named — the title names no grade at all. {who}'
+        # Normalize the registered grades the same way the guard does before
+        # comparing — raw "5" and the guard's canonical token are not equal.
+        norm_reg = {t for raw in (eff_grades or [])
+                    for t in [_normalize_grade_token(raw)] if t}
+        if set(named) & norm_reg:
+            return f'grade_match — title names {named}. {who}'
+        return f'rising_exception_or_named_kid_failopen. {who}'
+    except Exception:                       # noqa: BLE001
+        return f'guard replay returned KEEP. {who}'
+
+
 @app.route('/admin/grade-rescue-sweep')
 def admin_grade_rescue_sweep():
     """Fleet repair for the sibling-grade hide class (2026-07-18, Lucie pre-K
@@ -29338,8 +29518,24 @@ def admin_grade_rescue_sweep():
     matching kid(s), exactly what grade_utils' sibling rescue now does at
     parse time for new mail. Dismissed rows are never touched.
 
+    TWO REPAIR MODES (&mode=, default `rescue` so the historical behaviour and
+    the historical response shape are byte-identical):
+      rescue  — the original sibling-grade REATTRIBUTION above. Only ever fires
+                when the matching kid differs from the attributed one.
+      regrade — the 2026-08-03 grade-correction repair. A row qualifies when a
+                REPLAY of the LIVE guard against CURRENT grades returns it in
+                `kept`. Attribution is left ALONE; only hidden_* is cleared, and
+                every clear is logged to judge_restore_log first so a bad run
+                replays back.
+      both    — rescue first (it can reattribute), then regrade over what is left.
+
     Usage (dry by default — reports what it would repair):
       /admin/grade-rescue-sweep?key=... [&user=<email>] [&execute=1]
+      /admin/grade-rescue-sweep?key=...&mode=regrade [&user=<email>]
+      /admin/grade-rescue-sweep?key=...&mode=regrade&user=<email>&execute=1
+      ... &include_past=1   also consider rows whose date has passed (default:
+                            upcoming + undated only, which is the basis every
+                            measured count in the spec was taken on)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -29352,6 +29548,11 @@ def admin_grade_rescue_sweep():
     only_email = (request.args.get('user') or '').strip().lower()
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
+    mode = (request.args.get('mode') or 'rescue').strip().lower()
+    if mode not in ('rescue', 'regrade', 'both'):
+        return {'error': 'mode must be rescue|regrade|both'}, 400
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
     db = Database()
     with db._connection() as conn:
         conn.row_factory = sqlite3.Row
@@ -29361,7 +29562,11 @@ def admin_grade_rescue_sweep():
         users = [u for u in users if (u.get('email') or '').lower() == only_email]
     report = []
     total = 0
-    for u in users:
+    # mode=regrade skips the sibling-rescue pass entirely; mode=rescue/both run
+    # it FIRST so anything it reattributes is already unhidden before regrade
+    # re-queries. Written as a loop guard rather than an indent so the original
+    # repair body stays byte-identical and grep-able.
+    for u in (users if mode in ('rescue', 'both') else []):
         uid = u['id']
         kids = db.get_user_children(uid)
         kid_tokens = []
@@ -29435,8 +29640,223 @@ def admin_grade_rescue_sweep():
         if repairs:
             total += len(repairs)
             report.append({'user': u.get('email'), 'repairs': repairs})
-    return {'dry_run': not execute, 'users_affected': len(report),
-            'total_repairs': total, 'report': report}
+    rescue_summary = {'users_affected': len(report), 'total_repairs': total,
+                      'report': report}
+    if mode == 'rescue':
+        # UNCHANGED response shape — this arm must stay byte-identical to the
+        # pre-2026-08-03 endpoint so the build lands inert.
+        return {'dry_run': not execute, **rescue_summary}
+
+    # ------------------------------------------------------------------ regrade
+    from datetime import datetime as _dt, timezone as _tz
+    from grade_utils import apply_grade_mismatch_guard
+    import judge_consumer as _jc
+    today_iso = _dt.now().strftime('%Y-%m-%d')
+    batch_id = 'grade_regrade_' + _dt.now(_tz.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    age_fix_on = _grade_age_fix_enabled()
+    counts = {'scanned': 0, 'excluded_past_dated': 0,
+              'excluded_guard_still_hides': 0,
+              'excluded_age_shaped_pending_fix': 0, 'excluded_judge': 0,
+              'candidates': 0, 'repaired': 0, 'already_clear': 0, 'errors': 0}
+    qualifying, excluded, log_written = [], [], 0
+
+    # One Anthropic client for the whole run. If it cannot be built we still run:
+    # judge_entity fail-opens to the conservative SHOW verdict, so layer (c)
+    # simply stops excluding anything rather than dropping the repair.
+    _client, _model = None, None
+    try:
+        import yaml as _yaml
+        import anthropic as _anthropic
+        _model = (_yaml.safe_load(open("config.yaml"))
+                  .get("claude", {}).get("model")) or "claude-sonnet-4-6"
+        _client = _anthropic.Anthropic(
+            api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+    except Exception as _ce:                # noqa: BLE001
+        print(f"[grade-regrade] judge client unavailable (fail-open): {_ce}")
+
+    for u in users:
+        uid = u['id']
+        kids = db.get_user_children(uid) or []
+        reg, kid_grades, kid_schools, meta = _grade_regrade_context(kids)
+        if not reg:
+            continue                        # no grades on record -> guard no-ops
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            evs = [dict(r) for r in conn.execute(
+                "SELECT event_id AS id, title, child_name, description, "
+                "start_time AS when_, hidden_at, source_sender, source_subject "
+                "FROM pending_events WHERE user_id=? "
+                "AND hidden_reason='grade_mismatch' "
+                "AND hidden_at IS NOT NULL AND dismissed_at IS NULL",
+                (uid,)).fetchall()]
+            acs = [dict(r) for r in conn.execute(
+                # action_items carries no sender/description columns — select
+                # a literal so the row shape matches the event branch.
+                "SELECT item_id AS id, task AS title, child_name, "
+                "deadline AS when_, hidden_at, '' AS source_sender, "
+                "source_subject, '' AS description "
+                "FROM action_items WHERE user_id=? "
+                "AND hidden_reason='grade_mismatch' "
+                "AND hidden_at IS NOT NULL AND dismissed_at IS NULL",
+                (uid,)).fetchall()]
+        kids_ctx = None
+        for kind, rows in (('event', evs), ('action', acs)):
+            for r in rows:
+                counts['scanned'] += 1
+                title = (r.get('title') or '').strip()
+                when_ = str(r.get('when_') or '')[:10]
+                base = {'user': u.get('email'), 'kind': kind, 'id': r['id'],
+                        'kid': r.get('child_name') or '', 'title': title[:120],
+                        'event_date': when_, 'hidden_at': str(r.get('hidden_at') or ''),
+                        'hidden_reason': 'grade_mismatch'}
+                if when_ and when_ < today_iso and not include_past:
+                    counts['excluded_past_dated'] += 1
+                    excluded.append({**base, 'excluded_by': 'past_dated'})
+                    continue
+
+                # ---- LAYER (a): REPLAY THE REAL GUARD against CURRENT grades.
+                # Imported, never reimplemented: if the guard changes, this
+                # changes with it, which is the whole point of the endpoint.
+                title_field = 'title' if kind == 'event' else 'task'
+                probe = {title_field: title, 'child_name': r.get('child_name') or '',
+                         'description': r.get('description') or ''}
+                try:
+                    kept, _filt = apply_grade_mismatch_guard(
+                        [probe], reg, item_kind=kind,
+                        kid_grades=kid_grades, kid_schools=kid_schools)
+                except Exception as _ge:    # noqa: BLE001
+                    counts['errors'] += 1
+                    excluded.append({**base, 'excluded_by': 'guard_error',
+                                     'error': str(_ge)[:160]})
+                    continue
+                if not kept:
+                    counts['excluded_guard_still_hides'] += 1
+                    excluded.append({**base,
+                                     'excluded_by': 'guard_still_hides'})
+                    continue
+
+                # ---- LAYER (b): AGE-SHAPED titles, keyed off the age-vs-grade
+                # fix's OWN FLAG so it self-retires when that fix lands.
+                #
+                # DO NOT OPTIMISE THIS AWAY. A reviewer checking the numbers will
+                # find it changes almost nothing: simulation says 17 of the 18
+                # age-shaped rows still KEEP under the fixed guard, and on the
+                # children's real ages most are genuinely right. That is not the
+                # point. This layer is a PROCESS guarantee, not a correctness
+                # one — it makes the final list get produced ONCE, by the guard
+                # that will actually run, instead of once before the fix and
+                # again after. Deleting it re-opens the derive-it-by-hand loop
+                # that produced three wrong candidate lists.
+                if not age_fix_on and _grade_title_is_age_shaped(title):
+                    counts['excluded_age_shaped_pending_fix'] += 1
+                    excluded.append(
+                        {**base, 'excluded_by': 'age_shaped_pending_fix',
+                         'note': 'title names an AGE span, not a grade; waiting '
+                                 'on the age-vs-grade fix flag'})
+                    continue
+
+                # ---- LAYER (c): ADULT AUDIENCE. Ask the judge; never write a
+                # second adult detector. Live proof this is needed: three
+                # "Senior Aqua Aerobics" rows reach here because "Senior" reads
+                # as a high-school grade token in a 9th/11th-grade household.
+                if kids_ctx is None:
+                    try:
+                        kids_ctx = _jc.build_kids_context(db, uid)
+                    except Exception:       # noqa: BLE001
+                        kids_ctx = []
+                entity = {'title': title,
+                          'sender': r.get('source_sender') or '',
+                          'subject': r.get('source_subject') or '',
+                          'excerpt': (r.get('description') or title)[:1000],
+                          'date': when_}
+                verdict = _grade_regrade_judge(
+                    entity, kids_ctx, uid, _client, _model) or {}
+                if (verdict.get('relevance') == 'drop'
+                        or verdict.get('audience') == 'adult'):
+                    counts['excluded_judge'] += 1
+                    excluded.append(
+                        {**base, 'excluded_by': 'judge',
+                         'judge': {'relevance': verdict.get('relevance'),
+                                   'audience': verdict.get('audience'),
+                                   'reasoning': (verdict.get('reasoning') or '')[:200]}})
+                    continue
+
+                counts['candidates'] += 1
+                qualifying.append({
+                    **base,
+                    'why_hidden_then': _grade_regrade_why_hidden(
+                        r.get('child_name'), r.get('hidden_at'), meta),
+                    'why_qualifies_now': _grade_regrade_why_qualifies(
+                        title, kept[0], reg, r.get('child_name'), meta),
+                })
+                if not execute:
+                    continue
+
+                # ---- REPAIR. Same shape as the judge restore (web_server.py
+                # :20356): log BEFORE the clear, clear ONLY hidden_*, never
+                # dismissed_at, and guard both in the WHERE so a concurrent
+                # dismissal or a re-run cannot be stomped. Idempotent: the SELECT
+                # above cannot see an already-cleared row, and the UPDATE's own
+                # WHERE re-checks, so a second run repairs nothing twice.
+                tbl, idc = (('pending_events', 'event_id') if kind == 'event'
+                            else ('action_items', 'item_id'))
+                try:
+                    with db._connection() as conn:
+                        conn.row_factory = sqlite3.Row
+                        cur = conn.cursor()
+                        cur.execute(
+                            "CREATE TABLE IF NOT EXISTS judge_restore_log ("
+                            "batch_id TEXT, kind TEXT, id TEXT, user_id TEXT, "
+                            "prior_hidden_at TEXT, prior_hidden_reason TEXT, "
+                            "prior_dismissed_at TEXT, restored_at TEXT)")
+                        cur.execute(
+                            f"SELECT hidden_at, hidden_reason, dismissed_at "
+                            f"FROM {tbl} WHERE {idc}=? AND user_id=?",
+                            (r['id'], uid))
+                        prior = cur.fetchone()
+                        if not prior or (prior['hidden_at'] is None
+                                         and prior['hidden_reason'] is None):
+                            counts['already_clear'] += 1
+                            conn.commit()
+                            continue
+                        cur.execute(
+                            "INSERT INTO judge_restore_log VALUES (?,?,?,?,?,?,?,?)",
+                            (batch_id, kind, r['id'], uid,
+                             str(prior['hidden_at']), prior['hidden_reason'],
+                             str(prior['dismissed_at']), _dt.now().isoformat()))
+                        log_written += 1
+                        cur.execute(
+                            f"UPDATE {tbl} SET hidden_at=NULL, hidden_reason=NULL "
+                            f"WHERE {idc}=? AND user_id=? "
+                            f"AND hidden_reason='grade_mismatch' "
+                            f"AND dismissed_at IS NULL", (r['id'], uid))
+                        conn.commit()
+                    counts['repaired'] += 1
+                    db.log_quality_event(
+                        user_id=uid, user_email=u.get('email'),
+                        kind='admin_unhide', severity='info',
+                        detail=_json.dumps({'sweep': 'grade_regrade',
+                                            'batch_id': batch_id, 'kind': kind,
+                                            'id': r['id'],
+                                            'title': title[:80]})[:2000])
+                except Exception as _re:    # noqa: BLE001
+                    counts['errors'] += 1
+                    print(f"[grade-regrade] repair failed (non-fatal) "
+                          f"{kind} {r['id']}: {_re}")
+
+    regrade_summary = {
+        'counts': counts, 'batch_id': batch_id,
+        'age_fix_flag_on': age_fix_on,
+        'judge_client': 'ready' if _client is not None else 'unavailable (fail-open keep)',
+        'include_past': include_past, 'log_written': log_written,
+        'rollback': (f"replay judge_restore_log batch_id='{batch_id}' back onto "
+                     f"hidden_at/hidden_reason"),
+        'qualifying': qualifying, 'excluded': excluded,
+    }
+    out = {'dry_run': not execute, 'mode': mode, 'regrade': regrade_summary}
+    if mode == 'both':
+        out['rescue'] = rescue_summary
+    return out
 
 
 @app.route('/admin/hide-item')
