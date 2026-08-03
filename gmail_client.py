@@ -254,6 +254,22 @@ class GmailClient:
                         http_get=link_fetcher._urllib_http_get)
                     if _appended:
                         body = (body or '') + _appended
+                    # The outcomes were previously DISCARDED, so a camp email
+                    # whose whole newsletter sits behind a click-through could
+                    # fetch ZERO chars with no trace anywhere (Ramapo Week 6,
+                    # 2026-08-03: scanner passed it, parser got an empty shell,
+                    # digest showed nothing, and the only way to find out was
+                    # re-running the pipeline by hand). One line per email,
+                    # only when the reader ENGAGED (outcomes non-empty) and
+                    # something fetched empty or errored — a quiet no-link
+                    # email logs nothing.
+                    if _oc and (not _appended or any(
+                            o.get('reason') == 'fetch_error' or not o.get('chars')
+                            for o in _oc)):
+                        print(f"[CampLinkReader] {message_id} "
+                              f"from={sender[:40]!r} subj={subject[:40]!r} "
+                              f"appended={len(_appended or '')} "
+                              f"outcomes={[(o.get('reason'), o.get('chars')) for o in _oc]}")
             except Exception as _camp_e:
                 print(f"[CampLinkReader] augment skipped (non-fatal): {_camp_e}")
 
