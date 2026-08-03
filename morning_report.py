@@ -520,7 +520,21 @@ def school_shaped_drops_lines(db, hours=24):
     for f in flagged:
         by_user.setdefault(f['user'], []).append(f)
 
+    # HEADLINE CLARITY (2026-08-02, founder: "it should be items that are
+    # filtered OUT because theyre marketing but the headline is confusing").
+    # A row appearing here does NOT mean it was wrongly dropped -- it means
+    # the sender/subject merely matched school/camp/activity vocabulary or a
+    # .edu-style sender, which is exactly why it's worth a safety-net glance.
+    # Most rows are correctly-filtered marketing (back-to-school retail sales,
+    # alumni newsletters) using that same vocabulary on purpose. Only a row
+    # that's ACTUALLY from a school, camp, or activity provider -- not a
+    # retailer riding the same words -- is worth a second look.
     lines = list(header)
+    lines.append('  These are drops that merely LOOK school/camp-related by '
+                 'keyword or sender - a safety net, not a problem list. Most '
+                 'are correctly-filtered marketing. Only worth a second look '
+                 'if one is actually from a school, camp, or activity '
+                 'provider, not a retailer.')
     shown = 0
     total = len(flagged)
     for user, items in by_user.items():

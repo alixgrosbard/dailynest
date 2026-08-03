@@ -219,7 +219,7 @@ _ACTIVITIES = [
 _KIDS = ['Emma', 'Noah', 'Ava']
 
 
-def _high_volume_parsed(s, n_event_days=9, n_action_days=6):
+def _high_volume_parsed(s, n_event_days=11, n_action_days=7):
     """A 3-kid household (laurajill.altman's actual shape), one event and
     one to-do per kid per day — 27 events + 18 actions, 45 real items.
     Every (kid, date) pair is unique so the digest's own same-day-same-kid

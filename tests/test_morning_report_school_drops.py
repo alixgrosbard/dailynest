@@ -39,6 +39,21 @@ def test_no_telemetry_method_renders_none():
     assert lines == ['SCHOOL-SHAPED DROPS (last 24h)', '  None.']
 
 
+def test_nonempty_day_explains_this_is_a_safety_net_not_a_problem_list():
+    """Founder, 2026-08-02: "it should be items that are filtered OUT because
+    theyre marketing but the headline is confusing." A row appearing here
+    means it merely matched school/camp wording, not that it's wrong -- most
+    rows are correctly-filtered marketing. The explainer only needs to show
+    up when there's actually a list to read; a clean day's 'None.' needs no
+    caveat."""
+    rows = [_row('user-aaaa', 'sales@retailer.com',
+                 'Back to school sale!', 'learned_skip')]
+    lines = school_shaped_drops_lines(_db(rows))
+    assert lines[0] == 'SCHOOL-SHAPED DROPS (last 24h)'
+    assert any('safety net, not a problem list' in ln for ln in lines)
+    assert any('correctly-filtered marketing' in ln for ln in lines)
+
+
 def test_school_shaped_drops_are_listed_non_school_are_not():
     rows = [
         # School-shaped -> listed.

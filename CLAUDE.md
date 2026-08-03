@@ -64,7 +64,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 - **Email send:** Resend API (`email_service.py`). Function name `sendgrid_send` is a misleading alias — it's Resend.
 - **AI:** Anthropic Python SDK. Two callers: `claude_parser.py` (digest extraction) and `smart_scanner.py` (email classification). All on `claude-sonnet-4-6` (migrated 2026-06-10 off the June-15-retired Sonnet 4 snapshot; model set in `config.yaml` `claude.model`). The Chief of Staff briefing uses `claude-opus-4-7`.
 - **Hosting:** Render (web service + cron). DNS is managed at Namecheap. Both `dailynest.io` and `join.dailynest.io` are CNAMEd to the same Render web service — no other host or CDN sits in front of the app.
-- **Auth:** Google OAuth (currently in Google's verification review).
+- **Auth:** Google OAuth, verified/approved by Google — do not assume otherwise (corrected 2026-08-02, founder: "It is absolutely approved by Google"; this file previously said "in verification review" long after that had changed).
 - **Payments:** Stripe (subscription + customer portal).
 
 ## Project structure (essentials only)
