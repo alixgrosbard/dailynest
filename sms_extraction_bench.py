@@ -154,6 +154,46 @@ CASES = [
         'forbid_action_dates': ['2026-10-04'],
         'forbid_action_titles': ['camp'],
     },
+    {
+        'name': 'maple_room_multi_topic_zero_extraction',
+        'note': ("Founder screenshot 2026-08-03. A WhatsApp group chat "
+                 "mixing an invitation-card-style party invite, a coach's "
+                 "schedule note, a video-share aside, a 'cleats' aside, "
+                 "and a no-deadline order announcement. REAL production "
+                 "run (debug capture id 36, 2026-08-03 15:12) returned "
+                 "ZERO items across every bucket and a false 'quiet day' "
+                 "summary -- the reply said 'I couldn't find a date or "
+                 "to-do in that one' despite 4 clean dated items. This "
+                 "bench case exists to see whether the model itself "
+                 "returned nothing (raw_dates empty) or a guard stripped "
+                 "a real extraction (raw has dates, final doesn't) --  "
+                 "the exact diagnostic this bench was built for."),
+        'text': (
+            "Dana Whitfield\n"
+            "YOU'RE INVITED\n"
+            "Maya turns 8!\n"
+            "Sunday, November 8th\n"
+            "2:00 - 4:00 PM - Chelsea Piers Field House\n"
+            "Whole class is invited! Please RSVP by Friday Oct 30 so we "
+            "can give a headcount. No gifts, $45 per family covers pizza "
+            "+ skate rental. Room 214 moms I'm looking at you\n\n"
+            "Coach Rob\n"
+            "Team - practice this Thursday moves to 5:45, not 5:15 "
+            "(field conflict). Same field. Also marking your calendars "
+            "now: no practice Wednesday Nov 11, Veterans Day.\n\n"
+            "Karen Voss\n"
+            "The recital video from June 12 is FINALLY up, link in the "
+            "drive folder, worth the wait\n\n"
+            "Mike Chen\n"
+            "Jack left his cleats at the field again. I've got them, "
+            "I'll bring them Thursday\n\n"
+            "Dana Whitfield\n"
+            "Also spirit wear orders are open! $45 per family, form "
+            "went home in backpacks. No deadline yet, I'll post when "
+            "they give us one"),
+        'expect_dates': ['2026-08-06', '2026-10-30', '2026-11-08',
+                         '2026-11-11'],
+    },
 ]
 
 
