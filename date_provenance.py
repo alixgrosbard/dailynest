@@ -133,6 +133,22 @@ def provenance_enabled(user_email):
     return (user_email or '').lower().strip() in DATE_PROVENANCE_ALLOWLIST
 
 
+def provenance_scope() -> str:
+    """READ-ONLY reporting helper for /admin/flags (2026-08-02). Names the
+    cohort DATE_PROVENANCE_ENABLED currently selects: 'off' (killed for
+    everyone), 'fleet' (every user), or 'allowlist' (unset/other — the
+    DATE_PROVENANCE_ALLOWLIST cohort). Same three branches provenance_enabled()
+    takes, so the flag registry never re-implements them; the flag was
+    registered 'bool' until now, which reported OFF while the strip was live
+    for the cohort. Changes nothing — no caller of the gate uses this."""
+    v = (os.environ.get('DATE_PROVENANCE_ENABLED') or '').strip().lower()
+    if v in ('0', 'false', 'no', 'off'):
+        return 'off'
+    if v in ('1', 'true', 'yes', 'on'):
+        return 'fleet'
+    return 'allowlist'
+
+
 def _event_date(ev):
     return ev.get('date') or ev.get('start_time') or ''
 

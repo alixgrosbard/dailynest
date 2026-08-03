@@ -34387,10 +34387,56 @@ def admin_add_event():
             'deduped_to_existing': new_id is None, 'added': payload}
 
 
+# Non-boolean (STRING/ENUM) flags. A three-state switch cannot be reported as
+# a bool without lying about it, so 'enum' entries resolve their live value by
+# calling the REAL gate function in the owning module — never a second copy of
+# the semantics here, which is how a registry starts drifting from the code it
+# claims to describe. Only the RESOLVED value (always a member of `allowed`) is
+# reported, so an arbitrary raw string is still never echoed.
+#   flag -> (module, callable, allowed values, code default, one-line meaning)
+_ENUM_FLAGS = {
+    'JUDGE_SWEEP_SCOPE': (
+        'judge_sweep', 'sweep_scope', ('founder', 'fleet'), 'founder',
+        'fleet = the after-send judge sweep may hide stored items for EVERY '
+        'user; founder = the sweep_allowlist() cohort only'),
+    # Found by the same audit: registered 'bool' since it shipped, so an unset
+    # value read "off" here while the date strip was running for its cohort.
+    # Three states, not two (off / allowlist / fleet).
+    'DATE_PROVENANCE_ENABLED': (
+        'date_provenance', 'provenance_scope',
+        ('off', 'allowlist', 'fleet'), 'allowlist',
+        'which cohort gets guessed dates stripped off events: off = nobody, '
+        'allowlist = DATE_PROVENANCE_ALLOWLIST only, fleet = every user'),
+}
+
+
+def _enum_flag_state(name, raw_set):
+    """Live state of one 'enum' flag, resolved through the owning module's own
+    gate function. Fail-open: any import/resolve error reports value=None with
+    an `error` string rather than raising into /admin/flags."""
+    mod_name, fn_name, allowed, default, meaning = _ENUM_FLAGS[name]
+    st = {'set': raw_set, 'value': None, 'allowed': list(allowed),
+          'default': default, 'effective_value': None, 'meaning': meaning}
+    try:
+        import importlib
+        val = getattr(importlib.import_module(mod_name), fn_name)()
+        val = str(val)
+        if val not in allowed:                  # never echo a raw value
+            st['error'] = 'resolver returned a value outside `allowed`'
+            return st
+        st['value'] = val
+        st['effective_value'] = val
+    except Exception as e:                  # noqa: BLE001 — read-only route
+        st['error'] = f'unresolved: {type(e).__name__}'
+    return st
+
+
 # Known quality/behavior flags, single registry for /admin/flags. kind:
 #   'bool'   — truthy env check (1/true/yes/on), default OFF unless noted
 #   'killsw' — kill switch: default ON unless set to an off-value
 #   'int'    — numeric with a default
+#   'enum'   — string switch; resolved live via _ENUM_FLAGS (reports
+#              `value`/`effective_value`, never an on/off bool)
 # chain: effective only when the named sibling flag is also effective
 # (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
 # "on" in Render while doing nothing).
@@ -34416,7 +34462,10 @@ _KNOWN_FLAGS = (
     ('DEDUP_CROSS_DATE_GUARD', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
-    ('DATE_PROVENANCE_ENABLED', 'bool', None),
+    # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
+    # Was 'bool' until 2026-08-02, which reported "off" for the unset default
+    # while the strip was live for DATE_PROVENANCE_ALLOWLIST.
+    ('DATE_PROVENANCE_ENABLED', 'enum', None),
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.
@@ -34621,16 +34670,23 @@ _KNOWN_FLAGS = (
     # here — /admin/flags could not answer "is the judge enforcing?", which is
     # exactly the question the 1,740-row judge_relevance incident turned on.
     # JUDGE_RENDER_SHADOW is a KILL SWITCH (unset = shadow = safe), and so is
-    # DURABLE_JUDGMENT_ENABLED (unset = not killed; JUDGE_SWEEP_SCOPE then
-    # decides founder-vs-fleet and is a string, so it is not registrable here —
-    # read it in Render). Nothing is chained on purpose: the floors are honored
-    # by the after-send sweep as well as the consumer, so chaining them to
-    # JUDGE_RENDER_ENABLED would report 'effective: false' for a floor that is
-    # still doing work.
+    # DURABLE_JUDGMENT_ENABLED (unset = not killed). Nothing is chained on
+    # purpose EXCEPT the sweep scope: the floors are honored by the after-send
+    # sweep as well as the consumer, so chaining them to JUDGE_RENDER_ENABLED
+    # would report 'effective: false' for a floor that is still doing work.
     ('JUDGE_RENDER_ENABLED', 'bool', None),
     ('JUDGE_RENDER_SHADOW', 'killsw', None),
     ('JUDGE_FULFILL_FLOOR', 'bool', None),
     ('JUDGE_ACTIONABLE_FLOOR', 'bool', None),
+    # The switch that decides WHO the after-send sweep can hide items for.
+    # A three-state string, so it is registered 'enum' (2026-08-02): the note
+    # that used to sit here said it was "not registrable — read it in Render",
+    # which left the fleet-vs-founder scope of a hiding pass invisible to
+    # /admin/flags, the one surface CLAUDE.md names as authoritative. Same
+    # class as the judge running five weeks unmonitored. Chained to the kill
+    # switch that actually wins over it, so `effective_value` answers "is the
+    # sweep hiding things for everyone right now?" on its own.
+    ('JUDGE_SWEEP_SCOPE', 'enum', 'DURABLE_JUDGMENT_ENABLED'),
     # Keep-only floor for the parent-addressed / child-is-the-subject class
     # (judge_consumer._judge_participant_floor_enabled). Applied by BOTH the
     # in-digest consumer and the after-send sweep. NOT chained: the sweep
@@ -34660,6 +34716,57 @@ _KNOWN_FLAGS = (
     # full inline base -- risk is a client that doesn't honor the <style>
     # block, particularly dn-tier-gap collapsing to zero width).
     ('DIGEST_CSS_CLASS_LINKS_ENABLED', 'bool', None),
+    # Registered 2026-08-02 by a registry-vs-code audit (grep every behavior
+    # -gating env read, diff against this tuple). These were the unregistered
+    # ones in the SAME class as the judge sweep: they hide/drop customer
+    # content, or they decide whether a digest is delivered at all. Everything
+    # they gate was already live and unreadable here. Semantics were read off
+    # each call site one at a time, not assumed from the name.
+    #   -- delivery / entitlement
+    ('DIGESTS_PAUSED', 'bool', None),          # safety gate: global stop
+    ('DIGEST_GATE_STRICT', 'bool', None),
+    ('ENTITLEMENT_ENFORCEMENT_ENABLED', 'bool', None),
+    ('CARD_FREE_TRIAL_ENABLED', 'bool', None),
+    ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
+    # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
+    # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it
+    # fail-closes to paused on error). Reads "on" here = nothing CRM sends.
+    ('CRM_EMAILS_PAUSED', 'killsw', None),
+    #   -- other passes that HIDE stored items (judge-sweep siblings)
+    ('CRITIC_SWEEP_ENABLED', 'killsw', None),  # allowlist-scoped
+    ('CRITIC_SUBJECT_REVIEW_ENABLED', 'killsw', None),
+    ('SEMANTIC_RECONCILE_ENABLED', 'killsw', None),
+    ('NAMED_KID_HIDE_FLOOR', 'bool', None),     # database.py hide floor
+    #   -- scanner drop / render suppression
+    ('MARKETING_LEAK_FIX_ENABLED', 'bool', None),   # Tier 6.7, fleet-wide drop
+    ('UNKNOWN_LABEL_BLANK_ENABLED', 'bool', None),
+    ('TODO_LIST_ENABLED', 'bool', None),        # OFF drops undated actions
+    ('JUDGE_RENDER_RECONCILE', 'bool', None),
+    #   -- inbound/texted content (never suppressed, but the parse path moves)
+    ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
+    ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
+    ('SMS_MOMENTS_ENABLED', 'bool', None),
+    #   -- customer sends that are dark until flipped (siblings of
+    #      SIGNUP_CONFIRMATION_EMAIL above). TRIAL_ENDING_EMAIL_ENABLED is NOT
+    #      chained to CRM_EMAILS_PAUSED even though both must be open to send:
+    #      `chain` means "parent truthy = enabled", and CRM_EMAILS_PAUSED is
+    #      inverted-sense (truthy = PAUSED), so chaining it would invert the
+    #      readout. Read both lines.
+    ('TRIAL_ENDING_EMAIL_ENABLED', 'bool', None),
+    ('SUMMER_CAMP_BLAST_ENABLED', 'bool', None),
+    #   -- DEFAULT-ON pipeline kill switches that were live and unreadable
+    #      here. Each is exactly `v not in ('0','false','no','off')` at its one
+    #      (or two) call sites, so 'killsw' is the literal semantics.
+    #      FAMILY_CATCH_ALL_DEMOTION is chained behind BLANK_ATTRIBUTION at its
+    #      digest_sender call site but NOT at its claude_parser one, so it is
+    #      registered unchained — chaining it would report 'effective: false'
+    #      for a demotion the parser still performs.
+    ('FAMILY_CATCH_ALL_DEMOTION', 'killsw', None),
+    ('GRADE_GUARD_NAMED_FAILOPEN', 'killsw', None),
+    ('CAMP_END_DATE_GROUNDING', 'killsw', None),
+    ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
+    ('QUIET_COPY_DEDUPE', 'killsw', None),
+    ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
     # numeric
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
@@ -34673,9 +34780,11 @@ def admin_flags():
     running process sees it. Ends the recurring failure where sessions
     diagnose against guessed flag state (2026-07-17: 'dark flag' diagnosed
     three times for flags that were already set in Render, and once the
-    other way). Booleans only — no raw values are echoed, so nothing
-    sensitive can leak. `effective` resolves chained gates: a flag can be
-    SET but ineffective when its parent flag is off.
+    other way). No raw values are echoed, so nothing sensitive can leak:
+    booleans report on/off, ints report a parsed int, and a string 'enum'
+    flag reports only the RESOLVED value from its fixed vocabulary.
+    `effective` (bool flags) / `effective_value` (enum flags) resolves
+    chained gates: a flag can be SET but ineffective when its parent is off.
 
     Usage: /admin/flags?key=...
     """
@@ -34704,19 +34813,35 @@ def admin_flags():
                 val = None
             state[name] = {'set': raw_set, 'value': val}
             continue
+        if kind == 'enum':
+            # A three-state switch never reports an on/off bool — that is the
+            # lie this kind exists to prevent.
+            state[name] = _enum_flag_state(name, raw_set)
+            continue
         on = _on(name, kind)
         state[name] = {'set': raw_set, 'on': on, 'effective': on,
                        'default': 'on' if kind == 'killsw' else 'off'}
     # Chain resolution (second pass so parents are computed first).
     for name, kind, chain in _KNOWN_FLAGS:
-        if chain and name in state and chain in state:
-            eff = bool(state[name].get('on')) and bool(
-                state[chain].get('effective'))
-            state[name]['effective'] = eff
+        if not (chain and name in state and chain in state):
+            continue
+        if kind == 'enum':
+            # The parent here is the kill switch that WINS over the scope, so
+            # a killed parent means the scope governs nothing right now.
             state[name]['chained_to'] = chain
+            if not bool(state[chain].get('effective')):
+                state[name]['effective_value'] = f'none (killed by {chain})'
+            continue
+        eff = bool(state[name].get('on')) and bool(
+            state[chain].get('effective'))
+        state[name]['effective'] = eff
+        state[name]['chained_to'] = chain
     out['flags'] = state
     out['note'] = ('effective=false while set=true means the flag is '
-                   'chained to a parent that is off')
+                   'chained to a parent that is off; an enum flag reports '
+                   'value/effective_value instead of on/effective, and its '
+                   'effective_value reads "none (killed by X)" when the '
+                   'kill switch it is chained to is off')
     return out
 
 
