@@ -29944,7 +29944,13 @@ def admin_family_noise_replay():
     except Exception:
         days = 60
     try:
-        limit = max(1, min(400, int(request.args.get('limit', '120'))))
+        # Capped at 120, not 400: this service is one gunicorn worker with no
+        # request threading (render.yaml: --workers 1 --timeout 600, no
+        # --threads). 400 items is up to 20 sequential Sonnet calls in one
+        # blocking request — several minutes of site-wide stall that completes
+        # rather than timing out, which is worse than a timeout because nothing
+        # alerts on it. Run this in the founder-approved quiet window regardless.
+        limit = max(1, min(120, int(request.args.get('limit', '120'))))
     except Exception:
         limit = 120
     db = Database()
@@ -29961,10 +29967,28 @@ def admin_family_noise_replay():
                 'note': 'no hidden family_noise events in this window'}
 
     from family_filters import (deterministic_verdict, _classify_residue_llm,
-                                build_residue_prompt)
+                                build_residue_prompt, is_entertainment_festival_noise,
+                                _is_family_attributed)
 
+    # Mirror BOTH branches apply_family_noise_guard runs before deterministic_verdict,
+    # in the same order, or a row that production would drop unconditionally (the
+    # entertainment/festival fence, attribution-independent) or never even hand to
+    # this filter (a kid-attributed row) can be re-sent to the model here and land
+    # in flips_to_keep — overstating recovery for a row whose verdict this prompt
+    # change can never actually change in production.
     det_drop, residue = [], []
     for r in rows:
+        title = (r.get('title') or '')
+        desc = r.get('description') if isinstance(r.get('description'), str) else ''
+        subj = r.get('source_subject') or r.get('source_subject_full') or ''
+        if is_entertainment_festival_noise(title, desc, subj):
+            det_drop.append((r, 'drop'))
+            continue
+        if not _is_family_attributed(r):
+            # Production never routes this row through the noise filter at all;
+            # it isn't residue and it isn't a fence drop, so it belongs in neither
+            # bucket this replay reports on.
+            continue
         try:
             v = deterministic_verdict(r, 'event')
         except Exception:
@@ -30031,6 +30055,10 @@ def admin_family_noise_replay():
         # A row the NEW prompt drops that the old one kept is the alarm case:
         # this change is only supposed to move drops toward keep.
         'flips_to_drop': flips_to_drop[:60],
+        'kept_by_both_count': len(kept_by_both),
+        # A large value here means the OFF arm is not reproducing the real
+        # production hide for these rows — i.e. the A/B's own parity check
+        # is failing, and everything else in this response is suspect.
         'kept_by_both': kept_by_both[:40],
         'deterministic_drop_sample': [_t(r) for r, _ in det_drop[:40]],
         'deterministic_keep_sample': [_t(r) for r, _ in det_keep[:40]],

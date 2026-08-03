@@ -1021,7 +1021,7 @@ _RESIDUE_PROMPT_HEAD_OFF = (
 _RESIDUE_PROMPT_HEAD_ON = (
     "You are tightening a parent's school/kid digest — it has too much non-kid junk. "
     "For EACH numbered item decide KEEP or DROP.\n"
-    "KEEP only items clearly about the CHILD's life: their school, classes, camps, kid "
+    "KEEP items about the CHILD's life: their school, classes, camps, kid "
     "sports/arts/activities, playdates, kid parties, child medical/care, and school "
     "logistics (dismissals, last day, picture day, supply lists, conferences).\n"
     "DROP: the PARENT's own adult life (adult classes like 'Psychopharm class', "
