@@ -2257,6 +2257,28 @@ def test_schedule_and_get_pending_drips(db):
     assert all(p['status'] == 'pending' for p in pending)
 
 
+def test_pending_drips_not_early_for_same_day_scheduled_at(db):
+    """dn-principal, 2026-08-02: get_pending_drips had the identical T-vs-
+    space lexical cutoff bug as the rescue emails -- a drip scheduled a few
+    hours later THIS SAME CALENDAR DAY read as already-due. Real repro: a
+    drip scheduled 3 hours in the future, same day, must not be pending."""
+    user_id = _make_user(db)
+    now = datetime.now()
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        placeholder = '?' if isinstance(db, Database) else '%s'
+        future_today = now + timedelta(hours=3)
+        cursor.execute(
+            f"INSERT INTO user_drips (user_id, drip_number, scheduled_at, "
+            f"status) VALUES ({placeholder}, {placeholder}, {placeholder}, "
+            f"'pending')",
+            (user_id, 99, future_today))
+        conn.commit()
+    pending = db.get_pending_drips(current_time=now)
+    assert not any(p['drip_number'] == 99 for p in pending), (
+        "drip scheduled 3h in the future (same calendar day) read as due")
+
+
 def test_schedule_user_drips_is_idempotent(db):
     user_id = _make_user(db)
     db.schedule_user_drips(user_id)

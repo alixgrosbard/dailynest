@@ -34402,6 +34402,12 @@ _KNOWN_FLAGS = (
     # Was registered 'bool' since it was added, so /admin/flags reported it OFF
     # while the code ran it ON. Found 2026-07-30 by the inverted-flag guard test.
     ('CAMP_MILESTONE_PROMPT', 'killsw', None),
+    # KILL SWITCH, default ON (drip_scheduler._is_good_rescue_email_send_time,
+    # 2026-08-02). Gates the two rescue emails (incomplete-onboarding,
+    # abandoned-billing) to Mon-Fri 10-11am in the recipient's own timezone,
+    # replacing a confirmed bug that fired them at any hour (1:15am/12:36am
+    # observed live). Set to 0 only to revert to send-the-instant-eligible.
+    ('RESCUE_EMAIL_TIME_GATE_ENABLED', 'killsw', None),
     # Default OFF (claude_parser._dedup_cross_date_guard_enabled): same-email
     # rows whose dates differ AND are both grounded in the email text never
     # merge in dedup Strategy 1 (the phase-in day-grid 13->6 silent delete).

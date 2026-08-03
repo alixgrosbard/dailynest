@@ -13267,7 +13267,14 @@ class Database:
             conn.commit()
 
     def get_pending_drips(self, current_time: datetime = None) -> List[Dict]:
-        """Get all drip emails that are due to be sent."""
+        """Get all drip emails that are due to be sent.
+
+        Same T-vs-space lexical-TEXT-cutoff bug as get_abandoned_billing_
+        eligible_users / get_incomplete_onboarding_eligible_users (2026-08-02):
+        scheduled_at is stored space-separated (sqlite3's datetime adapter),
+        so the cutoff must match that format, not .isoformat()'s 'T'
+        separator, or same-calendar-day drips fire hours early.
+        """
         if current_time is None:
             current_time = datetime.now()
         with self._connection() as conn:
@@ -13278,7 +13285,7 @@ class Database:
                    WHERE status = 'pending'
                    AND scheduled_at <= ?
                    ORDER BY scheduled_at ASC""",
-                (current_time.isoformat(),)
+                (current_time.strftime('%Y-%m-%d %H:%M:%S'),)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -13322,13 +13329,26 @@ class Database:
           - NOT grandfathered
           - NO stripe_customer_id (means they never finished Checkout)
           - abandoned_billing_email_sent_at IS NULL (only send once)
+
+        CUTOFF FORMAT: must match SQLite's own CURRENT_TIMESTAMP rendering
+        exactly ('YYYY-MM-DD HH:MM:SS', space separator, no microseconds,
+        no 'T') because created_at is compared as TEXT, lexicographically.
+        `.isoformat()` produces 'YYYY-MM-DDTHH:MM:SS.ffffff' — the 'T'
+        (0x54) sorts ABOVE the space (0x20), so on any SAME CALENDAR DATE
+        the buggy cutoff string was silently ordered "later" than the true
+        24-hours-ago instant, satisfying `created_at <= cutoff` for users who
+        signed up as little as minutes ago. Confirmed in prod 2026-08-02: a
+        10:47pm signup got this email at 1:15am (~2.5h later), a 11:57pm
+        signup got it 40 minutes later. `strftime('%Y-%m-%d %H:%M:%S')`
+        matches CURRENT_TIMESTAMP's format byte-for-byte, so the lexical
+        comparison now reflects real elapsed time.
         """
-        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        cutoff = (datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT id, email, display_name
+                SELECT id, email, display_name, timezone
                 FROM users
                 WHERE is_active = 1
                   AND onboarding_complete = 1
@@ -13890,13 +13910,17 @@ class Database:
           - Created 24+ hours ago
           - NOT grandfathered
           - incomplete_onboarding_email_sent_at IS NULL (only send once)
+
+        CUTOFF FORMAT: see get_abandoned_billing_eligible_users above for why
+        this must be `strftime('%Y-%m-%d %H:%M:%S')` and not `.isoformat()` —
+        same TEXT-column lexical-comparison bug, same fix.
         """
-        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        cutoff = (datetime.now() - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT id, email, display_name
+                SELECT id, email, display_name, timezone
                 FROM users
                 WHERE is_active = 1
                   AND (onboarding_complete IS NULL OR onboarding_complete = 0)

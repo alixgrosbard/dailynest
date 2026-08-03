@@ -219,12 +219,99 @@ def process_pending_drips(db: Database = None):
         send_drip(drip['user_id'], drip['drip_number'], db=db)
 
 
-def process_abandoned_billing_emails(db: Database = None):
+# ---------------------------------------------------------------------------
+# TIME-OF-DAY GATE for the two 24-hour rescue emails (2026-08-02)
+#
+# Bug fixed the same day: get_abandoned_billing_eligible_users /
+# get_incomplete_onboarding_eligible_users computed their 24-hour cutoff with
+# `.isoformat()` ('...T...') and compared it against created_at, a TEXT column
+# stored in SQLite's `CURRENT_TIMESTAMP` format ('... ...', space separator).
+# 'T' (0x54) sorts above ' ' (0x20), so on any same-calendar-date row the
+# lexical comparison was satisfied hours early — confirmed in prod: a
+# 10:47pm signup got the incomplete-onboarding email at 1:15am (~2.5h later),
+# an 11:57pm signup got it 40 minutes later. That's what actually put these
+# emails in front of a real person's face in the middle of the night, so on
+# top of the cutoff-format fix (database.py), the founder asked for an actual
+# time-of-day gate: only send during the 10:00-10:59 LOCAL hour, Monday
+# through Friday, in the recipient's OWN timezone (users.timezone — the same
+# column and pytz fallback the digest scheduler already uses, not a new one).
+#
+# A user who becomes eligible outside that window is simply left alone
+# (sent_at stays NULL) and is picked up on a later hourly tick once their
+# local clock reaches the next matching weekday-10am window. That falls out
+# of the existing "only send once, gated on sent_at IS NULL" design as long
+# as we never stamp sent_at for a skipped-for-time-of-day user, which is
+# exactly what both processors below do.
+# ---------------------------------------------------------------------------
+
+RESCUE_EMAIL_SEND_HOUR = 10  # local hour (24h clock) — matches the existing
+                              # SUMMER_CAMP_SEND_HOUR pattern and the
+                              # founder's "10am/11am on a weekday" ask.
+
+
+def _rescue_email_time_gate_enabled() -> bool:
+    """Kill switch for the Mon-Fri 10am-local send window on the two 24-hour
+    rescue emails. Read at call time (Render env flip takes effect on the
+    next hourly tick, no redeploy).
+
+    DEFAULT ON. This gate exists to stop a confirmed, actively-harmful bug
+    (rescue emails firing at 1:15am / 12:36am local, 2026-08-02) — shipping
+    it dark (default off) would mean the fix sits inert while that harm keeps
+    happening. Flip to '0'/'false' only as an emergency killswitch if the
+    gate itself misbehaves (e.g. a timezone library issue blocks sends
+    indefinitely); doing so reverts to sending the moment a user crosses 24
+    hours, same as before this change, with no hour-of-day check."""
+    from user_config import env_flag
+    return env_flag('RESCUE_EMAIL_TIME_GATE_ENABLED', default_on=True)
+
+
+def _is_good_rescue_email_send_time(timezone_str: str, now_utc: datetime = None) -> bool:
+    """True only during the Mon-Fri 10:00-10:59 local hour for the given
+    timezone. Falls back to 'America/New_York' for a missing/blank timezone,
+    matching the same fallback every other per-user-timezone call site in
+    this codebase uses (scheduler.py, digest_sender.py:_v2_now_local).
+
+    Fails CLOSED (returns False) on any error resolving either the given
+    timezone or the fallback — an unparseable timezone should never be the
+    reason an email goes out at the wrong hour. A user stuck in that state
+    simply keeps getting re-checked on the next hourly tick; nothing is lost.
+
+    now_utc is injectable for tests; production callers pass None and get
+    the real wall clock.
+    """
+    import pytz
+    if now_utc is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now_utc.tzinfo is None:
+        now_utc = pytz.utc.localize(now_utc)
+
+    tz_name = (timezone_str or '').strip() or 'America/New_York'
+    try:
+        local_dt = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        try:
+            local_dt = now_utc.astimezone(pytz.timezone('America/New_York'))
+        except Exception:
+            return False
+
+    if local_dt.weekday() >= 5:  # Saturday=5, Sunday=6
+        return False
+    return local_dt.hour == RESCUE_EMAIL_SEND_HOUR
+
+
+def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = None):
     """Send the abandoned-billing follow-up email.
 
     Sends once to users who completed onboarding 24+ hours ago, are not
     grandfathered, and never finished Stripe Checkout (no stripe_customer_id).
     Called periodically by the scheduler alongside drip processing.
+
+    Only actually SENDS during the user's own Mon-Fri 10am-local hour (see
+    RESCUE_EMAIL_TIME_GATE_ENABLED above); a user eligible outside that
+    window is left untouched and picked up on a later hourly tick.
+
+    now_utc is injectable for tests; production callers pass None and get
+    the real wall clock.
     """
     # NOTE: this processor is deliberately exempt from the global CRM pause —
     # it counts as an onboarding / service notice rather than lifecycle
@@ -267,7 +354,14 @@ def process_abandoned_billing_emails(db: Database = None):
 
     from email_service import send_abandoned_billing_email
 
+    gate_on = _rescue_email_time_gate_enabled()
+
     for user in eligible_users:
+        if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
+            # Not a good local hour for this user yet — leave sent_at NULL so
+            # they stay eligible and get picked up on a later hourly tick,
+            # once their local clock reaches the next Mon-Fri 10am window.
+            continue
         try:
             send_abandoned_billing_email(
                 to_email=user['email'],
@@ -280,6 +374,8 @@ def process_abandoned_billing_emails(db: Database = None):
         # Same dedup as the rescue email above (mark_abandoned_billing_email_sent
         # only flips once, and we read the flag inside get_abandoned_billing_
         # eligible_users — so we naturally only fire one founder alert per user).
+        # Only reached once the time gate has passed and a send was attempted,
+        # so this alert never fires for a user still waiting on their window.
         try:
             _alert_founder_about_stuck_signup(user, kind='abandoned_billing')
         except Exception as e:
@@ -423,7 +519,7 @@ def process_summer_camp_blast(db: Database = None, now_utc=None, sender=None):
     return {'sent': sent}
 
 
-def process_incomplete_onboarding_emails(db: Database = None):
+def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime = None):
     """Send the incomplete-onboarding follow-up email.
 
     Sends once to users who Google-signed-in 24+ hours ago but never
@@ -431,6 +527,13 @@ def process_incomplete_onboarding_emails(db: Database = None):
     never picked a digest time and never reached Stripe Checkout, so the
     abandoned-billing follow-up doesn't catch them. Called periodically
     by the scheduler alongside drip processing.
+
+    Only actually SENDS during the user's own Mon-Fri 10am-local hour (see
+    RESCUE_EMAIL_TIME_GATE_ENABLED above); a user eligible outside that
+    window is left untouched and picked up on a later hourly tick.
+
+    now_utc is injectable for tests; production callers pass None and get
+    the real wall clock.
     """
     db = db or Database()
 
@@ -447,7 +550,14 @@ def process_incomplete_onboarding_emails(db: Database = None):
 
     from email_service import send_incomplete_onboarding_email
 
+    gate_on = _rescue_email_time_gate_enabled()
+
     for user in eligible_users:
+        if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
+            # Not a good local hour for this user yet — leave sent_at NULL so
+            # they stay eligible and get picked up on a later hourly tick,
+            # once their local clock reaches the next Mon-Fri 10am window.
+            continue
         try:
             send_incomplete_onboarding_email(
                 to_email=user['email'],
@@ -456,6 +566,10 @@ def process_incomplete_onboarding_emails(db: Database = None):
             db.mark_incomplete_onboarding_email_sent(user['id'])
         except Exception as e:
             print(f"[IncompleteOnboarding] Failed to send to {user['email']}: {e}")
+        # Only reached once the time gate has passed and a send was
+        # attempted — see the matching comment in
+        # process_abandoned_billing_emails for why this must not fire while
+        # a user is still waiting on their window.
         try:
             _alert_founder_about_stuck_signup(user, kind='incomplete_onboarding')
         except Exception as e:
