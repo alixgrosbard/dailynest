@@ -1913,6 +1913,20 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
+            # source_subject on child_history (2026-08-03): the pending_events
+            # backfill (script + nightly cron) could not carry provenance
+            # forward because this table stored the sender but not the
+            # subject — the subject drives the "See email" affordance and the
+            # subject-derived org name. Additive; pre-migration rows stay NULL
+            # and fall back to add_pending_event's processed_emails stitcher
+            # exactly as before. No backfill: the subject for those rows is
+            # not recoverable from any table. Populated going forward by
+            # save_history_items.
+            try:
+                cursor.execute("ALTER TABLE child_history ADD COLUMN source_subject TEXT")
+            except sqlite3.OperationalError:
+                pass
+
             # One-time backfill: rows inserted before this migration came in
             # with the 'durable' default. Action items and items_to_bring
             # should be 'transactional' — they don't belong on the
@@ -6690,12 +6704,18 @@ class Database:
             )
 
         # Source stitcher: when source_email_id is present but the caller
-        # didn't pass subject/sender (e.g. the child_history -> pending_events
-        # backfill, which reads from a table that doesn't store those
-        # columns), fill them from processed_emails. Makes downstream
-        # source-aware logic (dedup, "See email" links, school routing
-        # validator) work uniformly regardless of which caller path
-        # produced the row.
+        # didn't pass subject/sender, fill them from processed_emails.
+        # Originally built as a workaround for the child_history ->
+        # pending_events backfill when that table stored NEITHER column.
+        # That is no longer true: child_history gained source_sender
+        # (mid-2026 migration) and source_subject (2026-08-03), and the
+        # backfill callers carry both forward under BACKFILL_PROVENANCE_CARRY
+        # (see scripts/backfill_pending_events_from_child_history.py:
+        # orphan_event_kwargs). This stitcher is now a FALLBACK for
+        # pre-migration history rows and for any caller that passes nothing.
+        # Makes downstream source-aware logic (dedup, "See email" links,
+        # school routing validator) work uniformly regardless of which
+        # caller path produced the row.
         if user_id and source_email_id and (not source_subject or not source_sender):
             try:
                 with self._connection() as conn:
@@ -12790,6 +12810,8 @@ class Database:
                 'item_date': event.get('date', ''),
                 'source_email_id': event.get('gmail_id', ''),
                 'source_sender': event.get('source_sender', ''),
+                'source_subject': (event.get('source_subject_full')
+                                   or event.get('source_subject') or ''),
                 'memory_type': mtype,
             })
 
@@ -12804,6 +12826,8 @@ class Database:
                 'item_date': item.get('deadline', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -12818,6 +12842,8 @@ class Database:
                 'item_date': change.get('date', ''),
                 'source_email_id': change.get('gmail_id', ''),
                 'source_sender': change.get('source_sender', ''),
+                'source_subject': (change.get('source_subject_full')
+                                   or change.get('source_subject') or ''),
                 'memory_type': 'durable',
             })
 
@@ -12831,6 +12857,8 @@ class Database:
                 'item_date': item.get('date_needed', ''),
                 'source_email_id': item.get('gmail_id', ''),
                 'source_sender': item.get('source_sender', ''),
+                'source_subject': (item.get('source_subject_full')
+                                   or item.get('source_subject') or ''),
                 'memory_type': 'transactional',
             })
 
@@ -12951,8 +12979,9 @@ class Database:
                 cursor.execute(
                     """INSERT INTO child_history
                        (id, user_id, child_name, item_type, title, detail,
-                        item_date, source_email_id, source_sender, memory_type)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        item_date, source_email_id, source_sender,
+                        source_subject, memory_type)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(uuid.uuid4()),
                         user_id,
@@ -12963,6 +12992,7 @@ class Database:
                         item['item_date'],
                         item['source_email_id'],
                         item.get('source_sender') or '',
+                        item.get('source_subject') or '',
                         item['memory_type'],
                     )
                 )
