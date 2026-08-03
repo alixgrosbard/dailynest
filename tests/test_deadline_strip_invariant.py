@@ -293,8 +293,14 @@ _SQL_BLANK_RE = re.compile(
 
 
 def _repo_py_files():
+    # `.worktrees` holds other sessions' checkouts of this same repo. Their
+    # copies of database.py are not shipped code, but they carry the sanctioned
+    # chokepoint's own `deadline = NULL` under a path that no longer matches
+    # SANCTIONED (which keys on top-level filename), so the scan reported them
+    # as offenders. A guard that fires on a teammate's worktree is a guard
+    # people learn to ignore, and this one is what stops a fourth silent-delete.
     skip_dirs = {'.git', 'tests', 'node_modules', '__pycache__', 'venv',
-                 '.venv', 'scratch', '.claude', 'docs', 'scripts'}
+                 '.venv', 'scratch', '.claude', '.worktrees', 'docs', 'scripts'}
     for root, dirs, files in os.walk(REPO):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for f in files:
