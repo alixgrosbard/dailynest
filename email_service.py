@@ -656,6 +656,132 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
 
 
 # ===========================================================================
+# GRADE ASK (2026-08-03, roadmap item 3 — BUILT TO APPROVAL, never auto-sent)
+
+def _grade_pill_link(url: str, label: str) -> str:
+    """One tappable grade pill for the ask email. White card pill with the
+    warm border + blue Nunito 700 label — a row of 13 full-blue CTAs would
+    shout; this reads as a picker."""
+    return (
+        f'<a href="{url}" style="display:inline-block;background:#FFFFFF;'
+        'border:1px solid #E4DCD0;color:#4A7AE5;font-family:Nunito,sans-serif;'
+        'font-size:14px;font-weight:700;padding:9px 14px;border-radius:100px;'
+        f'text-decoration:none;margin:0 6px 8px 0;">{label}</a>'
+    )
+
+
+def build_grade_ask_email(first_name: str, kid_rows: list):
+    """Render the one-tap grade ask. Returns (subject, html_body, text_body).
+
+    kid_rows: [{'name': 'Eleanor', 'links': [('K', url), ('1st', url), ...]}]
+    — one entry per kid MISSING a grade, links pre-signed by the caller
+    (grade_ask.signed_grade_set_url, mode='ask'). Multi-kid parents get all
+    kids in this ONE email.
+
+    Copy asks for the CURRENT school year's grade (grades just rolled over;
+    "this school year" in plain words). Calm, founder-voiced, one sentence
+    of why, no pricing. PURE BUILDER: sending is the admin route's job, and
+    only with founder approval.
+    """
+    safe_first = (first_name or '').strip() or 'there'
+    names = [(k.get('name') or '').strip() for k in kid_rows
+             if (k.get('name') or '').strip()]
+    if len(names) == 1:
+        subject = f"What grade is {names[0]} in this school year?"
+        name_list = names[0]
+    else:
+        subject = "What grades are your kids in this school year?"
+        if len(names) == 2:
+            name_list = f"{names[0]} or {names[1]}"
+        else:
+            name_list = ", ".join(names[:-1]) + f", or {names[-1]}"
+
+    kid_blocks = []
+    for k in kid_rows:
+        kname = (k.get('name') or '').strip()
+        if not kname:
+            continue
+        pills = ''.join(_grade_pill_link(url, label)
+                        for (label, url) in (k.get('links') or []) if url)
+        kid_blocks.append(
+            '<div style="background:#FFFFFF;border:1px solid #E4DCD0;'
+            'border-radius:14px;padding:18px 20px 12px;margin:0 0 14px 0;">'
+            '<div style="font-family:Nunito,sans-serif;font-size:16px;'
+            'font-weight:800;color:#1A1A1F;margin:0 0 12px 0;">'
+            f'{kname} is in&hellip;</div>'
+            f'<div>{pills}</div>'
+            '</div>'
+        )
+
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:30px;line-height:1.18;letter-spacing:-0.5px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        "One tap, and school emails land "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "under the right kid.</em>"
+        "</h1>"
+    )
+    eyebrow = (
+        '<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+        'text-transform:uppercase;margin:0 0 14px 0;">Quick one</div>'
+    )
+    from drip_emails import _branded_shell, _para, _signoff_alix
+    content = (
+        eyebrow
+        + headline
+        + _para(f"Hi {safe_first},")
+        + _para(
+            f"We don't have a grade on file for {name_list}. Knowing the "
+            "grade helps us match school emails to the right kid, so "
+            "nothing lands under the wrong name."
+        )
+        + _para(
+            "Tap the grade for this school year. No login, no form. "
+            "Tapped the wrong one? The next page lets you fix it."
+        )
+        + ''.join(kid_blocks)
+        + _signoff_alix()
+    )
+    html_body = _branded_shell(content)
+
+    text_lines = [
+        f"Hi {safe_first},",
+        "",
+        f"We don't have a grade on file for {name_list}. Knowing the grade "
+        "helps us match school emails to the right kid.",
+        "",
+        "The full version of this email has one-tap grade buttons. If you "
+        "don't see them, you can set grades anytime at "
+        "https://dailynest.io/settings/children, or just reply with each "
+        "kid's grade and I'll set it for you.",
+        "",
+        "Alix",
+    ]
+    return subject, html_body, "\n".join(text_lines)
+
+
+def send_grade_ask_email(to_email: str, subject: str, html_body: str,
+                         text_body: str = None):
+    """Thin send wrapper so the admin route has one obvious call. The
+    founder-approval gate lives in the route (dry-run default, execute=1,
+    one parent at a time, one-shot users.grade_ask_sent_at stamp)."""
+    result = send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[GradeAsk] Sent to {to_email}")
+    return result
+
+
+# ===========================================================================
 # TRIAL-ENDING NOTICE (2026-07-31)
 #
 # Founder: "let the user get 30 days (so the mailbox gets better) then send an

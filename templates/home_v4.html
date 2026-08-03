@@ -436,6 +436,38 @@
     {# ===== 1. YOUR FAMILY (kid cards lead) ===== #}
     <div class="home4-eyebrow">Your family</div>
 
+    {# GRADE PROMPT CARD (roadmap item 3, 2026-08-03). Renders only when
+       GRADE_PROMPT_CARD_ENABLED is on AND this parent has grade-missing
+       kids AND hasn't dismissed it (grade_prompt_dismissed_at). Each pill
+       is a one-tap POST to the existing inline grade setter with
+       return_to=dashboard; "Not now" dismisses permanently. #}
+    {% if grade_prompt_kids %}
+    <div class="home4-card" style="border-left: 4px solid var(--coral);">
+        <div style="font-family: Nunito, sans-serif; font-size: 15px; font-weight: 800; color: var(--ink); margin-bottom: 4px;">
+            One tap: what grade{{ 's are they' if grade_prompt_kids|length > 1 else ' is ' + grade_prompt_kids[0].first_name }} in this school year?</div>
+        <p style="font-family: Nunito, sans-serif; font-size: 13.5px; color: var(--text-dim); line-height: 1.55; margin: 0 0 4px;">
+            Knowing the grade helps us match school emails to the right kid.</p>
+        {% for gk in grade_prompt_kids %}
+        <form action="{{ url_for('settings_set_child_grade', child_id=gk.id) }}" method="POST" style="margin: 10px 0 0;">
+            <input type="hidden" name="return_to" value="dashboard">
+            {% if grade_prompt_kids|length > 1 %}
+            <div style="font-family: Nunito, sans-serif; font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 6px;">{{ gk.first_name }} is in&hellip;</div>
+            {% endif %}
+            <div>
+            {% for val, label in grade_pill_options %}
+                <button type="submit" name="grade" value="{{ val }}"
+                        style="display:inline-block;background:var(--paper);border:1px solid var(--line);color:var(--blue);font-family:Nunito,sans-serif;font-size:13px;font-weight:700;padding:6px 12px;border-radius:100px;margin:0 4px 6px 0;cursor:pointer;">{{ label }}</button>
+            {% endfor %}
+            </div>
+        </form>
+        {% endfor %}
+        <form action="{{ url_for('grade_prompt_dismiss') }}" method="POST" style="margin: 8px 0 0;">
+            <button type="submit"
+                    style="background:none;border:none;padding:0;font-family:Nunito,sans-serif;font-size:13px;font-weight:700;color:var(--text-mute);cursor:pointer;">Not now</button>
+        </form>
+    </div>
+    {% endif %}
+
     {% for k in home_kid_cards %}
     {# Whole card links to the settings kid editor (name, grade, school,
        class, keywords, camp). Color avatar + tinted grade pill use the kid's
