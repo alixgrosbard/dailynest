@@ -1729,3 +1729,79 @@ def test_yes_against_dateless_event_keeps_the_hold_and_asks_for_date(temp_db):
             "SELECT title, start_time FROM pending_events WHERE user_id = ?",
             (uid,)).fetchone()
     assert row == ('Book Fair', '2026-10-04')
+
+
+def test_retext_acknowledges_dedup_and_inherits_prior_kid_answer(temp_db):
+    """Founder 2026-08-03 (second screenshot): re-texted the same flyer
+    after the event-deletion fix. Only the once-deleted event newly
+    stored; the reply named it alone (read as "we saw 1 of 4") and
+    re-asked "Which kid?" she had already answered "Both" to. The reply
+    must acknowledge the deduped rest AND inherit the prior kid answer
+    from the deduped twins instead of re-asking."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    body = ('Fall Harvest Festival Sat Oct 17 2026-10-17. '
+            'Order forms due Oct 16 2026-10-16.')
+    first = {'events': [], 'action_items': [
+        {'task': 'Submit picture retake order form', 'deadline': '2026-10-16',
+         'child': '', 'urgency': 'medium'}],
+        'schedule_changes': [], 'items_to_bring': []}
+    sms_inbound.process_inbound_sms(
+        _params(body=body, message_sid='SMrx1'), temp_db,
+        parser_factory=lambda u, d: _FakeParser(first), send_sms=_SmsSink())
+    sms_inbound.process_inbound_sms(
+        _params(body='Both', message_sid='SMrx2'), temp_db,
+        send_sms=_SmsSink())
+    second = {'events': [
+        {'title': 'Fall Harvest Festival', 'date': '2026-10-17',
+         'child': 'Family'}],
+        'action_items': [
+        {'task': 'Submit picture retake order form', 'deadline': '2026-10-16',
+         'child': 'Family', 'urgency': 'medium'}],
+        'schedule_changes': [], 'items_to_bring': []}
+    sink = _SmsSink()
+    result = sms_inbound.process_inbound_sms(
+        _params(body=body, message_sid='SMrx3'), temp_db,
+        parser_factory=lambda u, d: _FakeParser(second), send_sms=sink)
+    assert result['status'] == 'added'
+    reply = sink.bodies[0]
+    assert 'Fall Harvest Festival' in reply
+    assert 'The rest is already in your digest.' in reply
+    assert 'Which kid?' not in reply
+    assert 'same as before' in reply
+    with temp_db._connection() as conn:
+        kid = conn.execute(
+            "SELECT child_name FROM pending_events "
+            "WHERE title = 'Fall Harvest Festival'").fetchone()[0]
+    assert kid == 'Jack,Lucie'
+
+
+def test_retext_with_no_prior_kid_answer_still_asks(temp_db):
+    """The inheritance is precision-first: if the deduped twin was never
+    attributed, the question must still be asked, never guessed."""
+    uid = _opted_in_user(temp_db)
+    _kids(temp_db, uid, 'Jack', 'Lucie')
+    body = ('Fall Harvest Festival Sat Oct 17 2026-10-17. '
+            'Order forms due Oct 16 2026-10-16.')
+    first = {'events': [], 'action_items': [
+        {'task': 'Submit picture retake order form', 'deadline': '2026-10-16',
+         'child': '', 'urgency': 'medium'}],
+        'schedule_changes': [], 'items_to_bring': []}
+    sms_inbound.process_inbound_sms(
+        _params(body=body, message_sid='SMry1'), temp_db,
+        parser_factory=lambda u, d: _FakeParser(first), send_sms=_SmsSink())
+    # No kid reply this time.
+    second = {'events': [
+        {'title': 'Fall Harvest Festival', 'date': '2026-10-17',
+         'child': 'Family'}],
+        'action_items': [
+        {'task': 'Submit picture retake order form', 'deadline': '2026-10-16',
+         'child': 'Family', 'urgency': 'medium'}],
+        'schedule_changes': [], 'items_to_bring': []}
+    sink = _SmsSink()
+    sms_inbound.process_inbound_sms(
+        _params(body=body, message_sid='SMry2'), temp_db,
+        parser_factory=lambda u, d: _FakeParser(second), send_sms=sink)
+    reply = sink.bodies[0]
+    assert 'Which kid?' in reply
+    assert 'same as before' not in reply

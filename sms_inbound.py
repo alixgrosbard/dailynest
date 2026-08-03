@@ -1041,6 +1041,72 @@ def _stored_parsed_for_source(db, owner_uid, source_id) -> dict:
         return {}
 
 
+_MISSING_KID_VALUES = frozenset({'', 'family', 'unknown', 'both'})
+
+
+def _inherit_kid_from_prior_send(db, owner_uid, source_id, parsed) -> str:
+    """When a re-texted batch deduped against rows from an EARLIER send
+    that already carry one uniform kid answer, return that answer so the
+    caller can stamp it on this message's new rows instead of re-asking
+    "Which kid?" (founder 2026-08-03: re-sent the same flyer screenshot,
+    was asked the question she'd already answered "Both" to).
+
+    Precision-first: looks only at this batch's deduped-away siblings
+    (parsed items whose title did NOT newly store), matches them to
+    existing SMS-sourced rows on the same date by title words, and
+    returns a kid ONLY when every match agrees on one real, non-generic
+    value. Any ambiguity -> None (caller asks, today's behavior)."""
+    try:
+        from database import _normalize_event_title as _norm
+    except Exception:
+        return None
+    stored = _stored_parsed_for_source(db, owner_uid, source_id) or {}
+    stored_norms = {
+        _norm(it.get('title') or '') for it in stored.get('events', [])
+    } | {_norm(it.get('task') or '') for it in stored.get('action_items', [])}
+    found = set()
+    try:
+        with db._connection() as conn:
+            for key, fields, datef in (
+                    ('events', ('title',), 'date'),
+                    ('action_items', ('task',), 'deadline'),
+                    ('schedule_changes', ('change',), 'date')):
+                for it in (parsed.get(key) or []):
+                    if not isinstance(it, dict):
+                        continue
+                    txt = next((it.get(f) for f in fields
+                                if (it.get(f) or '').strip()), '') or ''
+                    d = (it.get(datef) or '').strip()[:10]
+                    if not txt or not d or _norm(txt) in stored_norms:
+                        continue          # newly stored, not a deduped twin
+                    words = _content_words_sms(txt)
+                    if not words:
+                        continue
+                    for table, tcol, dcol in (
+                            ('pending_events', 'title', 'start_time'),
+                            ('action_items', 'task', 'deadline')):
+                        rows = conn.execute(
+                            f"SELECT {tcol}, child_name FROM {table} "
+                            f"WHERE user_id = ? AND source_email_id LIKE 'sms-%' "
+                            f"AND source_email_id != ? AND {dcol} LIKE ? "
+                            f"AND hidden_at IS NULL AND dismissed_at IS NULL",
+                            (owner_uid, source_id, d + '%')).fetchall()
+                        for ttl, kid in rows:
+                            other = _content_words_sms(ttl or '')
+                            if not other:
+                                continue
+                            overlap = len(words & other) / max(
+                                len(words), len(other))
+                            if overlap < 0.5:
+                                continue
+                            if (kid or '').strip().lower() in _MISSING_KID_VALUES:
+                                return None   # a prior twin is unanswered too
+                            found.add(kid.strip())
+    except Exception:
+        return None
+    return found.pop() if len(found) == 1 else None
+
+
 def _all_grounded_dates_past(grounded: dict, tz_name: str = None) -> bool:
     """True when the committed-path items ALL carry dates strictly before
     today (her tz) -- the old-flyer case. At least one dated item required;
@@ -2347,6 +2413,14 @@ def _process_inbound_sms(params: dict, db, *,
         # land). Falls back to the parsed dict on any read error.
         _reply_basis = (_stored_parsed_for_source(db, owner_uid, sms_id)
                         or grounded)
+        # PARTIAL DEDUP is a real state and must be said out loud
+        # (founder 2026-08-03: re-texted a 4-item flyer, one item newly
+        # stored, reply named ONLY it -- read as "we saw 1 of 4"). When
+        # some of this message's items were already in the digest, say so.
+        _some_deduped = (_newly_stored is not None and _newly_stored > 0
+                         and _count_items(grounded) > _newly_stored)
+        _rest_note = (" The rest is already in your digest."
+                      if _some_deduped else "")
         if has_held:
             # NAME the waiting items too, with whatever date each resolved
             # to. The old copy ("Plus 2 more. Some items had no clear
@@ -2356,14 +2430,29 @@ def _process_inbound_sms(params: dict, db, *,
             # (2026-07-27).
             _held_listing = _name_all(held, _tz)
             _reply(send_sms, user,
-                   f"{_added_reply(_reply_basis, _tz, n_override=_newly_stored)} "
+                   f"{_added_reply(_reply_basis, _tz, n_override=_newly_stored)}"
+                   f"{_rest_note} "
                    f"Also waiting: {_held_listing}. Reply YES to add "
                    f"{'those' if _count_items(held) > 1 else 'that'} too.",
                    log, result)
         else:
+            # Re-send of an already-answered batch: if the deduped twins
+            # all carry one kid answer from before, inherit it onto the
+            # new row(s) instead of re-asking the question she already
+            # answered (founder 2026-08-03).
+            _kid_note, _question = '', _kid_question(db, owner_uid, grounded)
+            if _some_deduped and _question:
+                _inherited = _inherit_kid_from_prior_send(
+                    db, owner_uid, sms_id, grounded)
+                if _inherited:
+                    db.attribute_sms_items_to_kid(owner_uid, sms_id,
+                                                  _inherited)
+                    _said = ' and '.join(_inherited.split(','))
+                    _kid_note = f" Tagged {_said}, same as before."
+                    _question = ''
             _reply(send_sms, user,
                    _added_reply(_reply_basis, _tz, n_override=_newly_stored)
-                   + _kid_question(db, owner_uid, grounded),
+                   + _rest_note + _kid_note + _question,
                    log, result)
         result['status'] = 'added'
     else:
