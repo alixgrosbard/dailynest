@@ -838,11 +838,13 @@ def send_grade_ask_email(to_email: str, subject: str, html_body: str,
     founder-approval gate lives in the route (dry-run default, execute=1,
     one parent at a time, one-shot users.grade_ask_sent_at stamp).
 
-    idempotency_key (review S3): the route passes a stable per-user key so
-    Resend itself deduplicates a retry after an ambiguous failure. That is
-    what makes the route's release-claim-on-any-failure safe — the earlier
-    design tried to classify exceptions into pre-send vs post-send and got
-    it wrong (a Resend duplicate-blocked error subclasses RuntimeError, so
+    idempotency_key (review S3): the route passes a per-user key folded
+    with a hash of the actual payload, so Resend itself deduplicates a
+    retry after an ambiguous failure when the payload is unchanged, and
+    simply sends fresh (never errors) when it isn't. That is what makes
+    the route's release-claim-on-any-failure safe — the earlier design
+    tried to classify exceptions into pre-send vs post-send and got it
+    wrong (a Resend duplicate-blocked error subclasses RuntimeError, so
     the taxonomy would have released exactly the case it existed to hold)."""
     result = send_email(
         to=to_email,

@@ -32276,18 +32276,30 @@ def admin_send_grade_ask():
     if not db.mark_grade_ask_sent(user['id']):
         return {'error': 'already sent — a parent is never asked twice'}, 409
     try:
-        # Stable per-user idempotency key: Resend deduplicates a same-key
-        # retry (same key + same payload returns the original response; a
-        # changed payload under the same key errors rather than sends), so
-        # an ambiguous failure — the connection dropping AFTER Resend
-        # accepted — can no longer become a double delivery on retry.
-        # That is what makes the unconditional release below safe. The
-        # first design classified exceptions into pre/post-send and was
-        # wrong (review S3): a Resend duplicate-blocked error subclasses
-        # RuntimeError, so the taxonomy would have released exactly the
-        # "customer already has the email" case it existed to hold.
-        send_grade_ask_email(email, subject, html_body, text_body,
-                             idempotency_key=f"grade-ask/{user['id']}")
+        # Idempotency key is derived from the ACTUAL payload (redteam
+        # follow-up, 2026-08-03), not just the user id: the hour-bucketed
+        # ts above makes a same-hour rebuild byte-identical, but a retry
+        # that straddles a clock-hour boundary still changes the payload,
+        # and a changed payload under a user-only key gets a Resend 409
+        # (invalid_idempotent_request) forever rather than sending — the
+        # exact failure this key exists to prevent, just moved to a rarer
+        # trigger. Folding a payload hash into the key removes the class:
+        # same payload -> same key -> Resend's own dedup returns the
+        # original response (an ambiguous connection-drop retry can't
+        # double-send); changed payload -> different key -> Resend just
+        # treats it as a new send, which is correct, since the previous
+        # attempt may never have been delivered. That is what makes the
+        # unconditional release below safe either way. The first design
+        # classified exceptions into pre/post-send and was wrong (review
+        # S3): a Resend duplicate-blocked error subclasses RuntimeError,
+        # so the taxonomy would have released exactly the "customer
+        # already has the email" case it existed to hold.
+        import hashlib as _hashlib_mod
+        _idem_hash = _hashlib_mod.sha256(
+            (subject + '|' + html_body).encode('utf-8')).hexdigest()[:16]
+        send_grade_ask_email(
+            email, subject, html_body, text_body,
+            idempotency_key=f"grade-ask/{user['id']}/{_idem_hash}")
     except Exception as e:
         released = False
         try:

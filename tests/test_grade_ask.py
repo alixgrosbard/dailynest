@@ -892,8 +892,12 @@ def test_any_send_failure_releases_the_claim(app, client, temp_db,
 
 def test_send_carries_a_stable_idempotency_key(app, client, temp_db,
                                                monkeypatch):
-    # The key must be deterministic per user (not per attempt), or Resend
-    # can't recognize a retry as the same send.
+    # The key is per-user AND folds in a hash of the actual payload
+    # (redteam follow-up, 2026-08-03): a same-payload retry must still
+    # recognize itself as the same send (Resend dedups), while a retry
+    # whose payload changed (e.g. it straddled the ts hour-bucket) must
+    # get a DIFFERENT key so Resend just sends it fresh instead of 409ing
+    # forever under a key tied to a payload that no longer matches.
     monkeypatch.setenv('ADMIN_KEY', 'k-test')
     seen = []
     monkeypatch.setattr(
@@ -904,7 +908,27 @@ def test_send_carries_a_stable_idempotency_key(app, client, temp_db,
     resp = client.get(
         '/admin/send-grade-ask?key=k-test&email=parent@example.com&execute=1')
     assert resp.status_code == 200
-    assert seen == [f'grade-ask/{uid}']
+    assert len(seen) == 1
+    assert seen[0].startswith(f'grade-ask/{uid}/')
+    assert len(seen[0]) == len(f'grade-ask/{uid}/') + 16
+
+
+def test_idempotency_key_changes_when_the_payload_does(app, client, temp_db,
+                                                        monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'k-test')
+    seen = []
+    monkeypatch.setattr(
+        'email_service.send_email',
+        lambda *a, **kw: seen.append(kw.get('idempotency_key')) or {'id': 'r'})
+    uid1 = _make_user(temp_db, email='a@example.com', gid='g-a')
+    temp_db.add_child(uid1, 'Eleanor')
+    uid2 = _make_user(temp_db, email='b@example.com', gid='g-b')
+    temp_db.add_child(uid2, 'Zeke')
+    client.get('/admin/send-grade-ask?key=k-test&email=a@example.com&execute=1')
+    client.get('/admin/send-grade-ask?key=k-test&email=b@example.com&execute=1')
+    assert len(seen) == 2
+    assert seen[0] != seen[1], \
+        'different kid name/child_id must mint a different payload hash'
 
 
 def test_kid_names_are_escaped_into_the_email(monkeypatch):
