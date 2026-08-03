@@ -4074,7 +4074,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # family-noise, marketing, membership-org, legal). Reuse the
                 # exact surface the recoverable Hidden footer reads (25h window),
                 # so this covers every hide reason, not just the dropped-id sets.
-                # marketing_sender rows are already excluded by the query.
+                # marketing_sender EVENTS join this haystack only when
+                # MARKETING_EVENTS_IN_HIDDEN_FOOTER is on; marketing actions
+                # never do. Direction is conservative either way: a bigger
+                # haystack can only CLEAR an ungrounded summary, never add one.
                 _pfg_hidden_texts = []
                 try:
                     from datetime import datetime as _pfg_dt, timedelta as _pfg_td

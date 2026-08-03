@@ -450,6 +450,56 @@ def _reason_is_floored(reason: str) -> bool:
     return False
 
 
+def _marketing_events_in_hidden_footer_enabled() -> bool:
+    """Default-OFF flag (MARKETING_EVENTS_IN_HIDDEN_FOOTER).
+
+    get_hidden_items_for_user_since excludes hidden_reason='marketing_sender'
+    from the recoverable Hidden footer for BOTH events and actions. The B-19
+    rationale (see the resurrect table below) is "bulk mail re-sends by nature;
+    repetition is the medium" — a retailer promo re-arrives daily and would
+    spam the footer. That reasoning still holds for TO-DOS.
+
+    It does not hold for EVENTS. Measured 2026-08-02: 226 events across 26
+    users were hidden marketing_sender in 60 days; a 50% hand-read says 12.4%
+    of them are real (rain-make-up deadlines on paid camp registrations, a
+    birthday party, camp week starts). Those ~28 real events are hidden with NO
+    customer-visible recovery path at all, which on the event path is a silent
+    loss — the cardinal sin. The dual-use sender is why no sender rule can fix
+    it upstream: the same address (`offers@centralparktenniscenter.com`) sends
+    both the promos and the operational deadline.
+
+    ON = the EVENTS query drops that one predicate, so a marketing_sender-
+    hidden event appears in the collapsed "we hid the following" footer with
+    its reason and is recoverable via the existing signed-unhide link. The
+    ACTIONS query keeps the exclusion in BOTH flag states — the founder's own
+    asymmetry ("to-dos are less important than events; filter to-dos tighter,
+    events need to be perfect") applied to an existing predicate.
+
+    NOTHING enters the digest body either way. The footer is a count plus a
+    Review link; the body gains a number, not a row. Measured cost: 226 rows /
+    60 days / 26 users = 0.14 footer rows per user per day.
+
+    Read at call time so a Render env flip takes effect on the next digest with
+    no redeploy. OFF = today's behavior exactly."""
+    import os as _os
+    return (_os.environ.get('MARKETING_EVENTS_IN_HIDDEN_FOOTER', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _hidden_footer_marketing_sql(kind: str) -> str:
+    """The marketing_sender exclusion fragment for get_hidden_items_for_user_since,
+    shared by the SQLite and Postgres backends so they cannot drift on which
+    hides are recoverable. Returns '' only for kind='event' with the flag ON.
+
+    Fail-open to today's behavior (keep the exclusion) if the flag read raises."""
+    try:
+        if kind == 'event' and _marketing_events_in_hidden_footer_enabled():
+            return ''
+    except Exception as e:
+        print(f"[DB] hidden-footer marketing flag read failed: {e}")
+    return "AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')"
+
+
 def _dedup_resurrect_machine_hides_enabled() -> bool:
     """Default-OFF flag (DEDUP_RESURRECT_MACHINE_HIDES). The Aug 14 tombstone
     incident (2026-07-30): storage-time dedup in add_pending_event /
@@ -10483,6 +10533,10 @@ class Database:
         Returns: {'events': [dict, ...], 'actions': [dict, ...]}
         Each row carries the same shape as the parsed_data dicts so
         the renderer doesn't need a separate code path.
+
+        marketing_sender hides are excluded from the ACTIONS query always, and
+        from the EVENTS query unless MARKETING_EVENTS_IN_HIDDEN_FOOTER is on
+        (see _marketing_events_in_hidden_footer_enabled).
         """
         out = {'events': [], 'actions': []}
         try:
@@ -10490,7 +10544,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT event_id, title, start_time, end_time, child_name,
+                    f"""SELECT event_id, title, start_time, end_time, child_name,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id, description
                        FROM pending_events
@@ -10498,7 +10552,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {_hidden_footer_marketing_sql('event')}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -10516,6 +10570,10 @@ class Database:
                         'gmail_id': row['source_email_id'],
                         'description': row['description'],
                     })
+                # ACTIONS: the marketing_sender exclusion stays in BOTH flag
+                # states, deliberately. B-19's "bulk mail re-sends by nature"
+                # still holds for to-dos, and the founder filters to-dos
+                # tighter than events on purpose.
                 cursor.execute(
                     """SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
