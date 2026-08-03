@@ -1,12 +1,15 @@
 """Missing-grades collection flow (roadmap item 3, 2026-08-03).
 
 Covers: the signed one-tap token (round-trip, tamper, 30-day expiry,
-future-ts forgery), the public /grade/set/<child_id> write path (ownership,
-K-12 validation, idempotent double-tap, the ask-mode never-overwrite guard
-vs the fix-mode correction surface), the one-shot users.grade_ask_sent_at
-migration + atomic claim, the three admin surfaces (preview never sends,
-cohort query correctness, send dry-run default + execute-once), and the
-GRADE_PROMPT_CARD_ENABLED dashboard card (default OFF, dismissable).
+future-ts forgery), the public /grade/set/<child_id> two-step write path
+(GET renders a confirm page and never writes — scanners/prefetchers walk
+links but don't POST; only the confirm page's POST writes; ownership +
+K-12 validation; idempotent double-tap; a conflicting link SHOWS the
+stored value on the confirm page and the human's explicit choice wins),
+the one-shot users.grade_ask_sent_at migration + atomic claim, the three
+admin surfaces (preview never sends, cohort query correctness, send
+dry-run default + execute-once), and the GRADE_PROMPT_CARD_ENABLED
+dashboard card (default OFF, dismissable).
 
 BUILT TO APPROVAL: nothing here sends without /admin/send-grade-ask
 &execute=1, and these tests pin that the preview and dry-run paths never
@@ -247,6 +250,54 @@ def test_post_does_stamp_grade_confirmed(app, client, temp_db):
     assert _child(temp_db, uid, cid).get('grade_confirmed_at')
 
 
+# --- Review S1: a SAME-VALUE human confirmation must stamp too. ----------
+# update_child's stamp is change-gated (database.py:5002-5014), so the
+# already-set branch's "Yes, that's right" tap recorded nothing — and the
+# live producer is real: an admin fills a cohort grade via
+# /admin/set-child-grade WITHOUT &confirm_season=1 (its default), the
+# parent confirms the same grade from the email, and the next September
+# batch bumps the kid a grade high for the year.
+
+def test_confirm_anyway_same_value_stamps(app, client, temp_db):
+    uid = _make_user(temp_db)
+    cid = temp_db.add_child(uid, 'Eleanor', grade=4)
+    assert not _child(temp_db, uid, cid).get('grade_confirmed_at')
+    resp = _tap(client, uid, cid, '4')  # already-set branch, confirm anyway
+    assert resp.status_code == 200
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == 4  # unchanged
+    assert c.get('grade_confirmed_at'), \
+        'same-value confirmation recorded nothing'
+
+
+def test_live_producer_sequence_admin_fill_then_parent_confirm(
+        app, client, temp_db, monkeypatch):
+    # The exact sequence the reviewer proved, end-to-end against the REAL
+    # planner: admin sets the grade tonight (confirm_season defaults OFF,
+    # no stamp), parent taps the same grade next week, and the September
+    # batch must SKIP — not bump the kid to 5th.
+    monkeypatch.setenv('ADMIN_KEY', 'k-test')
+    uid = _make_user(temp_db)
+    cid = temp_db.add_child(uid, 'Eleanor')
+    # Admin fill, default params (no &confirm_season=1).
+    r = client.get('/admin/set-child-grade/parent@example.com'
+                   '?key=k-test&name=Eleanor&grade=4')
+    assert r.status_code == 200
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == 4
+    assert not c.get('grade_confirmed_at')
+    # Without the S1 fix the planner would advance this kid.
+    plan_before = temp_db.plan_grade_advance_for_child(c)
+    assert plan_before['skipped'] is False and plan_before['new_grade'] == 5
+    # Parent confirms the SAME grade from the email.
+    assert _tap(client, uid, cid, '4').status_code == 200
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == 4
+    plan_after = temp_db.plan_grade_advance_for_child(c)
+    assert plan_after['skipped'] is True
+    assert plan_after['skip_reason'] == 'parent_confirmed_this_season'
+
+
 def test_post_still_verifies_the_token(app, client, temp_db):
     # The POST is not a trusted channel just because it is a POST.
     uid = _make_user(temp_db)
@@ -278,14 +329,31 @@ def test_public_write_is_rate_limited(app, client, temp_db):
 def test_rate_limit_refusal_allocates_nothing():
     # A refused request must not grow the bucket maps (the allocate-on-
     # refusal leak from the SMS handoff).
-    ws._grade_write_hits.clear()
-    ws._grade_write_process_hits[:] = []
-    for _ in range(ws._GRADE_WRITE_MAX_PER_KID_HOUR):
-        assert ws._grade_write_allowed('u1', 'c1') is True
-    before = len(ws._grade_write_hits['u1:c1'])
+    ws._grade_route_hits.clear()
+    ws._grade_route_process_hits[:] = []
+    for _ in range(ws._GRADE_ROUTE_MAX_PER_KID_HOUR['write']):
+        assert ws._grade_route_allowed('u1', 'c1', kind='write') is True
+    before = len(ws._grade_route_hits['write:u1:c1'])
     for _ in range(50):
-        assert ws._grade_write_allowed('u1', 'c1') is False
-    assert len(ws._grade_write_hits['u1:c1']) == before
+        assert ws._grade_route_allowed('u1', 'c1', kind='write') is False
+    assert len(ws._grade_route_hits['write:u1:c1']) == before
+
+
+def test_get_path_is_rate_limited_too(app, client, temp_db):
+    # Review note: the first cut guarded only the POST while the comment
+    # above the limiter named the GET threat (3 queries + a full render per
+    # hit on one worker). The view budget is looser than the write budget
+    # so a scanner walking 13 pills can't lock the parent out, but it is
+    # finite.
+    ws._grade_route_hits.clear()
+    ws._grade_route_process_hits[:] = []
+    uid = _make_user(temp_db)
+    cid = temp_db.add_child(uid, 'Eleanor')
+    codes = [_open(client, uid, cid, '2').status_code for _ in range(80)]
+    assert 429 in codes, 'GET confirm page has no rate limit'
+    # The write budget must be untouched by view traffic: a parent can
+    # still confirm after a scanner burned the view budget.
+    assert ws._grade_route_allowed(uid, cid, kind='write') is True
 
 
 # ---------------- public write route ----------------
@@ -619,6 +687,15 @@ def test_email_pill_meets_min_tap_target():
     assert 'line-height:20px' in pill
 
 
+def test_builder_fails_loud_on_empty_kid_rows():
+    # Review note: the docstring claimed PURE BUILDER but the empty-input
+    # path raised a bare IndexError from deep inside the name-joiner.
+    from email_service import build_grade_ask_email
+    for bad in ([], None, [{'name': '', 'links': []}]):
+        with pytest.raises(ValueError):
+            build_grade_ask_email('Laura', bad)
+
+
 # ---------------- admin: preview ----------------
 
 def test_preview_404_without_key(app, client, temp_db, monkeypatch):
@@ -783,46 +860,51 @@ def test_send_execute_sends_once_then_409(app, client, temp_db, monkeypatch):
     assert len(sends) == 1
 
 
-def test_pre_send_failure_releases_the_claim(app, client, temp_db,
+def test_any_send_failure_releases_the_claim(app, client, temp_db,
                                              monkeypatch):
-    # RuntimeError is what send_email raises for a missing RESEND_API_KEY,
-    # i.e. before anything leaves the building. Safe to retry.
-    monkeypatch.setenv('ADMIN_KEY', 'k-test')
-
-    def _boom(*a, **kw):
-        raise RuntimeError('RESEND_API_KEY not set')
-    monkeypatch.setattr('email_service.send_email', _boom)
-    uid = _make_user(temp_db)
-    temp_db.add_child(uid, 'Eleanor')
-    resp = client.get(
-        '/admin/send-grade-ask?key=k-test&email=parent@example.com&execute=1')
-    assert resp.status_code == 500
-    assert resp.get_json()['claim_released'] is True
-    assert temp_db.get_user(uid).get('grade_ask_sent_at') is None
-
-
-def test_ambiguous_send_failure_holds_the_claim(app, client, temp_db,
-                                                monkeypatch):
-    # A dropped connection can happen AFTER Resend accepted the message.
-    # Releasing on that would let a founder retry deliver a second copy to
-    # a real customer, so the claim is held and the response says why.
+    # Review S3: release is UNCONDITIONAL, made safe by the stable
+    # Idempotency-Key below (Resend dedups a same-key retry, so releasing
+    # after an ambiguous post-acceptance failure cannot double-deliver).
+    # The earlier exception taxonomy was a landmine: a Resend
+    # duplicate-blocked error subclasses RuntimeError, so the "pre-send
+    # only" release condition would have released exactly the
+    # customer-already-has-it case it existed to hold.
     monkeypatch.setenv('ADMIN_KEY', 'k-test')
 
     class _ConnErr(Exception):
         pass
 
-    def _boom(*a, **kw):
-        raise _ConnErr('connection reset by peer')
-    monkeypatch.setattr('email_service.send_email', _boom)
+    for exc in (RuntimeError('RESEND_API_KEY not set'),
+                _ConnErr('connection reset by peer')):
+        def _boom(*a, _exc=exc, **kw):
+            raise _exc
+        monkeypatch.setattr('email_service.send_email', _boom)
+        uid = _make_user(temp_db, email=f'p-{type(exc).__name__}@example.com',
+                         gid=f'g-{type(exc).__name__}')
+        temp_db.add_child(uid, 'Eleanor')
+        resp = client.get(
+            f'/admin/send-grade-ask?key=k-test'
+            f'&email=p-{type(exc).__name__}@example.com&execute=1')
+        assert resp.status_code == 500
+        assert resp.get_json()['claim_released'] is True
+        assert temp_db.get_user(uid).get('grade_ask_sent_at') is None
+
+
+def test_send_carries_a_stable_idempotency_key(app, client, temp_db,
+                                               monkeypatch):
+    # The key must be deterministic per user (not per attempt), or Resend
+    # can't recognize a retry as the same send.
+    monkeypatch.setenv('ADMIN_KEY', 'k-test')
+    seen = []
+    monkeypatch.setattr(
+        'email_service.send_email',
+        lambda *a, **kw: seen.append(kw.get('idempotency_key')) or {'id': 'r'})
     uid = _make_user(temp_db)
     temp_db.add_child(uid, 'Eleanor')
     resp = client.get(
         '/admin/send-grade-ask?key=k-test&email=parent@example.com&execute=1')
-    assert resp.status_code == 500
-    body = resp.get_json()
-    assert body['claim_released'] is False
-    assert 'HELD' in body['note']
-    assert temp_db.get_user(uid).get('grade_ask_sent_at') is not None
+    assert resp.status_code == 200
+    assert seen == [f'grade-ask/{uid}']
 
 
 def test_kid_names_are_escaped_into_the_email(monkeypatch):
@@ -968,3 +1050,59 @@ def test_card_tap_writes_grade_and_returns_to_dashboard(app, temp_db):
     assert resp.status_code in (301, 302)
     assert '/dashboard' in resp.headers['Location']
     assert _child(temp_db, uid, cid)['grade'] == 2
+
+
+# --- Review S2: the card's write path must fill BOTH grade fields. -------
+# settings_set_child_grade wrote only the INTEGER; judge_consumer and
+# digest_sender's QC or-chain `grade or current_grade` (or the reverse), so
+# grade==0 falls through and a Kindergartener collected via the card stayed
+# invisible to the judge — the exact inertness this feature exists to end.
+
+def _card_set(app, temp_db, uid, cid, grade_val):
+    from flask import session
+    with app.test_request_context(
+            f'/settings/children/{cid}/set-grade', method='POST',
+            data={'grade': str(grade_val)}):
+        session['user_id'] = uid
+        ws.settings_set_child_grade(cid)
+
+
+def test_card_write_fills_current_grade_too(app, temp_db):
+    uid = _make_user(temp_db)
+    cid = temp_db.add_child(uid, 'Eleanor')
+    _card_set(app, temp_db, uid, cid, 0)  # Kindergarten — the falsy int
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == 0
+    assert c['current_grade'] == 'kindergarten', \
+        'grade==0 with empty current_grade is invisible to the or-chain consumers'
+    _card_set(app, temp_db, uid, cid, 2)
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == 2
+    assert c['current_grade'] == '2nd grade'
+
+
+def test_card_write_kindergartener_visible_to_judge_roster(app, temp_db):
+    # End-to-end through the actual consumer expression the reviewer cited
+    # (judge_consumer: str(grade or current_grade or '')).
+    uid = _make_user(temp_db)
+    cid = temp_db.add_child(uid, 'Louie')
+    _card_set(app, temp_db, uid, cid, 0)
+    c = _child(temp_db, uid, cid)
+    roster_grade = str(c.get('grade') or c.get('current_grade') or '')
+    assert roster_grade == 'kindergarten', \
+        'judge roster still sees an empty grade for a card-collected Kindergartener'
+
+
+def test_card_write_negative_grades_safe(app, temp_db):
+    # -3 ('not in school yet') maps to NO guard token — writing one would
+    # be a false claim the mismatch guard acts on. -1 maps to 'pre-k'.
+    uid = _make_user(temp_db)
+    cid = temp_db.add_child(uid, 'Baby')
+    _card_set(app, temp_db, uid, cid, -3)
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == -3
+    assert not c.get('current_grade')
+    _card_set(app, temp_db, uid, cid, -1)
+    c = _child(temp_db, uid, cid)
+    assert c['grade'] == -1
+    assert c['current_grade'] == 'pre-k'

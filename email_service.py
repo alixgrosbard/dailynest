@@ -697,9 +697,17 @@ def build_grade_ask_email(first_name: str, kid_rows: list):
     answered with the old year. The pill header carries it too, because a
     skimmer reads that line at the moment of the tap.
 
-    Calm, founder-voiced, one sentence of why, no pricing. PURE BUILDER:
-    sending is the admin route's job, and only with founder approval.
+    Calm, founder-voiced, one sentence of why, no pricing. PURE BUILDER in
+    the sense that it never sends (that is the admin route's job, and only
+    with founder approval) — but it fails LOUD on an empty/nameless
+    kid_rows rather than building a nonsense email (the earlier claim of
+    purity hid an IndexError on that input).
     """
+    if not any((k.get('name') or '').strip() for k in (kid_rows or [])):
+        raise ValueError(
+            'build_grade_ask_email: kid_rows must contain at least one '
+            'named kid — the caller filters to kids missing a grade and '
+            'must not call this with an empty cohort')
     # Kid names and the parent's first name are customer-supplied and land
     # in HTML (and the Subject header) by f-string, with no autoescaping
     # anywhere in this builder. An apostrophe is common and a stray angle
@@ -824,15 +832,24 @@ def build_grade_ask_email(first_name: str, kid_rows: list):
 
 
 def send_grade_ask_email(to_email: str, subject: str, html_body: str,
-                         text_body: str = None):
+                         text_body: str = None,
+                         idempotency_key: str = None):
     """Thin send wrapper so the admin route has one obvious call. The
     founder-approval gate lives in the route (dry-run default, execute=1,
-    one parent at a time, one-shot users.grade_ask_sent_at stamp)."""
+    one parent at a time, one-shot users.grade_ask_sent_at stamp).
+
+    idempotency_key (review S3): the route passes a stable per-user key so
+    Resend itself deduplicates a retry after an ambiguous failure. That is
+    what makes the route's release-claim-on-any-failure safe — the earlier
+    design tried to classify exceptions into pre-send vs post-send and got
+    it wrong (a Resend duplicate-blocked error subclasses RuntimeError, so
+    the taxonomy would have released exactly the case it existed to hold)."""
     result = send_email(
         to=to_email,
         subject=subject,
         html_body=html_body,
         text_body=text_body,
+        idempotency_key=idempotency_key,
         extra_headers={
             'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
             'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',

@@ -16,13 +16,19 @@ SECRET_KEY, 32 hex chars), with two additions this flow needs:
   - EXPIRY. The signed payload carries a mint timestamp and verification
     refuses tokens older than GRADE_ASK_TTL_DAYS (30). The other digest
     tokens live forever; a link that can WRITE a kid's grade from a
-    forwarded email should not.
-  - MODE. 'ask' tokens (from the email) may only fill a missing grade or
-    re-assert the same value — they never overwrite a different non-NULL
-    grade, so a stale email can't clobber a correction the parent already
-    made. 'fix' tokens (minted on the confirmation page, which IS the
-    explicit correction surface) may overwrite. The mode is inside the
-    signed payload, so an ask token can't be replayed as a fix.
+    forwarded email should not. Fix links minted on the landing page
+    inherit the ORIGINAL ask token's ts, so the window is a ceiling, not
+    renewable.
+  - MODE. 'ask' (minted into the email) vs 'fix' (minted on the landing
+    page's correction row) records where a link came from; it is inside
+    the signed payload so the two can't be forged into each other. Mode
+    does NOT gate the write anymore — an earlier design refused an 'ask'
+    write over a different non-NULL grade, but that inverted precedence
+    (an earlier unattended write out-ranked a later human tap). Today the
+    protection is structural instead: NO token writes on a GET. Every
+    link lands on a confirm page that states what we have on file, and
+    only its POST writes — so a stale or conflicting link shows the
+    conflict to a human, and the human's explicit choice wins.
 
 The grade vocabulary is K-12 only (GRADE_KEYS); each key round-trips
 through web_server._admin_grade_to_fields at write time so this flow

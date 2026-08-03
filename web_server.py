@@ -3605,39 +3605,45 @@ def _grade_ask_fixup_rows(db, user_id: str, base_url: str, child_id: str,
     }]
 
 
-# Public grade-write rate limit. One gunicorn worker serves live ad traffic,
-# and each accepted write is a DB write plus a ~20KB render, so an unbounded
-# loop by anyone holding a link is a cheap way to occupy the worker. Keyed by
-# (user_id, child_id): a real parent needs a handful of taps, not forty.
+# Public grade-route rate limit. One gunicorn worker serves live ad traffic;
+# an accepted WRITE is a DB write plus a ~20KB render, and even the read-only
+# GET is 3 queries plus a full render, so an unbounded loop by anyone holding
+# a link is a cheap way to occupy the worker (review note 2026-08-03: the
+# first cut guarded only the POST while its own comment named the GET
+# threat). Keyed by (kind, user_id, child_id): a real parent needs a handful
+# of taps, not forty; the view budget is looser because a scanner walking
+# all 13 pills is legitimate traffic that must not lock the parent out.
 # Checked with .get() BEFORE any bucket is created, so a REFUSED request
 # allocates nothing (the allocate-on-refusal leak pattern from the SMS
 # handoff). Process-local and best-effort by design.
-_GRADE_WRITE_MAX_PER_KID_HOUR = 12
-_GRADE_WRITE_MAX_PER_PROCESS_HOUR = 300
-_grade_write_hits = {}
-_grade_write_process_hits = []
+_GRADE_ROUTE_MAX_PER_KID_HOUR = {'write': 12, 'view': 60}
+_GRADE_ROUTE_MAX_PER_PROCESS_HOUR = 600
+_grade_route_hits = {}
+_grade_route_process_hits = []
 
 
-def _grade_write_allowed(user_id: str, child_id: str, now: float = None) -> bool:
-    """True if this (parent, kid) may perform another public grade write."""
+def _grade_route_allowed(user_id: str, child_id: str, kind: str = 'write',
+                         now: float = None) -> bool:
+    """True if this (parent, kid) may make another public grade request."""
     import time as _t
     now = now or _t.time()
     cutoff = now - 3600
+    per_kid_cap = _GRADE_ROUTE_MAX_PER_KID_HOUR.get(kind, 12)
     # Global backstop first — checked before anything is allocated.
-    recent_global = [t for t in _grade_write_process_hits if t > cutoff]
-    if len(recent_global) >= _GRADE_WRITE_MAX_PER_PROCESS_HOUR:
-        _grade_write_process_hits[:] = recent_global
+    recent_global = [t for t in _grade_route_process_hits if t > cutoff]
+    if len(recent_global) >= _GRADE_ROUTE_MAX_PER_PROCESS_HOUR:
+        _grade_route_process_hits[:] = recent_global
         return False
-    key = f"{user_id}:{child_id}"
-    recent = [t for t in _grade_write_hits.get(key, []) if t > cutoff]
-    if len(recent) >= _GRADE_WRITE_MAX_PER_KID_HOUR:
-        _grade_write_hits[key] = recent
+    key = f"{kind}:{user_id}:{child_id}"
+    recent = [t for t in _grade_route_hits.get(key, []) if t > cutoff]
+    if len(recent) >= per_kid_cap:
+        _grade_route_hits[key] = recent
         return False
     # Granted — only now do we allocate.
     recent.append(now)
-    _grade_write_hits[key] = recent
+    _grade_route_hits[key] = recent
     recent_global.append(now)
-    _grade_write_process_hits[:] = recent_global
+    _grade_route_process_hits[:] = recent_global
     return True
 
 
@@ -3747,6 +3753,12 @@ def grade_set_email_link(child_id):
 
     if request.method == 'GET':
         # READ-ONLY. No write, no stamp, nothing a prefetch can trigger.
+        # Still rate-limited (looser 'view' budget): 3 queries + a full
+        # render per hit on the single worker.
+        if not _grade_route_allowed(ctx['user_id'], child_id, kind='view'):
+            return render_template(
+                'grade_ask_done.html', ok=False,
+                message="That's a lot of taps at once. Try again shortly."), 429
         return render_template(
             'grade_ask_confirm.html',
             child_name=ctx['child_first'],
@@ -3760,7 +3772,7 @@ def grade_set_email_link(child_id):
             m=ctx['mode'], ts=ctx['ts'], t=ctx['token'])
 
     db = ctx['db']
-    if not _grade_write_allowed(ctx['user_id'], child_id):
+    if not _grade_route_allowed(ctx['user_id'], child_id, kind='write'):
         return render_template(
             'grade_ask_done.html', ok=False,
             message="That's a lot of changes at once. Try again shortly."), 429
@@ -3777,6 +3789,20 @@ def grade_set_email_link(child_id):
         db.update_child(child_id, grade=ctx['gint'],
                         current_grade=ctx['gtext'],
                         stamp_grade_confirmed=True)
+        # SAME-VALUE confirmation must stamp too (review S1). update_child's
+        # stamp is change-gated on purpose (a no-op Settings edit must not
+        # over-stamp), so the already-set branch's "Yes, that's right" tap
+        # recorded NOTHING — and the sequence that makes this live is real:
+        # an admin fills a cohort kid's grade via /admin/set-child-grade
+        # WITHOUT &confirm_season=1 (its default, no stamp), the parent
+        # taps the same grade from the email, and with no stamp the next
+        # September batch bumps the kid a grade high for the year. A
+        # same-value HUMAN confirmation is exactly what the stamp means, so
+        # stamp it explicitly via dismiss_grade_prompt — the existing
+        # documented "stamp grade_confirmed_at without changing the grade"
+        # write path (shared with /grade-check confirm), not a new one.
+        if ctx['existing'] == ctx['gint']:
+            db.dismiss_grade_prompt(child_id)
     except Exception as e:
         print(f"[grade-ask] set failed child={str(child_id)[:8]}: "
               f"exc_type={type(e).__name__} exc={e!r}")
@@ -6183,11 +6209,28 @@ def settings_set_child_grade(child_id):
         return redirect(url_for('settings_children'))
     grade = _parse_grade_field(request.form.get('grade'))
     if grade is not None:
+        # Write BOTH grade fields (review S2, 2026-08-03). This route wrote
+        # only the INTEGER, but two consumers or-chain `current_grade or
+        # grade` and lose grade==0 (judge_consumer + digest_sender's QC
+        # gate; attribution_rules carries the standing warning) — so a
+        # Kindergartener whose grade arrived through this route was
+        # invisible to the judge and QC, the exact inertness the grade
+        # collection exists to end. current_grade derives from the same
+        # mapping the admin route and auto-advance use
+        # (database._grade_int_to_current_grade_text_full mirrors
+        # _admin_grade_to_fields); -3 maps to None, correctly writing no
+        # guard token for a not-in-school-yet kid.
+        #
         # stamp_grade_confirmed: a parent setting the grade here is an
         # affirmative confirmation for the season, so the September
         # auto-advance batch skips this kid (double-advance guard). Stamps
         # only when the grade actually changes.
-        db.update_child(child_id, grade=grade, stamp_grade_confirmed=True)
+        from database import _grade_int_to_current_grade_text_full
+        gtext = _grade_int_to_current_grade_text_full(grade)
+        update_kwargs = {'grade': grade}
+        if gtext is not None:
+            update_kwargs['current_grade'] = gtext
+        db.update_child(child_id, stamp_grade_confirmed=True, **update_kwargs)
         flash("Grade saved.", 'success')
     # The dashboard grade prompt card (GRADE_PROMPT_CARD_ENABLED) posts
     # here with return_to=dashboard so a one-tap grade doesn't yank the
@@ -30770,35 +30813,35 @@ def admin_send_grade_ask():
     if not db.mark_grade_ask_sent(user['id']):
         return {'error': 'already sent — a parent is never asked twice'}, 409
     try:
-        send_grade_ask_email(email, subject, html_body, text_body)
+        # Stable per-user idempotency key: Resend deduplicates a same-key
+        # retry (same key + same payload returns the original response; a
+        # changed payload under the same key errors rather than sends), so
+        # an ambiguous failure — the connection dropping AFTER Resend
+        # accepted — can no longer become a double delivery on retry.
+        # That is what makes the unconditional release below safe. The
+        # first design classified exceptions into pre/post-send and was
+        # wrong (review S3): a Resend duplicate-blocked error subclasses
+        # RuntimeError, so the taxonomy would have released exactly the
+        # "customer already has the email" case it existed to hold.
+        send_grade_ask_email(email, subject, html_body, text_body,
+                             idempotency_key=f"grade-ask/{user['id']}")
     except Exception as e:
-        # Release the one-shot claim ONLY for a failure we know happened
-        # BEFORE anything left the building. A connection that drops after
-        # Resend accepted the message raises here too, and releasing on
-        # that would let a founder retry deliver a second copy to a real
-        # customer. Missing-credential / bad-argument failures are the only
-        # provably pre-send ones; everything else keeps the claim and says
-        # so, so the human decides rather than the error handler guessing.
-        pre_send = isinstance(e, (RuntimeError, TypeError, ValueError))
         released = False
-        if pre_send:
-            try:
-                with db._connection() as conn:
-                    conn.cursor().execute(
-                        "UPDATE users SET grade_ask_sent_at = NULL "
-                        "WHERE id = ?", (user['id'],))
-                    conn.commit()
-                released = True
-            except Exception as e2:
-                print(f"[grade-ask] claim release failed: {e2!r}")
+        try:
+            with db._connection() as conn:
+                conn.cursor().execute(
+                    "UPDATE users SET grade_ask_sent_at = NULL "
+                    "WHERE id = ?", (user['id'],))
+                conn.commit()
+            released = True
+        except Exception as e2:
+            print(f"[grade-ask] claim release failed: {e2!r}")
         return {
             'error': f'send failed: {type(e).__name__}: {e}',
             'claim_released': released,
-            'note': ('claim released, safe to retry' if released else
-                     'claim HELD because this failure could have happened '
-                     'after Resend accepted the message — check Resend for '
-                     'a delivery to this address before clearing '
-                     'users.grade_ask_sent_at by hand'),
+            'note': ('claim released; retry is safe — the stable '
+                     'Idempotency-Key means Resend will not deliver a '
+                     'second copy if the first one actually went out'),
         }, 500
     return {
         'mode': 'sent',
