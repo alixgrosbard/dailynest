@@ -278,6 +278,87 @@ def _is_age_band_match(title: str, start: int, end: int) -> bool:
     return False
 
 
+# ---- FIX 1: an explicit AGE qualifier disqualifies a numeric range from
+# being read as a GRADE range (2026-08-03 measurement: 50 of 107 rows hidden
+# as grade_mismatch over 30 days across 16 users were age bands read as grade
+# bands — "Ages 6-10" expanded to grades 6,7,8,9,10 and excluded the 1st
+# grader the program is exactly for).
+#
+# THE RULE, stated once: a numeric range carrying an explicit AGE qualifier is
+# an age band, never a grade range. "Explicit age qualifier" is one of exactly
+# two attachments, and both must be ADJACENT to the range (separators and
+# brackets only in between), so a title can carry both kinds and each range is
+# judged on its own attachment ("Grades K-5 (ages 5-11)"):
+#   - an age WORD immediately before it   -> age / ages / aged, optionally
+#     followed by range|group|band ("Age range: 6-10")
+#   - an age UNIT immediately after it    -> year(s) / yr(s) / y.o. / yo /
+#     month(s) / mo(s) / week(s) / wk(s)
+# GRADE markers are decisive the other way and are checked FIRST, so
+# "Grades 3-8" and "3rd-5th Grade" keep expanding exactly as they do today:
+#   - the word grade(s) immediately before the range, or
+#   - an ordinal suffix / a K endpoint ON the range itself.
+# This replaces, but is NOT a superset of, the older `_is_age_band_match` above
+# (an 8-char lookback for the SUBSTRING 'age' plus a 6-char lookahead for
+# yr/year/yo). Neither contains the other: the old one misses months, "y/o" and
+# any age word a token further out, while its substring lookback also fires on
+# "Coverage 6-10" / "Stage 3-7", which this one does not. Both effects are
+# KEEPS, so the two vetoes are OR'd in `_all_grades_in_title` and running both
+# is strictly safer than running either. See _age_qualifier_veto_enabled.
+_GRADE_WORD_BEFORE_RE = re.compile(
+    r'\bgrades?\b[\s:=\-–—/()\[\]]*$', re.IGNORECASE)
+
+_GRADE_MARKER_IN_RANGE_RE = re.compile(
+    r'\d\s*(?:st|nd|rd|th)\b|\bpre[\s\-]?k\b|\bk\b', re.IGNORECASE)
+
+_AGE_WORD_BEFORE_RE = re.compile(
+    r'\b(?:ages?|aged)\b'
+    r'(?:\s+(?:range|ranges|group|groups|band|bands))?'
+    r'[\s:=\-–—/()\[\]]*$',
+    re.IGNORECASE)
+
+# Longest-first alternation so "months" isn't eaten by "mo". The trailing
+# negative lookahead does the job of \b without tripping over a trailing dot
+# ("y.o."), and stops "yo" matching inside "yoga" / "mo" inside "Monday".
+_AGE_UNIT_AFTER_RE = re.compile(
+    r'^[\s\-–—]*'
+    r'(?:years?|yrs?|months?|mos?|weeks?|wks?|y[/.]?o\.?)'
+    r'(?![a-z])',
+    re.IGNORECASE)
+
+
+def _age_qualifier_veto_enabled() -> bool:
+    """General age-qualifier veto (2026-08-03). DEFAULT OFF — flip on with
+    GRADE_AGE_QUALIFIER_VETO=1/true/yes/on. Read at call time so a Render env
+    flip takes effect on the next digest with no redeploy. OFF is
+    byte-identical. Independent of the older, narrower GRADE_AGE_VETO_ENABLED
+    so that flipping this one can never change behavior for a deployment where
+    the old flag is already set."""
+    return os.environ.get('GRADE_AGE_QUALIFIER_VETO', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def _range_is_age_qualified(title: str, m) -> bool:
+    """True when the numeric range matched at `m` carries an explicit AGE
+    qualifier and must NOT be expanded into grades. Grade markers win.
+    Fail-open: any error returns False (the range expands, i.e. today's
+    behavior), so this can never become a new source of hiding."""
+    try:
+        span = title[m.start():m.end()]
+        # Grade markers are decisive: "3rd-5th", "K-5", "pre-k to 2".
+        if _GRADE_MARKER_IN_RANGE_RE.search(span):
+            return False
+        before = title[:m.start()]
+        if _GRADE_WORD_BEFORE_RE.search(before):
+            return False
+        if _AGE_WORD_BEFORE_RE.search(before):
+            return True
+        if _AGE_UNIT_AFTER_RE.match(title[m.end():]):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def _all_grades_in_title(title: Optional[str]) -> List[str]:
     """Return EVERY grade a title names or spans, so the guard can check whether
     ANY matches the family.
@@ -293,6 +374,7 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
         return []
     grades = set()
     age_veto = _age_band_veto_enabled()
+    age_qual_veto = _age_qualifier_veto_enabled()
     # (A) Grade RANGES — expand to every grade spanned, independent of a single
     # primary grade. The END endpoint must be a DIGIT so "3-K" (a single pre-K
     # token) is never mis-read as a 3->K range; "K-12"/"K-5"/"1st-3rd"/"6 to 8"
@@ -305,6 +387,10 @@ def _all_grades_in_title(title: Optional[str]) -> List[str]:
         # Age-band veto: "Ages 3-7" / "3-7 yrs" is an AGE range, not a grade
         # range. Expanding it would hide real camp items off in-range kids.
         if age_veto and _is_age_band_match(title, rm.start(), rm.end()):
+            continue
+        # General age-qualifier veto (the one rule; supersedes the narrow
+        # match above once GRADE_AGE_QUALIFIER_VETO is on).
+        if age_qual_veto and _range_is_age_qualified(title, rm):
             continue
         lo_r, hi_r = _endpoint_rank(rm.group(1)), _endpoint_rank(rm.group(2))
         if lo_r is None or hi_r is None:
