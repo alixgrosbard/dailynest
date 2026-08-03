@@ -3322,16 +3322,19 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 # KEPT (can't be made recoverable, so never silently dropped).
                 # Two env kill-switches read at call time: FAMILY_NOISE_FILTER
                 # (whole step) and FAMILY_NOISE_LLM (the model call only).
+                # Plus NOISE_GUARD_EVENTS_EXEMPT (default OFF), which narrows
+                # the admission list to actions only — see
+                # family_filters.noise_guard_lists.
                 try:
                     _fn_on = os.environ.get('FAMILY_NOISE_FILTER', '1').strip().lower() in ('1', 'true', 'yes', 'on')
                     if _fn_on:
                         _fn_llm = os.environ.get('FAMILY_NOISE_LLM', '1').strip().lower() in ('1', 'true', 'yes', 'on')
-                        from family_filters import apply_family_noise_guard
-                        for _key, _kind, _is_event in (
-                            ('events', 'event', True), ('coming_up', 'event', True),
-                            ('action_items', 'action', False),
-                            ('items_to_bring', 'action', False),
-                        ):
+                        from family_filters import (apply_family_noise_guard,
+                                                    noise_guard_lists)
+                        # Admission list lives in family_filters (one list, one
+                        # home) and honors NOISE_GUARD_EVENTS_EXEMPT, default
+                        # OFF: ON removes events from this guard entirely.
+                        for _key, _kind, _is_event in noise_guard_lists():
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
                                 _kept, _noise = apply_family_noise_guard(
