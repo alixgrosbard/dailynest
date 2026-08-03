@@ -55,19 +55,17 @@ class TestOrgKeyFor:
         assert "squareup" not in org_key
 
     def test_gmail_abstain_pin_pt_specimen(self):
-        # THE GMAIL ABSTAIN PIN: the founder's school mail arrives from other
-        # parents' personal gmails with the org only in the subject. The
-        # Ledger must abstain — keying freemail would bind every personal
-        # sender in the inbox. "P+T Weekly Announcements" has no distinctive
-        # tokens ('weekly'/'announcements' are not org identity; 'P+T' is
-        # sub-3-char tokens), so there is NO name-key fallback either.
-        assert fl.org_key_for("some.parent@gmail.com",
-                              None) is None
-        got = fl.org_key_for("Some Parent <some.parent@gmail.com>",
-                             "P+T Weekly Announcements")
-        # Never a domain key on gmail, for any hint.
-        assert got is None or not got[0].startswith("d:")
-        assert got is None or "gmail" not in got[0]
+        # THE GMAIL ABSTAIN PIN (the single most dangerous failure mode):
+        # the founder's school mail arrives from other parents' personal
+        # gmails with the org only in the subject. The Ledger must abstain
+        # ENTIRELY — no domain key (freemail would bind every personal sender
+        # in the inbox) and no name key ("P+T Weekly Announcements" carries
+        # only email-genre words, no org identity; a key minted from it would
+        # name-match every newsletter). That case belongs to the North Star's
+        # school zero-miss tier, not to the Ledger.
+        assert fl.org_key_for("some.parent@gmail.com", None) is None
+        assert fl.org_key_for("Some Parent <some.parent@gmail.com>",
+                              "P+T Weekly Announcements") is None
 
     def test_every_personal_domain_never_domain_keys(self):
         for dom in sorted(PERSONAL_EMAIL_DOMAINS):

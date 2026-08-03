@@ -79,14 +79,26 @@ KIND_STRENGTH = {'payment': 1.0, 'registration': 1.0,
 # label deeper" (co.uk, ac.uk ...). Deliberately tiny. k12 has its own rule.
 _MULTI_TLD_SLD = frozenset({'co', 'com', 'net', 'org', 'ac', 'edu', 'gov'})
 
-# Function words / honorifics that carry no org identity in a NAME KEY.
-# 'Dance with Miss Rachel' keys n:dance-rachel — 'with' and 'miss' are
-# grammar, not identity, and a key that includes them would fragment the
-# same org across phrasings ('Miss Rachel Dance' vs 'Dance with Miss
-# Rachel'). NOT an org list; grammar only.
+# Tokens that carry no ORG IDENTITY in a name key. Three grammatical classes,
+# not an org list: (1) function words — 'Dance with Miss Rachel' keys
+# n:dance-rachel, and a key including 'with' would fragment one org across
+# phrasings; (2) honorifics — 'Miss'/'Mr' title a person, they don't name an
+# org; (3) email-genre words — 'Weekly Announcements', 'Newsletter', 'Update'
+# describe the MAIL, not the sender ("P+T Weekly Announcements" is a subject
+# line, and an org key minted from it would name-match every newsletter in
+# the inbox; the P+T specimen must yield None — the gmail abstain pin's
+# name-key half). Complements org_canonical._GENERIC_TOKENS, which was built
+# for camp/program names and lacks the email-genre class.
 _NAME_KEY_STOPWORDS = frozenset({
+    # function words
     'with', 'without', 'from', 'into', 'per', 'via',
+    # honorifics
     'miss', 'mister', 'mr', 'mrs', 'ms', 'dr',
+    # email-genre words
+    'weekly', 'monthly', 'daily', 'annual',
+    'announcement', 'announcements', 'newsletter', 'newsletters',
+    'news', 'update', 'updates', 'reminder', 'reminders',
+    'digest', 'bulletin', 'notice', 'notices', 'email', 'emails',
 })
 
 
