@@ -4712,8 +4712,20 @@ class Database:
     def mint_connect_token(self, user_id: str, ttl_days: int = None) -> str:
         """Create a connect link for `user_id` and return the RAW token, once.
 
-        Every prior token for this user is revoked in the same transaction, so
-        an older email's link stops working the moment a newer one is sent.
+        A new mint does NOT revoke prior live tokens. It used to (2026-07-31
+        through 2026-08-03), and that built an endless loop the founder hit
+        live: two sends seconds apart land as identical emails in one Gmail
+        thread, only the newest link works, tapping any older one shows
+        "expired" with a resend button, and every resend adds another
+        identical email while killing all the ones before it. Every link in
+        the pile looks the same, so a parent on a phone loops forever.
+
+        The revoke-on-mint bought nothing real: all of a user's live links
+        attach the SAME account, each is single-use at attach, and the 7-day
+        TTL bounds the exposure. The attach itself revokes every remaining
+        live token (see auth._handle_connect_callback), so the moment one
+        link is used the rest die -- which is the property that matters.
+
         There is no way to read this value back later; a caller that loses it
         must mint a new one.
         """
@@ -4724,15 +4736,7 @@ class Database:
         token_hash = self._hash_connect_token(raw)
         expires_at = (datetime.utcnow() + timedelta(days=ttl)).strftime(
             '%Y-%m-%d %H:%M:%S')
-        # Revoke-then-insert in ONE transaction, same rationale as
-        # create_household_invite: a crash between them must not leave a user
-        # with every link revoked and no replacement.
         with self._connection() as conn:
-            conn.execute(
-                "UPDATE connect_tokens SET revoked_at = CURRENT_TIMESTAMP "
-                " WHERE user_id = ? AND consumed_at IS NULL AND revoked_at IS NULL",
-                (user_id,),
-            )
             conn.execute(
                 "INSERT INTO connect_tokens (user_id, token_hash, expires_at) "
                 "VALUES (?, ?, ?)",
