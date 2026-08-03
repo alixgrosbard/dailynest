@@ -30470,9 +30470,39 @@ def admin_hide_item():
                 'note': 'add &execute=1 to hide'}
     ok = (db.mark_event_hidden(uid, item_id, reason) if kind == 'event'
           else db.mark_action_hidden(uid, item_id, reason))
+    # &force=1 (2026-08-03): bypass ONLY the user_unhidden_at keep-stamp,
+    # never a real dismissal. Found live: 13 work-content rows on the
+    # founder's own account were un-hideable because an earlier admin
+    # RESTORE sweep had stamped them user_unhidden_at — a machine wrote the
+    # "user kept this" mark, no parent ever tapped Keep, and the stamp then
+    # blocked the account owner's own explicit cleanup request. A founder
+    # asking by row id outranks a machine-stamped keep; a parent's actual
+    # dismissal still refuses. The stamp is cleared as part of the hide so
+    # the row's state is coherent (hidden, not simultaneously "user-kept").
+    forced = False
+    if (not ok
+            and (request.args.get('force') or '').strip().lower()
+            in ('1', 'true', 'yes', 'on')):
+        table = 'pending_events' if kind == 'event' else 'action_items'
+        idcol = 'event_id' if kind == 'event' else 'item_id'
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""UPDATE {table}
+                    SET hidden_at = datetime('now'), hidden_reason = ?,
+                        user_unhidden_at = NULL
+                    WHERE {idcol} = ? AND user_id = ?
+                      AND dismissed_at IS NULL""",
+                (reason, item_id, uid))
+            conn.commit()
+            ok = cur.rowcount > 0
+            forced = bool(ok)
     return {'dry_run': False, 'user': user_email, 'kind': kind,
             'reason': reason, 'row': row_d, 'hidden': bool(ok),
-            'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found')}
+            'forced_past_keep_stamp': forced,
+            'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found'
+                     ' (add &force=1 to override a machine-stamped keep;'
+                     ' a real dismissal still refuses)')}
 
 
 @app.route('/admin/preview-mode')
