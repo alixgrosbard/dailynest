@@ -36439,7 +36439,41 @@ _ENUM_FLAGS = {
         ('off', 'allowlist', 'fleet'), 'allowlist',
         'which cohort gets guessed dates stripped off events: off = nobody, '
         'allowlist = DATE_PROVENANCE_ALLOWLIST only, fleet = every user'),
+    # Two-state, but NEITHER 'bool' nor 'killsw' models them (2026-08-03).
+    # Their read is a third idiom: the default lives in the `.get()` so unset
+    # is ON, but the comparison is the default-OFF truthy list so '' / ' ' /
+    # 'garbage' / '2' are OFF. 'bool' would report OFF while the guard runs;
+    # 'killsw' (how they were registered until now) reported ON for those four
+    # values while the guard was OFF -- a content filter claimed to be running
+    # when it is not. Resolved by calling the real gate instead.
+    'FAMILY_NOISE_FILTER': (
+        'family_filters', 'family_noise_scope', ('on', 'off'), 'on',
+        'the family-noise guard: on = it drops family-noise items from the '
+        'digest, off = nothing is dropped by it'),
+    'FAMILY_NOISE_LLM': (
+        'family_filters', 'family_noise_llm_scope', ('on', 'off'), 'on',
+        'the model call INSIDE the family-noise guard; only meaningful while '
+        'FAMILY_NOISE_FILTER is on'),
 }
+
+
+def _flag_parent_effective(entry) -> bool:
+    """Is the PARENT of a chained flag live?
+
+    'bool'/'killsw' entries carry `effective`; an 'enum' entry carries
+    `effective_value` and never sets `effective`. Reading `effective` on an
+    enum parent therefore returns None, which is falsy, which reported EVERY
+    child of an enum parent as "none (killed by ...)" whatever the parent
+    actually said. Found 2026-08-03 the first time an enum was chained to an
+    enum (FAMILY_NOISE_LLM -> FAMILY_NOISE_FILTER). An unresolved parent
+    (resolver error) is NOT claimed live: better to under-claim than to say a
+    content gate is running when nobody knows."""
+    if 'effective' in entry:
+        return bool(entry.get('effective'))
+    ev = entry.get('effective_value')
+    if not ev:
+        return False
+    return ev != 'off' and not str(ev).startswith('none (')
 
 
 def _enum_flag_state(name, raw_set):
@@ -37011,13 +37045,16 @@ _KNOWN_FLAGS = (
     # drops regardless. Default OFF = byte-identical prompt. Size it first with
     # /admin/family-noise-replay.
     ('FAMILY_NOISE_SUBJECT_RULE', 'bool', None),
-    # The two kill switches the guard above rides on, registered 2026-08-02
-    # alongside it: absent from this registry, /admin/flags could not answer
-    # "is the family-noise guard even running?" — the first question anyone
-    # asks when sizing its 671 drops. Both default ON in main.py
-    # (os.environ.get(..., '1')), so 'killsw' is the honest kind.
-    ('FAMILY_NOISE_FILTER', 'killsw', None),
-    ('FAMILY_NOISE_LLM', 'killsw', 'FAMILY_NOISE_FILTER'),
+    # The two gates the guard above rides on. Registered 2026-08-02 because
+    # /admin/flags could not answer "is the family-noise guard even running?",
+    # the first question anyone asks when sizing its 671 drops. Corrected to
+    # 'enum' 2026-08-03: they ARE default-ON, but the reason given for
+    # 'killsw' ("default ON in main.py") only held for canonical values.
+    # Measured against the real gate, 'killsw' misreported 5 of 16 inputs
+    # ('', '  ', 'garbage', '2', 'enabled'), every one of them claiming the
+    # filter was ON while it was OFF. See _ENUM_FLAGS.
+    ('FAMILY_NOISE_FILTER', 'enum', None),
+    ('FAMILY_NOISE_LLM', 'enum', 'FAMILY_NOISE_FILTER'),
     ('REFERRAL_FLOW_ENABLED', 'bool', None),
     # Escape hatch out of the Instagram/Facebook webview on the sign-in
     # screen (inapp_browser.handoff_enabled). Default OFF; ?inapp=1 forces
@@ -37192,6 +37229,19 @@ _KNOWN_FLAGS = (
     ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
     ('QUIET_COPY_DEDUPE', 'killsw', None),
     ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
+    # Registered 2026-08-03 by the follow-up to the 2026-08-02 registry audit.
+    # Same selection rule as that batch: each one hides, drops or demotes
+    # customer content, and each was live and unreadable here. Every kind was
+    # read off its call site, and all four are the plain default-OFF truthy
+    # idiom (`... .strip().lower() in ('1','true','yes','on')`) = 'bool'.
+    ('LEARNED_MARKETING_ENABLED', 'bool', None),   # attribution_rules:333
+    ('CAMP_MARKETING_GUARD', 'bool', None),        # smart_scanner:314
+    ('COMMUNITY_SCHOOL_DEMOTE', 'bool', None),     # attribution_rules:906
+    # INVERTED SENSE, like CRM_EMAILS_PAUSED above: the var is default-OFF, so
+    # 'on' here means the logistics fold is DISABLED and those actions render
+    # unfolded. Six identical call sites in digest_sender; one flip kills all
+    # six. Registered unchained -- it is read directly at each site.
+    ('LOGISTICS_FOLD_DISABLED', 'bool', None),
     # Recoverability of marketing_sender hides on the EVENT path only
     # (database._marketing_events_in_hidden_footer_enabled, 2026-08-02).
     # Measured: 226 events / 26 users / 60 days hidden with NO customer-visible
@@ -37304,15 +37354,15 @@ def admin_flags():
     for name, kind, chain in _KNOWN_FLAGS:
         if not (chain and name in state and chain in state):
             continue
+        parent_live = _flag_parent_effective(state[chain])
         if kind == 'enum':
-            # The parent here is the kill switch that WINS over the scope, so
-            # a killed parent means the scope governs nothing right now.
+            # The parent here is the switch that WINS over this one, so a
+            # dead parent means this flag governs nothing right now.
             state[name]['chained_to'] = chain
-            if not bool(state[chain].get('effective')):
+            if not parent_live:
                 state[name]['effective_value'] = f'none (killed by {chain})'
             continue
-        eff = bool(state[name].get('on')) and bool(
-            state[chain].get('effective'))
+        eff = bool(state[name].get('on')) and parent_live
         state[name]['effective'] = eff
         state[name]['chained_to'] = chain
     out['flags'] = state
