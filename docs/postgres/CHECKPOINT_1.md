@@ -290,3 +290,58 @@ the charter, the PASS/FAIL call itself belongs to the hub, not self-assigned her
 ---
 
 <!-- Hub appends VERDICT: PASS / FAIL + reasons below this line. -->
+
+## VERDICT: PASS — with three conditions carried to Checkpoint 2
+
+**Hub review, 2026-08-03. All verification run independently against prod via
+/admin/sql; nothing accepted from the report without reproduction.**
+
+**Confirmed:**
+- The full 42-relationship orphan scan reproduces the script's skip breakdown
+  EXACTLY on every FK-enforced relation: capture_log 1943, child_history 164,
+  user_drips 133, learned_senders 109, user_tokens 25, digest_parents(user_id)
+  24, radar_run_snapshots 18, blocked_senders 10, extracted_entities 9,
+  households 6, children 3, digest_jobs 2, item_assignments 1. Sum = 2,447 =
+  the dry run's skipped count. Arithmetic and mechanism independently verified.
+- Distinct-orphan-users re-check reproduces 6 / 6 for capture_log /
+  learned_senders. The bounded-not-spreading read is right, and the likely
+  cause is now KNOWN, not hypothesized: the delete-user path left orphaned
+  household/child rows while background jobs kept running for deleted
+  accounts — found and fixed 2026-08-02 (delete_user now cascades correctly;
+  see Production Log). The 2,447 are historical debris from that closed bug.
+  Skip-and-log is the correct treatment; fold cleanup into the existing
+  orphan-reconciliation track.
+- Baseline row counts recorded for Checkpoint 2's diff (2026-08-03, ~02:5x
+  UTC — note the DB moves daily; re-baseline the same hour the real run
+  happens): users 59, households 65, children 101, pending_events 4,702,
+  action_items 4,756, digest_history 1,374, processed_emails 7,063,
+  digest_jobs 1,469, user_tokens 79.
+
+**CONDITION 1 — resolve before the EXECUTE run (the one real find of this
+review):** my scan shows **19 orphaned `digest_parents.user_account_id`
+references** that the script's skip log does NOT account for (its
+digest_parents skips are user_id-reason only). The dry run's 2,447 covers
+enforced-FK relations EXCEPT this one. Determine which is true: (a) the
+script validates user_account_id and those 19 rows happen to overlap the 24
+user_id skips, (b) Postgres carries no FK on user_account_id so they insert
+harmlessly, or (c) the real run will fail on those 19 inserts mid-table.
+Answer with evidence in the Checkpoint 2 report; if (c), fix before execute.
+
+**CONDITION 2 —** the five sqlite-only tables (connect_tokens,
+judge_restore_log, judge_shadow_results, judge_verdict_cache,
+sms_debug_capture) need migrations before Checkpoint 3 (dual-write), not
+before this rehearsal. One correction to "almost certainly ephemeral":
+`judge_restore_log` is the audit-and-re-hide record for 377 founder-authorized
+restores from the 2026-08-02 incident (batch restore_20260803T011245). It
+must migrate with content intact, not be recreated empty.
+
+**CONDITION 3 —** timing. The rehearsal execute (dev PG target) reads the
+full SQLite on the box serving live traffic: outside digest windows
+(6:30-8:30 AM/PM ET per the checkpoint) AND inside a founder-approved quiet
+window (deploy-freeze discipline; ad traffic evenings). Alix triggers it, so
+she picks the moment — this condition just travels with the command.
+
+**Cleared:** the dry run against prod is retroactively fine (it already ran,
+read-only, no incident), and the EXECUTE against `dailynest_dev_pg` is
+approved once Condition 1 is answered. Nothing here blocks Phase 2 code work
+meanwhile.
