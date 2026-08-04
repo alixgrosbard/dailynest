@@ -2205,6 +2205,56 @@ def _schedule_change_truncation_guard_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _headline_comma_fix_enabled() -> bool:
+    """HEADLINE_COMMA_FIX_ENABLED — DEFAULT OFF. Recovered 2026-08-04 from
+    commit 494a3a3 (2026-07-22, branch overnight-agent/2026-07-22), which
+    fixed this and was never merged to main. The defect kept firing in prod:
+    28 all-time / 7-in-last-7-days comma_jammed_names alert-tier flags,
+    including the founder's own digest 07-29 and a customer digest 08-03.
+    The regression-check SQL meant to catch this referenced a nonexistent
+    column and errored instead of failing, so the gap went unnoticed.
+
+    The hero headline composer (_v2_compose_daily_headline) can embed a raw
+    comma-joined multi-kid value ('Jack,Lucie') directly into the coral text
+    string when there is exactly one today/tomorrow item whose child field was
+    set by _v2_fold_kid_union.  The resulting visible string ('Jack,Lucie:
+    Soccer practice' or 'Tomorrow: Jack,Lucie's day') triggers the safety
+    gate's _NAME_JAM_RE check (digest_safety_gate.py:337).
+
+    When ON, comma-joined kid names are split and re-joined with ' & ' before
+    being embedded in headline templates ('Jack & Lucie: Soccer practice').
+    Read at call time so a Render env-var flip takes effect immediately without
+    a redeploy.  OFF = byte-identical to today.
+    """
+    v = (os.environ.get('HEADLINE_COMMA_FIX_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _sanitize_kid_for_headline(kid: str) -> str:
+    """Split a comma-joined multi-kid name ('Jack,Lucie') into an
+    ampersand-joined display form ('Jack & Lucie') safe for embedding in
+    visible headline text.  Single names and generic sentinels (Family, both,
+    unknown) pass through unchanged.
+
+    Only the first token of each comma-part is used, matching the existing
+    _v2_horizon_kid_possessive logic.
+    """
+    if not kid or ',' not in kid:
+        return kid
+    parts = []
+    for p in kid.split(','):
+        toks = p.strip().split()
+        if toks:
+            parts.append(toks[0])
+    if not parts:
+        return kid
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return f"{parts[0]} & {parts[1]}"
+    return ', '.join(parts[:-1]) + f' & {parts[-1]}'
+
+
 def _closure_schedule_change_routing_enabled() -> bool:
     """CLOSURE_SCHEDULE_CHANGE_ROUTING — DEFAULT OFF. Same env var, same one
     switch, as the parser's rule 7c (claude_parser.
@@ -17767,6 +17817,8 @@ class DigestSender:
             if tomorrow_total == 1:
                 item = (tomorrow_events + tomorrow_actions)[0]
                 kid = (item.get('child') or '').strip()
+                if _headline_comma_fix_enabled() and ',' in kid:
+                    kid = _sanitize_kid_for_headline(kid)
                 # Lead with the EVENT, not the bare kid name. The old code did
                 # f"Tomorrow: {kid}" -> "Tomorrow: Sam." which says nothing about
                 # WHAT (Anne Bruder, 2026-06-02). Mirror the single-item TODAY
@@ -17796,7 +17848,9 @@ class DigestSender:
             change = (sc.get('change') or '').strip().rstrip('.!?,')
             change = self._v2_strip_kid_prefix(change, sc_kid)
             change = truncate_at_word(change, 60)
-            coral = f"{change}, today" if change else f"Schedule change for {sc_kid}"
+            _sc_kid_hl = (_sanitize_kid_for_headline(sc_kid)
+                          if _headline_comma_fix_enabled() else sc_kid)
+            coral = f"{change}, today" if change else f"Schedule change for {_sc_kid_hl}"
             return (coral, "")
 
         # ===== Today populated: count-based templates (time-aware marquee) =====
@@ -17812,6 +17866,8 @@ class DigestSender:
         if marquee_count == 1:
             item = marquee_today[0]
             kid = (item.get('child') or '').strip()
+            if _headline_comma_fix_enabled() and ',' in kid:
+                kid = _sanitize_kid_for_headline(kid)
             title = (item.get('title') or item.get('task') or '').strip()
             title = self._v2_strip_kid_prefix(title, kid)
             title = self._v2_strip_trailing_date(title)

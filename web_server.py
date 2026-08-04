@@ -37509,6 +37509,12 @@ _KNOWN_FLAGS = (
     # me telling the founder her live wrong-date correction was disabled.
     ('TEXT_DATE_AUTHORITY', 'killsw', None),
     ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
+    # Recovered 2026-08-04 from commit 494a3a3 (2026-07-22), never merged to
+    # main; the regression-check SQL meant to catch this referenced a
+    # nonexistent column and errored instead of failing. Splits a
+    # comma-joined multi-kid value ('Jack,Lucie') into 'Jack & Lucie' before
+    # it's embedded in the hero headline (digest_sender._headline_comma_fix_enabled).
+    ('HEADLINE_COMMA_FIX_ENABLED', 'bool', None),
     ('HOSTNOTE_DESC_GUARD', 'bool', None),
     ('QUIET_SUMMARY_COHERENCE', 'bool', None),
     ('NARRATIVE_POST_FILTER_GROUNDING', 'bool', None),
