@@ -6003,7 +6003,13 @@ def settings_children():
         return redirect(url_for('settings_children'))
 
     children = db.get_user_children(user_id)
-    raw_suggestions = db.list_pending_discovered_kids(user_id)
+    # Kid discovery suggestions REMOVED from the Settings > Children UI
+    # (founder decision, 2026-08-03) — fleet-wide, permanent, not a flag.
+    # raw_suggestions is intentionally never queried; suggestions stays []
+    # so the {% if suggestions %} card in settings_children.html never
+    # renders. The writer (main.py Discovery Paths 1-3) is separately
+    # short-circuited so we stop generating rows nobody will ever see.
+    raw_suggestions = []
 
     # Build a "junk school name" set for display sanitization. These show up
     # when discovery infers a school from a personal-email sender domain
@@ -32322,10 +32328,14 @@ def admin_set_child_school(email):
     the right kid (attribution); update_child normalizes it via
     school_aliases at write time. Matches the child by name (case-insensitive).
 
-    Query params: name (required), school (required, free text).
+    Query params: name (required), school (required, free text unless
+    clear=1), clear=1 (optional — blanks a junk value, e.g. a sender domain
+    like "Google Family Link" that got stored as a school by mistake; school
+    is not required when clearing).
 
     Example:
       /admin/set-child-school/jp@x.com?key=$ADMIN_KEY&name=Julian&school=Central%20Synagogue%20Nursery%20School
+      /admin/set-child-school/jp@x.com?key=$ADMIN_KEY&name=Grey&clear=1
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -32338,9 +32348,13 @@ def admin_set_child_school(email):
         return {'error': f'User {email} not found'}, 404
 
     name = (request.args.get('name') or '').strip()
+    clearing = request.args.get('clear') in ('1', 'true', 'yes', 'on')
     school = (request.args.get('school') or '').strip()
-    if not name or not school:
-        return {'error': 'missing required param: name and school'}, 400
+    if not name or (not school and not clearing):
+        return {'error': 'missing required param: name and school '
+                          '(or name + clear=1 to blank it)'}, 400
+    if clearing:
+        school = ''
 
     children = db.get_user_children(user['id'])
     match = next(

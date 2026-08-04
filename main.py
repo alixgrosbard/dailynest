@@ -2140,187 +2140,201 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] session-weekend abstain skipped (non-fatal): {e}")
 
-        # Auto-discovery, three paths. Each path is wrapped in its own
-        # try/except so a failure in one does NOT prevent the others from
-        # running. Path 3 reads the database, so it runs unconditionally
-        # on every digest run, even on quiet email days. Paths 1 and 2
-        # depend on current-batch parser output, so they only run when
-        # at least one kid email arrived.
-        #   1. PARSER-PROMOTED: any child name the parser already assigned
-        #      to an event/action/item that's NOT in the registered list.
-        #   2. CLAUDE DISCOVERY: separate Claude call against institutional
-        #      emails for names the parser didn't surface itself.
-        #   3. HISTORICAL: pending_events from past runs (including PDF
-        #      uploads, which never pass through the email parser).
-        # Before any of those, expire stale pending suggestions so a name
-        # that's been ignored for too long stops sitting at the top of
-        # every digest.
-        try:
-            expired_count = db.expire_old_discovered_kids(user_id, days=14)
-            if expired_count:
-                print(f"[Discovery] Auto-expired {expired_count} stale pending suggestion(s) for {user.get('email')}")
-        except Exception as e:
-            print(f"[Discovery] Expiry skipped (non-fatal): {e}")
-
-        from collections import Counter, defaultdict
-        promoted_counts = Counter()
-        promoted_subjects = defaultdict(list)
-        promoted_schools = {}  # name -> first non-empty school inference
-        discoveries = []
-
-        # Path 1 — promote parser-assigned names. Only meaningful when
-        # the parser actually ran (emails arrived this batch).
-        if emails:
+        # Auto-discovery, three paths. REMOVED fleet-wide (founder decision,
+        # 2026-08-03) — the "That's my kid" suggestion feature is gone from
+        # Settings > Children (web_server.settings_children forces
+        # suggestions=[] and never queries list_pending_discovered_kids), so
+        # generating rows nobody will ever see is pure waste: a Claude call
+        # per digest (Path 2) plus writes for every unrecognized name. Kept
+        # as a hard skip rather than deleted so the ~150 lines of working
+        # logic below are not lost if the feature is ever revived — see git
+        # history for the prior behavior. Not a flag: this was a product
+        # decision to kill the feature, not a shadow test.
+        _DISCOVERY_REMOVED = True
+        if not _DISCOVERY_REMOVED:
+            # Each path is wrapped in its own try/except so a failure in one
+            # does NOT prevent the others from running. Path 3 reads the
+            # database, so it runs unconditionally on every digest run, even
+            # on quiet email days. Paths 1 and 2 depend on current-batch
+            # parser output, so they only run when at least one kid email
+            # arrived.
+            #   1. PARSER-PROMOTED: any child name the parser already
+            #      assigned to an event/action/item that's NOT in the
+            #      registered list.
+            #   2. CLAUDE DISCOVERY: separate Claude call against
+            #      institutional emails for names the parser didn't surface
+            #      itself.
+            #   3. HISTORICAL: pending_events from past runs (including PDF
+            #      uploads, which never pass through the email parser).
+            # Before any of those, expire stale pending suggestions so a
+            # name that's been ignored for too long stops sitting at the
+            # top of every digest.
             try:
-                bucket = (
-                    parsed_data.get('events', [])
-                    + parsed_data.get('action_items', [])
-                    + parsed_data.get('schedule_changes', [])
-                    + parsed_data.get('items_to_bring', [])
-                )
-                # Defensive: only promote names that came from institutional
-                # source emails. If the parser ever misattributes an event
-                # to a classmate's name (despite prompt rules saying not to),
-                # we don't want that name surfacing as a child suggestion.
-                from kid_discovery import PERSONAL_DOMAINS, INVITATION_DOMAINS
-                import re as _re_inst
-                def _source_is_institutional(it):
-                    sender = (it.get('source_sender') or '').lower()
-                    if not sender:
-                        return False
-                    m = _re_inst.search(r'@([\w.-]+)', sender)
-                    if not m:
-                        return False
-                    domain = m.group(1).strip('>').strip()
-                    if domain in PERSONAL_DOMAINS:
-                        return False
-                    if any(domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS):
-                        return False
-                    return True
+                expired_count = db.expire_old_discovered_kids(user_id, days=14)
+                if expired_count:
+                    print(f"[Discovery] Auto-expired {expired_count} stale pending suggestion(s) for {user.get('email')}")
+            except Exception as e:
+                print(f"[Discovery] Expiry skipped (non-fatal): {e}")
 
-                for item in bucket:
-                    raw = (item.get('child') or '').strip()
-                    if not raw:
-                        continue
-                    if raw.lower() in ('family', 'both', 'unknown', ''):
-                        continue
-                    if _is_known_kid_name(raw, known_kid_aliases):
-                        continue
-                    if not _source_is_institutional(item):
-                        continue
-                    promoted_counts[raw] += 1
-                    subj = (item.get('source_subject_full')
-                            or item.get('source_subject')
-                            or item.get('title')
-                            or item.get('task')
-                            or '').strip()
-                    if subj and subj not in promoted_subjects[raw]:
-                        promoted_subjects[raw].append(subj)
-                    # Cheap school inference from sender domain when available.
-                    # SKIP personal email domains — a parent forwarding a school
-                    # email from their gmail.com isn't telling us the kid goes
-                    # to "Gmail". Better to leave inferred_school empty than to
-                    # show meaningless labels like "from Gmail" in the digest.
-                    sender = (item.get('source_sender') or '').lower()
-                    if raw not in promoted_schools and sender:
-                        import re as _re
-                        m = _re.search(r'@([\w.-]+)', sender)
-                        if m:
-                            domain = m.group(1).strip('>').strip()
-                            is_personal = domain in PERSONAL_DOMAINS or any(
-                                domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS
+            from collections import Counter, defaultdict
+            promoted_counts = Counter()
+            promoted_subjects = defaultdict(list)
+            promoted_schools = {}  # name -> first non-empty school inference
+            discoveries = []
+
+            # Path 1 — promote parser-assigned names. Only meaningful when
+            # the parser actually ran (emails arrived this batch).
+            if emails:
+                try:
+                    bucket = (
+                        parsed_data.get('events', [])
+                        + parsed_data.get('action_items', [])
+                        + parsed_data.get('schedule_changes', [])
+                        + parsed_data.get('items_to_bring', [])
+                    )
+                    # Defensive: only promote names that came from institutional
+                    # source emails. If the parser ever misattributes an event
+                    # to a classmate's name (despite prompt rules saying not to),
+                    # we don't want that name surfacing as a child suggestion.
+                    from kid_discovery import PERSONAL_DOMAINS, INVITATION_DOMAINS
+                    import re as _re_inst
+                    def _source_is_institutional(it):
+                        sender = (it.get('source_sender') or '').lower()
+                        if not sender:
+                            return False
+                        m = _re_inst.search(r'@([\w.-]+)', sender)
+                        if not m:
+                            return False
+                        domain = m.group(1).strip('>').strip()
+                        if domain in PERSONAL_DOMAINS:
+                            return False
+                        if any(domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS):
+                            return False
+                        return True
+
+                    for item in bucket:
+                        raw = (item.get('child') or '').strip()
+                        if not raw:
+                            continue
+                        if raw.lower() in ('family', 'both', 'unknown', ''):
+                            continue
+                        if _is_known_kid_name(raw, known_kid_aliases):
+                            continue
+                        if not _source_is_institutional(item):
+                            continue
+                        promoted_counts[raw] += 1
+                        subj = (item.get('source_subject_full')
+                                or item.get('source_subject')
+                                or item.get('title')
+                                or item.get('task')
+                                or '').strip()
+                        if subj and subj not in promoted_subjects[raw]:
+                            promoted_subjects[raw].append(subj)
+                        # Cheap school inference from sender domain when available.
+                        # SKIP personal email domains — a parent forwarding a school
+                        # email from their gmail.com isn't telling us the kid goes
+                        # to "Gmail". Better to leave inferred_school empty than to
+                        # show meaningless labels like "from Gmail" in the digest.
+                        sender = (item.get('source_sender') or '').lower()
+                        if raw not in promoted_schools and sender:
+                            import re as _re
+                            m = _re.search(r'@([\w.-]+)', sender)
+                            if m:
+                                domain = m.group(1).strip('>').strip()
+                                is_personal = domain in PERSONAL_DOMAINS or any(
+                                    domain == d or domain.endswith('.' + d) for d in INVITATION_DOMAINS
+                                )
+                                if not is_personal:
+                                    label = domain.split('.')[0]
+                                    if label and label not in ('mail', 'no', 'noreply', 'info', 'admin'):
+                                        promoted_schools[raw] = label.replace('-', ' ').title()
+
+                    for name, count in promoted_counts.items():
+                        db.upsert_discovered_kid(
+                            user_id=user_id,
+                            name=name,
+                            inferred_school=promoted_schools.get(name),
+                            sample_subjects=promoted_subjects[name][:3],
+                        )
+                    if promoted_counts:
+                        print(f"[Discovery] Promoted {len(promoted_counts)} parser-assigned kid name(s) for {user.get('email')}: {list(promoted_counts.keys())}")
+                except Exception as e:
+                    print(f"[Discovery Path 1] Skipped (non-fatal): {e}")
+
+            # Path 2 — Claude discovery on institutional emails (covers
+            # cases where the parser didn't pull out a kid name itself).
+            # SKIP this path when Path 1 already produced suggestions:
+            # in practice Path 1 covers the vast majority of cases, and
+            # avoiding the extra Claude call (~30s) keeps the per-digest
+            # latency safely under gunicorn's 240s worker timeout.
+            if emails:
+                try:
+                    if not promoted_counts:
+                        from kid_discovery import discover_kids_from_emails
+                        raw_discoveries = discover_kids_from_emails(emails, known_kid_aliases)
+                        # Second-pass filter: discover_kids_from_emails only
+                        # checks the raw name string against the skip set;
+                        # _is_known_kid_name additionally checks the
+                        # first-token-of-raw, which catches "Vivienne Davis"
+                        # against alias set {vivienne, ...}.
+                        discoveries = [d for d in raw_discoveries
+                                       if not _is_known_kid_name(d.get('name'), known_kid_aliases)]
+                        for d in discoveries:
+                            db.upsert_discovered_kid(
+                                user_id=user_id,
+                                name=d['name'],
+                                inferred_school=d.get('inferred_school'),
+                                sample_subjects=d.get('sample_subjects') or [],
                             )
-                            if not is_personal:
-                                label = domain.split('.')[0]
-                                if label and label not in ('mail', 'no', 'noreply', 'info', 'admin'):
-                                    promoted_schools[raw] = label.replace('-', ' ').title()
+                        if discoveries:
+                            print(f"[Discovery] Claude-found {len(discoveries)} additional suggestion(s) for {user.get('email')}")
+                    else:
+                        print(f"[Discovery] Path 2 skipped (Path 1 already produced {len(promoted_counts)} suggestion(s))")
+                except Exception as e:
+                    print(f"[Discovery Path 2] Skipped (non-fatal): {e}")
 
-                for name, count in promoted_counts.items():
+            # Path 3 — historical pending_events. Catches kids whose names
+            # appeared in events from previous digest runs OR from PDF
+            # uploads (which never go through the email parser). Runs
+            # unconditionally, even when no emails arrived this batch:
+            # this path reads the database, not the email batch.
+            try:
+                already_known = (
+                    known_kid_aliases
+                    | {n.lower() for n in promoted_counts}
+                    | {(d.get('name') or '').lower() for d in discoveries if d.get('name')}
+                )
+                historical_names = db.get_distinct_pending_child_names(user_id)
+                # Real per-kid event counts so Path 3 names rank fairly
+                # against Path 1 names. Historical kids with 47 events
+                # used to all rank as mention_count=1 — losing the
+                # surfacing-cap shootout to any 24h-batch kid mentioned
+                # twice. This restores the historical signal weight.
+                event_counts = db.count_pending_events_per_child(user_id) or {}
+                historical_added = []
+                for name in historical_names:
+                    if _is_known_kid_name(name, already_known):
+                        continue
+                    # Pass empty sample_subjects so the settings UI doesn't
+                    # render a fake "Past event: X's activities" line as if
+                    # it were a real email subject.
                     db.upsert_discovered_kid(
                         user_id=user_id,
                         name=name,
-                        inferred_school=promoted_schools.get(name),
-                        sample_subjects=promoted_subjects[name][:3],
+                        inferred_school=None,  # we don't keep school context on pending_events
+                        sample_subjects=[],
                     )
-                if promoted_counts:
-                    print(f"[Discovery] Promoted {len(promoted_counts)} parser-assigned kid name(s) for {user.get('email')}: {list(promoted_counts.keys())}")
+                    # Bump mention_count to the actual pending_events
+                    # frequency. MAX semantics — never decreases.
+                    real_count = event_counts.get((name or '').strip().lower(), 0)
+                    if real_count > 1:
+                        db.update_discovered_kid_mention_count(user_id, name, real_count)
+                    historical_added.append((name, real_count))
+                if historical_added:
+                    summary = ', '.join(f'{n}({c})' for n, c in historical_added)
+                    print(f"[Discovery] Historical pending_events surfaced {len(historical_added)} kid(s) for {user.get('email')}: {summary}")
             except Exception as e:
-                print(f"[Discovery Path 1] Skipped (non-fatal): {e}")
-
-        # Path 2 — Claude discovery on institutional emails (covers
-        # cases where the parser didn't pull out a kid name itself).
-        # SKIP this path when Path 1 already produced suggestions:
-        # in practice Path 1 covers the vast majority of cases, and
-        # avoiding the extra Claude call (~30s) keeps the per-digest
-        # latency safely under gunicorn's 240s worker timeout.
-        if emails:
-            try:
-                if not promoted_counts:
-                    from kid_discovery import discover_kids_from_emails
-                    raw_discoveries = discover_kids_from_emails(emails, known_kid_aliases)
-                    # Second-pass filter: discover_kids_from_emails only
-                    # checks the raw name string against the skip set;
-                    # _is_known_kid_name additionally checks the
-                    # first-token-of-raw, which catches "Vivienne Davis"
-                    # against alias set {vivienne, ...}.
-                    discoveries = [d for d in raw_discoveries
-                                   if not _is_known_kid_name(d.get('name'), known_kid_aliases)]
-                    for d in discoveries:
-                        db.upsert_discovered_kid(
-                            user_id=user_id,
-                            name=d['name'],
-                            inferred_school=d.get('inferred_school'),
-                            sample_subjects=d.get('sample_subjects') or [],
-                        )
-                    if discoveries:
-                        print(f"[Discovery] Claude-found {len(discoveries)} additional suggestion(s) for {user.get('email')}")
-                else:
-                    print(f"[Discovery] Path 2 skipped (Path 1 already produced {len(promoted_counts)} suggestion(s))")
-            except Exception as e:
-                print(f"[Discovery Path 2] Skipped (non-fatal): {e}")
-
-        # Path 3 — historical pending_events. Catches kids whose names
-        # appeared in events from previous digest runs OR from PDF
-        # uploads (which never go through the email parser). Runs
-        # unconditionally, even when no emails arrived this batch:
-        # this path reads the database, not the email batch.
-        try:
-            already_known = (
-                known_kid_aliases
-                | {n.lower() for n in promoted_counts}
-                | {(d.get('name') or '').lower() for d in discoveries if d.get('name')}
-            )
-            historical_names = db.get_distinct_pending_child_names(user_id)
-            # Real per-kid event counts so Path 3 names rank fairly
-            # against Path 1 names. Historical kids with 47 events
-            # used to all rank as mention_count=1 — losing the
-            # surfacing-cap shootout to any 24h-batch kid mentioned
-            # twice. This restores the historical signal weight.
-            event_counts = db.count_pending_events_per_child(user_id) or {}
-            historical_added = []
-            for name in historical_names:
-                if _is_known_kid_name(name, already_known):
-                    continue
-                # Pass empty sample_subjects so the settings UI doesn't
-                # render a fake "Past event: X's activities" line as if
-                # it were a real email subject.
-                db.upsert_discovered_kid(
-                    user_id=user_id,
-                    name=name,
-                    inferred_school=None,  # we don't keep school context on pending_events
-                    sample_subjects=[],
-                )
-                # Bump mention_count to the actual pending_events
-                # frequency. MAX semantics — never decreases.
-                real_count = event_counts.get((name or '').strip().lower(), 0)
-                if real_count > 1:
-                    db.update_discovered_kid_mention_count(user_id, name, real_count)
-                historical_added.append((name, real_count))
-            if historical_added:
-                summary = ', '.join(f'{n}({c})' for n, c in historical_added)
-                print(f"[Discovery] Historical pending_events surfaced {len(historical_added)} kid(s) for {user.get('email')}: {summary}")
-        except Exception as e:
-            print(f"[Discovery Path 3] Skipped (non-fatal): {e}")
+                print(f"[Discovery Path 3] Skipped (non-fatal): {e}")
 
         # Persist action items and filter out done ones (before summary generation)
         base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
