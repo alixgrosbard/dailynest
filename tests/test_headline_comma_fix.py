@@ -241,14 +241,21 @@ class TestComposeDailyHeadlineEndToEnd:
         import datetime
         return datetime.datetime(2026, 8, 4, 8, 0, 0)
 
-    def _patch_common(self, sender, monkeypatch):
+    def _patch_common(self, sender, monkeypatch, real_strip=False):
         monkeypatch.setattr(sender, '_v2_now_local', self._now_stub)
         monkeypatch.setattr(sender, '_v2_first_name', lambda: 'Alix')
         monkeypatch.setattr(sender, '_v2_marquee_time_aware', lambda: False)
         monkeypatch.setattr(sender, '_v2_hero_horizon',
                              lambda *a, **k: None)
-        monkeypatch.setattr(sender, '_v2_strip_kid_prefix',
-                             lambda text, kid: text)
+        if real_strip:
+            # Use the REAL _v2_strip_kid_prefix (principal review 2026-08-04:
+            # stubbing it to identity hid an ordering bug where sanitizing kid
+            # BEFORE the strip left a 'Jack,Lucie -- ' title prefix unmatched).
+            # It only needs the roster cache; give it the two kids directly.
+            sender._roster_prefix_list = ['Jack', 'Lucie']
+        else:
+            monkeypatch.setattr(sender, '_v2_strip_kid_prefix',
+                                 lambda text, kid: text)
         monkeypatch.setattr(sender, '_v2_strip_trailing_date',
                              lambda text: text)
         monkeypatch.setattr(sender, '_v2_sanitize_title', lambda text: text)
@@ -329,3 +336,118 @@ class TestComposeDailyHeadlineEndToEnd:
             state=ds.DIGEST_STATE_TODAY_POPULATED, coming_up=[])
         assert 'Jack,Lucie' not in coral
         assert 'Jack & Lucie' in coral
+
+
+class TestCommaKidIsTheTitlePrefix:
+    """Principal-review regression (2026-08-04): with the REAL
+    _v2_strip_kid_prefix (not the identity stub), a title prefixed with the
+    raw comma-joined kid ('Jack,Lucie -- Soccer practice') must still have
+    that prefix stripped when the flag is ON. The first cut sanitized `kid`
+    BEFORE the strip, so the strip no longer matched the raw prefix and the
+    jam survived into the coral text ('Jack & Lucie: Jack,Lucie -- Soccer
+    practice' at the marquee site, a NEW jam at the tomorrow site).
+
+    The fix follows the sc_today site's shape: strip with the RAW kid,
+    sanitize into a separate variable only at the f-string embed.
+    """
+
+    _NAME_JAM_RE = __import__('re').compile(r'\b[A-Z][a-z]+,[A-Za-z][a-z]+\b')
+
+    _make_sender = staticmethod(TestComposeDailyHeadlineEndToEnd._make_sender)
+
+    def _patch(self, sender, monkeypatch):
+        TestComposeDailyHeadlineEndToEnd._patch_common(
+            TestComposeDailyHeadlineEndToEnd(), sender, monkeypatch,
+            real_strip=True)
+
+    # --- Site 3: marquee_count == 1 (today single item) ---
+
+    def test_marquee_prefixed_title_flag_on(self, monkeypatch):
+        import digest_sender as ds
+        monkeypatch.setenv('HEADLINE_COMMA_FIX_ENABLED', '1')
+        sender = self._make_sender()
+        self._patch(sender, monkeypatch)
+        events = [{'date': '2026-08-04',
+                   'title': 'Jack,Lucie -- Soccer practice',
+                   'child': 'Jack,Lucie'}]
+        coral, _ = sender._v2_compose_daily_headline(
+            schedule_changes=[], actions=[], this_week=events,
+            state=ds.DIGEST_STATE_TODAY_POPULATED, coming_up=[])
+        assert 'Jack,Lucie' not in coral, f"raw jam survived: {coral!r}"
+        assert not self._NAME_JAM_RE.search(coral), f"jam: {coral!r}"
+        assert coral == 'Jack & Lucie: Soccer practice'
+
+    def test_marquee_prefixed_title_flag_off_byte_identical(self, monkeypatch):
+        import digest_sender as ds
+        monkeypatch.delenv('HEADLINE_COMMA_FIX_ENABLED', raising=False)
+        sender = self._make_sender()
+        self._patch(sender, monkeypatch)
+        events = [{'date': '2026-08-04',
+                   'title': 'Jack,Lucie -- Soccer practice',
+                   'child': 'Jack,Lucie'}]
+        coral, _ = sender._v2_compose_daily_headline(
+            schedule_changes=[], actions=[], this_week=events,
+            state=ds.DIGEST_STATE_TODAY_POPULATED, coming_up=[])
+        # Legacy behavior: raw kid embeds (the known jam), but the strip
+        # STILL works because it always saw the raw kid.
+        assert coral == 'Jack,Lucie: Soccer practice'
+
+    # --- Site 1: tomorrow_total == 1 ---
+
+    def test_tomorrow_prefixed_title_flag_on(self, monkeypatch):
+        import digest_sender as ds
+        monkeypatch.setenv('HEADLINE_COMMA_FIX_ENABLED', '1')
+        sender = self._make_sender()
+        self._patch(sender, monkeypatch)
+        events = [{'date': '2026-08-05',
+                   'title': 'Jack,Lucie -- Soccer practice',
+                   'child': 'Jack,Lucie'}]
+        coral, _ = sender._v2_compose_daily_headline(
+            schedule_changes=[], actions=[], this_week=events,
+            state=ds.DIGEST_STATE_TOMORROW_POPULATED, coming_up=[])
+        assert 'Jack,Lucie' not in coral, f"raw jam survived: {coral!r}"
+        assert not self._NAME_JAM_RE.search(coral), f"jam: {coral!r}"
+        assert coral == 'Tomorrow: Soccer practice'
+
+    def test_tomorrow_prefixed_title_flag_off_byte_identical(self, monkeypatch):
+        import digest_sender as ds
+        monkeypatch.delenv('HEADLINE_COMMA_FIX_ENABLED', raising=False)
+        sender = self._make_sender()
+        self._patch(sender, monkeypatch)
+        events = [{'date': '2026-08-05',
+                   'title': 'Jack,Lucie -- Soccer practice',
+                   'child': 'Jack,Lucie'}]
+        coral, _ = sender._v2_compose_daily_headline(
+            schedule_changes=[], actions=[], this_week=events,
+            state=ds.DIGEST_STATE_TOMORROW_POPULATED, coming_up=[])
+        assert coral == 'Tomorrow: Soccer practice'
+
+    # --- Site 2: sc_today (already correct shape; prove it stays so) ---
+
+    def test_sc_prefixed_change_flag_on(self, monkeypatch):
+        import digest_sender as ds
+        monkeypatch.setenv('HEADLINE_COMMA_FIX_ENABLED', '1')
+        sender = self._make_sender()
+        self._patch(sender, monkeypatch)
+        sc = [{'date': '2026-08-04',
+               'change': 'Jack,Lucie -- Early dismissal at noon',
+               'child': 'Jack,Lucie'}]
+        coral, _ = sender._v2_compose_daily_headline(
+            schedule_changes=sc, actions=[], this_week=[],
+            state=ds.DIGEST_STATE_TODAY_POPULATED, coming_up=[])
+        assert 'Jack,Lucie' not in coral, f"raw jam survived: {coral!r}"
+        assert not self._NAME_JAM_RE.search(coral), f"jam: {coral!r}"
+        assert coral == 'Early dismissal at noon, today'
+
+    def test_sc_prefixed_change_flag_off_byte_identical(self, monkeypatch):
+        import digest_sender as ds
+        monkeypatch.delenv('HEADLINE_COMMA_FIX_ENABLED', raising=False)
+        sender = self._make_sender()
+        self._patch(sender, monkeypatch)
+        sc = [{'date': '2026-08-04',
+               'change': 'Jack,Lucie -- Early dismissal at noon',
+               'child': 'Jack,Lucie'}]
+        coral, _ = sender._v2_compose_daily_headline(
+            schedule_changes=sc, actions=[], this_week=[],
+            state=ds.DIGEST_STATE_TODAY_POPULATED, coming_up=[])
+        assert coral == 'Early dismissal at noon, today'

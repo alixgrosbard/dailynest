@@ -17817,8 +17817,14 @@ class DigestSender:
             if tomorrow_total == 1:
                 item = (tomorrow_events + tomorrow_actions)[0]
                 kid = (item.get('child') or '').strip()
-                if _headline_comma_fix_enabled() and ',' in kid:
-                    kid = _sanitize_kid_for_headline(kid)
+                # Sanitize into a SEPARATE variable used only at the f-string
+                # embed. _v2_strip_kid_prefix below must see the RAW kid: a
+                # title prefixed 'Jack,Lucie -- ' only matches the raw value,
+                # so sanitizing kid itself first would leave the jam in the
+                # title (principal review, 2026-08-04).
+                _kid_hl = (_sanitize_kid_for_headline(kid)
+                           if _headline_comma_fix_enabled() and ',' in kid
+                           else kid)
                 # Lead with the EVENT, not the bare kid name. The old code did
                 # f"Tomorrow: {kid}" -> "Tomorrow: Sam." which says nothing about
                 # WHAT (Anne Bruder, 2026-06-02). Mirror the single-item TODAY
@@ -17831,7 +17837,7 @@ class DigestSender:
                     title = truncate_at_word(title, 50)
                     coral = f"Tomorrow: {title}"
                 elif kid and kid.lower() not in ('family', 'unknown', 'both'):
-                    coral = f"Tomorrow: {kid}'s day"
+                    coral = f"Tomorrow: {_kid_hl}'s day"
                 else:
                     coral = "Tomorrow: 1 item"
             else:
@@ -17866,17 +17872,23 @@ class DigestSender:
         if marquee_count == 1:
             item = marquee_today[0]
             kid = (item.get('child') or '').strip()
-            if _headline_comma_fix_enabled() and ',' in kid:
-                kid = _sanitize_kid_for_headline(kid)
+            # Sanitize into a SEPARATE variable used only at the f-string
+            # embed. _v2_strip_kid_prefix below must see the RAW kid: a title
+            # prefixed 'Jack,Lucie -- ' only matches the raw value, so
+            # sanitizing kid itself first would leave the jam in the title
+            # (principal review, 2026-08-04).
+            _kid_hl = (_sanitize_kid_for_headline(kid)
+                       if _headline_comma_fix_enabled() and ',' in kid
+                       else kid)
             title = (item.get('title') or item.get('task') or '').strip()
             title = self._v2_strip_kid_prefix(title, kid)
             title = self._v2_strip_trailing_date(title)
             title = title.rstrip('.!?,').strip()
             if kid and kid.lower() not in ('family', 'unknown', 'both'):
                 # Truncate so "Kid: Title" stays around 50 chars total.
-                max_title_len = max(8, 50 - len(kid) - 2)
+                max_title_len = max(8, 50 - len(_kid_hl) - 2)
                 title = truncate_at_word(title, max_title_len)
-                coral = f"{kid}: {title}" if title else f"{kid}'s day"
+                coral = f"{_kid_hl}: {title}" if title else f"{_kid_hl}'s day"
             else:
                 title = truncate_at_word(title, 50)
                 coral = title or "One on the calendar"
