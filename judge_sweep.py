@@ -32,6 +32,7 @@ hidden). Fully fail-open: any error leaves the store untouched; never raises.
 from __future__ import annotations
 
 import os
+import re
 
 import judge_consumer as jc
 
@@ -87,6 +88,151 @@ def sweep_enabled(user_email) -> bool:
     return (user_email or '').lower().strip() in sweep_allowlist()
 
 
+def _payment_medical_floor_enabled() -> bool:
+    """Default-OFF flag (JUDGE_KEEPFLOOR_PAYMENT_MEDICAL). On = a 'drop'
+    verdict is REFUSED (downgraded to keep) for two narrow classes the
+    2026-08-03 sweep retest (43 accounts, 2,101 stored items, 315 would-hides
+    hand-reviewed) showed the judge hiding wrongly:
+      1. PAYMENT OBLIGATIONS for enrolled programs ("Pay Caroline's Dynamo
+         Girl installment of $1,002 to ECFS via Sawyer").
+      2. MEDICAL APPOINTMENTS for kids, including satellite rows (send records
+         ahead, cancellation-notice window).
+    Keep-only, exactly like the sibling floors: it ONLY turns a drop into a
+    keep and NEVER creates a drop. Read at call time so a Render env flip
+    takes effect on the next run with no redeploy. Fail-open: any error ->
+    False (no floor). OFF = behavior byte-identical to today (the summary
+    counter exists at 0, mirroring the sibling counters)."""
+    try:
+        return (os.environ.get('JUDGE_KEEPFLOOR_PAYMENT_MEDICAL', '') or '') \
+            .strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:                       # noqa: BLE001 — fail-open
+        return False
+
+
+# ============== PAYMENT-OBLIGATION + KID-MEDICAL-APPOINTMENT FLOOR ==============
+# (JUDGE_KEEPFLOOR_PAYMENT_MEDICAL, above.) A FLOOR, not a classifier: the model
+# already keeps most real obligations; this only needs to catch the shapes it got
+# wrong in the corpus. When in doubt it does NOT floor — the verdict stands.
+# Tokens are read off the TITLE only, the same rationale _has_fulfill_signal
+# documents (an ad's join/price language lives in its body; a real obligation's
+# action IS its title). Vetoes read the full text.
+
+# --- payment class ---
+# STRONG obligation nouns: these presuppose an EXISTING enrollment/payment plan.
+# Deliberately NOT "deposit" — a deposit secures a NEW spot, the join side of
+# the line ("Register and pay $500 deposit for Ramah Berkshires Family Camp" is
+# a correctly-hidden open invitation in the corpus).
+_RX_PM_PAY_STRONG = re.compile(
+    r"\binstallments?\b|\btuition\b|\bbalance\s+due\b", re.I)
+_RX_PM_PAY_VERB = re.compile(r"\bpay\b|\bpaying\b|\bpayments?\b|\bowes?d?\b", re.I)
+_RX_PM_AMOUNT = re.compile(r"\$\s?\d[\d,]*")
+_RX_PM_PROGRAM_CTX = re.compile(
+    r"\bcamps?\b|\bschools?\b|\bclass(?:es)?\b|\bprograms?\b|\blessons?\b|"
+    r"\bleagues?\b|\bteams?\b|\bclubs?\b|\bsemester\b|\bsessions?\b|"
+    r"\bafter[- ]?school\b|\benrichment\b|\bscholarships?\b|\btuition\b|"
+    r"\benroll(?:ed|ment)?\b", re.I)
+# JOIN-side vetoes for the $-amount tier: acquisition vocabulary means this is
+# a decide-to-join ask, not an obligation for something the kid is already in.
+_RX_PM_JOIN_VETO = re.compile(
+    r"\bregist(?:er|ered|ering|ration)\b|\bsign[- ]?up\b|\bwaitlist\b|"
+    r"\bwait list\b|\bdeposit\b|\breserve\b|\bbook (?:your|a|an)\b|\bjoin\b",
+    re.I)
+# BNPL / retail-installment marketing ("pay in 4 interest-free installments")
+# must not ride the strong "installment" token into a keep.
+_RX_PM_BNPL = re.compile(
+    r"\b\d+\s+(?:easy\s+|monthly\s+)?(?:interest[- ]free\s+)?installments\b|"
+    r"\binterest[- ]free\b|\btuition[- ]free\b|\bklarna\b|\bafterpay\b|"
+    r"\baffirm\b", re.I)
+
+# --- medical class ---
+_RX_PM_MED_APPT = re.compile(
+    r"\bappointments?\b|\bcheck[- ]?ups?\b|\bwell[- ](?:child|visit)\b", re.I)
+_RX_PM_MED_PROVIDER = re.compile(
+    r"\bpediatric\w*|\bdermatolog\w*|\borthodont\w*|\bdentists?\b|\bdental\b|"
+    r"\bdoctors?\b|\bphysicians?\b", re.I)
+_RX_PM_KID_WORD = re.compile(
+    r"\bkids?\b|\bchild(?:ren)?\b|\bsons?\b|\bdaughters?\b", re.I)
+# Provider MARKETING shapes (a Zocdoc/practice ad, not the family's own visit).
+_RX_PM_MED_SOLICIT = re.compile(
+    r"\bbook your\b|\bschedule your\b|\bnow accepting\b|\bnew patients?\b|"
+    r"\bfree consultation\b|\bspecial offer\b", re.I)
+
+# --- hard vetoes shared by both classes ---
+# FLIGHTS/TRAVEL are NEVER floored (standing founder rule: flights, hotels,
+# travel bookings always stay hidden). "boarding pass" not bare "boarding"
+# (boarding school), no airline-name list needed — "flight" is the tell.
+_RX_PM_TRAVEL = re.compile(
+    r"\bflights?\b|\bairlines?\b|\bairways\b|\bhotels?\b|\bmotels?\b|"
+    r"\bitinerar\w*|\bboarding pass\b|\blayover\b|\bairport\b|\bairbnb\b|"
+    r"\bvrbo\b|\bcruises?\b", re.I)
+# VET/PET medical is not kid medical ("Proof of vaccinations for Molly
+# (Parvo-Distemper...)" — Molly is a dog; the corpus holds that exact specimen).
+_RX_PM_VET = re.compile(
+    r"\bvets?\b|\bveterinar\w*|\bpets?\b|\bdogs?\b|\bcats?\b|"
+    r"\bpupp(?:y|ies)\b|\bkittens?\b|\bparvo\b|\bdistemper\b|\bbordetella\b|"
+    r"\bkennels?\b|\bgroom(?:er|ing)\b|\bheartworm\b|\bfleas?\b|\blitter\b",
+    re.I)
+
+
+def payment_medical_keep_reason(title, description='', kid_names=None,
+                                attributed_registered=False) -> str:
+    """Deterministic keep-floor check for the two corpus-backed wrong-hide
+    classes. Returns 'payment_obligation' / 'medical_appointment' when the
+    floor fires, '' otherwise. Fail-open '' (no floor) on any error — the
+    model verdict stands. Never consulted unless the flag is on."""
+    try:
+        ttl = (title or '').strip().lower()
+        if not ttl:
+            return ''
+        full = (ttl + ' ' + (description or '').lower()).strip()
+
+        # HARD vetoes over the full text beat everything: retail/promo,
+        # %-off / $-off amounts, travel, pets, BNPL-installment marketing.
+        if (jc._RX_RETAIL_STRONG.search(full) or jc._RX_RETAIL_AMT.search(full)
+                or _RX_PM_TRAVEL.search(full) or _RX_PM_VET.search(full)
+                or _RX_PM_BNPL.search(full)):
+            return ''
+
+        # ---- MEDICAL: an appointment token in the TITLE plus a kid/medical
+        # context (a kid-specialty/provider word, a registered kid's name, a
+        # kid word, or the row already attributed to a registered kid), and no
+        # provider-marketing shape.
+        if _RX_PM_MED_APPT.search(ttl) and not _RX_PM_MED_SOLICIT.search(full):
+            if (_RX_PM_MED_PROVIDER.search(ttl)
+                    or jc._name_in(ttl, kid_names)
+                    or _RX_PM_KID_WORD.search(ttl)
+                    or attributed_registered):
+                return 'medical_appointment'
+
+        # ---- PAYMENT:
+        pay_verb = bool(_RX_PM_PAY_VERB.search(ttl))
+        # Tier A — a strong obligation noun (installment/tuition/balance due)
+        # with any of: a pay verb, an explicit $ amount, a program context.
+        if _RX_PM_PAY_STRONG.search(ttl) \
+                and not _RX_PM_JOIN_VETO.search(full) \
+                and (pay_verb or _RX_PM_AMOUNT.search(ttl)
+                     or _RX_PM_PROGRAM_CTX.search(ttl)):
+            return 'payment_obligation'
+        # Tier B — pay verb + explicit $ amount + program context, with NO
+        # join-side vocabulary anywhere (register/deposit/waitlist/... means
+        # open invitation, not obligation — do not floor).
+        if (pay_verb and _RX_PM_AMOUNT.search(ttl)
+                and _RX_PM_PROGRAM_CTX.search(ttl)
+                and not _RX_PM_JOIN_VETO.search(full)):
+            return 'payment_obligation'
+        # Tier C — an awarded scholarship being claimed/paid ("Enroll and pay
+        # for Sky Rink Fall scholarship by last eligible date"). "enroll" here
+        # is claiming an awarded spot, so the join veto deliberately does not
+        # apply; an application-side ask does not floor.
+        if (re.search(r"\bscholarships?\b", ttl)
+                and (pay_verb or re.search(r"\bdue\b", ttl))
+                and not re.search(r"\bapply\b|\bapplications?\b", full)):
+            return 'payment_obligation'
+        return ''
+    except Exception:                       # noqa: BLE001 — fail-open: no floor
+        return ''
+
+
 def _child_resolves_registered(child_name, children) -> bool:
     """True iff `child_name` (a stored attribution cell, possibly comma-multi
     like 'Lucie,Jack') resolves to at least one REGISTERED kid. Exact first-name
@@ -138,6 +284,7 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
     summary = {'reviewed': 0, 'hidden': 0, 'kept': 0, 'errors': 0,
                'would_hide': 0, 'fulfill_floor_kept': 0,
                'actionable_floor_kept': 0, 'participant_floor_kept': 0,
+               'payment_medical_floor_kept': 0,
                'registered_kid_kept': 0, 'no_body_kept': 0, 'hide_items': []}
     try:
         # HAIKU-SHADOW per-run budget marker (2026-07-30): a sweep batch is a
@@ -164,6 +311,9 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
         # fix would just move the wrong hide a few hours later.
         participant_floor_on = jc._judge_participant_floor_enabled()
         org_names = jc.family_org_names(kids) if participant_floor_on else []
+        # PAYMENT/MEDICAL KEEP FLOOR (JUDGE_KEEPFLOOR_PAYMENT_MEDICAL, default
+        # OFF) — the two wrong-hide classes the 2026-08-03 sweep retest found.
+        pm_floor_on = _payment_medical_floor_enabled()
 
         batch = db.get_renderable_items_for_critic_sweep(
             user_id, limit=limit, marker_col='judge_reviewed_at')
@@ -287,11 +437,20 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
             reg_kid = _child_resolves_registered(row.get('child_name'), children)
             marketing = jc._is_marketing_solicitation(
                 ent.get('title') or '', full or '')
+            pm_reason = ''
+            if (pm_floor_on and (not floored) and (not actionable_kept)
+                    and (not participant)):
+                try:
+                    pm_reason = payment_medical_keep_reason(
+                        ent.get('title') or '', description=full or '',
+                        kid_names=kid_first, attributed_registered=reg_kid)
+                except Exception:      # noqa: BLE001 — fail-open: don't floor
+                    pm_reason = ''
             # body available OR the judge did not request enrichment.
             body_ok = state['body'] or (not state['requested'])
 
             hide = ((not floored) and (not actionable_kept)
-                    and (not participant) and body_ok
+                    and (not participant) and (not pm_reason) and body_ok
                     and ((not reg_kid) or marketing))
 
             if floored:
@@ -302,6 +461,10 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
                 summary['participant_floor_kept'] += 1
                 print(f"[participant-floor] kept judge_relevance "
                       f"({participant}) {title[:70]}")
+            elif pm_reason:
+                summary['payment_medical_floor_kept'] += 1
+                print(f"[payment-medical-floor] kept judge_relevance "
+                      f"({pm_reason}) {title[:70]}")
             elif not body_ok:
                 summary['no_body_kept'] += 1
             elif reg_kid and not marketing:
@@ -325,6 +488,8 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
               f"would_hide={summary['would_hide']} kept={summary['kept']} "
               f"fulfill_floor_kept={summary['fulfill_floor_kept']} "
               f"participant_floor_kept={summary['participant_floor_kept']} "
+              f"payment_medical_floor_kept="
+              f"{summary['payment_medical_floor_kept']} "
               f"registered_kid_kept={summary['registered_kid_kept']} "
               f"no_body_kept={summary['no_body_kept']} "
               f"errors={summary['errors']} dry_run={dry_run}")

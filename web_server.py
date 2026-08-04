@@ -37716,6 +37716,12 @@ _KNOWN_FLAGS = (
     # in-digest consumer and the after-send sweep. NOT chained: the sweep
     # honors it under DURABLE_JUDGMENT_ENABLED even when the consumer is off.
     ('JUDGE_PARTICIPANT_FLOOR', 'bool', None),
+    # Keep-only floor for the two classes the 2026-08-03 sweep retest (315
+    # would-hides hand-reviewed) showed the judge hiding wrongly: payment
+    # obligations for enrolled programs and kids' medical appointments
+    # (judge_sweep.payment_medical_keep_reason). Sweep-only; NOT chained —
+    # honored under DURABLE_JUDGMENT_ENABLED like the other sweep floors.
+    ('JUDGE_KEEPFLOOR_PAYMENT_MEDICAL', 'bool', None),
     # NOTE: GUESS_NOT_A_CREDENTIAL was built 2026-08-03 and KILLED before
     # shipping (it reduced visibility on inability to attribute). No flag, no
     # entry — see the block comment in judge_consumer.py so it is not
