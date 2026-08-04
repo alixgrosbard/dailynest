@@ -106,10 +106,22 @@ class TestBuilder:
         # paragraph naming grade + school explicitly, leading into "Here's
         # what we have:".
         stakes = ("We need to confirm your kid's new grade and make sure "
-                  "they haven't switched schools. Here's what we have:")
+                  "they haven't switched schools.")
+        closer = "Here's what we have:"
         _s, html, text = build_fall_check_email('Sarah', [_advancing()])
         assert stakes in text
         assert stakes in html
+        assert closer in text
+        assert closer in html
+
+    def test_urgency_line_present_in_has_kids_intro(self):
+        # Founder addition 2026-08-03: "to get accurate digests, we need to
+        # know more about what is important to you," sits between the ask
+        # and "Here's what we have:" in the second intro paragraph.
+        urgency = "To send accurate digests, we need to know more about what's important to you."
+        _s, html, text = build_fall_check_email('Sarah', [_advancing()])
+        assert urgency in text
+        assert urgency in html
 
     def test_advancing_kid_renders_fall_grade_and_school(self):
         _s, html, text = build_fall_check_email('Sarah', [_advancing()])
@@ -384,6 +396,13 @@ class TestNoKidsVariant:
         assert subject == FALL_CHECK_NO_KIDS_SUBJECT
         assert subject != FALL_CHECK_SUBJECT
         assert 'Add your kids' in html
+
+    def test_urgency_line_present(self):
+        # Same urgency addition as the has-kids intro, 2026-08-03.
+        urgency = "To send accurate digests, we need to know more about what's important to you."
+        _s, html, text = build_fall_check_no_kids_email('Priya')
+        assert urgency in text
+        assert urgency in html
 
     def test_no_confirm_grade_language(self):
         _s, html, text = build_fall_check_no_kids_email('Priya')

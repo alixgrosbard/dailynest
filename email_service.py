@@ -2275,9 +2275,13 @@ FALL_CHECK_INTRO = (
     "avalanche is already starting. Phase-in schedules, holiday lists, "
     "forms, picture day, all at once.")
 
+FALL_CHECK_URGENCY_LINE = (
+    "To send accurate digests, we need to know more about what's "
+    "important to you.")
+
 FALL_CHECK_INTRO_2 = (
     "We need to confirm your kid's new grade and make sure they haven't "
-    "switched schools. Here's what we have:")
+    "switched schools. " + FALL_CHECK_URGENCY_LINE + " Here's what we have:")
 
 
 # Surfaces named in the fall-check email. Every URL here was verified live
@@ -2447,7 +2451,8 @@ FALL_CHECK_NO_KIDS_SUBJECT = "Add your kids before the school email avalanche hi
 FALL_CHECK_NO_KIDS_INTRO = (
     "Believe it or not, summer is almost over, and the back-to-school email "
     "avalanche is about to start. Right now there is nobody on your account "
-    "for us to watch for, so nothing is landing in your digest.")
+    "for us to watch for, so nothing is landing in your digest. "
+    + FALL_CHECK_URGENCY_LINE)
 
 FALL_CHECK_NO_KIDS_CALLOUT = (
     "Add your kids and we will start reading their school email for you.")
