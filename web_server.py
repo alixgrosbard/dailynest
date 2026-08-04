@@ -32013,6 +32013,12 @@ def _retro_replay_enabled() -> bool:
 # ~40; this is not a paging knob, it is a guard against a query going wrong.
 _RETRO_REPLAY_MAX_ROWS = 500
 
+# The past-dated exclusion is a STRING compare against a YYYY-MM-DD prefix, so
+# it is only meaningful on an ISO-prefixed date. A stored start_time/deadline in
+# any other shape used to sort below every real date and land in `past_dated`;
+# now it falls through to the rest of the checks (keep-direction).
+_RETRO_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
 
 @app.route('/admin/retro-replay')
 def admin_retro_replay():
@@ -32077,9 +32083,20 @@ def admin_retro_replay():
         users = [u for u in users if (u.get('email') or '').lower() == only_email]
 
     # action_items has no source_sender column; the '' placeholder keeps one
-    # row shape across both tables. activity_type IS selected on both because
-    # deterministic_verdict fences on it — omitting it would make the replay
-    # drop rows production would keep.
+    # row shape across both tables. THE COST IS REAL AND IS REPORTED: with an
+    # empty sender, deterministic_verdict's three sender-keyed clauses (the
+    # marketing-domain drop, the _COMMERCIAL_BROADCASTER_SENDERS drop, the
+    # camp-sender hard-keep) silently no-op on every to-do row while applying
+    # normally to event rows, so the two arms are less alike than they look.
+    # Recovering the true sender means a join through processed_emails; until
+    # then `action_items_note` states the gap in every response.
+    #
+    # activity_type IS selected on both because deterministic_verdict reads it
+    # at the final fence. Omitting it would NOT cause a drop (the earlier
+    # note here claimed that and was wrong): the column is only ever read to
+    # RETURN 'keep', so without it those rows resolve 'unsure' instead — still
+    # would_keep members, just carrying the weaker per-row verdict. Selecting
+    # it changes no row's bucket; it only sharpens the verdict field.
     _EV_SQL = (
         "SELECT event_id AS id, title, child_name, description, "
         "start_time AS when_, hidden_at, source_sender, source_subject, "
@@ -32097,7 +32114,10 @@ def admin_retro_replay():
 
     counts = {'scanned': 0, 'still_family_attributed': 0, 'past_dated': 0,
               'entertainment_festival': 0, 'deterministic_drop': 0,
-              'would_keep': 0}
+              'would_keep': 0,
+              # would_keep split by per-row verdict; always present so a zero
+              # reads as "none of that kind", not "field missing".
+              'would_keep_keep': 0, 'would_keep_unsure': 0}
     would_keep, excluded, by_account = [], [], []
     capped = False
 
@@ -32160,7 +32180,8 @@ def admin_retro_replay():
                 _excl('still_family_attributed')
                 excl_n += 1
                 continue
-            if when_ and when_[:10] < today and not include_past:
+            _iso_when = when_[:10] if _RETRO_ISO_DATE_RE.match(when_[:10]) else ''
+            if _iso_when and _iso_when < today and not include_past:
                 _excl('past_dated')
                 excl_n += 1
                 continue
@@ -32177,7 +32198,15 @@ def admin_retro_replay():
                 excl_n += 1
                 continue
             counts['would_keep'] += 1
+            counts['would_keep_' + verdict] += 1
             keep_n += 1
+            # 'keep' = a hard fence matched, this row survives the rules
+            # outright. 'unsure' = it passed every deterministic drop but
+            # production would still route it to the residue LLM pass (default
+            # ON), which can hide it again. Both are would_keep members; only
+            # the first is a confident keep, and reporting them as one number
+            # overstates the confidence of this whole report.
+            out_row['deterministic_verdict'] = verdict
             # Advisory only. A HINT for eyeballing the list, never a verdict:
             # it reads the description and subject too, which the title-only
             # deterministic promo drop above never sees.
@@ -32193,7 +32222,24 @@ def admin_retro_replay():
         'counts': counts, 'by_account': by_account,
         'would_keep': would_keep, 'excluded': excluded,
         'note': ('report only — no execute path exists. founder_line_hint is '
-                 'advisory, not a verdict.'),
+                 'advisory, not a verdict. would_keep rows carry '
+                 "deterministic_verdict: 'keep' survived a hard fence, "
+                 "'unsure' passed every deterministic drop but production "
+                 'would still send it to the residue AI pass, which can hide '
+                 'it again.'),
+        # Stated unconditionally, not only when to-do rows are present: the
+        # reader needs to know the two arms are judged differently even when
+        # this run happened to surface no action_items.
+        'action_items_note': (
+            'action_items has no stored sender; sender-based rules '
+            '(marketing-domain drop, commercial-broadcaster drop, camp-sender '
+            'keep) do not apply to to-do rows in this report, only to events.'),
+        'still_family_attributed_note': (
+            'still_family_attributed means the row is STILL unattributed by '
+            "the guard's own test — which covers a row that never got a kid's "
+            "name at all ('', unknown) as well as one explicitly labeled "
+            'Family/Both. It does not mean attribution regressed. Each '
+            'excluded row carries its real child_name.'),
     }
 
 

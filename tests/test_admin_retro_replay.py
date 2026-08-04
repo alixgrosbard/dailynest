@@ -7,6 +7,11 @@ path by construction; un-hiding is a founder decision made on this output.
 
 What is pinned here:
   - a row whose attribution has since improved lands in would_keep
+  - each would_keep row says whether it was a hard-fence 'keep' or an
+    'unsure' that production would still send to the residue AI pass
+  - the response states the two accuracy caveats in every reply: action_items
+    stores no sender (so the sender-keyed rules no-op on to-do rows), and
+    still_family_attributed also covers rows that never got a kid's name
   - the four exclusion reasons, each on its own specimen
   - the parent-decision-final guard lives in SQL: a dismissed row and a
     user-unhidden row never reach the per-row logic (they are not even scanned)
@@ -237,6 +242,86 @@ def test_hint_flags_open_invitation_in_the_description(client, admin_key,
         'open_invitation'
 
 
+def test_would_keep_rows_carry_their_deterministic_verdict(client, admin_key):
+    """'keep' (a hard fence matched) and 'unsure' (passed the deterministic
+    drops but production would still route it to the residue AI pass) are both
+    would_keep members. Reporting them as one number overstates the report's
+    confidence, so each row says which it is."""
+    out = _get(client, admin_key)
+    rows = _by_id(out['would_keep'])
+    # 'field day' is an all-school title → hard fence → definitely kept.
+    assert rows['keep-1']['deterministic_verdict'] == 'keep'
+    # A plain consent-form to-do matches no fence and no drop → still AI-judged.
+    assert rows['keep-2']['deterministic_verdict'] == 'unsure'
+    assert {r['deterministic_verdict'] for r in out['would_keep']} <= {
+        'keep', 'unsure'}, 'a dropped row must never reach would_keep'
+
+
+def test_verdict_counts_split_would_keep_and_always_appear(client, admin_key):
+    out = _get(client, admin_key)
+    c = out['counts']
+    assert c['would_keep_keep'] + c['would_keep_unsure'] == c['would_keep']
+    assert c['would_keep_keep'] >= 1 and c['would_keep_unsure'] >= 1, \
+        'the fixtures must contain both kinds or this pins nothing'
+    for k in ('would_keep_keep', 'would_keep_unsure'):
+        assert k in _get(client, admin_key,
+                         '&reason=family_noise&user=nobody@example.test')['counts']
+
+
+def test_action_items_sender_gap_is_stated_in_every_response(client, admin_key):
+    """action_items has no source_sender column, so the sender-keyed rules
+    no-op on to-do rows while applying normally to events. The note must be
+    present even on a run that surfaced no action_items at all."""
+    out = _get(client, admin_key)
+    note = out['action_items_note']
+    assert 'no stored sender' in note
+    assert 'marketing-domain' in note and 'camp-sender' in note
+    empty = _get(client, admin_key,
+                 '&reason=family_noise&user=nobody@example.test')
+    assert empty['counts']['scanned'] == 0
+    assert empty['action_items_note'] == note
+    # And on the arm where it actually bites.
+    assert any(r['kind'] == 'action' for r in out['would_keep'])
+    assert all(r['source_sender'] == '' for r in out['would_keep']
+               if r['kind'] == 'action')
+
+
+def test_still_family_attributed_note_covers_the_never_named_case(
+        client, admin_key):
+    """The bucket also holds rows that never got a kid's name, not only rows
+    labeled Family. The label must not read as 'definitely attributed'."""
+    out = _get(client, admin_key)
+    note = out['still_family_attributed_note']
+    assert 'never got' in note
+    assert 'does not mean attribution regressed' in note.lower()
+    # The rows themselves still carry the real value, which is what makes this
+    # a labeling fix rather than a data fix.
+    excl = _by_id(out['excluded'])
+    assert excl['excl-unknown']['child_name'] == 'Unknown'
+    assert excl['excl-family']['child_name'] == 'Family'
+
+
+def test_note_explains_the_two_verdicts(client, admin_key):
+    note = _get(client, admin_key)['note']
+    assert 'deterministic_verdict' in note
+    assert 'residue' in note
+
+
+def test_non_iso_date_is_not_treated_as_past(client, admin_key, seeded_db):
+    """past_dated is a string compare on a YYYY-MM-DD prefix. A stored date in
+    another shape sorts below every real date, so it used to land in past_dated
+    for the wrong reason."""
+    from database import Database
+    _ev(Database(seeded_db), 'odd-date', 'Bring a labeled water bottle',
+        'Rosie', when_='Friday, June 12')
+    out = _get(client, admin_key)
+    assert 'odd-date' not in {r['id'] for r in out['excluded']
+                              if r['excluded_reason'] == 'past_dated'}
+    assert 'odd-date' in _ids(out['would_keep'])
+    # A real ISO past date still excludes.
+    assert _by_id(out['excluded'])['excl-past']['excluded_reason'] == 'past_dated'
+
+
 def test_by_account_and_scanned_counts(client, admin_key):
     out = _get(client, admin_key)
     assert out['by_account'] == [
@@ -312,8 +397,14 @@ def test_no_execute_code_path_exists_in_the_route(client, admin_key, seeded_db,
 
     monkeypatch.setattr(_dbmod.sqlite3, 'connect', _connect)
     before = _snapshot(seeded_db)
-    _get(client, admin_key)
-    _get(client, admin_key, '&reason=family_noise&include_past=1')
+    for qs in ('&reason=family_noise',
+               '&reason=family_noise&include_past=1',
+               '&reason=family_noise&limit=2',
+               f'&reason=family_noise&user={EMAIL}',
+               '&reason=family_noise&user=nobody@example.test',
+               '&reason=family_noise&include_past=1&limit=3'):
+        _get(client, admin_key, qs)
+    _get(client, admin_key, '&reason=family_noise&execute=1', expect=400)
     assert writes == []
     assert _snapshot(seeded_db) == before
 
