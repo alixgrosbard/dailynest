@@ -572,3 +572,81 @@ class TestEndpointNoKidsBranch:
         body = r.get_json()
         assert len(body['families_detail']) == 1
         assert body['families_detail'][0]['email'] == 'nokids5@x.com'
+
+
+class TestShowRecentAdvancesFlag:
+    """2026-08-03: 40 kids got a real, early, out-of-band
+    /admin/grade-advance-batch?execute=1 write (grade_advanced_at stamped
+    today, weeks before the documented Aug-18 date). The fall-check preview
+    correctly stops asking about an already-advanced kid, but that means
+    families where EVERY kid was caught in that run got emails that
+    silently omitted some or all of their kids. ?show_recent_advances=1
+    reclassifies those kids as current-state confirm lines instead of
+    dropping them, default OFF so the normal flow is untouched."""
+
+    def _seed_advanced_child(self, temp_db, uid, name, grade, school):
+        cid = temp_db.add_child(uid, name, school=school, grade=grade - 1)
+        child = [c for c in temp_db.get_user_children(uid) if c['id'] == cid][0]
+        plan = temp_db.plan_grade_advance_for_child(child)
+        assert temp_db.execute_grade_advance_for_child(plan) is True
+        return cid
+
+    def test_default_off_still_drops_the_recently_advanced_kid(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('recent1@x.com', 'grecent1', 'Becky')
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        self._seed_advanced_child(temp_db, uid, 'Millie', -1, 'Temple Sholom')
+        client = app.test_client()
+        r = client.get('/admin/fall-check-email?key=secret&dry=1')
+        assert r.status_code == 200
+        emails = {f['email'] for f in r.get_json()['families_detail']}
+        # Nothing to say for this family with the flag off -> no email.
+        assert 'recent1@x.com' not in emails
+
+    def test_flag_on_shows_the_current_grade(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('recent2@x.com', 'grecent2', 'Becky')
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        self._seed_advanced_child(temp_db, uid, 'Millie', -1, 'Temple Sholom')
+        client = app.test_client()
+        r = client.get(
+            '/admin/fall-check-email?key=secret&dry=1'
+            '&show_recent_advances=1&user=recent2@x.com')
+        assert r.status_code == 200
+        body = r.get_json()
+        fam = body['families_detail'][0]
+        assert 'Millie is starting Pre-K at Temple Sholom.' in fam['email_text']
+
+    def test_flag_on_mixed_family_shows_advanced_plus_nudge(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('recent3@x.com', 'grecent3', 'Becky')
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        self._seed_advanced_child(temp_db, uid, 'Oliver', 1, 'North Mianus School')
+        temp_db.add_child(uid, 'Vivienne', school='', grade=-3)
+        client = app.test_client()
+        r = client.get(
+            '/admin/fall-check-email?key=secret&dry=1'
+            '&show_recent_advances=1&user=recent3@x.com')
+        assert r.status_code == 200
+        fam = r.get_json()['families_detail'][0]
+        assert 'Oliver is starting 1st grade at North Mianus School.' in fam['email_text']
+        assert 'Vivienne' in fam['email_text']
+
+    def test_flag_off_does_not_affect_normal_advancing_kids(
+            self, app, temp_db, monkeypatch):
+        # A kid mid-preview (never advanced) must render identically with
+        # the flag on or off.
+        monkeypatch.setenv('ADMIN_KEY', 'secret')
+        uid = temp_db.create_user('recent4@x.com', 'grecent4', 'Jordan')
+        temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+        temp_db.add_child(uid, 'Jack', school='Maple Street School', grade=1)
+        client = app.test_client()
+        r_off = client.get(
+            '/admin/fall-check-email?key=secret&dry=1&user=recent4@x.com')
+        r_on = client.get(
+            '/admin/fall-check-email?key=secret&dry=1'
+            '&show_recent_advances=1&user=recent4@x.com')
+        assert r_off.get_json()['families_detail'][0]['email_text'] == \
+            r_on.get_json()['families_detail'][0]['email_text']

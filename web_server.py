@@ -26340,6 +26340,14 @@ def admin_fall_check_email():
             'error': 'must pass ?dry=1 to preview or ?execute=1 to run'
         }, 400
     user_scope = (request.args.get('user') or '').strip()
+    # Show kids whose real grade already advanced (e.g. an early/out-of-band
+    # run of /admin/grade-advance-batch) as current-state confirm lines
+    # instead of silently dropping them. Default OFF so the standard
+    # "confirm before it happens" flow is unaffected; founder-opt-in only
+    # (2026-08-03, after 40 kids advanced early and the fall-check preview
+    # started hiding them).
+    show_recent_advances = (request.args.get('show_recent_advances') or '') \
+        .strip() in ('1', 'true', 'yes')
 
     db = Database()
     from email_service import (build_fall_check_email, send_fall_check_email,
@@ -26414,6 +26422,19 @@ def admin_fall_check_email():
                            if s.get('skip_reason') == 'parent_confirmed_this_season']
         nudge_skips = [s for s in skipped
                        if s.get('skip_reason') in ('grade_unknown', 'not_in_school_yet')]
+
+        if show_recent_advances:
+            # plan_grade_advance_for_child's 'already_advanced_this_season'
+            # skip carries the CHILD'S CURRENT grade in new_label/old_label
+            # (grade == the post-advance value read from the DB), so
+            # reclassifying it as 'parent_confirmed_this_season' reuses the
+            # existing confirm-line renderer verbatim, no email_service.py
+            # change needed: 'Name is starting <current grade> at <school>.'
+            recent_advances = [s for s in skipped
+                               if s.get('skip_reason') == 'already_advanced_this_season']
+            for r in recent_advances:
+                r['skip_reason'] = 'parent_confirmed_this_season'
+            confirmed_skips = confirmed_skips + recent_advances
 
         # Email-worthy if there's anything to preview or ask: an advancing kid,
         # a parent-confirmed kid to double-check, or an unknown-grade kid to
@@ -37471,7 +37492,15 @@ _KNOWN_FLAGS = (
     ('NAMED_KID_HIDE_FLOOR', 'bool', None),     # database.py hide floor
     #   -- scanner drop / render suppression
     ('MARKETING_LEAK_FIX_ENABLED', 'bool', None),   # Tier 6.7, fleet-wide drop
-    ('UNKNOWN_LABEL_BLANK_ENABLED', 'bool', None),
+    # Chain DECLARED 2026-08-03 (was registered unchained since it shipped).
+    # The code chain is real and always was: _v2_resolve_pill early-returns at
+    # `if not _blank_attribution_enabled()` well before this flag is read, so
+    # it governs nothing when BLANK_ATTRIBUTION_ENABLED is off. The registry
+    # said otherwise, and /admin/flags reported no chained_to — a false
+    # readout that only looked right because the parent happens to be on in
+    # prod today. Same shape as UNKNOWN_PILLLESS_ENFORCED above, which sits in
+    # the same branch of the same function.
+    ('UNKNOWN_LABEL_BLANK_ENABLED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
     ('TODO_LIST_ENABLED', 'bool', None),        # OFF drops undated actions
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
     #   -- inbound/texted content (never suppressed, but the parse path moves)
