@@ -262,12 +262,15 @@ def test_copy_two_items_names_both():
     assert 'more' not in body.lower()
 
 
-def test_copy_consecutive_forms_share_one_due_tomorrow_prefix():
-    """Founder 2026-08-04 (real Heather S. capture): a 4-form night read
-    "Due tomorrow: X. Due tomorrow: Y. Due tomorrow: Z. Due tomorrow: W."
-    -- the prefix said nothing new after the first time, and each item's
-    own text already names its kid, so there's no information loss in
-    saying it once."""
+def test_copy_consecutive_forms_for_two_kids_group_by_kid():
+    """Founder 2026-08-04 (real Heather S. capture): a 4-form night for
+    two kids -- Luca, Charles, Charles, Luca -- read as one
+    undifferentiated paragraph under a repeated "Due tomorrow:" prefix.
+    Fixed in two steps: pool under one prefix, then (founder follow-up:
+    "is this the most helpful way to format this?") group BY KID so it
+    reads "what do I need for Luca, what do I need for Charles" instead
+    of an interleaved wall of text. Kid-group order follows first-seen
+    order; items never reorder within their own kid's items."""
     items = [
         {'kind': 'form_due', 'priority': 0, 'kid': 'Luca',
          'text': 'Complete Eye Examination Form on Magnus Health account '
@@ -284,12 +287,125 @@ def test_copy_consecutive_forms_share_one_due_tomorrow_prefix():
          'key': 'a4'},
     ]
     body = sms_moments.build_moment_text(items)
-    assert body.count('Due tomorrow:') == 1
-    assert 'Eye Examination Form' in body
-    assert 'Authorized Student Pickup form' in body
-    assert "Annual Physical Exam Form" in body
-    assert 'Vital Health Record' in body
+    assert body.startswith('Due tomorrow, Luca: ')
+    assert body.count('Due tomorrow') == 1
+    assert '—' not in body                  # house rule: no em-dashes
+    # Luca's two items both land before Charles's label.
+    luca_pos = body.index('Luca:')
+    charles_pos = body.index('Charles:')
+    eye_pos = body.index('Eye Examination Form')
+    vital_pos = body.index('Vital Health Record')
+    pickup_pos = body.index('Authorized Student Pickup form')
+    physical_pos = body.index('Annual Physical Exam Form')
+    assert luca_pos < eye_pos < vital_pos < charles_pos < pickup_pos < physical_pos
     assert body.count('DailyNest') == 1
+
+
+def test_copy_consecutive_forms_same_kid_no_label():
+    """A run of form_due items all for the SAME kid (or all blank) has
+    only one group, so a kid label would add nothing -- stays the plain
+    "Due tomorrow: X. Y." form."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign permission slip', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Pay lunch balance', 'key': 'a2'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body.startswith('Due tomorrow: Sign permission slip. '
+                           'Pay lunch balance.')
+    assert 'Jack:' not in body
+
+
+def test_copy_consecutive_forms_three_kids_group_in_order():
+    """Grouping generalizes past two kids: three kids, each with one
+    item, group in first-seen order with no leftover ungrouped items."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Mia',
+         'text': 'Sign the field trip form', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Sam',
+         'text': 'Pay the lunch balance', 'key': 'a2'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Ada',
+         'text': 'Return the library book', 'key': 'a3'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body.startswith('Due tomorrow, Mia: ')
+    for label in ('Mia:', 'Sam:', 'Ada:'):
+        assert label in body
+    mia_pos = body.index('Mia:')
+    sam_pos = body.index('Sam:')
+    ada_pos = body.index('Ada:')
+    field_pos = body.index('field trip form')
+    lunch_pos = body.index('lunch balance')
+    library_pos = body.index('library book')
+    assert mia_pos < field_pos < sam_pos < lunch_pos < ada_pos < library_pos
+    assert body.count('Due tomorrow') == 1
+    assert '—' not in body
+
+
+def test_copy_consecutive_forms_uneven_item_counts_per_kid():
+    """One kid with three items, another with one -- items stay together
+    under their own kid's label, in original relative order, and the
+    heavier kid's group doesn't leak into the other's."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Priya',
+         'text': 'Sign the permission slip', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Priya',
+         'text': 'Pay the class fee', 'key': 'a2'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Priya',
+         'text': 'Submit the health form', 'key': 'a3'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Theo',
+         'text': 'Return the signed waiver', 'key': 'a4'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    priya_pos = body.index('Priya:')
+    theo_pos = body.index('Theo:')
+    slip_pos = body.index('permission slip')
+    fee_pos = body.index('class fee')
+    health_pos = body.index('health form')
+    waiver_pos = body.index('signed waiver')
+    assert priya_pos < slip_pos < fee_pos < health_pos < theo_pos < waiver_pos
+    # Priya's three items are joined with single periods, no doubling.
+    assert '..' not in body
+    assert body.count('DailyNest') == 1
+
+
+def test_copy_consecutive_forms_multi_kid_item_label_reads_naturally():
+    """An item shared by two kids ('Jack,Lucie') groups as its own
+    section labeled via the same _kid_phrase used everywhere else in
+    this file ('Jack and Lucie'), not the raw comma-joined string, and
+    is a separate group from a solo-Jack item even though 'Jack' is a
+    substring of the shared key."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign the solo permission slip', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack,Lucie',
+         'text': 'Submit the shared camp waiver', 'key': 'a2'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert 'Jack and Lucie: Submit the shared camp waiver.' in body
+    assert 'Jack,Lucie' not in body      # never leaks the raw key
+    assert body.startswith('Due tomorrow, Jack: '
+                           'Sign the solo permission slip. '
+                           'Jack and Lucie:')
+
+
+def test_copy_consecutive_forms_blank_kid_group_has_no_label():
+    """A form item with no kid at all (a personal errand of hers) groups
+    on its own with NO label -- there's no name to say, and printing a
+    blank/'None:' would be worse than the interleaved paragraph this
+    whole fix exists to avoid."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': '',
+         'text': 'Renew the parking permit', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign the field trip form', 'key': 'a2'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert 'None:' not in body
+    assert ': :' not in body
+    assert body.startswith('Due tomorrow, Renew the parking permit. Jack: '
+                           'Sign the field trip form.')
 
 
 def test_copy_form_group_interrupted_by_other_kind_still_pools_locally():

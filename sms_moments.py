@@ -361,15 +361,17 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     # segment, the phone concatenates — a longer complete text beats a
     # short useless one. No truncation, no counting, brand exactly once.
     #
-    # Consecutive form_due items share ONE "Due tomorrow:" instead of
-    # repeating the prefix per item (founder 2026-08-04: a 4-form night
-    # read "Due tomorrow: X. Due tomorrow: Y. Due tomorrow: Z. Due
-    # tomorrow: W." -- the prefix said nothing new after the first time,
-    # each item's own text already names its kid, so there's no
-    # information loss in pooling them). gear/schedule_shift items keep
-    # their own full per-item framing -- only form_due's is a bare,
-    # poolable deadline statement. Grouping only CONSECUTIVE runs (not a
-    # global regroup) preserves whatever order the items already carry.
+    # Consecutive form_due items share ONE "Due tomorrow:", grouped BY KID
+    # (founder 2026-08-04: a 4-form night for two kids -- Luca, Charles,
+    # Charles, Luca -- read as one undifferentiated paragraph; she has to
+    # parse every sentence to tell who each task is for. Grouping by kid
+    # matches how she actually works the list: "what do I need to do for
+    # Luca, what do I need to do for Charles"). Kid-group order follows
+    # first-seen order in the run; items never reorder within their own
+    # kid's items. gear/schedule_shift items keep their own full per-item
+    # framing -- only form_due's is a bare, poolable deadline statement.
+    # Grouping only CONSECUTIVE runs (not a global regroup) preserves
+    # whatever order the items already carry.
     parts = []
     pending_forms = []
 
@@ -378,9 +380,27 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
             return
         if len(pending_forms) == 1:
             parts.append(_single_line(pending_forms[0]))
-        else:
+            pending_forms.clear()
+            return
+        groups, by_key = [], {}
+        for it in pending_forms:
+            key = (it.get('kid') or '').strip()
+            if key not in by_key:
+                by_key[key] = []
+                groups.append(key)
+            by_key[key].append(it)
+        if len(groups) == 1:
+            # Same kid (or all blank) -- no label adds anything.
             bodies = '. '.join(_clean(it['text']) for it in pending_forms)
             parts.append(f"Due tomorrow: {bodies}.")
+        else:
+            sections = []
+            for key in groups:
+                bodies = '. '.join(_clean(it['text']) for it in by_key[key])
+                label = _kid_phrase(key)
+                sections.append(f"{label}: {bodies}." if label
+                                else f"{bodies}.")
+            parts.append('Due tomorrow, ' + ' '.join(sections))
         pending_forms.clear()
 
     for it in items:
