@@ -26,6 +26,149 @@ engines earn their way in by WRAPPING the live one with weeks of proof
 every report and "fixed, don't worry" is banned. docs/CONVERGENCE_PLAN.md
 governs; exit = 95% / WRONG_DATE=0 x4 weeks + usefulness bar.
 
+## UPDATE 2026-08-03 night — read this before the 07-30 section below
+
+Written after the founder said "I worry we keep going off the plan." She was
+right, and the specific way we went off it is worth stating first.
+
+**We spent a session steering off the RETIRED number.** Sessions on 08-02 and
+08-03 quoted "recall 53% / precision 30%, n=19" from `sim_september` as the
+quality score. The 07-30 section immediately below already retired that
+instrument as uncalibrated, for the reason the measurement-parity rule names:
+it grades raw `_parse_batch` output, a mirror of production rather than
+production. Nothing in this update changes that. **Do not quote a
+sim_september number as THE NUMBER.**
+
+**And the new standing weekly instrument was built ON that retired thing.**
+`weekly_number.py` + `cron_weekly_number.py` (committed `d7eea52`, 42 tests,
+7 principal blockers fixed) calls `sim_september.run_september_sim`. Phase 2
+item 1b says to RETIRE OR MIGRATE the sim to the shared production pipeline
+FIRST. So the instrument is well-built and pointed at the wrong source. It is
+committed and default-OFF (`WEEKLY_NUMBER_ENABLED`), which is the right state
+to leave it in. **Do not flip it on as the fleet scoreboard until it reads
+from the rendered-digest basis** (Convergence Plan amendment B1, census
+scoring) or from the class audit. Its pooling, honesty rails, NOT-QUOTABLE
+bar and per-account table are all reusable once the source is right.
+
+**THE INSTRUMENT POSITION, restated so it stops drifting:** the calibrated
+reads are the **pill census** (kid labels in DELIVERED bytes) and the
+**September class audit**. The nightly spot-check grades real sent digests
+and is the third. sim_september is a lab tool, not the scoreboard.
+
+### Shipped tonight
+- `bed33d1` — **the pre-send auto-fix was amputating COMPLETE titles.** It
+  deleted the final word of any text its detector flagged, and one detector
+  rule fires on a trailing word from a `_DANGLING` list containing "class".
+  So `First art class` shipped as `First art…`. Structural, not a bad word
+  choice: the `[A-Za-z']+` tokenizer hits any hyphenated title ending in a
+  listed token (Weigh-In, Check-In, Drop-In), and review found
+  `Zoo field trip permission slip - Maya's class` trimmed to `…Maya's…`,
+  deleting the kid attribution. Live at 93 firings / 27 accounts / 30 days
+  and the top nightly spot-check finding on consecutive nights. Fix NARROWS
+  an existing mechanism (moratorium paydown, not debt): the new
+  `has_hard_truncation_evidence()` is a strict SUBSET of `looks_truncated`
+  and gates only what the FIXER may ACT on — detection is unchanged, so the
+  safety gate still flags what it flagged before. Behind
+  `AUTOFIX_TRUNCATION_HARD_ONLY`, default OFF, chained to
+  `PRESEND_AUTOFIX_ENABLED`. **Needs the founder to set the flag AND a manual
+  deploy.** First night: check `/admin/digest-gate/held` for a
+  `hero_truncated` hold, and expect more `row_truncated` ALERTs plus lower
+  `auto_fixed` counts — that is the class becoming visible, not a regression.
+
+### The structural finding — why the founder keeps re-finding old bugs
+**Our fixes only apply forward. Whatever a broken rule already hid stays
+hidden forever.** Verified: **1,189 future-dated events sit hidden fleet-wide
+across 50 families, oldest 2026-06-01**, never un-hidden and never dismissed.
+Two proofs it is the rules' leftovers and not live breakage:
+- The grade guard's named-kid fail-open (`GRADE_GUARD_NAMED_FAILOPEN`) is ON
+  and working — only 1 bad hide in July and 1 in August — but **30 of its
+  June-era wrong hides remain**, including a customer's entire scholastic
+  chess season (kid has no grade on file; the guard fell back to a SIBLING's
+  grade).
+- **41 items sit hidden as `family_noise` while carrying a REGISTERED kid's
+  name.** That guard only admits items we FAILED to attribute; attribution
+  improved after the hide and nothing reopens the row.
+The only healing path today is `DEDUP_RESURRECT_MACHINE_HIDES`, which fires
+when the same content ARRIVES AGAIN — not when a rule changes. The de-facto
+mechanism has been manual admin sweeps: 1,165 of 1,186 un-hides in 30 days
+were two bulk operations on 2026-08-03. **Making shipped fixes retroactive is
+now a P0 Roadmap row.** This is the most likely single explanation for the
+four-month "you patch it and I find it again" pattern.
+
+### Killed, recorded so it is not re-proposed
+**`FAMILY_NOISE_INFERRED_ELIGIBLE` — DO NOT BUILD.** The proposal was to drop
+the `family_filters.py:1413` exemption that lets any kid-attributed row skip
+the marketing/adult denylist. Settled by hand-reading all 108 rows it would
+newly hide: **1 genuine junk item vs 23 real kid obligations across 11
+accounts.** Fails the north star 23-to-1. Scope hazard if revisited: that
+gate is the entrance to the WHOLE guard, so flipping it also feeds 612 live
+inferred rows to the LLM residue pass — roughly 6x the stated blast radius.
+
+### Founder's marketing line — binding, and it moved a number
+She rejected one of our own examples ("Register for Simply Sports Fall 2026,
+save $50 before the Aug 20 deadline") as marketing. **Her rule: an open
+invitation to join something the child is NOT yet in — especially with a
+discount or urgency hook — is marketing and hiding it is CORRECT. A real
+obligation has evidence THIS child is already involved.**
+Re-measured against that line: the Register/Sign up/Enroll/Reserve verb
+prefix is ANTI-correlated — of 37 sampled rows starting with those verbs,
+exactly ONE was a real defect. The real residue is ~94 items / 30 days and is
+one shape: **logistics for a program already under way** ("Bring your own
+bedding and towels for Family Camp", "Dress camper head-to-toe in their
+Olympics team color", "Submit signed Trip Consent Form"). 22 of 33 come from
+the LLM residue pass; the deterministic denylist is VINDICATED under her line
+(1 real vs 41 correctly hidden). Suspected cause is one clause,
+`family_filters.py:1177`, whose own examples ARE session logistics.
+**Recommendation: change nothing yet.** A/B replay scheduled for the 3:30 AM
+ET quiet window (`/admin/family-noise-replay`, read-only).
+
+### The instruments are lying — fix before trusting the nightly report
+Of the 86 regression checks and the safety gate: 2 Notion checks error on
+columns that do not exist; 1 scores legitimate recurring events (a weekly
+tutor, a 3-day practice cancellation) as failures; 1 can only ever be red (it
+counts legacy rows by construction); and **4 safety-gate checks cannot fire
+at all** — three selectors pinned to markup the renderer moved off
+(`font-size:17px` vs the live 18px, plus `_DATE_LABEL_RE` and
+`_SCHEDULE_CHANGE_RE`), and `check_size` whose thresholds sit ABOVE the
+renderer's own trim budget.
+
+**Gmail clipping, settled by measurement rather than by the three constants
+that disagree.** Bracketed real digests against Gmail's own size index and
+matched them to raw HTML bytes: the encoded/raw ratio is **1.34–1.43**
+(consistent with base64, NOT quoted-printable), so the true raw-HTML clip
+line is **≈74,200 bytes**. At that line, **57 of 283 digests in 7 days were
+clipped, across 26 families** — the founder's own 08-03 digest among them.
+Three files carry three different numbers (78,000 / 95,000 / 102,000) for one
+physical threshold. Fix is ONE constant imported by renderer, gate and check.
+The clip check's window is also same-day UTC against a 12:00 UTC cron, so 46%
+of sends are never examined — verified to be the ONLY check with that window,
+not a family-wide pattern.
+
+### Order of work from here
+1. Migrate the weekly instrument off `sim_september` onto the rendered-digest
+   basis (B1), or repoint it at the class audit. Until then there is no
+   scoreboard and nothing should be quoted.
+2. Founder flips `AUTOFIX_TRUNCATION_HARD_ONLY` + manual deploy.
+3. Retroactivity sweep (P0) — make shipped fixes heal what they already broke.
+4. Founder's roster/grade email blast lands; re-measure roster coverage.
+5. One clip constant + corrected clip check.
+6. `family_noise` residue — act only if the 3:30 AM replay justifies it.
+7. Repair the four dead safety-gate checks; pin selectors against a stored
+   real digest so the next markup drift fails loudly.
+8. Judge apply-mode: re-run the fleet dry-run after step 4. Still 60% fleet
+   drop today, so `JUDGE_RENDER_SHADOW` stays ON.
+
+### Open founder decisions added tonight
+- Set `AUTOFIX_TRUNCATION_HARD_ONLY=1` (fix above is inert until then).
+- Chess: she ruled "do not hide chess emails if they're legitimate." 92 of
+  that customer's chess items already show; 29 are hidden (13 family_noise,
+  15 grade_mismatch, 1 judge). The grade_mismatch 15 are covered by the
+  retroactivity sweep.
+- `docs/QUALITY_PLAN_2026-08-04.md` was written as a separate plan and has
+  been DELETED into this section. One plan, not two.
+
+---
+
 ## WHERE WE ACTUALLY ARE (2026-07-30, updated end of day)
 
 **The 30% number is RETIRED as uncalibrated.** It came from sim_september
