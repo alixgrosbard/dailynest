@@ -16,6 +16,7 @@ import yaml
 from flask import Flask, render_template, render_template_string, redirect, url_for, flash, request, session, jsonify, Response, make_response, abort
 
 from database import Database
+from digest_qa_checks import GMAIL_CLIP_HTML_BYTES
 from digest_schedule import (
     normalize_digest_time, normalize_timezone, is_same_time)
 import referral_codes
@@ -29840,7 +29841,8 @@ def admin_gap_report():
                     nbytes = len(content.encode('utf-8'))
                     last = {'sent_at': h.get('sent_at'), 'email_count': h.get('email_count'),
                             'items_extracted': h.get('items_extracted'),
-                            'bytes': nbytes, 'clips_gmail': nbytes > 102000}
+                            'bytes': nbytes,
+                            'clips_gmail': nbytes > GMAIL_CLIP_HTML_BYTES}
 
                 store[email] = {
                     'status': 'done',
@@ -31447,8 +31449,10 @@ def admin_render_digest(email):
                 sender._render_variant = variant
                 result = sender.generate_and_send([email], parsed_data, len(coming_up), dry_run=True) or {}
                 html = result.get('html', '') if isinstance(result, dict) else ''
+                _nbytes = len((html or '').encode('utf-8'))
                 store[email] = {'html': html, 'subject': result.get('subject', ''),
-                                'bytes': len(html), 'clips_gmail': len(html) > 102000,
+                                'bytes': _nbytes,
+                                'clips_gmail': _nbytes > GMAIL_CLIP_HTML_BYTES,
                                 'coming_up_loaded': len(coming_up), 'actions_loaded': len(actions)}
             except Exception as e:
                 import traceback

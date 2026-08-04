@@ -42,15 +42,27 @@ import re
 import threading
 import time
 
-from digest_qa_checks import Finding, check_camp_coverage   # the graduation seam's shared shape
+from digest_qa_checks import (   # the graduation seam's shared shape
+    FINAL_BYTE_BUDGET,
+    GMAIL_CLIP_HTML_BYTES,
+    HARD_FIT_CEILING,
+    Finding,
+    check_camp_coverage,
+)
 
 # ---------------------------------------------------------------- thresholds
 
-# Gmail clips the on-wire message over ~102KB. The renderer's final byte
-# budget should keep us well under; landing past it anyway means the budget
-# pass failed and the reader WILL get a cut-off email.
-CATASTROPHIC_BYTES = 102_000
-MAJOR_BYTES = 95_000
+# What these two tiers actually measure: the RENDERER's own contract, not
+# Gmail. MAJOR = the final byte-budget pass didn't land the render under its
+# own budget. CATASTROPHIC = tier-5 hard-fit didn't land it under its own
+# ceiling either, i.e. the whole never-clip ladder ran out of moves.
+#
+# Repointed to the shared constants 2026-08-04 (they were hardcoded 102_000 /
+# 95_000 here). Measured-zero behavioral delta: across 283 real digests the
+# largest observed render is 94,518 bytes, under every threshold on both sides
+# of the change.
+CATASTROPHIC_BYTES = HARD_FIT_CEILING
+MAJOR_BYTES = FINAL_BYTE_BUDGET
 
 # Same normalized title, same date, same section:
 TITLE_EXPLOSION_MIN = 3     # catastrophic (the unfolded-explosion class)
@@ -275,15 +287,33 @@ _EYEBROW_SPLIT_RE = re.compile(
 # A row's date label ("SAT, JUN 13") — scopes title-repeat keys so a
 # recurring weekly class on three different dates never reads as an
 # explosion.
+#
+# Two live shapes: the prod variant's standalone <div> (_v2_date_eyebrow) and
+# the new variant's <span> inside the date+chip top line (_v2_new_item_top).
+# Only the div carries the `margin:0 0 6px 0` clause, so anchoring on that
+# clause — as this did until 2026-08-04 — saw nothing at all under
+# DIGEST_NEW_LAYOUT. `letter-spacing:1.6px` is what both shapes share and is
+# what distinguishes them from the 2.4px section eyebrow (_EYEBROW_SPLIT_RE).
 _DATE_LABEL_RE = re.compile(
-    r'<div[^>]*text-transform:uppercase;margin:0 0 6px 0;[^>]*>([^<]*)</div>',
+    r"<(?:div|span)[^>]*letter-spacing:1\.6px;text-transform:uppercase[^>]*>"
+    r"([^<]*)</(?:div|span)>",
     re.I)
 
-# A row title: the Fraunces 17px div (kid pill spans stripped before
-# normalizing). The hero subtitle is a <p> at the same size, so <div
-# anchors keep this row-specific.
+# A row title: the Fraunces row-title div (kid pill spans stripped before
+# normalizing). The hero subtitle is a <p> at the same size, so <div anchors
+# keep this row-specific.
+#
+# 17px is the prod variant; the new variant sets the same rows at 18px, so
+# pinning 17px alone went blind on every new-variant render.
+#
+# Deliberately NOT also pinning font-weight:400. The only other Fraunces 18px
+# div in the renderer is the notable-announcements markup (weight 500), and
+# adding a weight clause to exclude it was measured to change nothing — that
+# block hard-returns empty and has been paused since 2026-05-13. Every extra
+# ordered token in this pattern is another thing a style-attribute reshuffle
+# can silently break, which is the failure this repin exists to undo.
 _ROW_TITLE_RE = re.compile(
-    r"<div style=\"font-family:'Fraunces[^\"]*font-size:17px[^\"]*\">(.*?)</div>",
+    r"<div style=\"font-family:'Fraunces[^\"]*font-size:1[78]px[^\"]*\">(.*?)</div>",
     re.S)
 
 _HERO_RE = re.compile(
@@ -399,7 +429,33 @@ def check_title_repeats(html, parsed_data=None):
     """(b) CATASTROPHIC at >=3, MAJOR at 2: the same normalized row title on
     the same date within one section — the unfolded-explosion class (Benny's
     party rendered five Today rows). Keys include the row's date label so a
-    recurring weekly class on different dates never fires."""
+    recurring weekly class on different dates never fires.
+
+    KNOWN LIMITATION — SIBLING SHARED TASKS FALSE-POSITIVE. This check CANNOT
+    distinguish "one item duplicated" from "one item legitimately rendered
+    once per kid." A household with two kids and a shared task ("Complete
+    Imagine Swimming registration" for Sam and for Caroline) renders two rows
+    with identical titles on the same date in the same section, and this fires
+    `title_repeat` on it. Measured 2026-08-04 against 283 real digests once
+    _ROW_TITLE_RE was repinned to see both render variants: 8 hits (2.8%), all
+    8 of them this false positive, zero true duplicates.
+
+    Why it can't see the difference: the kid-attribution chip lives in a
+    SEPARATE <td> outside the title div _ROW_TITLE_RE captures, and
+    _normalize_title strips span markup anyway (deliberately — so an inline
+    pill can't make two genuinely identical rows look distinct). The kid
+    context is discarded before the comparison ever happens.
+
+    Consequence, and the reason this is written out at length rather than left
+    as a TODO: today DIGEST_GATE_STRICT is OFF, so those 8 are 8 harmless
+    alerts. Flipping DIGEST_GATE_STRICT ON without first teaching this check to
+    read kid attribution would HOLD every multi-kid household's digest with a
+    shared-task item, indefinitely and silently — PREVIEW_ALLOWLIST is empty,
+    so the founder is the only exemption. DO NOT flip that flag until this is
+    fixed. The fix is to give the check the kid context, NOT to weaken the
+    duplicate detection; test_title_repeat_sibling_false_positive pins the
+    current behavior so a weakening "fix" fails loudly.
+    """
     findings = []
     worst = 0
     worst_title = ''
@@ -425,20 +481,34 @@ def check_title_repeats(html, parsed_data=None):
 
 
 def check_size(html, parsed_data=None):
-    """(c) CATASTROPHIC past Gmail's ~102KB clip (the final byte-budget pass
-    failed); MAJOR past 95KB (uncomfortably close)."""
+    """(c) The renderer's never-clip ladder failed to hit its own targets.
+
+    CATASTROPHIC past HARD_FIT_CEILING: tier-5 hard-fit is supposed to
+    GUARANTEE a render under that ceiling, so past it the whole ladder ran out
+    of moves. MAJOR past FINAL_BYTE_BUDGET: the final byte-budget trim pass
+    didn't land.
+
+    NOT a Gmail-clip test, despite what these messages said until 2026-08-04.
+    Both tiers compare RAW HTML bytes, while Gmail's ~102KB limit applies to
+    the ENCODED message — raw HTML clips for the reader around
+    GMAIL_CLIP_HTML_BYTES (~74KB), well below either tier here. A digest can
+    pass this check cleanly and still arrive cut off. Sizing the reader's
+    actual experience is check_clip_size's job, in digest_qa_checks.
+    """
     size = len((html or '').encode('utf-8'))
     if size > CATASTROPHIC_BYTES:
         return [Finding(
             check_id='gmail_clip', layer='pre_send', severity='catastrophic',
-            message=(f'Final HTML is {size:,} bytes — past Gmail\'s ~102KB '
-                     'clip even after the byte-budget pass. The reader would '
-                     'get a cut-off email.'),
+            message=(f'Final HTML is {size:,} bytes — past the hard-fit '
+                     f'ceiling of {CATASTROPHIC_BYTES:,} that the re-render '
+                     'is supposed to guarantee. The never-clip ladder failed.'),
             can_pre_send=True)]
     if size > MAJOR_BYTES:
         return [Finding(
             check_id='size_warn', layer='pre_send', severity='major',
-            message=f'Final HTML is {size:,} bytes — within 7KB of the Gmail clip.',
+            message=(f'Final HTML is {size:,} bytes — past the renderer\'s '
+                     f'own {MAJOR_BYTES:,}-byte budget, so the final trim '
+                     'pass did not land.'),
             can_pre_send=True)]
     return []
 
@@ -1162,7 +1232,8 @@ def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
                     f'the digest is still held.',
                     '',
                     f'Rendered size of this attempt: {_rendered_bytes:,} bytes '
-                    f'(the [digest-bytes] figure; Gmail clips at ~102,000).',
+                    f'(the [digest-bytes] figure; raw HTML over '
+                    f'{GMAIL_CLIP_HTML_BYTES:,} arrives clipped).',
                     '',
                     'Why (latest attempt):',
                     *_reason_lines(hold_findings),
@@ -1224,7 +1295,8 @@ def _still_held_reminder_body(h) -> str:
         hb = int(h.get('html_bytes') or 0)
         if hb:
             lines.append(f'Held render size: {hb:,} bytes (the [digest-bytes] '
-                         'figure; Gmail clips at ~102,000).')
+                         f'figure; raw HTML over {GMAIL_CLIP_HTML_BYTES:,} '
+                         'arrives clipped).')
             lines.append('')
     except Exception:
         pass

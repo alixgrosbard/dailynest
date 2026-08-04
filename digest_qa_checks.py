@@ -16,12 +16,34 @@ caller is the report-only QA email; nothing here blocks a send.
 import re
 from dataclasses import dataclass
 
-# Gmail clips the *sent message* over ~102KB. But email transfer-encoding
-# (quoted-printable / base64) inflates the HTML body by ~30% on the wire, so a
-# digest clips well before its raw HTML hits 102KB. We warn at ~78KB of HTML
-# (102KB / ~1.31) so we catch a clip the reader would actually experience.
-GMAIL_CLIP_BYTES = 102_400          # the real on-wire clip point
-CLIP_HTML_WARN_BYTES = 78_000       # HTML-byte budget after encoding inflation
+# ------------------------------------------------------------------ clip math
+# ONE definition of "how big is too big", imported by every caller that used to
+# hardcode its own number. Before 2026-08-04 four different literals (102000,
+# 102_400, 95000, 78_000) were scattered across digest_sender, web_server and
+# digest_safety_gate, several of them comparing a RAW-HTML byte count against
+# Gmail's ON-THE-WIRE limit — a unit mismatch that made those checks silently
+# unfireable.
+#
+# The distinction that matters: Gmail's ~102KB clip applies to the ENCODED
+# message. Transfer-encoding (quoted-printable / base64) inflates the HTML body
+# on the wire, so a digest clips for the reader well before its raw HTML
+# reaches 102KB. Compare raw HTML against GMAIL_CLIP_HTML_BYTES; compare an
+# on-wire size against GMAIL_CLIP_ENCODED_BYTES. Never cross them.
+GMAIL_CLIP_ENCODED_BYTES = 102_400   # Gmail's clip point, ON THE WIRE (encoded)
+CLIP_ENCODING_INFLATION = 1.38       # measured 2026-08-03: observed 1.34-1.43
+GMAIL_CLIP_HTML_BYTES = 74_200       # the RAW-HTML line a reader actually clips at
+
+# Back-compat alias: imported by name in tests/test_digest_qa_checks.py and
+# tests/test_digest_css_class_links.py. Same meaning, now derived rather than
+# guessed (it was 78_000, from an assumed 1.31 inflation).
+CLIP_HTML_WARN_BYTES = GMAIL_CLIP_HTML_BYTES
+
+# What the RENDERER trims to, and the ceiling its tier-5 hard-fit re-render
+# guarantees. These are content decisions, not health-check numbers — the
+# safety gate's size tiers key off them so the gate measures the renderer's own
+# contract rather than a Gmail number it was never really testing.
+FINAL_BYTE_BUDGET = 95_000           # digest_sender's final byte-budget pass
+HARD_FIT_CEILING = 100_000           # digest_sender's tier-5 hard-fit ceiling
 
 # One kid holding this share or more of the household's items, while a sibling
 # gets zero, is the mis-attribution signature.
@@ -69,9 +91,10 @@ class Finding:
 
 
 def check_clip_size(html, user=""):
-    """Flag a rendered digest that exceeds Gmail's ~102KB clip threshold.
+    """Flag a rendered digest big enough that the reader's copy gets clipped.
 
-    Measures UTF-8 bytes (not characters) — that's what Gmail counts.
+    Measures raw-HTML UTF-8 bytes (not characters) against GMAIL_CLIP_HTML_BYTES
+    — the raw size that inflates past Gmail's on-wire limit once encoded.
     """
     size = len((html or "").encode("utf-8"))
     if size >= CLIP_HTML_WARN_BYTES:

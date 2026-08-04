@@ -254,6 +254,9 @@ def _cap_first_name(name) -> str:
 
 
 from database import Database
+from digest_qa_checks import (GMAIL_CLIP_HTML_BYTES,
+                              FINAL_BYTE_BUDGET as _FINAL_BYTE_BUDGET,
+                              HARD_FIT_CEILING as _HARD_FIT_CEILING)
 from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
@@ -2224,7 +2227,7 @@ def _closure_schedule_change_routing_enabled() -> bool:
 def _css_class_links_enabled() -> bool:
     """DIGEST_CSS_CLASS_LINKS_ENABLED — DEFAULT OFF. Bytes-per-item reduction
     (2026-08-02): laurajill.altman's real Aug 1 digest was 91,982 bytes, over
-    CLIP_HTML_WARN_BYTES=78,000, so Gmail silently truncated it unless she
+    GMAIL_CLIP_HTML_BYTES=74,200, so Gmail silently truncated it unless she
     tapped "View entire message." The digest carries no dead content to cut
     (a silent drop is the one thing this codebase must never do); the fix is
     shrinking bytes-per-existing-item instead.
@@ -3748,7 +3751,7 @@ class DigestSender:
                 print(f"[digest-bytes] "
                       f"user={self._cached_user_email or self.user_id} "
                       f"bytes={_sent_bytes} to={recipient_email}"
-                      f"{' over_clip=1' if _sent_bytes > 102000 else ''}")
+                      f"{' over_clip=1' if _sent_bytes > GMAIL_CLIP_HTML_BYTES else ''}")
             except Exception:
                 pass
 
@@ -16161,9 +16164,10 @@ class DigestSender:
             print(f"[v2 never-clip byte cap] failed, no trim: {_e}")
             return list(coming_up_capped), 0
 
-    # Final hard target for the fully-assembled email. Gmail clips at ~102KB
-    # including headers; 95KB of body leaves real headroom.
-    FINAL_BYTE_BUDGET = 95000
+    # Final hard target for the fully-assembled email. Defined once in
+    # digest_qa_checks so the pre-send gate's MAJOR tier measures this exact
+    # contract instead of a second copy of the number.
+    FINAL_BYTE_BUDGET = _FINAL_BYTE_BUDGET
 
     def _v2_enforce_final_byte_budget(self, html_out, la_rows, budget=None,
                                       tw_rows=None, gs_rows=None):
@@ -16439,10 +16443,10 @@ class DigestSender:
                   f"original): {_cm_e}")
             return html_out
 
-    # Hard-fit ships strictly under Gmail's ~102KB clip with a comfortable
-    # margin so the safety gate's gmail_clip (catastrophic at 102,000 bytes)
-    # can never fire on a hard-fit render.
-    HARD_FIT_CEILING = 100_000
+    # The ceiling tier-5 hard-fit guarantees. Defined once in digest_qa_checks;
+    # the safety gate's CATASTROPHIC tier reads the same constant, so a
+    # successful hard-fit render can never fire it.
+    HARD_FIT_CEILING = _HARD_FIT_CEILING
 
     def _v2_hard_fit_rerender_if_needed(self, html_out, parsed_data,
                                         email_count):
