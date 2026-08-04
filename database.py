@@ -4483,6 +4483,11 @@ class Database:
         'sms_moments',
         'connect_tokens',
         'judge_shadow_results',
+        # --- added 2026-08-04 B1 pre-flip cleanup gap (render_manifest rows
+        # persist title/child/source_email_id per row; scan_dispositions
+        # persists sender/subject) ---
+        'render_manifests',
+        'scan_dispositions',
     ]
 
     def delete_user(self, user_id: str) -> bool:
