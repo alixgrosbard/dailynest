@@ -30215,6 +30215,10 @@ def _grade_regrade_context(kids):
                 'grade_now': g or '', 'grade_int': c.get('grade'),
                 'grade_advanced_at': c.get('grade_advanced_at') or '',
                 'school': (c.get('school') or '')}
+    # Same namelist the parse path uses, so the replay judges rows the way a
+    # live send would (grade-less kids visible to the named-kid fail-open).
+    from grade_utils import include_gradeless_kid_names
+    include_gradeless_kid_names(kid_grades, kids or [])
     return reg, kid_grades, kid_schools, meta
 
 
@@ -37756,6 +37760,15 @@ _KNOWN_FLAGS = (
     #      for a demotion the parser still performs.
     ('FAMILY_CATCH_ALL_DEMOTION', 'killsw', None),
     ('GRADE_GUARD_NAMED_FAILOPEN', 'killsw', None),
+    # Default OFF (grade_utils._namelist_full_enabled). The four sites that build
+    # the guard's name->grade map filtered with `if g:`, so a kid with NO grade
+    # on file was ABSENT from it — invisible to the fail-open above, and her own
+    # rows were judged against a sibling's grade and hidden (30 of 93 live
+    # grade_mismatch hides on 2 accounts flip to keep; 0 new hides). ON, every
+    # registered name is present, mapped to '' when there is no grade — which
+    # does not normalize, so it reaches the fail-open without adding a rescue
+    # token. Chained: the namelist feeds nothing but that fail-open.
+    ('GRADE_GUARD_NAMELIST_FULL', 'bool', 'GRADE_GUARD_NAMED_FAILOPEN'),
     ('CAMP_END_DATE_GROUNDING', 'killsw', None),
     ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
     ('QUIET_COPY_DEDUPE', 'killsw', None),

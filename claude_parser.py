@@ -5444,6 +5444,11 @@ class ClaudeParser:
                     _nm = (c.get('name') or '').strip()
                     if _nm:
                         kid_grades[_nm] = g
+            # A kid with NO grade on file used to be absent from kid_grades
+            # entirely, so the named-kid fail-open could not see her and her own
+            # rows were judged against a sibling's grade. Keep-only, flagged.
+            from grade_utils import include_gradeless_kid_names
+            include_gradeless_kid_names(kid_grades, self.known_children or [])
             # Sibling-rescue school proof: name -> school (digit-grade
             # rescues require same-school; entry-program grades don't).
             kid_schools = {
@@ -6147,7 +6152,13 @@ class ClaudeParser:
             if (_reg_grades and _kid_grades
                     and not getattr(self, 'user_submitted', False)):
                 from grade_utils import (apply_grade_mismatch_guard,
+                                         include_gradeless_kid_names,
                                          stale_unconfirmed_kid_names)
+                # Grade-less kids get a name entry (mapped to '') so the
+                # named-kid fail-open can see them. Applied AFTER the gate above
+                # so the flag can never make this pass run where it didn't.
+                include_gradeless_kid_names(_kid_grades,
+                                            self.known_children or [])
                 _stale_kids = stale_unconfirmed_kid_names(
                     self.known_children or [])
                 for _key, _kind, _dst in (

@@ -3209,6 +3209,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         _nm = (_c.get('name') or '').strip()
                         if _nm:
                             _kid_grades[_nm] = _g
+                # A grade-less kid used to be absent from this map entirely, so
+                # the named-kid fail-open couldn't see her and her rows were
+                # judged against a sibling's grade. Keep-only, flagged.
+                from grade_utils import include_gradeless_kid_names
+                include_gradeless_kid_names(_kid_grades, _children)
 
                 # Imminence override REMOVED 2026-05-31. It used to resurface a
                 # dismissed milestone/registered-activity that was coming up — but
