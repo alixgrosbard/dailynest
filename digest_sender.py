@@ -2725,13 +2725,44 @@ def _unknown_label_blank_enabled() -> bool:
     parser tried and couldn't tell), distinct from an empty string, so it
     should never be dressed up as 'Family'. 'Blank beats a guessed label'
     is already the founder's policy for this branch (2026-07-26); this only
-    stops one specific input value (the literal marker 'Unknown') from
-    being coerced into the one label ('Family') that policy exists to avoid.
+    stops a NON-ANSWER from being coerced into the one label ('Family') that
+    policy exists to avoid.
     Does NOT touch a parser-asserted 'family'/'both' value — that path
     returns earlier ('family:genuine') and never reaches this flag.
+
+    SCOPE WIDENED 2026-08-03 (September simulator audit). The predicate at the
+    call site now covers empty/None as well as the literal 'Unknown'. Both are
+    the same statement — "the parser could not tell" — and scoping to the
+    marker string alone meant the eventual parser fix (emit "" per the grader
+    rubric) would have silently turned this flag back off. See the call-site
+    comment in _v2_resolve_pill.
+
+    SECOND CONSUMER, same flag (2026-08-03, review finding): the three
+    assembly-side `or 'Family'` guesses that ran BEFORE the resolver and hid
+    every blank from it. They now route through
+    DigestSender._v2_blank_child_value, gated here so the widening is
+    load-bearing when ON and the rollback is one switch when OFF. Read that
+    method's docstring for the measurement that made the gate necessary.
+
+    WHAT THIS DOES NOT DO, stated plainly so nobody re-measures it: flipping
+    this moves 0.0 points of the measured September numbers (recall 53%,
+    precision 30%, WRONG_KID=12). sim_september.py grades ev.get('child') /
+    a.get('child') — the raw PARSER field — and never calls _v2_resolve_pill.
+    This fixes the SHIPPED EMAIL only: 35 literal 'Family' pills across 116
+    rows in the five real digests sent 2026-08-03, and 188/240 live Unknown
+    pending_events + 469/469 live Unknown action_items that resolve to
+    'Family' today. The measured WRONG_KID/EXTRA_ITEM lever is the
+    family_noise kid-name immunity at family_filters.py:1413-1415, which is a
+    separate, riskier change (it can drop a real obligation) and is NOT this.
+
     Nested behind BLANK_ATTRIBUTION_ENABLED (this whole branch is a no-op
-    otherwise, so the flag matrix stays coherent). DEFAULT OFF; read at
-    call time. OFF = byte-identical (the pre-existing Family fallback)."""
+    otherwise, so the flag matrix stays coherent) — POSITIONALLY, at the call
+    site, via the early return at the `if not _blank_attribution_enabled()`
+    line. That chain is now also DECLARED in web_server._KNOWN_FLAGS so
+    /admin/flags reports it; it read as unchained until 2026-08-03, which
+    would have shown 'effective: true' for a flag governing nothing the day
+    the parent went off. DEFAULT OFF; read at call time. OFF =
+    byte-identical (the pre-existing Family fallback)."""
     v = (os.environ.get('UNKNOWN_LABEL_BLANK_ENABLED') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
 
@@ -9312,6 +9343,66 @@ class DigestSender:
             print(f"[enrollment-pill] skipped (non-fatal): {e}")
             return None
 
+    @staticmethod
+    def _v2_blank_child_value(child_name, off_value) -> str:
+        """The ONE place assembly decides what a blank `child_name` becomes on
+        its way to _v2_resolve_pill. Gated by UNKNOWN_LABEL_BLANK_ENABLED.
+
+        `off_value` is the CALLER'S OWN legacy expression, passed in verbatim,
+        because the three sites did not agree: two were `child_name or
+        'Family'` (a whitespace-only value survived as the pill) and one was
+        `(child_name or '').strip() or 'Family'`. Reproducing each site's
+        exact prior result is what makes OFF byte-identical rather than
+        approximately identical; the harmonization only happens when the flag
+        is ON, where a whitespace-only value is treated as the blank it is.
+
+        WHY THIS EXISTS (review finding 2026-08-03, blocker 1; class-coverage
+        follow-up same day). EIGHT assembly sites each carried their own
+        `or 'Family'` guess that ran BEFORE the resolver. SEVEN are live on
+        the canonical v2 render path; the eighth is dead code:
+            site A  _v2_bucket_items (actions)          aa['child'] = ... or 'Family'
+            site B  _v2_bucket_items (coming_up)         ev['child'] = ... or 'Family'
+            site D  _v2_bucket_items, today-safety EVENT re-injection
+            site E  _v2_bucket_items, today-safety ACTION re-injection
+            site F  _v2_today_safety_net (event side)
+            site G  _v2_today_safety_net (action side)
+            site H  _generate_html_v2 completeness floor
+            site C  _v2_render_needs_you_block           'child': child_name or 'Family'
+                    — DEAD IN PROD (NEEDS_YOU_ENABLED = False). Routed
+                      through this helper too, for consistency, but does NOT
+                      count toward the 7 live sites above.
+        Before this round only A and B were routed through this helper, so a
+        blank never reached _v2_resolve_pill on the other five live paths
+        (D-H), and the widened UNKNOWN_LABEL_BLANK predicate there could not
+        fire on them — the forward-compatibility claim was false as built
+        until now. As of this round all 7 live sites (plus dead site C) are
+        routed through this helper.
+
+        WHY IT IS FLAG-GATED RATHER THAN JUST DELETED. Deleting the guesses
+        outright is byte-identical on TODAY'S DATA only (prod holds 0
+        null/empty child_name rows in 9,835 all-time), not across the input
+        space. Measured on the real functions, HEAD vs this tree, with
+        UNKNOWN_LABEL_BLANK OFF: an unconditional delete moved 336 of 79,936
+        cases — because a coerced 'Family' returns early from the resolver as
+        'family:genuine', while a true blank falls into the BLANK_ATTRIBUTION
+        abstention branch, which is ALREADY ON in prod. The rows that would
+        start appearing are exactly the ones the anticipated parser fix
+        creates (emit "" instead of the marker 'Unknown'), so the delete would
+        have taken effect the moment it mattered and unsetting the flag would
+        NOT have put the pill back. Gated, the rollback is one switch across
+        the whole input space, not one switch conditional on a row count.
+
+        OFF -> `off_value`, the caller's verbatim legacy expression.
+        ON  -> '' for a blank, so the resolver sees the non-answer and owns
+               the decision; a real name is returned .strip()ed. Read at call
+               time. Fail-open to the legacy value."""
+        try:
+            if not _unknown_label_blank_enabled():
+                return off_value
+        except Exception:
+            return off_value
+        return (child_name or '').strip()
+
     def _v2_resolve_pill(self, item: dict, title: str = None):
         """CHANGE 2 — resolve the attribution pill for a row. Returns a
         (pill, title) tuple:
@@ -9372,10 +9463,30 @@ class DigestSender:
                     raw = 'Unknown'
         except Exception as _au_e:
             print(f"[adult-unlabel] pill branch skipped (non-fatal): {_au_e}")
-        # UNKNOWN_LABEL_BLANK_ENABLED: the literal stored marker 'Unknown' is a
-        # real (if absent) signal, distinct from a truly blank attribution —
-        # see _unknown_label_blank_enabled for why that distinction matters.
-        _raw_is_literal_unknown = (raw.lower() == 'unknown')
+        # UNKNOWN_LABEL_BLANK_ENABLED: "we could not tell whose this is" must
+        # not render as a confident 'Family' pill. WIDENED 2026-08-03 from
+        # `raw.lower() == 'unknown'` to ALSO cover empty/None. The narrow
+        # predicate was a trap: the parser fix this flag anticipates (emit ""
+        # instead of the literal marker 'Unknown', per the September grader's
+        # own rubric) would have SILENTLY DISARMED the flag and restored the
+        # Family pill on exactly the rows it was flipped to fix. Verified on
+        # the real function pre-change: with the flag ON, child=''/None both
+        # still returned 'Family'. Same non-answer, same abstention, whichever
+        # marker the parser happens to write. OFF is byte-identical either way
+        # (this bool is only ever read alongside the flag, three lines below).
+        # LOAD-BEARING as of 2026-08-03: of the 8 upstream assembly sites that
+        # used to coerce a blank child into the literal 'Family' BEFORE this
+        # function ran, 7 are LIVE on the canonical v2 render path and all 7
+        # are now routed through the flag-gated _v2_blank_child_value helper
+        # (_v2_bucket_items's action + coming_up normalizations, its two
+        # today-safety re-injection sites, _v2_today_safety_net's event +
+        # action sides, and _generate_html_v2's completeness floor). The 8th,
+        # the Needs-you block's action_dict, is also routed through the same
+        # helper but is DEAD IN PROD (NEEDS_YOU_ENABLED = False) and does not
+        # count toward live coverage. So with the flag ON, a blank now
+        # actually reaches this predicate on every real pipeline path, not
+        # just on a dict handed straight to this function.
+        _raw_is_literal_unknown = (not raw) or (raw.lower() == 'unknown')
         # SHADOW TELEMETRY (log-only, no flag): count what the evidence bar WOULD
         # demote — an item that currently renders a kid pill whose stamped
         # evidence is 'inferred'. Fires regardless of any flag (even in full
@@ -12440,7 +12551,11 @@ class DigestSender:
         item_html = []
         for r in rows:
             action_dict = {
-                'child': r.get('child_name') or 'Family',
+                # COERCION SITE C of 3 (see _v2_blank_child_value): the
+                # `or 'Family'` guess that used to sit here ran BEFORE
+                # _v2_resolve_pill and hid every blank from it.
+                'child': self._v2_blank_child_value(
+                    r.get('child_name'), r.get('child_name') or 'Family'),
                 'task': r.get('task') or '',
                 'deadline': r.get('deadline') or '',
                 'gmail_id': r.get('source_email_id') or '',
@@ -13995,8 +14110,17 @@ class DigestSender:
             # to-do rendered TWICE (its event twin was kid-attributed, so the
             # cross-bin same-email dedup refused the 'family' vs 'julian'
             # merge). 2026-06-12.
+            # COERCION SITE A of 3 (see _v2_blank_child_value): the mirror
+            # from child_name is the fix that comment describes; the
+            # `or 'Family'` TAIL was a separate guess that hid a blank from
+            # _v2_resolve_pill. aa is already a dict() copy, so nothing
+            # stored is touched.
             if not (aa.get('child') or '').strip():
-                aa['child'] = (aa.get('child_name') or '').strip() or 'Family'
+                aa['child'] = self._v2_blank_child_value(
+                    aa.get('child_name'),
+                    (aa.get('child_name') or '').strip() or 'Family')
+                if not aa['child']:
+                    aa['child_name'] = ''
             actions.append(aa)
         for b in parsed_data.get('items_to_bring', []) or []:
             if not (b.get('item') or '').strip():
@@ -14273,6 +14397,13 @@ class DigestSender:
                     continue
                 if _sc_near:
                     # Belongs in the red-flag block, not the event list.
+                    # NOT routed through _v2_blank_child_value / _v2_resolve_pill
+                    # on purpose: the schedule-change box renders its own label
+                    # directly from this dict's 'child' key at the two render
+                    # sites (~17784, ~18627), never through the resolver. A
+                    # blank here is not the same bug class as the resolver
+                    # sites — leave this 'or Family' as-is; do not "fix" it by
+                    # routing it through the helper.
                     schedule_changes.append({
                         'change': cu.get('title') or '',
                         'date': _sc_d,
@@ -14288,7 +14419,12 @@ class DigestSender:
             if 'date' not in ev or not ev.get('date'):
                 ev['date'] = cu.get('start_time') or ''
             if 'child' not in ev or not ev.get('child'):
-                ev['child'] = cu.get('child_name') or 'Family'
+                # COERCION SITE B of 3 — see _v2_blank_child_value. Same guess,
+                # same class, on the DB-loaded pending_events side.
+                ev['child'] = self._v2_blank_child_value(
+                    cu.get('child_name'), cu.get('child_name') or 'Family')
+                if not ev['child']:
+                    ev['child_name'] = ''
             if 'gmail_id' not in ev or not ev.get('gmail_id'):
                 ev['gmail_id'] = cu.get('source_email_id') or ''
             if 'end_date' not in ev:
@@ -14663,7 +14799,10 @@ class DigestSender:
                             continue
                         ev = dict(_row)
                         ev['date'] = _row.get('start_time') or today_str
-                        ev['child'] = _row.get('child_name') or 'Family'
+                        # UNKNOWN_LABEL_BLANK_ENABLED: coercion site D. Verbatim
+                        # off_value preserves the legacy expression byte-for-byte.
+                        ev['child'] = self._v2_blank_child_value(
+                            _row.get('child_name'), _row.get('child_name') or 'Family')
                         ev['gmail_id'] = _row.get('source_email_id') or ''
                         ev['end_date'] = _row.get('end_time')
                         if _has_passed_today(ev.get('date')):
@@ -14719,7 +14858,11 @@ class DigestSender:
                             'task': _row.get('task') or '',
                             'deadline': _row.get('deadline') or '',
                             'urgency': _row.get('urgency') or 'low',
-                            'child': _row.get('child_name') or 'Family',
+                            # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
+                            # Verbatim off_value preserves the legacy expression
+                            # byte-for-byte.
+                            'child': self._v2_blank_child_value(
+                                _row.get('child_name'), _row.get('child_name') or 'Family'),
                             'gmail_id': _row.get('source_email_id') or '',
                             'source_subject_full': _row.get('source_subject') or '',
                             '_action_id': aid,
@@ -19326,7 +19469,12 @@ class DigestSender:
             for e in ev:
                 x = dict(e)
                 x.setdefault('date', e.get('start_time') or '')
-                x.setdefault('child', e.get('child_name') or 'Family')
+                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site F. Compute first —
+                # setdefault's 2nd arg is evaluated eagerly regardless, so this
+                # is semantically identical to inlining the call, but computing
+                # it separately keeps the verbatim off_value legible.
+                x.setdefault('child', self._v2_blank_child_value(
+                    e.get('child_name'), e.get('child_name') or 'Family'))
                 x.setdefault('gmail_id', e.get('source_email_id') or '')
                 if _key(x) in seen:
                     continue
@@ -19336,7 +19484,12 @@ class DigestSender:
             for a in ac:
                 x = dict(a)
                 x.setdefault('deadline', a.get('deadline') or '')
-                x.setdefault('child', a.get('child_name') or 'Family')
+                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site G. Compute first —
+                # setdefault's 2nd arg is evaluated eagerly regardless, so this
+                # is semantically identical to inlining the call, but computing
+                # it separately keeps the verbatim off_value legible.
+                x.setdefault('child', self._v2_blank_child_value(
+                    a.get('child_name'), a.get('child_name') or 'Family'))
                 x.setdefault('task', a.get('task') or a.get('item') or '')
                 x.setdefault('_action_id', a.get('item_id') or '')
                 x.setdefault('gmail_id', a.get('source_email_id') or '')
@@ -20872,7 +21025,12 @@ class DigestSender:
                     continue
                 _cf_ev = dict(_cu)
                 _cf_ev.setdefault('date', _cu.get('start_time') or '')
-                _cf_ev.setdefault('child', _cu.get('child_name') or 'Family')
+                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site H. Compute first —
+                # setdefault's 2nd arg is evaluated eagerly regardless, so this
+                # is semantically identical to inlining the call, but computing
+                # it separately keeps the verbatim off_value legible.
+                _cf_ev.setdefault('child', self._v2_blank_child_value(
+                    _cu.get('child_name'), _cu.get('child_name') or 'Family'))
                 _cf_ev.setdefault('gmail_id', _cu.get('source_email_id') or '')
                 _key = _cf_key(_cf_ev)
                 if _cf_already(*_key):
