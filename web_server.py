@@ -37384,6 +37384,14 @@ _KNOWN_FLAGS = (
     # deletion_flow.deletion_flow_enabled or the readout lies.
     ('DELETION_FLOW_ENABLED', 'killsw', None),
     ('PRESEND_AUTOFIX_ENABLED', 'bool', None),
+    # Default OFF (digest_autofix._hard_truncation_only_enabled). The truncation
+    # auto-fix acts ONLY on hard evidence of a cut (trailing dash, unresolved
+    # '-- frag' tail), never on the _DANGLING function-word rule, which contains
+    # real title words and was amputating COMPLETE titles ("First art class" ->
+    # "First art...", 93 live firings / 27 accounts in 30 days). Detection is
+    # unchanged; only what the fixer may ACT on is narrowed. Chained: the fixer
+    # is unreachable when pre-send auto-fix is off.
+    ('AUTOFIX_TRUNCATION_HARD_ONLY', 'bool', 'PRESEND_AUTOFIX_ENABLED'),
     # judge cost levers (2026-07-30). Independent, both default OFF:
     # exact-input verdict re-use, and the measurement-only Haiku shadow
     # (judgment_layer.py; report at /admin/judge-shadow/report).

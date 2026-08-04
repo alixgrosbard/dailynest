@@ -20,6 +20,13 @@ _DANGLING = {
 _WORD = re.compile(r"[A-Za-z']+")
 _TERMINAL = (".", "!", "?", ")", "\"", "'")
 
+# The two rules below are EVIDENCE of a real cut (a dash or a stub left behind by
+# the cut itself), as opposed to the dangling-word rule, which is suspicion about
+# a text that may well be complete. Named here so looks_truncated() and
+# has_hard_truncation_evidence() read the same definition.
+_TRAILING_DASH = ("-", "—", "–", "--")
+_UNRESOLVED_FRAG_RE = re.compile(r"--\s+\w+\s+(\w{1,3})$")
+
 # A text ENDING on a date / time / $ amount / bare number is COMPLETE, even when
 # its last ALPHABETIC word is a preposition ("...Central on 7/14/2026",
 # "...pickup in room 12", "...drop-off before 11:00 a.m."). Anchored to the end
@@ -51,7 +58,7 @@ def looks_truncated(text: str) -> bool:
     if not t:
         return False
     # 1) trailing dash / em-dash with nothing after it ("...class for Fi —")
-    if t.endswith(("-", "—", "–", "--")):
+    if t.endswith(_TRAILING_DASH):
         return True
     # A complete ending on a number/date/time/amount is NOT a truncation, even
     # when the last alphabetic word is a dangling preposition. Checked before the
@@ -64,10 +71,32 @@ def looks_truncated(text: str) -> bool:
         if words and words[-1].lower() in _DANGLING:
             return True
     # 3) "-- <shortfragment>" tail that never resolves ("offer -- just mak")
-    m = re.search(r"--\s+\w+\s+(\w{1,3})$", t)
-    if m:
+    if _UNRESOLVED_FRAG_RE.search(t):
         return True
     return False
+
+
+def has_hard_truncation_evidence(text: str) -> bool:
+    """The subset of looks_truncated()'s rules that are EVIDENCE of a real cut,
+    for callers that MUTATE text rather than merely flag it.
+
+    Rules 1 (trailing dash) and 3 (unresolved '-- frag' tail) can only be
+    produced BY a cut — no complete title ends that way. Rule 2 (the _DANGLING
+    function-word list) is suspicion, not evidence: it flags complete titles
+    whose last word happens to be on the list, which is how a real digest turned
+    'First art class' into 'First art…' and 'PYA Tackle Football Mandatory
+    Weigh-In' into '...Mandatory…' (the [A-Za-z']+ tokenizer reads the tail of a
+    hyphenated word). Detection may stay suspicious; a REPAIR that deletes a word
+    may not.
+
+    Read-only. looks_truncated() is unchanged, so the safety gate and the QA
+    checks keep flagging exactly what they flagged before."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t.endswith(_TRAILING_DASH):
+        return True
+    return bool(_UNRESOLVED_FRAG_RE.search(t))
 
 
 # Sibling dangling-word set for looks_truncated_narrative — anchored to real

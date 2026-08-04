@@ -263,6 +263,17 @@ def _fact_preserving_truncation_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _hard_truncation_only_enabled() -> bool:
+    """AUTOFIX_TRUNCATION_HARD_ONLY gate (default OFF; read at call time so a
+    Render env flip is live on the next send). ON, the truncation auto-fix only
+    DELETES a word when the text carries hard evidence of a cut (a trailing dash,
+    or an unresolved '-- frag' tail). The dangling-function-word rule stays a
+    DETECTION signal everywhere it is used and stops being an ACTION signal here.
+    Truthy = 1/true/yes/on; anything else OFF (byte-identical to today)."""
+    v = (os.environ.get('AUTOFIX_TRUNCATION_HARD_ONLY') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _trim_truncated_text(s):
     """If a text node looks cut off mid-thought (the SAME detector the gate
     flags with), trim to the last full word + an ellipsis. Leading/trailing
@@ -281,6 +292,20 @@ def _trim_truncated_text(s):
             return s
     except Exception:
         return s
+    # AUTOFIX_TRUNCATION_HARD_ONLY (default OFF, read at call time). looks_truncated
+    # also fires on rule 2, the _DANGLING function-word list, which contains real
+    # title words ("class", "bring", "wearing"). That rule is a SUSPICION, and this
+    # pass acts on it by deleting the last word — so a complete title is amputated
+    # into the exact defect this pass exists to repair ("First art class" ->
+    # "First art…", 93 live firings in 30 days). ON, we act only on the rules that
+    # are evidence of a cut. Fail-open to no-trim (never delete on an error).
+    if _hard_truncation_only_enabled():
+        try:
+            from eval.text_quality import has_hard_truncation_evidence
+            if not has_hard_truncation_evidence(core):
+                return s
+        except Exception:
+            return s
     body = _TRIM_TAIL_RE.sub('', core)
     words = body.split()
     if len(words) <= 1:

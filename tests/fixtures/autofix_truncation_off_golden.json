@@ -1,0 +1,982 @@
+{
+ "_comment": "Generated from the git HEAD (pre-AUTOFIX_TRUNCATION_HARD_ONLY) digest_autofix + eval.text_quality. See tests/test_autofix_truncation_hard_only.py.",
+ "baseline_commit": "ac479bba99616d05ec09127dc9b6acb534bed1b3",
+ "corpus_size": 72612,
+ "html_corpus_size": 6051,
+ "states": {
+  "off": {
+   "text_sha256": "97b580662cdefdb32b9119e2424e01f793d091b14a7ba8c043ceb620138ea453",
+   "html_sha256": "85e4ef4652a734de8d5183b7375dd37d6f48f685946cc737047bd3009d546e04",
+   "n_changed": 31967,
+   "changed_sample": [
+    [
+     "First art for -",
+     "First art…"
+    ],
+    [
+     " First art for -",
+     " First art…"
+    ],
+    [
+     "First art for - ",
+     "First art… "
+    ],
+    [
+     "\n      First art for -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for -",
+     "\tFirst art…"
+    ],
+    [
+     "First art for —",
+     "First art…"
+    ],
+    [
+     " First art for —",
+     " First art…"
+    ],
+    [
+     "First art for — ",
+     "First art… "
+    ],
+    [
+     "\n      First art for —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for —",
+     "\tFirst art…"
+    ],
+    [
+     "First art for –",
+     "First art…"
+    ],
+    [
+     " First art for –",
+     " First art…"
+    ],
+    [
+     "First art for – ",
+     "First art… "
+    ],
+    [
+     "\n      First art for –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for –",
+     "\tFirst art…"
+    ],
+    [
+     "First art for --",
+     "First art…"
+    ],
+    [
+     " First art for --",
+     " First art…"
+    ],
+    [
+     "First art for -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art for --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for --",
+     "\tFirst art…"
+    ],
+    [
+     "First art for -- just mak",
+     "First art for -- just…"
+    ],
+    [
+     " First art for -- just mak",
+     " First art for -- just…"
+    ],
+    [
+     "First art for -- just mak ",
+     "First art for -- just… "
+    ],
+    [
+     "\n      First art for -- just mak\n    ",
+     "\n      First art for -- just…\n    "
+    ],
+    [
+     "\tFirst art for -- just mak",
+     "\tFirst art for -- just…"
+    ],
+    [
+     "First art and -",
+     "First art…"
+    ],
+    [
+     " First art and -",
+     " First art…"
+    ],
+    [
+     "First art and - ",
+     "First art… "
+    ],
+    [
+     "\n      First art and -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and -",
+     "\tFirst art…"
+    ],
+    [
+     "First art and —",
+     "First art…"
+    ],
+    [
+     " First art and —",
+     " First art…"
+    ],
+    [
+     "First art and — ",
+     "First art… "
+    ],
+    [
+     "\n      First art and —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and —",
+     "\tFirst art…"
+    ],
+    [
+     "First art and –",
+     "First art…"
+    ],
+    [
+     " First art and –",
+     " First art…"
+    ],
+    [
+     "First art and – ",
+     "First art… "
+    ],
+    [
+     "\n      First art and –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and –",
+     "\tFirst art…"
+    ],
+    [
+     "First art and --",
+     "First art…"
+    ],
+    [
+     " First art and --",
+     " First art…"
+    ],
+    [
+     "First art and -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art and --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and --",
+     "\tFirst art…"
+    ],
+    [
+     "First art and -- just mak",
+     "First art and -- just…"
+    ],
+    [
+     " First art and -- just mak",
+     " First art and -- just…"
+    ],
+    [
+     "First art and -- just mak ",
+     "First art and -- just… "
+    ],
+    [
+     "\n      First art and -- just mak\n    ",
+     "\n      First art and -- just…\n    "
+    ],
+    [
+     "\tFirst art and -- just mak",
+     "\tFirst art and -- just…"
+    ],
+    [
+     "First art the -",
+     "First art…"
+    ],
+    [
+     " First art the -",
+     " First art…"
+    ],
+    [
+     "First art the - ",
+     "First art… "
+    ],
+    [
+     "\n      First art the -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the -",
+     "\tFirst art…"
+    ],
+    [
+     "First art the —",
+     "First art…"
+    ],
+    [
+     " First art the —",
+     " First art…"
+    ],
+    [
+     "First art the — ",
+     "First art… "
+    ],
+    [
+     "\n      First art the —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the —",
+     "\tFirst art…"
+    ],
+    [
+     "First art the –",
+     "First art…"
+    ],
+    [
+     " First art the –",
+     " First art…"
+    ],
+    [
+     "First art the – ",
+     "First art… "
+    ],
+    [
+     "\n      First art the –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the –",
+     "\tFirst art…"
+    ],
+    [
+     "First art the --",
+     "First art…"
+    ],
+    [
+     " First art the --",
+     " First art…"
+    ],
+    [
+     "First art the -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art the --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the --",
+     "\tFirst art…"
+    ],
+    [
+     "First art the -- just mak",
+     "First art the -- just…"
+    ],
+    [
+     " First art the -- just mak",
+     " First art the -- just…"
+    ],
+    [
+     "First art the -- just mak ",
+     "First art the -- just… "
+    ],
+    [
+     "\n      First art the -- just mak\n    ",
+     "\n      First art the -- just…\n    "
+    ],
+    [
+     "\tFirst art the -- just mak",
+     "\tFirst art the -- just…"
+    ],
+    [
+     "First art a -- just mak",
+     "First art a -- just…"
+    ],
+    [
+     " First art a -- just mak",
+     " First art a -- just…"
+    ],
+    [
+     "First art a -- just mak ",
+     "First art a -- just… "
+    ],
+    [
+     "\n      First art a -- just mak\n    ",
+     "\n      First art a -- just…\n    "
+    ],
+    [
+     "\tFirst art a -- just mak",
+     "\tFirst art a -- just…"
+    ],
+    [
+     "First art an --",
+     "First art…"
+    ],
+    [
+     " First art an --",
+     " First art…"
+    ],
+    [
+     "First art an -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art an --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art an --",
+     "\tFirst art…"
+    ],
+    [
+     "First art an -- just mak",
+     "First art an -- just…"
+    ],
+    [
+     " First art an -- just mak",
+     " First art an -- just…"
+    ],
+    [
+     "First art an -- just mak ",
+     "First art an -- just… "
+    ],
+    [
+     "\n      First art an -- just mak\n    ",
+     "\n      First art an -- just…\n    "
+    ],
+    [
+     "\tFirst art an -- just mak",
+     "\tFirst art an -- just…"
+    ],
+    [
+     "First art with -",
+     "First art…"
+    ],
+    [
+     " First art with -",
+     " First art…"
+    ],
+    [
+     "First art with - ",
+     "First art… "
+    ],
+    [
+     "\n      First art with -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with -",
+     "\tFirst art…"
+    ],
+    [
+     "First art with —",
+     "First art…"
+    ],
+    [
+     " First art with —",
+     " First art…"
+    ],
+    [
+     "First art with — ",
+     "First art… "
+    ],
+    [
+     "\n      First art with —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with —",
+     "\tFirst art…"
+    ],
+    [
+     "First art with –",
+     "First art…"
+    ],
+    [
+     " First art with –",
+     " First art…"
+    ],
+    [
+     "First art with – ",
+     "First art… "
+    ],
+    [
+     "\n      First art with –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with –",
+     "\tFirst art…"
+    ],
+    [
+     "First art with --",
+     "First art…"
+    ],
+    [
+     " First art with --",
+     " First art…"
+    ],
+    [
+     "First art with -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art with --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with --",
+     "\tFirst art…"
+    ],
+    [
+     "First art with-",
+     "First art…"
+    ],
+    [
+     " First art with-",
+     " First art…"
+    ],
+    [
+     "First art with- ",
+     "First art… "
+    ],
+    [
+     "\n      First art with-\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with-",
+     "\tFirst art…"
+    ],
+    [
+     "First art with—",
+     "First art…"
+    ],
+    [
+     " First art with—",
+     " First art…"
+    ],
+    [
+     "First art with— ",
+     "First art… "
+    ],
+    [
+     "\n      First art with—\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with—",
+     "\tFirst art…"
+    ]
+   ]
+  },
+  "on": {
+   "text_sha256": "97b580662cdefdb32b9119e2424e01f793d091b14a7ba8c043ceb620138ea453",
+   "html_sha256": "85e4ef4652a734de8d5183b7375dd37d6f48f685946cc737047bd3009d546e04",
+   "n_changed": 31967,
+   "changed_sample": [
+    [
+     "First art for -",
+     "First art…"
+    ],
+    [
+     " First art for -",
+     " First art…"
+    ],
+    [
+     "First art for - ",
+     "First art… "
+    ],
+    [
+     "\n      First art for -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for -",
+     "\tFirst art…"
+    ],
+    [
+     "First art for —",
+     "First art…"
+    ],
+    [
+     " First art for —",
+     " First art…"
+    ],
+    [
+     "First art for — ",
+     "First art… "
+    ],
+    [
+     "\n      First art for —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for —",
+     "\tFirst art…"
+    ],
+    [
+     "First art for –",
+     "First art…"
+    ],
+    [
+     " First art for –",
+     " First art…"
+    ],
+    [
+     "First art for – ",
+     "First art… "
+    ],
+    [
+     "\n      First art for –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for –",
+     "\tFirst art…"
+    ],
+    [
+     "First art for --",
+     "First art…"
+    ],
+    [
+     " First art for --",
+     " First art…"
+    ],
+    [
+     "First art for -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art for --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art for --",
+     "\tFirst art…"
+    ],
+    [
+     "First art for -- just mak",
+     "First art for -- just…"
+    ],
+    [
+     " First art for -- just mak",
+     " First art for -- just…"
+    ],
+    [
+     "First art for -- just mak ",
+     "First art for -- just… "
+    ],
+    [
+     "\n      First art for -- just mak\n    ",
+     "\n      First art for -- just…\n    "
+    ],
+    [
+     "\tFirst art for -- just mak",
+     "\tFirst art for -- just…"
+    ],
+    [
+     "First art and -",
+     "First art…"
+    ],
+    [
+     " First art and -",
+     " First art…"
+    ],
+    [
+     "First art and - ",
+     "First art… "
+    ],
+    [
+     "\n      First art and -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and -",
+     "\tFirst art…"
+    ],
+    [
+     "First art and —",
+     "First art…"
+    ],
+    [
+     " First art and —",
+     " First art…"
+    ],
+    [
+     "First art and — ",
+     "First art… "
+    ],
+    [
+     "\n      First art and —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and —",
+     "\tFirst art…"
+    ],
+    [
+     "First art and –",
+     "First art…"
+    ],
+    [
+     " First art and –",
+     " First art…"
+    ],
+    [
+     "First art and – ",
+     "First art… "
+    ],
+    [
+     "\n      First art and –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and –",
+     "\tFirst art…"
+    ],
+    [
+     "First art and --",
+     "First art…"
+    ],
+    [
+     " First art and --",
+     " First art…"
+    ],
+    [
+     "First art and -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art and --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art and --",
+     "\tFirst art…"
+    ],
+    [
+     "First art and -- just mak",
+     "First art and -- just…"
+    ],
+    [
+     " First art and -- just mak",
+     " First art and -- just…"
+    ],
+    [
+     "First art and -- just mak ",
+     "First art and -- just… "
+    ],
+    [
+     "\n      First art and -- just mak\n    ",
+     "\n      First art and -- just…\n    "
+    ],
+    [
+     "\tFirst art and -- just mak",
+     "\tFirst art and -- just…"
+    ],
+    [
+     "First art the -",
+     "First art…"
+    ],
+    [
+     " First art the -",
+     " First art…"
+    ],
+    [
+     "First art the - ",
+     "First art… "
+    ],
+    [
+     "\n      First art the -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the -",
+     "\tFirst art…"
+    ],
+    [
+     "First art the —",
+     "First art…"
+    ],
+    [
+     " First art the —",
+     " First art…"
+    ],
+    [
+     "First art the — ",
+     "First art… "
+    ],
+    [
+     "\n      First art the —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the —",
+     "\tFirst art…"
+    ],
+    [
+     "First art the –",
+     "First art…"
+    ],
+    [
+     " First art the –",
+     " First art…"
+    ],
+    [
+     "First art the – ",
+     "First art… "
+    ],
+    [
+     "\n      First art the –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the –",
+     "\tFirst art…"
+    ],
+    [
+     "First art the --",
+     "First art…"
+    ],
+    [
+     " First art the --",
+     " First art…"
+    ],
+    [
+     "First art the -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art the --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art the --",
+     "\tFirst art…"
+    ],
+    [
+     "First art the -- just mak",
+     "First art the -- just…"
+    ],
+    [
+     " First art the -- just mak",
+     " First art the -- just…"
+    ],
+    [
+     "First art the -- just mak ",
+     "First art the -- just… "
+    ],
+    [
+     "\n      First art the -- just mak\n    ",
+     "\n      First art the -- just…\n    "
+    ],
+    [
+     "\tFirst art the -- just mak",
+     "\tFirst art the -- just…"
+    ],
+    [
+     "First art a -- just mak",
+     "First art a -- just…"
+    ],
+    [
+     " First art a -- just mak",
+     " First art a -- just…"
+    ],
+    [
+     "First art a -- just mak ",
+     "First art a -- just… "
+    ],
+    [
+     "\n      First art a -- just mak\n    ",
+     "\n      First art a -- just…\n    "
+    ],
+    [
+     "\tFirst art a -- just mak",
+     "\tFirst art a -- just…"
+    ],
+    [
+     "First art an --",
+     "First art…"
+    ],
+    [
+     " First art an --",
+     " First art…"
+    ],
+    [
+     "First art an -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art an --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art an --",
+     "\tFirst art…"
+    ],
+    [
+     "First art an -- just mak",
+     "First art an -- just…"
+    ],
+    [
+     " First art an -- just mak",
+     " First art an -- just…"
+    ],
+    [
+     "First art an -- just mak ",
+     "First art an -- just… "
+    ],
+    [
+     "\n      First art an -- just mak\n    ",
+     "\n      First art an -- just…\n    "
+    ],
+    [
+     "\tFirst art an -- just mak",
+     "\tFirst art an -- just…"
+    ],
+    [
+     "First art with -",
+     "First art…"
+    ],
+    [
+     " First art with -",
+     " First art…"
+    ],
+    [
+     "First art with - ",
+     "First art… "
+    ],
+    [
+     "\n      First art with -\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with -",
+     "\tFirst art…"
+    ],
+    [
+     "First art with —",
+     "First art…"
+    ],
+    [
+     " First art with —",
+     " First art…"
+    ],
+    [
+     "First art with — ",
+     "First art… "
+    ],
+    [
+     "\n      First art with —\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with —",
+     "\tFirst art…"
+    ],
+    [
+     "First art with –",
+     "First art…"
+    ],
+    [
+     " First art with –",
+     " First art…"
+    ],
+    [
+     "First art with – ",
+     "First art… "
+    ],
+    [
+     "\n      First art with –\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with –",
+     "\tFirst art…"
+    ],
+    [
+     "First art with --",
+     "First art…"
+    ],
+    [
+     " First art with --",
+     " First art…"
+    ],
+    [
+     "First art with -- ",
+     "First art… "
+    ],
+    [
+     "\n      First art with --\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with --",
+     "\tFirst art…"
+    ],
+    [
+     "First art with-",
+     "First art…"
+    ],
+    [
+     " First art with-",
+     " First art…"
+    ],
+    [
+     "First art with- ",
+     "First art… "
+    ],
+    [
+     "\n      First art with-\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with-",
+     "\tFirst art…"
+    ],
+    [
+     "First art with—",
+     "First art…"
+    ],
+    [
+     " First art with—",
+     " First art…"
+    ],
+    [
+     "First art with— ",
+     "First art… "
+    ],
+    [
+     "\n      First art with—\n    ",
+     "\n      First art…\n    "
+    ],
+    [
+     "\tFirst art with—",
+     "\tFirst art…"
+    ]
+   ]
+  }
+ }
+}
