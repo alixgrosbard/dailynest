@@ -5424,16 +5424,23 @@ class PostgresDatabase:
             print(f"[DB] mark_reauth_required failed: {e}")
             return False
 
-    def clear_reauth(self, user_id: str):
-        """Clear BOTH reauth columns on a successful re-auth. Idempotent;
+    def clear_reauth(self, user_id: str, keep_email_stamp: bool = False):
+        """Clear the reauth pause. keep_email_stamp=True is the ADMIN unpause
+        (does not re-arm the one-per-episode customer email — see the SQLite
+        twin for the 2026-08-03 4-emails-in-30-minutes incident). Idempotent;
         never raises."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    "UPDATE users SET reauth_required_at = NULL, "
-                    "reauth_email_sent_at = NULL WHERE id = %s",
-                    (user_id,))
+                if keep_email_stamp:
+                    cursor.execute(
+                        "UPDATE users SET reauth_required_at = NULL "
+                        "WHERE id = %s", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET reauth_required_at = NULL, "
+                        "reauth_email_sent_at = NULL WHERE id = %s",
+                        (user_id,))
         except Exception as e:
             print(f"[DB] clear_reauth failed: {e}")
 

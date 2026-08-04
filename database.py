@@ -14781,16 +14781,33 @@ class Database:
             print(f"[DB] mark_reauth_required failed: {e}")
             return False
 
-    def clear_reauth(self, user_id: str):
-        """Clear BOTH reauth columns on a successful re-auth so the user resumes
-        and a FUTURE revocation can re-pause + re-send. Idempotent; never raises."""
+    def clear_reauth(self, user_id: str, keep_email_stamp: bool = False):
+        """Clear the reauth pause. Two callers, two meanings:
+
+        - A REAL reconnect (OAuth callback): default — clear BOTH columns so
+          the user resumes and a FUTURE revocation starts a fresh episode
+          (re-pause + one new email).
+        - The ADMIN unpause (/admin/reauth/clear): keep_email_stamp=True.
+          2026-08-03 incident: admin-clearing a customer whose token was STILL
+          dead wiped the one-per-episode email stamp, the next sweep
+          re-detected the dead token, and the customer (a 2-day-old signup)
+          got the same reconnect email 4 times in 30 minutes. The unpause must
+          not re-arm a customer-facing send; if the token is still dead, the
+          same episode continues and the customer was already told once.
+
+        Idempotent; never raises."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    "UPDATE users SET reauth_required_at = NULL, "
-                    "reauth_email_sent_at = NULL WHERE id = ?",
-                    (user_id,))
+                if keep_email_stamp:
+                    cursor.execute(
+                        "UPDATE users SET reauth_required_at = NULL "
+                        "WHERE id = ?", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET reauth_required_at = NULL, "
+                        "reauth_email_sent_at = NULL WHERE id = ?",
+                        (user_id,))
                 conn.commit()
         except Exception as e:
             print(f"[DB] clear_reauth failed: {e}")

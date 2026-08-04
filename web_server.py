@@ -18535,6 +18535,15 @@ def admin_preview_reauth():
     from email_service import send_reauth_reconnect_email
     db = Database()
     user = db.get_user_by_email(to)
+    # 2026-08-03: a preview was pointed at a REAL customer's address during
+    # debugging, adding a duplicate reconnect email to his inbox. Preview is
+    # for QA-ing the template, not for messaging customers: refuse any address
+    # that belongs to a customer row unless &live=1 is passed deliberately.
+    _notify = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').lower()
+    if (user and to.lower() != _notify
+            and request.args.get('live') != '1'):
+        return {'error': f'{to} is a real customer. Preview to your own '
+                         f'address, or pass &live=1 to send anyway.'}, 400
     name = (user.get('display_name') if user else '') or ''
     try:
         send_reauth_reconnect_email(to, name)
@@ -18561,7 +18570,11 @@ def admin_reauth_clear():
     if not user:
         return {'error': f'no user for {email}'}, 404
     uid = user['id']
-    db.clear_reauth(uid)
+    # keep_email_stamp: the admin unpause must NOT re-arm the one-per-episode
+    # reconnect email. 2026-08-03: clearing a customer whose token was still
+    # dead wiped the stamp and the sweep re-sent the same email 4x in 30 min.
+    # A REAL reconnect (auth.py OAuth callback) still clears both columns.
+    db.clear_reauth(uid, keep_email_stamp=True)
     resumed = False
     try:
         if hasattr(app, '_scheduler') and app._scheduler:
