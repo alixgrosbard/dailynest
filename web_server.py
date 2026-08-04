@@ -37949,6 +37949,21 @@ _KNOWN_FLAGS = (
     # There is no execute path in the code at all, so this flag governs
     # visibility of a report and nothing else.
     ('RETRO_REPLAY_ENABLED', 'bool', None),
+    # B1 phases 0-1 (2026-08-04), both default OFF, read at call time, both
+    # ship dark. Not chained to each other — independent instruments.
+    #   RENDER_MANIFEST_ENABLED — digest_sender stamps every emitted
+    #     operational row with a <!--dn-mf:KEY--> comment and persists one
+    #     render_manifests row per send attempt (conservation over the FINAL
+    #     html: dropped_after_emit vs untraced_rows; held digests persist
+    #     status='held'; quiet-start sends persist an explicit zero-row
+    #     manifest). OFF = zero markers, zero writes, byte-identical HTML.
+    #     Read: /admin/manifest/status. See render_manifest.py.
+    #   SCAN_DISPOSITIONS_ENABLED — smart_scanner appends every scan verdict
+    #     (INCLUDING drops) to the append-only scan_dispositions ledger.
+    #     ALSO allowlisted to weekly_number.CONSENTED_ACCOUNTS at the write
+    #     site, so the flag alone never widens the audience.
+    ('RENDER_MANIFEST_ENABLED', 'bool', None),
+    ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
 )
 
 
@@ -38021,6 +38036,38 @@ def admin_flags():
                    'effective_value reads "none (killed by X)" when the '
                    'kill switch it is chained to is off')
     return out
+
+
+@app.route('/admin/manifest/status')
+def admin_manifest_status():
+    """READ-ONLY: the last N render_manifests rows (B1 phase 1) — per send
+    attempt: user, local date, row counts, dropped_after_emit vs
+    untraced_rows, conservation_ok, and sent/held status. Empty until
+    RENDER_MANIFEST_ENABLED is flipped; untraced_rows > 0 anywhere is the
+    defect signal this instrument exists to surface.
+
+    Usage: /admin/manifest/status?key=...&limit=30   (limit 1-200)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        limit = max(1, min(int(request.args.get('limit', '30')), 200))
+    except (TypeError, ValueError):
+        limit = 30
+    db = Database()
+    rows = db.get_recent_render_manifests(limit=limit)
+    for r in rows:
+        r['sent_at'] = str(r.get('sent_at') or '')
+        r['conservation_ok'] = bool(r.get('conservation_ok'))
+    return {
+        'count': len(rows),
+        'flag_on': (os.environ.get('RENDER_MANIFEST_ENABLED') or '')
+                   .strip().lower() in ('1', 'true', 'yes', 'on'),
+        'manifests': rows,
+    }
 
 
 @app.route('/admin/health')

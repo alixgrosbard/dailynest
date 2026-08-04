@@ -3574,6 +3574,66 @@ class Database:
                 "ON capture_log(user_id, created_at DESC)"
             )
 
+            # scan_dispositions — B1 phase 0 drop-side disposition ledger
+            # (2026-08-04). One row per email verdict the scanner reached,
+            # INCLUDING drops, for the accounts in
+            # weekly_number.CONSENTED_ACCOUNTS only, behind
+            # SCAN_DISPOSITIONS_ENABLED (default OFF). APPEND-ONLY by design
+            # (B1 amendment B): no upsert, no unique constraint on
+            # (user_id, gmail_id) — the scanner's _capture_verdicts is rebuilt
+            # per scan, so an upsert would overwrite the ORIGINAL drop reason;
+            # query-time takes newest/oldest as needed. 90-day prune rides the
+            # write path (log_scan_dispositions_batch).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS scan_dispositions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    gmail_id TEXT,
+                    scanned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    disposition TEXT NOT NULL,
+                    reason TEXT,
+                    tier TEXT,
+                    sender TEXT,
+                    subject TEXT
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_scan_dispositions_user "
+                "ON scan_dispositions(user_id, scanned_at)"
+            )
+
+            # render_manifests — B1 phase 1 render manifest (2026-08-04). One
+            # row per digest send attempt when RENDER_MANIFEST_ENABLED is on:
+            # the operational rows the FINAL html actually carried (rows_json,
+            # joined by stable marker key), the conservation counts
+            # (dropped_after_emit = emitted-then-legitimately-removed,
+            # untraced_rows = html rows nobody recorded — the defect class),
+            # and a state_json snapshot (kids, category toggles, tz, household
+            # member ids) as the render saw them. status 'sent' rows link to
+            # digest_history via digest_history_id; 'held' rows (safety-gate
+            # holds) and quiet-start zero-row sends carry NULL there.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS render_manifests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    digest_history_id INTEGER,
+                    user_id TEXT NOT NULL,
+                    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    local_date TEXT,
+                    rows_json TEXT,
+                    state_json TEXT,
+                    html_row_count INTEGER DEFAULT 0,
+                    manifest_row_count INTEGER DEFAULT 0,
+                    dropped_after_emit INTEGER DEFAULT 0,
+                    untraced_rows INTEGER DEFAULT 0,
+                    conservation_ok INTEGER,
+                    status TEXT NOT NULL DEFAULT 'sent'
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_render_manifests_user "
+                "ON render_manifests(user_id, local_date)"
+            )
+
             # detected_camps — INBOX-BASED camp detection (2026-06-13). One row
             # per (user, sender-domain) we've inferred to be a camp the family is
             # ENROLLED in, derived from their own scanner-seen mail
@@ -8604,6 +8664,10 @@ class Database:
 
         subject is the BASE (unstamped) subject line — read back by the
         stamp-only-on-repeat threading logic. NULL for older rows.
+
+        Returns the new digest_history row id (B1 phase 1, 2026-08-04) so the
+        render-manifest persist can link its 'sent' row. Additive: existing
+        callers ignore the return value.
         """
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -8615,7 +8679,9 @@ class Database:
                 (user_id, email_count, items_extracted, content,
                  digest_state, resend_message_id, subject)
             )
+            new_id = cursor.lastrowid
             conn.commit()
+            return new_id
 
     def get_recent_digest_subjects(self, user_id: str, days: int = 7) -> list:
         """Non-null BASE subjects of this user's digests sent in the last
@@ -16266,6 +16332,79 @@ class Database:
             for user_id in {r[1] for r in rows if r[1]}:
                 self._prune_capture_log(conn, user_id)
         return len(rows)
+
+    # ---- scan_dispositions (B1 phase 0) ----
+
+    def log_scan_dispositions_batch(self, rows: List[tuple]) -> int:
+        """APPEND-ONLY batch insert into scan_dispositions. Each row is the
+        positional tuple
+            (user_id, gmail_id, disposition, reason, tier, sender, subject)
+        No upsert and no unique constraint on (user_id, gmail_id) by design
+        (B1 amendment B): the scanner's per-scan verdict dict is rebuilt every
+        scan, so an upsert would overwrite the ORIGINAL drop reason; readers
+        take newest/oldest at query time instead. The 90-day prune piggybacks
+        here (same transaction, one writer lock). Returns rows inserted."""
+        rows = [r for r in (rows or []) if r]
+        if not rows:
+            return 0
+        with self._connection() as conn:
+            conn.executemany("""
+                INSERT INTO scan_dispositions
+                    (user_id, gmail_id, disposition, reason, tier, sender, subject)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, rows)
+            for user_id in {r[0] for r in rows if r[0]}:
+                conn.execute(
+                    "DELETE FROM scan_dispositions "
+                    "WHERE user_id = ? AND scanned_at < datetime('now', '-90 days')",
+                    (user_id,))
+        return len(rows)
+
+    # ---- render_manifests (B1 phase 1) ----
+
+    def insert_render_manifest(self, user_id: str, status: str,
+                               digest_history_id=None, local_date: str = None,
+                               rows_json: str = None, state_json: str = None,
+                               html_row_count: int = 0,
+                               manifest_row_count: int = 0,
+                               dropped_after_emit: int = 0,
+                               untraced_rows: int = 0,
+                               conservation_ok: int = None):
+        """One render_manifests row per send attempt (status 'sent' | 'held').
+        Returns the new row id."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO render_manifests
+                       (user_id, status, digest_history_id, local_date,
+                        rows_json, state_json, html_row_count,
+                        manifest_row_count, dropped_after_emit,
+                        untraced_rows, conservation_ok)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, status, digest_history_id, local_date,
+                 rows_json, state_json, html_row_count, manifest_row_count,
+                 dropped_after_emit, untraced_rows, conservation_ok))
+            new_id = cursor.lastrowid
+            conn.commit()
+            return new_id
+
+    def get_recent_render_manifests(self, limit: int = 30) -> List[Dict]:
+        """Newest render_manifests rows across all users, for the read-only
+        /admin/manifest/status endpoint. Deliberately excludes rows_json /
+        state_json (bulk payloads) — counts + status only."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT rm.id, rm.user_id, u.email AS user_email,
+                          rm.digest_history_id, rm.sent_at, rm.local_date,
+                          rm.html_row_count, rm.manifest_row_count,
+                          rm.dropped_after_emit, rm.untraced_rows,
+                          rm.conservation_ok, rm.status
+                     FROM render_manifests rm
+                LEFT JOIN users u ON u.id = rm.user_id
+                 ORDER BY rm.id DESC LIMIT ?""",
+                (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
 
     def get_dropped_capture_log_since(self, hours: int = 24,
                                       limit: int = 2000) -> List[Dict]:

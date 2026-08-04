@@ -3337,6 +3337,90 @@ class DigestSender:
               + ")")
         return True
 
+    # ------------------------------------------------------------------
+    # B1 RENDER MANIFEST (phase 1, RENDER_MANIFEST_ENABLED, default OFF).
+    # Every helper below is called ONLY inside a try/except at its call
+    # site in generate_and_send — the whole emission path is fail-open and
+    # can never affect a send. OFF = None/no-op everywhere.
+    # ------------------------------------------------------------------
+
+    def _build_render_manifest(self, base_html):
+        """Set algebra over the FINAL base_html vs the per-render ledger.
+        Returns the manifest dict, or None when the flag is off."""
+        import render_manifest as _rm
+        if not _rm.manifest_enabled():
+            return None
+        recorded = list(getattr(self, '_manifest_rows', []) or [])
+        return _rm.build_manifest(recorded, base_html or '')
+
+    def _manifest_state_snapshot(self) -> dict:
+        """What the render KNEW about the household at send time: kids
+        (name, grade), category toggles, timezone, household member ids.
+        Each read fails soft independently — a partial snapshot beats
+        none, and none beats affecting the send."""
+        snap = {}
+        if not (self.db and self.user_id):
+            return snap
+        try:
+            snap['kids'] = [
+                {'name': k.get('name'), 'grade': k.get('grade')}
+                for k in (self.db.get_user_children(self.user_id) or [])]
+        except Exception as e:
+            print(f"[manifest] kids snapshot skipped (non-fatal): {e}")
+        try:
+            snap['categories'] = list(
+                self.db.get_user_content_categories(self.user_id) or [])
+        except Exception as e:
+            print(f"[manifest] categories snapshot skipped (non-fatal): {e}")
+        try:
+            u = self.db.get_user(self.user_id) or {}
+            snap['timezone'] = (u.get('timezone') or '').strip() or None
+        except Exception as e:
+            print(f"[manifest] timezone snapshot skipped (non-fatal): {e}")
+        try:
+            _, member_ids = self.db._household_user_ids(self.user_id)
+            snap['household_member_ids'] = list(member_ids or [])
+        except Exception as e:
+            print(f"[manifest] household snapshot skipped (non-fatal): {e}")
+        return snap
+
+    def _persist_render_manifest(self, manifest: dict, status: str,
+                                 digest_history_id=None):
+        """Write one render_manifests row. status: 'sent' | 'held'."""
+        if not (self.db and self.user_id) or not isinstance(manifest, dict):
+            return
+        import json as _json
+        try:
+            local_date = self._v2_now_local().strftime('%Y-%m-%d')
+        except Exception:
+            local_date = None
+        self.db.insert_render_manifest(
+            user_id=self.user_id,
+            status=status,
+            digest_history_id=digest_history_id,
+            local_date=local_date,
+            rows_json=_json.dumps(manifest.get('rows') or []),
+            state_json=_json.dumps(self._manifest_state_snapshot()),
+            html_row_count=int(manifest.get('html_row_count') or 0),
+            manifest_row_count=int(manifest.get('manifest_row_count') or 0),
+            dropped_after_emit=len(manifest.get('dropped_after_emit') or []),
+            untraced_rows=len(manifest.get('untraced_rows') or []),
+            conservation_ok=1 if manifest.get('conservation_ok') else 0)
+
+    def _persist_zero_row_manifest(self):
+        """B1 amendment A: the quiet-start email replaces an empty first
+        digest ABOVE the main manifest block, which would leave a silent
+        hole in the week. Record an explicit zero-row 'sent' manifest so
+        the record says 'we sent, and it truthfully carried zero rows'."""
+        import render_manifest as _rm
+        if not _rm.manifest_enabled():
+            return
+        self._persist_render_manifest(
+            {'rows': [], 'manifest_row_count': 0, 'html_row_count': 0,
+             'dropped_after_emit': [], 'untraced_rows': [],
+             'conservation_ok': True},
+            status='sent')
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -3439,6 +3523,15 @@ class DigestSender:
         # falls through and the ordinary digest goes out.
         try:
             if self._maybe_send_quiet_start(to_emails):
+                # B1 amendment A: this branch is a real send that returns
+                # ABOVE the manifest block below, so record an explicit
+                # zero-row manifest (flag-gated inside; fail-open) — the
+                # week's manifest record must have no silent holes.
+                try:
+                    self._persist_zero_row_manifest()
+                except Exception as _mf_err:
+                    print(f"[manifest] quiet-start persist skipped "
+                          f"(non-fatal): {_mf_err}")
                 return True
         except Exception as _qs_err:
             print(f"[quiet-start] skipped (non-fatal): {_qs_err}")
@@ -3493,6 +3586,22 @@ class DigestSender:
                 base_html, base_subject, base_text, parsed_data)
         except Exception as _contract_err:
             print(f"[contract] check skipped (non-fatal): {_contract_err}")
+
+        # B1 RENDER MANIFEST (RENDER_MANIFEST_ENABLED, default OFF, read at
+        # call time). Conservation over the FINAL base_html: keys recorded at
+        # the emit sites vs keys parsed back out of the html about to ship.
+        # Built HERE — after every base_html mutation point above (autofix,
+        # contract subtraction), above the safety gate — so a HELD digest
+        # still gets its manifest persisted (status='held') in the hold
+        # branch below, and a sent one is persisted after db.log_digest with
+        # the new row's id. Fully fail-open: any error logs and the send is
+        # untouched. OFF = _build_render_manifest returns None and nothing
+        # below writes.
+        _manifest_result = None
+        try:
+            _manifest_result = self._build_render_manifest(base_html)
+        except Exception as _mf_err:
+            print(f"[manifest] build skipped (non-fatal): {_mf_err}")
 
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
@@ -3554,6 +3663,16 @@ class DigestSender:
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
                       f"(hold_id={(_gate_verdict or {}).get('hold_id')}) — "
                       "send skipped, founder alerted")
+                # B1: a held digest still persists its manifest, marked
+                # status='held' (no digest_history row exists to link).
+                # Fail-open — a manifest error can never affect the hold.
+                try:
+                    if _manifest_result is not None:
+                        self._persist_render_manifest(
+                            _manifest_result, status='held')
+                except Exception as _mf_err:
+                    print(f"[manifest] held persist skipped "
+                          f"(non-fatal): {_mf_err}")
                 # True (not an error): the pipeline treats this run as
                 # complete so catch-up logic doesn't re-fire; the hold record
                 # + founder alert + 2h auto-rerun are the recovery surface.
@@ -3869,13 +3988,23 @@ class DigestSender:
         # resend_message_id threads webhook events (opens/bounces/
         # complaints) back to this row — best-effort, NULL when the
         # send response didn't include an id.
-        self.db.log_digest(
+        _digest_history_id = self.db.log_digest(
             email_count, items_count, base_html,
             user_id=self.user_id,
             digest_state=getattr(self, '_v2_digest_state', None),
             resend_message_id=locals().get('primary_resend_id_to_log'),
             subject=(base_subject or '').strip() or None,
         )
+        # B1: persist the 'sent' manifest, linked to the digest_history row
+        # just written via log_digest's new return value. Fail-open — the
+        # send already happened; nothing here may raise past this point.
+        try:
+            if _manifest_result is not None:
+                self._persist_render_manifest(
+                    _manifest_result, status='sent',
+                    digest_history_id=_digest_history_id)
+        except Exception as _mf_err:
+            print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         return True
 
 
@@ -8065,6 +8194,22 @@ class DigestSender:
                             else self._v2_render_event_row(it))
             finally:
                 self._v2_row_compressed = False
+            # B1 RENDER MANIFEST (default OFF): prepend a stable-key HTML
+            # comment and record (key, kind, attrs) in the per-render ledger.
+            # The marker rides the EXACT row string into every downstream
+            # sink (op-rows tracker, final_keyed, row_sink), so a later trim
+            # or contract subtraction removes the marker WITH the row — that
+            # is precisely the dropped_after_emit signal the conservation
+            # check reads. Fail-open; flag OFF = byte-identical.
+            try:
+                import render_manifest as _rm
+                _mf = getattr(self, '_manifest_rows', None)
+                if _mf is not None and row_html and _rm.manifest_enabled():
+                    _mkey = f'r{len(_mf) + 1:04d}'
+                    row_html = _rm.marker(_mkey) + row_html
+                    _mf.append((_mkey, kind, _rm.item_attrs(it)))
+            except Exception:
+                pass
             out.append(row_html)
             # Count-accuracy: record the EXACT row HTML so the subject's
             # "+ N more" can be derived from rows that actually survive into
@@ -19966,6 +20111,20 @@ class DigestSender:
                 f'<div style="font-family:Nunito,sans-serif;font-size:13px;'
                 f'line-height:1.7;color:#6a6a73;margin:0;">'
                 f'{" &middot; ".join(parts)}{details_html}</div>')
+            # B1 RENDER MANIFEST (default OFF): a General-School line is a
+            # compact 1:1 row for a real item, so it gets a manifest marker
+            # exactly like a full _emit row (see _emit). The pile's source
+            # banner line is NOT a row and stays unmarked. Fail-open; flag
+            # OFF = byte-identical.
+            try:
+                import render_manifest as _rm
+                _mf = getattr(self, '_manifest_rows', None)
+                if _mf is not None and _rm.manifest_enabled():
+                    _mkey = f'r{len(_mf) + 1:04d}'
+                    _gs_line_html = _rm.marker(_mkey) + _gs_line_html
+                    _mf.append((_mkey, 'event', _rm.item_attrs(it)))
+            except Exception:
+                pass
             lines.append(_gs_line_html)
             # Count-accuracy: a General-School line is a compact 1:1 row for a
             # real item; record it so the subject's "+N more" counts it. The
@@ -20556,6 +20715,15 @@ class DigestSender:
             'arrived': set(), 'authority_removed': set(),
             'final_keyed': [], 'surfaces': {},
         }
+
+        # B1 RENDER MANIFEST ledger (RENDER_MANIFEST_ENABLED, default OFF).
+        # Reset every render — same lifecycle as _v2_rendered_op_rows above,
+        # so a compact/hard-fit re-render recomputes from its OWN rows and
+        # the ledger always matches the html that is actually returned.
+        # Appended (key, kind, attrs) at the two emit sites (_emit and the
+        # General School _emit_line) ONLY when the flag is on; the list
+        # itself is always created so the emit sites can getattr it cheaply.
+        self._manifest_rows = []
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 

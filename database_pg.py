@@ -2918,17 +2918,25 @@ class PostgresDatabase:
     def log_digest(self, email_count: int, items_extracted: int, content: str,
                    user_id: str = None, digest_state: str = None,
                    resend_message_id: str = None, subject: str = None):
-        """Log a sent digest for history."""
+        """Log a sent digest for history.
+
+        Returns the new digest_history row id (B1 phase 1, 2026-08-04 —
+        RETURNING id, the §2.21 identity-PK idiom) so the render-manifest
+        persist can link its 'sent' row. Additive: existing callers ignore
+        the return value."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO digest_history
                    (user_id, email_count, items_extracted, digest_content,
                     digest_state, resend_message_id, subject)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
                 (user_id, email_count, items_extracted, content,
                  digest_state, resend_message_id, subject)
             )
+            row = cursor.fetchone()
+            return row[0] if row else None
 
     def get_recent_digest_subjects(self, user_id: str, days: int = 7) -> list:
         """Non-null BASE subjects of this user's digests sent in the last
@@ -6794,6 +6802,81 @@ class PostgresDatabase:
             for user_id in {r[1] for r in rows if r[1]}:
                 self._prune_capture_log(conn, user_id)
         return len(rows)
+
+    # ============ SCAN_DISPOSITIONS (B1 phase 0) ============
+
+    def log_scan_dispositions_batch(self, rows: List[tuple]) -> int:
+        """APPEND-ONLY batch insert into scan_dispositions; mirrors the
+        SQLite twin exactly (no upsert / no unique (user_id, gmail_id) by
+        design — B1 amendment B — so the original drop reason survives
+        re-scans). 90-day prune rides the write path in the same
+        transaction. Each row:
+            (user_id, gmail_id, disposition, reason, tier, sender, subject)
+
+        §2.4 catalog: datetime('now', '-90 days') ->
+        (NOW() AT TIME ZONE 'UTC') - interval '90 days'."""
+        rows = [r for r in (rows or []) if r]
+        if not rows:
+            return 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.executemany("""
+                INSERT INTO scan_dispositions
+                    (user_id, gmail_id, disposition, reason, tier, sender, subject)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, rows)
+            for user_id in {r[0] for r in rows if r[0]}:
+                cursor.execute(
+                    "DELETE FROM scan_dispositions WHERE user_id = %s "
+                    "AND scanned_at < (NOW() AT TIME ZONE 'UTC') - interval '90 days'",
+                    (user_id,))
+        return len(rows)
+
+    # ============ RENDER_MANIFESTS (B1 phase 1) ============
+
+    def insert_render_manifest(self, user_id: str, status: str,
+                               digest_history_id=None, local_date: str = None,
+                               rows_json: str = None, state_json: str = None,
+                               html_row_count: int = 0,
+                               manifest_row_count: int = 0,
+                               dropped_after_emit: int = 0,
+                               untraced_rows: int = 0,
+                               conservation_ok: int = None):
+        """One render_manifests row per send attempt (status 'sent'|'held').
+        Returns the new row id (RETURNING id — §2.21 identity PK)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO render_manifests
+                       (user_id, status, digest_history_id, local_date,
+                        rows_json, state_json, html_row_count,
+                        manifest_row_count, dropped_after_emit,
+                        untraced_rows, conservation_ok)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
+                (user_id, status, digest_history_id, local_date,
+                 rows_json, state_json, html_row_count, manifest_row_count,
+                 dropped_after_emit, untraced_rows, conservation_ok))
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def get_recent_render_manifests(self, limit: int = 30) -> List[Dict]:
+        """Newest render_manifests rows across all users, for the read-only
+        /admin/manifest/status endpoint. Excludes rows_json / state_json
+        (bulk payloads), same as the SQLite twin."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT rm.id, rm.user_id, u.email AS user_email,
+                          rm.digest_history_id, rm.sent_at, rm.local_date,
+                          rm.html_row_count, rm.manifest_row_count,
+                          rm.dropped_after_emit, rm.untraced_rows,
+                          rm.conservation_ok, rm.status
+                     FROM render_manifests rm
+                LEFT JOIN users u ON u.id = rm.user_id
+                 ORDER BY rm.id DESC LIMIT %s""",
+                (int(limit),))
+            return [dict(r) for r in cursor.fetchall()]
 
     def get_dropped_capture_log_since(self, hours: int = 24,
                                       limit: int = 2000) -> List[Dict]:

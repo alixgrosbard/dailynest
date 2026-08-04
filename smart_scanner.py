@@ -194,6 +194,18 @@ def _capture_log_enabled() -> bool:
     return raw in ('1', 'true', 'yes', 'on')
 
 
+def _scan_dispositions_enabled() -> bool:
+    """B1 phase 0 — whether the scanner ALSO appends every verdict
+    (including drops) to the scan_dispositions ledger, the drop-side feed
+    for the future grader phases. Default OFF; read at call time so a
+    Render env flip takes effect on the next scan, no redeploy. The flag
+    alone is never sufficient: the write site additionally requires the
+    user's email to be in weekly_number.CONSENTED_ACCOUNTS (consent is the
+    hard boundary — anyone else writes nothing)."""
+    raw = os.environ.get('SCAN_DISPOSITIONS_ENABLED', '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 def _source_ledger_enabled() -> bool:
     """Whether the scanner annotates each CAPTURED processed_emails row with its
     terminal disposition + winning tier (Amendment C1 source disposition
@@ -2075,6 +2087,19 @@ Return ONLY the JSON, no other text."""
                                      'AI: not kid-related', snd, subj)
             if not verdicts:
                 return 0
+            # B1 PHASE 0 — scan_dispositions ledger (SCAN_DISPOSITIONS_
+            # ENABLED, default OFF, consented accounts only). Separate table,
+            # separate flag; capture_log, its flag, and its prune are
+            # untouched (amendment C). Nested fail-open so a dispositions
+            # failure can never cost a capture_log row. NOTE: riding this
+            # flush point means CAPTURE_LOG_ENABLED=0 (the break-glass kill,
+            # default ON) also silences dispositions — both are diagnostic
+            # ledgers with this one finalized-verdict sink.
+            try:
+                self._write_scan_dispositions(verdicts)
+            except Exception as _sd_e:
+                print(f"[Scanner] scan_dispositions write failed "
+                      f"(non-fatal): {_sd_e}")
             import uuid as _uuid
             rows = []
             for eid, (verdict, tier, reason, snd, subj) in verdicts.items():
@@ -2095,6 +2120,35 @@ Return ONLY the JSON, no other text."""
             # a prior scan's verdicts.
             self._capture_verdicts = {}
             self._capture_pending_ai = {}
+
+    def _write_scan_dispositions(self, verdicts) -> int:
+        """B1 phase 0 — append this scan's FINALIZED verdicts (including
+        every drop) to scan_dispositions. APPEND-ONLY (amendment B): no
+        upsert, so the original drop reason from an earlier scan is never
+        overwritten by a re-scan; readers pick newest/oldest at query time.
+
+        Two gates, both required: SCAN_DISPOSITIONS_ENABLED (default OFF,
+        read at call time) AND the user's email is in
+        weekly_number.CONSENTED_ACCOUNTS — the same hard consent boundary
+        the weekly number instrument uses. A non-consented account writes
+        NOTHING, flag or no flag. Fail-open at the call site; returns rows
+        written (0 on any gate)."""
+        if not _scan_dispositions_enabled():
+            return 0
+        if not (self.user_id and self.db):
+            return 0
+        from weekly_number import CONSENTED_ACCOUNTS
+        email = ((self.db.get_user(self.user_id) or {}).get('email')
+                 or '').strip().lower()
+        if email not in CONSENTED_ACCOUNTS:
+            return 0
+        rows = []
+        for eid, (verdict, tier, reason, snd, subj) in (verdicts or {}).items():
+            rows.append((self.user_id, eid, verdict, reason, tier,
+                         (snd or None), (subj or None)))
+        if not rows:
+            return 0
+        return self.db.log_scan_dispositions_batch(rows)
 
     @staticmethod
     def _is_camp_sender(sender: str) -> bool:
