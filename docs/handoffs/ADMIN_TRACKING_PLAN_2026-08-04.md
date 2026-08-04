@@ -28,11 +28,13 @@
 
 ## Piece 2: SMS signup tracking
 
-**Two distinct populations — do not conflate them:**
-- `users.sms_opted_in_at IS NOT NULL` — completed the real carrier-compliant opt-in (settings form).
-- `texting_beta_requests` rows — asked for texting during onboarding (pre-pilot request queue; email+phone, may not have a user row match on email).
+**The real opt-in is one thing:** `users.sms_opted_in_at IS NOT NULL` (the carrier-compliant form at /settings/account#sms-optin). Sends gate on it exclusively (verified in sms_moments.py). That's the number the card shows.
 
-**Build:** one card, two numbers ("Opted in: N / Requested during signup: M"), linking to a `/admin/sms-signups?key=...` table: email, phone last-4 only (never render full numbers on an admin page), which path, when. Flag rows that appear in `texting_beta_requests` but have no `sms_opted_in_at` — those are people who ASKED and were never activated; that's her follow-up list.
+**FIRST, run one prod query:** `SELECT COUNT(*) FROM texting_beta_requests`. That table was written by the public /texting page and by an old onboarding text-reminders box (removed 2026-08-03 in the onboarding split). Rows there never converted to a real opt-in — nothing reads them for sends. The founder was told "there are two populations"; she rightly pushed back that there's one opt-in. Both true: one OPT-IN, but possibly a stranded request queue.
+- If the count is 0 (or only founder test rows): build a single-number card, delete the two-population framing, done.
+- If it's non-zero with real customers: those people typed a number expecting texts and never got any. Surface them as a follow-up list (email, phone last-4, when) and tell the founder the count before building anything fancier.
+
+**Build:** card on /admin ("Texting: N opted in"), linking to `/admin/sms-signups?key=...` — email, phone last-4 only (never render full numbers on an admin page), opted-in date. Plus the stranded-requests list only per the query above.
 
 ## Piece 3: Alert cleanup (the false/misleading ones)
 
