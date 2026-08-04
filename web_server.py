@@ -31996,6 +31996,203 @@ def admin_family_noise_replay():
     }
 
 
+def _retro_replay_enabled() -> bool:
+    """RETRO_REPLAY_ENABLED — default OFF, read at call time. Fail-closed."""
+    try:
+        return (os.environ.get('RETRO_REPLAY_ENABLED', '') or '') \
+            .strip().lower() in ('1', 'true', 'yes', 'on')
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+# Total rows this endpoint will pull across all accounts. The real population is
+# ~40; this is not a paging knob, it is a guard against a query going wrong.
+_RETRO_REPLAY_MAX_ROWS = 500
+
+
+@app.route('/admin/retro-replay')
+def admin_retro_replay():
+    """READ-ONLY, REPORT-ONLY: which currently-hidden `family_noise` rows the
+    CURRENT rules would no longer hide.
+
+    WHY: every content filter runs at PARSE time and never re-judges a stored
+    row, so a fix repairs nothing already hidden. The family_noise guard only
+    ever RUNS on rows we failed to attribute, so when attribution later improves
+    for that row the hide's own precondition is gone — the guard's admission
+    test says those were never its to hide.
+
+    THERE IS NO EXECUTE PATH, deliberately. `&execute=1` is accepted only so it
+    can be REFUSED loudly; no code below can write. Un-hiding is a founder-
+    reviewed decision on this report's output, not something this route does.
+
+    `reason` accepts ONLY `family_noise`. grade_mismatch has its own repair at
+    /admin/grade-rescue-sweep?mode=regrade and is not duplicated here.
+
+    PARENT DECISIONS ARE FINAL and are enforced in SQL, not in Python: a row
+    with dismissed_at or user_unhidden_at set never reaches the per-row logic.
+
+    Usage:
+      /admin/retro-replay?key=...&reason=family_noise
+      ... &user=<email>      one account
+      ... &include_past=1    also report rows whose date has passed
+      ... &limit=N           lower the row cap (default/max 500)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    if not _retro_replay_enabled():
+        return {'error': 'not found'}, 404
+    # Checked BEFORE anything else so an execute attempt is refused whatever
+    # else the caller asked for.
+    if (request.args.get('execute') or '').strip():
+        return {'error': 'family_noise is report-only, no execute path exists'}, 400
+    reason = (request.args.get('reason') or '').strip().lower()
+    if reason != 'family_noise':
+        return {'error': "reason must be 'family_noise'; grade_mismatch is "
+                         "handled by /admin/grade-rescue-sweep?mode=regrade"}, 400
+    import sqlite3
+    from family_filters import (_is_family_attributed, deterministic_verdict,
+                                is_entertainment_festival_noise,
+                                _PROMO_TITLE_RE, _REGISTRATION_PROMO_RE)
+    include_past = (request.args.get('include_past') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = max(1, min(_RETRO_REPLAY_MAX_ROWS,
+                           int(request.args.get('limit', _RETRO_REPLAY_MAX_ROWS))))
+    except (TypeError, ValueError):
+        limit = _RETRO_REPLAY_MAX_ROWS
+    only_email = (request.args.get('user') or '').strip().lower()
+
+    db = Database()
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        users = [dict(r) for r in conn.execute(
+            "SELECT id, email, timezone FROM users WHERE is_active = 1").fetchall()]
+    if only_email:
+        users = [u for u in users if (u.get('email') or '').lower() == only_email]
+
+    # action_items has no source_sender column; the '' placeholder keeps one
+    # row shape across both tables. activity_type IS selected on both because
+    # deterministic_verdict fences on it — omitting it would make the replay
+    # drop rows production would keep.
+    _EV_SQL = (
+        "SELECT event_id AS id, title, child_name, description, "
+        "start_time AS when_, hidden_at, source_sender, source_subject, "
+        "activity_type FROM pending_events "
+        "WHERE user_id=? AND hidden_reason='family_noise' "
+        "AND hidden_at IS NOT NULL AND dismissed_at IS NULL "
+        "AND user_unhidden_at IS NULL")
+    _AC_SQL = (
+        "SELECT item_id AS id, task AS title, child_name, '' AS description, "
+        "deadline AS when_, hidden_at, '' AS source_sender, source_subject, "
+        "activity_type FROM action_items "
+        "WHERE user_id=? AND hidden_reason='family_noise' "
+        "AND hidden_at IS NOT NULL AND dismissed_at IS NULL "
+        "AND user_unhidden_at IS NULL")
+
+    counts = {'scanned': 0, 'still_family_attributed': 0, 'past_dated': 0,
+              'entertainment_festival': 0, 'deterministic_drop': 0,
+              'would_keep': 0}
+    would_keep, excluded, by_account = [], [], []
+    capped = False
+
+    def _hint(*texts):
+        blob = ' '.join(str(t) for t in texts if t)
+        if not blob.strip():
+            return 'unclassified'
+        if _PROMO_TITLE_RE.search(blob) or _REGISTRATION_PROMO_RE.search(blob):
+            return 'open_invitation'
+        return 'logistics'
+
+    for u in users:
+        if capped:
+            break
+        uid = u['id']
+        try:
+            import pytz as _pytz
+            today = datetime.now(
+                _pytz.timezone(u.get('timezone') or 'America/New_York')
+            ).strftime('%Y-%m-%d')
+        except Exception:                   # noqa: BLE001
+            today = datetime.utcnow().strftime('%Y-%m-%d')
+        try:
+            kid_names = {(c.get('name') or '').strip().lower()
+                         for c in (db.get_user_children(uid) or [])
+                         if (c.get('name') or '').strip()}
+        except Exception:                   # noqa: BLE001 — reporting only
+            kid_names = set()
+        with db._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = [('event', dict(r)) for r in conn.execute(_EV_SQL, (uid,))]
+            rows += [('action', dict(r)) for r in conn.execute(_AC_SQL, (uid,))]
+        keep_n = excl_n = 0
+        for kind, r in rows:
+            if counts['scanned'] >= limit:
+                capped = True
+                break
+            counts['scanned'] += 1
+            title = str(r.get('title') or '')
+            desc = str(r.get('description') or '')
+            subj = str(r.get('source_subject') or '')
+            when_ = str(r.get('when_') or '')
+            # child_name can carry several kids ("Devon,Lucie").
+            attributed = [p.strip() for p in str(r.get('child_name') or '').split(',')]
+            out_row = {
+                'kind': kind, 'id': r.get('id'), 'user': u.get('email'),
+                'title': title[:120], 'child_name': r.get('child_name'),
+                'when': when_, 'hidden_at': r.get('hidden_at'),
+                'source_sender': str(r.get('source_sender') or '')[:60],
+                'source_subject': subj[:120],
+                'kid_is_registered': any(
+                    p.lower() in kid_names for p in attributed if p),
+            }
+
+            def _excl(why):
+                counts[why] += 1
+                excluded.append(dict(out_row, excluded_reason=why))
+
+            if _is_family_attributed({'child_name': r.get('child_name')}):
+                _excl('still_family_attributed')
+                excl_n += 1
+                continue
+            if when_ and when_[:10] < today and not include_past:
+                _excl('past_dated')
+                excl_n += 1
+                continue
+            if is_entertainment_festival_noise(title, desc, subj):
+                _excl('entertainment_festival')
+                excl_n += 1
+                continue
+            try:
+                verdict = deterministic_verdict(r, kind)
+            except Exception:               # noqa: BLE001 — fail toward review
+                verdict = 'unsure'
+            if verdict == 'drop':
+                _excl('deterministic_drop')
+                excl_n += 1
+                continue
+            counts['would_keep'] += 1
+            keep_n += 1
+            # Advisory only. A HINT for eyeballing the list, never a verdict:
+            # it reads the description and subject too, which the title-only
+            # deterministic promo drop above never sees.
+            would_keep.append(dict(out_row, founder_line_hint=_hint(title, desc, subj)))
+        if keep_n or excl_n:
+            by_account.append({'user': u.get('email'), 'would_keep': keep_n,
+                               'excluded': excl_n})
+
+    return {
+        'dry_run': True, 'reason': 'family_noise',
+        'read_only': True, 'include_past': include_past,
+        'user': only_email or 'ALL', 'row_cap': limit, 'capped': capped,
+        'counts': counts, 'by_account': by_account,
+        'would_keep': would_keep, 'excluded': excluded,
+        'note': ('report only — no execute path exists. founder_line_hint is '
+                 'advisory, not a verdict.'),
+    }
+
+
 @app.route('/admin/membership-org-preview/<email>')
 def admin_membership_org_preview(email):
     """DRY-RUN: what the membership-org content filter WOULD hide for a user's
@@ -37677,6 +37874,12 @@ _KNOWN_FLAGS = (
     # founder like any other major finding. See digest_safety_gate.py.
     ('FIRST_DIGEST_COVERAGE_GATE_ENABLED', 'bool', None),
     ('WEEKLY_NUMBER_BUDGET_MIN', 'int', None),
+    # Gates /admin/retro-replay, the READ-ONLY retroactivity report (2026-08-04).
+    # Default OFF; off = the route 404s like any unknown admin path. It reports
+    # which currently-hidden family_noise rows the CURRENT rules would keep.
+    # There is no execute path in the code at all, so this flag governs
+    # visibility of a report and nothing else.
+    ('RETRO_REPLAY_ENABLED', 'bool', None),
 )
 
 
