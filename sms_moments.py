@@ -360,7 +360,38 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
     # entire point of the text. If naming everything runs past one SMS
     # segment, the phone concatenates — a longer complete text beats a
     # short useless one. No truncation, no counting, brand exactly once.
-    body = ' '.join(_single_line(it) for it in items)
+    #
+    # Consecutive form_due items share ONE "Due tomorrow:" instead of
+    # repeating the prefix per item (founder 2026-08-04: a 4-form night
+    # read "Due tomorrow: X. Due tomorrow: Y. Due tomorrow: Z. Due
+    # tomorrow: W." -- the prefix said nothing new after the first time,
+    # each item's own text already names its kid, so there's no
+    # information loss in pooling them). gear/schedule_shift items keep
+    # their own full per-item framing -- only form_due's is a bare,
+    # poolable deadline statement. Grouping only CONSECUTIVE runs (not a
+    # global regroup) preserves whatever order the items already carry.
+    parts = []
+    pending_forms = []
+
+    def _flush_forms():
+        if not pending_forms:
+            return
+        if len(pending_forms) == 1:
+            parts.append(_single_line(pending_forms[0]))
+        else:
+            bodies = '. '.join(_clean(it['text']) for it in pending_forms)
+            parts.append(f"Due tomorrow: {bodies}.")
+        pending_forms.clear()
+
+    for it in items:
+        if it.get('kind') == 'form_due':
+            pending_forms.append(it)
+        else:
+            _flush_forms()
+            parts.append(_single_line(it))
+    _flush_forms()
+
+    body = ' '.join(parts)
     return body + SIGNATURE + suffix
 
 

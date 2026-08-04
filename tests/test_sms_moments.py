@@ -262,6 +262,56 @@ def test_copy_two_items_names_both():
     assert 'more' not in body.lower()
 
 
+def test_copy_consecutive_forms_share_one_due_tomorrow_prefix():
+    """Founder 2026-08-04 (real Heather S. capture): a 4-form night read
+    "Due tomorrow: X. Due tomorrow: Y. Due tomorrow: Z. Due tomorrow: W."
+    -- the prefix said nothing new after the first time, and each item's
+    own text already names its kid, so there's no information loss in
+    saying it once."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Luca',
+         'text': 'Complete Eye Examination Form on Magnus Health account '
+                 'for Luca', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Charles',
+         'text': "Complete 2026-2027 Ethical Culture Authorized Student "
+                 "Pickup form for Charles", 'key': 'a2'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Charles',
+         'text': "Submit Charles's Annual Physical Exam Form on Magnus "
+                 "Health", 'key': 'a3'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Luca',
+         'text': 'Log in to Magnus Health and update Vital Health Record '
+                 'for Luca - next action date has already passed',
+         'key': 'a4'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body.count('Due tomorrow:') == 1
+    assert 'Eye Examination Form' in body
+    assert 'Authorized Student Pickup form' in body
+    assert "Annual Physical Exam Form" in body
+    assert 'Vital Health Record' in body
+    assert body.count('DailyNest') == 1
+
+
+def test_copy_form_group_interrupted_by_other_kind_still_pools_locally():
+    """A form/gear/form sequence pools the two SEPARATE single-form runs
+    independently rather than merging across the gear item in between."""
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign permission slip', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Pay lunch balance', 'key': 'a2'},
+        {'kind': 'gear', 'priority': 1, 'kid': 'Lucie',
+         'text': 'Team Day at camp', 'key': 'e1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Lucie',
+         'text': 'Submit field trip waiver', 'key': 'a3'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body.count('Due tomorrow:') == 2
+    assert 'Sign permission slip. Pay lunch balance.' in body
+    assert 'Team Day at camp tomorrow!' in body
+    assert 'Due tomorrow: Submit field trip waiver.' in body
+
+
 def test_copy_three_items_names_all_three():
     items = [{'kind': 'form_due', 'priority': 0, 'kid': '',
               'text': f'Task number {n}', 'key': f'a{n}'} for n in range(3)]
