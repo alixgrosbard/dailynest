@@ -13,6 +13,18 @@ Conservation is pure set algebra over the FINAL base_html:
 No substring matching against row text; no counting of other markers.
 
 Flag default OFF = zero markers, byte-identical HTML, zero table writes.
+
+Pre-flip fix (post-ba17f81): two additional invariants pinned here.
+  Defect A - CONSENT. RENDER_MANIFEST_ENABLED alone is not sufficient at
+    either emit site (or the build/persist paths) - the account's email
+    must also be in weekly_number.CONSENTED_ACCOUNTS, the same hard
+    boundary smart_scanner's scan_dispositions ledger uses. A
+    non-consented account gets zero markers and zero render_manifests
+    rows, flag or no flag.
+  Defect B - MARKER-SAFE COUNTING. The per-row marker must never change a
+    customer-visible count: the subject's "+N more" and
+    _contract_surviving_op_row_count must agree with the flag OFF for a
+    real doubled-row fixture.
 """
 import datetime
 import os
@@ -28,9 +40,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import render_manifest as rm
 from digest_sender import DigestSender
+from weekly_number import CONSENTED_ACCOUNTS
 
 FLAG = 'RENDER_MANIFEST_ENABLED'
 _MARKER_STRIP_RE = re.compile(r'<!--dn-mf:[A-Za-z0-9_\-]+-->')
+CONSENTED_EMAIL = 'alixgrosbard@gmail.com'
+assert CONSENTED_EMAIL in CONSENTED_ACCOUNTS
+NOT_CONSENTED_EMAIL = 'parent@example.com'
+assert NOT_CONSENTED_EMAIL not in CONSENTED_ACCOUNTS
 
 NY = pytz.timezone('America/New_York')
 ANCHOR = NY.localize(datetime.datetime(2026, 6, 12, 8, 0))   # Friday 8 AM
@@ -144,7 +161,11 @@ def _sender(db=None, user_id=None):
     return s
 
 
-def _sender_with_db(tmp, email='parent@example.com'):
+def _sender_with_db(tmp, email=CONSENTED_EMAIL):
+    """Default email is CONSENTED (defect A): every existing test in this
+    file exercises the marker MECHANICS, not the consent boundary, so the
+    fixture defaults to an account the consent gate lets through. Consent
+    itself is pinned separately below (test_non_consented_account_*)."""
     from database import Database
     db = Database(db_path=os.path.join(tmp, 't.db'))
     uid = db.create_user(email, 'g-1', 'Test Parent')
@@ -254,6 +275,138 @@ def test_flag_off_zero_markers_and_byte_identical(flag_off, tmp_path,
     html_on = s_on._generate_html_v2(_parsed(events), email_count=3)
     assert rm.parse_marker_keys(html_on)
     assert _MARKER_STRIP_RE.sub('', html_on) == html_off
+
+
+# ---------------------------------------------------------------------------
+# defect A: consent boundary (pre-flip fix, post-ba17f81)
+# ---------------------------------------------------------------------------
+
+def test_non_consented_account_flag_on_writes_zero_markers(flag_on, tmp_path):
+    """A non-consented account must get zero markers regardless of the
+    flag - mirrors test_scan_dispositions.test_non_consented_account_
+    writes_nothing's boundary."""
+    s, db, uid = _sender_with_db(str(tmp_path), email=NOT_CONSENTED_EMAIL)
+    html = s._generate_html_v2(_parsed(_regular_events()), email_count=2)
+    assert 'dn-mf' not in html
+    assert s._manifest_rows == []
+    assert s._manifest_write_allowed() is False
+
+
+def test_non_consented_account_flag_on_persists_zero_rows(monkeypatch):
+    """End-to-end: a non-consented account with the flag ON sends normally
+    but writes zero render_manifests rows."""
+    tmp = tempfile.mkdtemp()
+    try:
+        import email_service
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
+        s, db, uid = _sender_with_db(tmp, email=NOT_CONSENTED_EMAIL)
+        sent = []
+        monkeypatch.setattr(
+            email_service, 'send_email',
+            lambda **kw: sent.append(kw.get('html_body')) or {'id': 'msg-1'})
+        ok = s.generate_and_send(['parent2@example.com'],
+                                 _parsed(_regular_events()), email_count=2)
+        assert ok is True and sent
+        assert 'dn-mf' not in sent[0]
+        assert _manifest_table_rows(db) == []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_consented_account_flag_on_still_gets_markers(flag_on, tmp_path):
+    """Regression guard: the consent fix must not accidentally kill the
+    feature for the 3 accounts it exists for."""
+    s, db, uid = _sender_with_db(str(tmp_path), email=CONSENTED_EMAIL)
+    html = s._generate_html_v2(_parsed(_regular_events()), email_count=2)
+    assert rm.parse_marker_keys(html)
+    assert s._manifest_rows
+    assert s._manifest_write_allowed() is True
+
+
+def test_manifest_consented_reads_cached_email_not_a_fresh_db_hit(tmp_path):
+    """_manifest_consented must use self._cached_user_email (populated once
+    in __init__) rather than round-tripping the DB - the emit sites call it
+    once per row."""
+    s, db, uid = _sender_with_db(str(tmp_path), email=CONSENTED_EMAIL)
+    assert s._cached_user_email == CONSENTED_EMAIL
+    calls = {'n': 0}
+    real_get_user = db.get_user
+
+    def _counting_get_user(*a, **kw):
+        calls['n'] += 1
+        return real_get_user(*a, **kw)
+    db.get_user = _counting_get_user
+    assert s._manifest_consented() is True
+    assert calls['n'] == 0, '_manifest_consented must not hit the DB again'
+
+
+# ---------------------------------------------------------------------------
+# defect B: marker-safe dedup/counting (pre-flip fix, post-ba17f81)
+# ---------------------------------------------------------------------------
+
+def test_distinct_surviving_row_count_ignores_markers():
+    """The shared choke point: two byte-identical rows, each carrying its
+    OWN unique marker, must still count as ONE surviving row - matching
+    exactly what the flag-OFF (unmarked) comparison would produce."""
+    row = '<tr><td>Piano Recital at the Community Hall</td></tr>'
+    unmarked_rows = [row, row]
+    html_off = row + row
+    n_off = DigestSender._distinct_surviving_row_count(unmarked_rows, html_off)
+
+    marked_rows = [rm.marker('r0001') + row, rm.marker('r0002') + row]
+    html_on = ''.join(marked_rows)
+    n_on = DigestSender._distinct_surviving_row_count(marked_rows, html_on)
+
+    assert n_off == n_on == 1
+
+
+def test_contract_surviving_op_row_count_marker_parity(flag_on, tmp_path):
+    """A real doubled row string, recorded twice (mirrors the documented
+    exploratory-branch double-record case) with markers ON vs a plain
+    double-record with markers OFF, must produce the SAME surviving count."""
+    s_off, db, uid = _sender_with_db(str(tmp_path))
+    row = '<tr><td>Piano Recital at the Community Hall</td></tr>'
+    s_off._v2_rendered_op_rows = [row, row]
+    n_off = s_off._contract_surviving_op_row_count(row + row)
+
+    s_on = _sender(db, uid)
+    marked = [rm.marker('r0001') + row, rm.marker('r0002') + row]
+    s_on._v2_rendered_op_rows = marked
+    n_on = s_on._contract_surviving_op_row_count(''.join(marked))
+
+    assert n_off == n_on == 1
+
+
+def test_subject_more_count_and_surviving_count_identical_flag_on_vs_off(
+        monkeypatch, tmp_path):
+    """Full-pipeline doubled-row fixture (task item (c)): the subject's
+    "+N more" text and the body-true surviving-row count must match
+    between RENDER_MANIFEST_ENABLED on and off for the exact same items."""
+    events = _regular_events() + [
+        {'title': 'Piano Recital at the Community Hall', 'date': '2026-06-15',
+         'child': 'Jack', 'event_id': 'ev2-dup', 'id': 'ev2-dup'},
+    ]
+
+    monkeypatch.delenv(FLAG, raising=False)
+    s_off, db, uid = _sender_with_db(str(tmp_path))
+    html_off = s_off._generate_html_v2(_parsed(events), email_count=3)
+    count_off = s_off._v2_rendered_op_row_count
+    avail_off = s_off._v2_rendered_count_available
+    surviving_off = s_off._contract_surviving_op_row_count(html_off)
+
+    monkeypatch.setenv(FLAG, '1')
+    s_on = _sender(db, uid)
+    html_on = s_on._generate_html_v2(_parsed(events), email_count=3)
+    count_on = s_on._v2_rendered_op_row_count
+    avail_on = s_on._v2_rendered_count_available
+    surviving_on = s_on._contract_surviving_op_row_count(html_on)
+
+    assert avail_off and avail_on
+    assert count_off == count_on, (
+        f"flag OFF derived {count_off} rendered op rows, "
+        f"flag ON derived {count_on} - the marker broke count parity")
+    assert surviving_off == surviving_on
 
 
 # ---------------------------------------------------------------------------

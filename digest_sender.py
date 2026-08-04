@@ -3344,11 +3344,41 @@ class DigestSender:
     # can never affect a send. OFF = None/no-op everywhere.
     # ------------------------------------------------------------------
 
+    def _manifest_consented(self) -> bool:
+        """Pre-flip fix (defect A). RENDER_MANIFEST_ENABLED alone is not a
+        consent boundary — mirrors smart_scanner._write_scan_dispositions'
+        identical gate: the account's email must be in
+        weekly_number.CONSENTED_ACCOUNTS, the same hard consent boundary
+        the weekly number instrument uses. Reuses self._cached_user_email
+        (populated once in __init__) rather than a second DB round-trip,
+        because the emit call sites below run once PER ROW. Lazy import —
+        same reason smart_scanner imports weekly_number inside the
+        function instead of at module top (dodge weekly_number's own
+        import chain at digest_sender load time). Fail-closed: any error
+        means NOT consented, so a broken lookup can only ever suppress
+        markers, never leak them fleet-wide."""
+        try:
+            from weekly_number import CONSENTED_ACCOUNTS
+        except Exception:
+            return False
+        email = (getattr(self, '_cached_user_email', '') or '').strip().lower()
+        return bool(email) and email in CONSENTED_ACCOUNTS
+
+    def _manifest_write_allowed(self) -> bool:
+        """Both gates required, checked together at every manifest write
+        site (both emit sites, the manifest build, and the zero-row
+        persist): RENDER_MANIFEST_ENABLED (read at call time) AND consent.
+        Single choke point so the consent boundary can't be half-applied
+        at one site and missed at another."""
+        import render_manifest as _rm
+        return _rm.manifest_enabled() and self._manifest_consented()
+
     def _build_render_manifest(self, base_html):
         """Set algebra over the FINAL base_html vs the per-render ledger.
-        Returns the manifest dict, or None when the flag is off."""
+        Returns the manifest dict, or None when the flag is off or the
+        account is not consented."""
         import render_manifest as _rm
-        if not _rm.manifest_enabled():
+        if not self._manifest_write_allowed():
             return None
         recorded = list(getattr(self, '_manifest_rows', []) or [])
         return _rm.build_manifest(recorded, base_html or '')
@@ -3412,8 +3442,7 @@ class DigestSender:
         digest ABOVE the main manifest block, which would leave a silent
         hole in the week. Record an explicit zero-row 'sent' manifest so
         the record says 'we sent, and it truthfully carried zero rows'."""
-        import render_manifest as _rm
-        if not _rm.manifest_enabled():
+        if not self._manifest_write_allowed():
             return
         self._persist_render_manifest(
             {'rows': [], 'manifest_row_count': 0, 'html_row_count': 0,
@@ -7590,23 +7619,52 @@ class DigestSender:
             f'{greet}.</h1>'
         )
 
+    @staticmethod
+    def _distinct_surviving_row_count(rows, html) -> int:
+        """DISTINCT row strings from `rows` that survive into `html` — dedup
+        first (so a row recorded more than once, e.g. by an exploratory
+        render branch, counts once), then presence-in-html. The single
+        choke point for every customer-visible "how many operational rows
+        does the reader actually see" count: the subject's "+N more" and
+        the post-subtraction recompute both call this. Fail-open to 0.
+
+        Pre-flip fix (defect B): compares MARKER-STRIPPED copies via
+        render_manifest.strip_markers. With RENDER_MANIFEST_ENABLED on,
+        each recorded row string carries a unique per-row
+        <!--dn-mf:...--> key, so two byte-identical customer-visible rows
+        (a legitimate doubled row, or the same row double-recorded across
+        branches) would otherwise never collide in `seen` and would be
+        double- or under-counted. Stripping first restores exactly the
+        flag-OFF comparison (no markers present = no-op)."""
+        try:
+            import render_manifest as _rm
+            _strip = _rm.strip_markers
+        except Exception:
+            _strip = lambda s: s
+        n = 0
+        try:
+            seen = set()
+            _final = _strip(html or '')
+            for r in (rows or []):
+                if not r:
+                    continue
+                r_key = _strip(r)
+                if r_key in seen:
+                    continue
+                seen.add(r_key)
+                if r_key in _final:
+                    n += 1
+        except Exception:
+            return 0
+        return n
+
     def _contract_surviving_op_row_count(self, html: str) -> int:
         """DISTINCT operational rows that still survive into `html` — the
         body-truth count after an enforce subtraction. Mirrors the finalize-time
         survivor scan (dedup, then presence-in-html) so the recomputed "+ N more"
         agrees with what the reader sees. Fail-open to 0."""
-        n = 0
-        try:
-            seen = set()
-            for r in (getattr(self, '_v2_rendered_op_rows', None) or []):
-                if not r or r in seen:
-                    continue
-                seen.add(r)
-                if r in (html or ''):
-                    n += 1
-        except Exception:
-            return 0
-        return n
+        return self._distinct_surviving_row_count(
+            getattr(self, '_v2_rendered_op_rows', None), html)
 
     def _contract_dropped_tokens(self, subtracted_keys) -> set:
         """Distinctive lowercased title tokens (>=4 chars, non-calendar) of the
@@ -8200,11 +8258,14 @@ class DigestSender:
             # sink (op-rows tracker, final_keyed, row_sink), so a later trim
             # or contract subtraction removes the marker WITH the row — that
             # is precisely the dropped_after_emit signal the conservation
-            # check reads. Fail-open; flag OFF = byte-identical.
+            # check reads. Fail-open; flag OFF = byte-identical. Pre-flip
+            # fix (defect A): gated on flag AND consent
+            # (_manifest_write_allowed), not the flag alone — a
+            # non-consented account gets zero markers regardless of flag.
             try:
                 import render_manifest as _rm
                 _mf = getattr(self, '_manifest_rows', None)
-                if _mf is not None and row_html and _rm.manifest_enabled():
+                if _mf is not None and row_html and self._manifest_write_allowed():
                     _mkey = f'r{len(_mf) + 1:04d}'
                     row_html = _rm.marker(_mkey) + row_html
                     _mf.append((_mkey, kind, _rm.item_attrs(it)))
@@ -20115,11 +20176,12 @@ class DigestSender:
             # compact 1:1 row for a real item, so it gets a manifest marker
             # exactly like a full _emit row (see _emit). The pile's source
             # banner line is NOT a row and stays unmarked. Fail-open; flag
-            # OFF = byte-identical.
+            # OFF = byte-identical. Pre-flip fix (defect A): gated on flag
+            # AND consent (_manifest_write_allowed).
             try:
                 import render_manifest as _rm
                 _mf = getattr(self, '_manifest_rows', None)
-                if _mf is not None and _rm.manifest_enabled():
+                if _mf is not None and self._manifest_write_allowed():
                     _mkey = f'r{len(_mf) + 1:04d}'
                     _gs_line_html = _rm.marker(_mkey) + _gs_line_html
                     _mf.append((_mkey, 'event', _rm.item_attrs(it)))
@@ -22554,18 +22616,19 @@ class DigestSender:
         # true number of rows the reader sees. (Each distinct row string is
         # unique enough — kid pill + title + time + signed affordances — that
         # two genuinely different items never collide.)
+        # Pre-flip fix (defect B): _distinct_surviving_row_count compares
+        # MARKER-STRIPPED copies. With RENDER_MANIFEST_ENABLED on, each
+        # recorded row carries a unique per-row <!--dn-mf:...--> key, so a
+        # legitimate doubled row (two byte-identical customer-visible
+        # rows) would otherwise never collide here and the subject's
+        # "+N more" would over-count. Stripping restores exactly the
+        # flag-OFF comparison (no markers to strip = no-op). Same helper
+        # used by _contract_surviving_op_row_count's post-subtraction
+        # recompute, so the two counters can never drift apart.
         try:
             _rows = getattr(self, '_v2_rendered_op_rows', None) or []
-            _final = html_out or ''
-            _seen = set()
-            _count = 0
-            for r in _rows:
-                if not r or r in _seen:
-                    continue
-                _seen.add(r)
-                if r in _final:
-                    _count += 1
-            self._v2_rendered_op_row_count = _count
+            self._v2_rendered_op_row_count = self._distinct_surviving_row_count(
+                _rows, html_out)
             self._v2_rendered_count_available = True
         except Exception as _rc_e:
             self._v2_rendered_count_available = False

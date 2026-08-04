@@ -37957,6 +37957,10 @@ _KNOWN_FLAGS = (
     #     html: dropped_after_emit vs untraced_rows; held digests persist
     #     status='held'; quiet-start sends persist an explicit zero-row
     #     manifest). OFF = zero markers, zero writes, byte-identical HTML.
+    #     Pre-flip fix (post-ba17f81): ALSO allowlisted to
+    #     weekly_number.CONSENTED_ACCOUNTS at both emit sites (and the
+    #     build/persist paths), same pattern as SCAN_DISPOSITIONS_ENABLED
+    #     below — the flag alone never widens the audience.
     #     Read: /admin/manifest/status. See render_manifest.py.
     #   SCAN_DISPOSITIONS_ENABLED — smart_scanner appends every scan verdict
     #     (INCLUDING drops) to the append-only scan_dispositions ledger.

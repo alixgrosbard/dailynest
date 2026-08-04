@@ -21,6 +21,14 @@ No substring matching against row text, no counting of other markers
 Flag: RENDER_MANIFEST_ENABLED (default OFF, read at call time so a Render
 env flip takes effect on the next send, no redeploy). OFF = the sender
 stamps zero markers, writes zero rows, and the HTML is byte-identical.
+
+CONSENT (pre-flip fix, post-ba17f81): manifest_enabled() alone is NOT the
+gate at the digest_sender call sites. Mirroring smart_scanner's
+scan_dispositions ledger, digest_sender additionally requires the account's
+email to be in weekly_number.CONSENTED_ACCOUNTS before it stamps a marker
+or persists a row — see digest_sender.DigestSender._manifest_write_allowed.
+This module stays pure (no DB/consent lookup here) on purpose; the consent
+check lives with the account context, in digest_sender.py.
 """
 import os
 import re
@@ -46,6 +54,18 @@ def parse_marker_keys(html: str) -> list:
     """Every manifest key in the HTML, in order of appearance (with
     duplicates, so callers can see a doubled row as occurrences > keys)."""
     return _MARKER_RE.findall(html or '')
+
+
+def strip_markers(text: str) -> str:
+    """Remove every dn-mf marker comment from text. Pre-flip fix (defect B):
+    with the flag ON, the marker is a unique per-row key, so two
+    byte-identical customer-visible rows become two distinct strings —
+    which breaks anything counting/deduping DISTINCT row strings for a
+    customer-visible purpose (subject "+N more", surviving-row counts).
+    Callers doing that kind of comparison should compare stripped copies,
+    not raw row strings. Flag OFF = no markers present = no-op, so this is
+    safe to call unconditionally."""
+    return _MARKER_RE.sub('', text or '')
 
 
 def item_attrs(it) -> dict:
