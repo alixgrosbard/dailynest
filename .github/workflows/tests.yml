@@ -2,8 +2,9 @@
 #
 # OBSERVATION + PR GATE ONLY. This workflow runs the pytest suite on every push
 # and every pull request and fails on any NON-xfail failure. It deliberately
-# does NOT gate deploys: Render auto-deploys on push to `main` independently of
-# GitHub Actions, and making deploys contingent on this job is a founder-visible
+# does NOT gate deploys: Render deploys are MANUAL (autoDeploy: false in
+# render.yaml, founder decision 2026-07-29) regardless of what this job
+# reports, and making deploys contingent on this job is a founder-visible
 # behavior change parked for a later decision. For now this is a signal, not a
 # brake.
 #

@@ -6,8 +6,14 @@ cd "$(dirname "$0")"
 # Activate virtual environment
 source venv/bin/activate
 
-# Set API key (you can also add this to your ~/.zshrc or ~/.bashrc)
-export ANTHROPIC_API_KEY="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"
+# ANTHROPIC_API_KEY must already be set in your shell environment (e.g. in
+# ~/.zshrc or ~/.bashrc). The Anthropic SDK reads it automatically; this
+# script no longer hardcodes a key.
+if [ -z "$ANTHROPIC_API_KEY" ]; then
+    echo "ERROR: ANTHROPIC_API_KEY is not set in your environment."
+    echo "Add it to ~/.zshrc or ~/.bashrc, then re-run this script."
+    exit 1
+fi
 
 echo "🏠 Starting DailyNest..."
 echo "   - Web server on http://localhost:5050"
