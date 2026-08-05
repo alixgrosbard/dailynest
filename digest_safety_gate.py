@@ -303,13 +303,23 @@ _DATE_LABEL_RE = re.compile(
 # normalizing). The hero subtitle is a <p> at the same size, so <div anchors
 # keep this row-specific.
 #
-# 17px is the prod variant; the new variant sets the same rows at 18px, so
-# pinning 17px alone went blind on every new-variant render.
+# Three live row-title treatments, all of which this must see:
+#   prod variant                           17px / 1.4  / weight 400 / ls -0.1px
+#   new variant, DIGEST_LAYOUT_REFRESH off 18px / 1.3  / weight 400 / ls 0
+#   new variant, DIGEST_LAYOUT_REFRESH on  17px / 1.35 / weight 500 / ls 0
 #
-# Deliberately NOT also pinning font-weight:400. The only other Fraunces 18px
-# div in the renderer is the notable-announcements markup (weight 500), and
-# adding a weight clause to exclude it was measured to change nothing — that
-# block hard-returns empty and has been paused since 2026-05-13. Every extra
+# BOTH sizes are live at once and neither is retiring: 17px is prod TODAY, and
+# 17px is also where the refresh lands. So `1[78]px` is not transitional
+# scaffolding to be tidied away when the refresh ramps — narrowing it to 18px
+# blinds the selector on prod, narrowing it to 17px blinds it on the current
+# fleet default. Pinning 17px alone is exactly how it went blind on every
+# new-variant render for three weeks (repinned 2026-08-04, a19980f).
+#
+# Deliberately NOT also pinning font-weight. The refresh renders rows at
+# weight 500, which is also what the notable-announcements markup uses, so a
+# weight clause can neither include all three treatments nor exclude that
+# block; it was measured to change nothing anyway, since that block
+# hard-returns empty and has been paused since 2026-05-13. Every extra
 # ordered token in this pattern is another thing a style-attribute reshuffle
 # can silently break, which is the failure this repin exists to undo.
 _ROW_TITLE_RE = re.compile(

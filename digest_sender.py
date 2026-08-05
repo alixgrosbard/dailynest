@@ -1856,6 +1856,17 @@ def new_layout_enabled(user_email=None) -> bool:
         return False
 
 
+def layout_refresh_enabled() -> bool:
+    """Is the layout refresh on? CHAINED to DIGEST_NEW_LAYOUT — callers reach
+    this only from inside a new-variant branch, so an off DIGEST_NEW_LAYOUT
+    already means no refresh. Fail-open to False = the shipped new layout."""
+    try:
+        return (os.environ.get('DIGEST_LAYOUT_REFRESH') or '').strip().lower() \
+            in ('1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
 def resolve_render_variant(user_email=None, requested=None) -> str:
     """Single source of truth for which render variant a user actually gets.
 
@@ -6652,6 +6663,25 @@ class DigestSender:
                 # names as separate tokens for the spot-check AI. Supersedes the
                 # P-4 hidden separator; the P-4 plaintext ' & ' join stands.
                 _sep = ('<span style="color:#C9C2B5;padding:0 2px;"> · </span>')
+
+                def _join(chips):
+                    """REFRESH: the separator is bound to the chip that FOLLOWS
+                    it, inside one non-wrapping span. Under the refresh the
+                    chip column can wrap (it has to — see _v2_title_with_pill),
+                    and a free-floating separator belongs to neither chip, so
+                    it stayed behind on the first line: "Jack ·" with "Lucie"
+                    orphaned below. Measured in Chromium at every width from
+                    320px to the full 560px container: 42 of 49 name/viewport
+                    combinations stranded it before this, 0 after. Binding it
+                    forward makes the only available break fall between "Jack"
+                    and "· Lucie". Flag off, this is the original _sep.join and
+                    byte-identical.
+                    """
+                    if not self._is_refresh():
+                        return _sep.join(chips)
+                    return chips[0] + ''.join(
+                        f'<span style="white-space:nowrap;">{_sep}{c}</span>'
+                        for c in chips[1:])
                 # GRACEFUL MAX (item 2b): at most 2 kid chips per row. 3+ renders
                 # the first chip + a neutral "+N" chip (cream-deep bg, text-dim)
                 # so a school-wide row tagged to a big roster doesn't wrap into a
@@ -6668,9 +6698,10 @@ class DigestSender:
                         f'font-size:11px;font-weight:600;letter-spacing:0;'
                         f'padding:3px 11px;border-radius:100px;margin-right:6px;'
                         f'vertical-align:{valign}px;">+{_overflow}</span>')
-                    return (self._v2_kid_pill(parts[0], valign=valign)
-                            + _sep + _plus_chip)
-                return _sep.join(self._v2_kid_pill(p, valign=valign) for p in parts)
+                    return _join([self._v2_kid_pill(parts[0], valign=valign),
+                                  _plus_chip])
+                return _join([self._v2_kid_pill(p, valign=valign)
+                              for p in parts])
             if len(parts) == 1:
                 name = parts[0]
             else:
@@ -6678,13 +6709,21 @@ class DigestSender:
         if name.lower() in ('', 'unknown', 'both'):
             name = 'Family'
         colors = self._v2_kid_pill_colors(name)
+        # REFRESH: this per-chip nowrap is the ACTUAL mechanism behind the
+        # two-chip fix (not the max-width that was tried on the cell and
+        # deleted as inert — see _v2_title_with_pill). The column itself can no
+        # longer nowrap, so without this a two-word name would break mid-name;
+        # with it, the cell's min-content is the widest SINGLE chip rather than
+        # both chips summed, which is what stops the title column being
+        # starved.
+        _nowrap = 'white-space:nowrap;' if self._is_refresh() else ''
         return (
             f'<span style="display:inline-block;background:{colors["bg"]};'
             f'color:{colors["fg"]};'
             f'font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:11px;font-weight:600;letter-spacing:0;'
             f'padding:3px 11px;border-radius:100px;margin-right:6px;'
-            f'vertical-align:{valign}px;">{_esc(name)}</span>'
+            f'{_nowrap}vertical-align:{valign}px;">{_esc(name)}</span>'
         )
 
     def _v2_eyebrow(self, label: str) -> str:
@@ -6693,11 +6732,12 @@ class DigestSender:
         # detect an empty section (an eyebrow with no row before the next one)
         # without pattern-matching the inline style. Emitted for every section
         # heading in both variants.
+        _margin = '26px 0 10px 0' if self._is_refresh() else '34px 0 14px 0'
         return (
             f'<!--dn-eyebrow-->'
             f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;'
-            f'text-transform:uppercase;margin:34px 0 14px 0;">{_esc(label)}</div>'
+            f'text-transform:uppercase;margin:{_margin};">{_esc(label)}</div>'
         )
 
     @staticmethod
@@ -6869,6 +6909,13 @@ class DigestSender:
         path. Treat every `if self._is_new_variant():` branch as customer-facing."""
         return getattr(self, '_render_variant', 'prod') == 'new'
 
+    def _is_refresh(self) -> bool:
+        """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
+        only ever applies on top of the new variant. Default OFF: every
+        refresh branch must leave the shipped bytes untouched when unset."""
+        return self._is_new_variant() and (
+            getattr(self, '_force_layout_refresh', False) or layout_refresh_enabled())
+
     def _v2_did_it_pill(self, action_id: str) -> str:
         """The 'Did it' confirm button for On-your-list to-do rows in the new
         variant. Blue-soft tinted (NOT solid blue — the contextual primary
@@ -6912,11 +6959,17 @@ class DigestSender:
         # count the eyebrow claims so R2 (count coherence) can compare it against
         # the rendered to-do rows + any 'Show K more' link. Zero-pixel, source-only.
         _n = int(open_count or 0)
+        # This eyebrow builds its own div rather than routing through
+        # _v2_eyebrow (it is blue, not coral, and carries the count), so the
+        # refresh margin + rename are applied here directly.
+        _refresh = self._is_refresh()
+        _margin = '26px 0 10px 0' if _refresh else '34px 0 14px 0'
+        _label = 'To do' if _refresh else 'On your list'
         return (
             f'<!--dn-eyebrow--><!--dn-onlist:{_n}-->'
             f'<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;'
             f'font-size:12px;font-weight:800;color:#4A7AE5;letter-spacing:2.4px;'
-            f'text-transform:uppercase;margin:34px 0 14px 0;">On your list{_count_html}</div>'
+            f'text-transform:uppercase;margin:{_margin};">{_label}{_count_html}</div>'
         )
 
     def _v2_proof_line_html(self, email_count: int, has_items: bool) -> str:
@@ -6983,8 +7036,9 @@ class DigestSender:
         pseudo-elements). New variant only — callers gate on _is_new_variant."""
         _dot = ('<span style="display:inline-block;width:5px;height:7px;'
                 'border-radius:50%;background:{c};margin-right:8px;">&nbsp;</span>')
+        _margin = '18px 0 0 0' if self._is_refresh() else '26px 0 0 0'
         return (
-            '<div style="margin:26px 0 0 0;line-height:0;font-size:0;">'
+            f'<div style="margin:{_margin};line-height:0;font-size:0;">'
             + _dot.format(c='#E4DCD0')
             + _dot.format(c='#E8726A')
             + _dot.format(c='#E4DCD0')
@@ -7065,6 +7119,15 @@ class DigestSender:
             f'font-weight:800;color:#1a1a1f;letter-spacing:1.6px;'
             f'text-transform:uppercase;">{_esc(label)}</span>'
         ) if label else ''
+        # REFRESH: the kid chip moved onto the title line, so this is a single
+        # left-aligned label — a two-column table costs ~210 bytes of chrome
+        # per dated row for a split that no longer exists, and the clip budget
+        # is what this redesign is for. The <span> itself is untouched, which
+        # is what digest_safety_gate._DATE_LABEL_RE anchors on (the div's own
+        # attributes never contain the letter-spacing:1.6px clause, and the
+        # pattern's [^>]* cannot cross a '>' to reach into the span).
+        if self._is_refresh() and not pill_html:
+            return f'<div style="margin:0 0 8px 0;">{_left}</div>'
         return (
             '<table role="presentation" cellpadding="0" cellspacing="0" '
             'border="0" style="width:100%;border-collapse:collapse;margin:0 0 8px 0;">'
@@ -7250,6 +7313,57 @@ class DigestSender:
             print(f"[new variant] week strip skipped (non-fatal): {exc}")
             return ''
 
+    # --- Shared title + kid-chip line (to-do rows always; dated rows under
+    # DIGEST_LAYOUT_REFRESH, which moves the chip off the date line) ---
+    def _v2_title_with_pill(self, title_html: str, pill_html: str) -> str:
+        """Two-column title LEFT / kid chip RIGHT, baseline-aligned (her
+        todo__top). Returns the bare title when there is no pill."""
+        if not pill_html:
+            return title_html
+        # REFRESH: the chip column drops white-space:nowrap so it can wrap.
+        # Two kids render two full chips (the +N collapse only starts at 3, and
+        # hiding a kid's name is the wrong trade), and with nowrap the cell's
+        # min-content is BOTH chips summed — which starves the title column and,
+        # measured on the real digest, pushes the whole page into horizontal
+        # scroll at 320px from a 10-character name pair ("Emma, Oliver"). The
+        # shipping layout never does that, because there the chips ride the
+        # short date label's line and it has slack to absorb them.
+        #
+        # The whole mechanism is the per-chip nowrap in _v2_kid_pill: it drops
+        # the cell's min-content to the single widest chip while still keeping
+        # any one name whole. A max-width cap was tried here and DELETED — A/B
+        # in Chromium across 7 name shapes x 7 viewports rendered identically
+        # to 0.1px with the declaration removed, because table cells in auto
+        # layout ignore max-width in Blink (what Gmail web and Gmail Android
+        # render with), not just in Outlook's Word engine.
+        #
+        # The cost is that two chips may land on separate lines when the title
+        # needs the room (short titles keep them on one line at every width).
+        # Founder saw both and chose this: stacked chips over a squeezed title
+        # and a sideways-scrolling email (2026-08-04).
+        #
+        # There is NO width floor on the title column: the table's auto layout
+        # decides the split. Measured narrowest is 125.6px at 320px viewport.
+        _pill_td = ('vertical-align:top;text-align:right;'
+                    if self._is_refresh()
+                    else 'vertical-align:top;text-align:right;white-space:nowrap;')
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" '
+            'border="0" style="width:100%;border-collapse:collapse;"><tr>'
+            f'<td style="vertical-align:top;text-align:left;padding-right:10px;">{title_html}</td>'
+            f'<td style="{_pill_td}">{pill_html}</td>'
+            '</tr></table>'
+        )
+
+    # The unchecked checkbox glyph that leads a to-do title under the refresh.
+    # MUST stay a <span>: digest_safety_gate._normalize_title strips
+    # `<span ...>...</span>` specifically, so any other tag would leave glyph
+    # markup in the title-repeat key for every to-do row fleet-wide.
+    _REFRESH_CHECKBOX = (
+        '<span style="display:inline-block;width:11px;height:11px;'
+        'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
+        'vertical-align:1px;"></span>')
+
     # --- On-your-list to-do title (founder design, brief item 3) ---
     def _v2_new_todo_title(self, task: str, pill_html: str) -> str:
         """On-your-list to-do row: serif 18px title LEFT + kid chip RIGHT on
@@ -7257,20 +7371,17 @@ class DigestSender:
         # Georgia-first (item 6): the serif stack renders Georgia in Gmail, which
         # is wider than Fraunces — the -0.1px tracking tuned for Fraunces makes
         # Georgia cramped. letter-spacing:0 reads right in both.
+        _refresh = self._is_refresh()
+        _size = '17px' if _refresh else '18px'
+        _lh = '1.35' if _refresh else '1.3'
+        _weight = '500' if _refresh else '400'
+        _box = self._REFRESH_CHECKBOX if _refresh else ''
         _title = (
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-            f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:0;">'
-            f'{_esc(self._v2_new_title_cap(task))}</div>'
+            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:{_size};'
+            f'line-height:{_lh};color:#1a1a1f;font-weight:{_weight};letter-spacing:0;">'
+            f'{_box}{_esc(self._v2_new_title_cap(task))}</div>'
         )
-        if not pill_html:
-            return _title
-        return (
-            '<table role="presentation" cellpadding="0" cellspacing="0" '
-            'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-            f'<td style="vertical-align:top;text-align:left;padding-right:10px;">{_title}</td>'
-            f'<td style="vertical-align:top;text-align:right;white-space:nowrap;">{pill_html}</td>'
-            '</tr></table>'
-        )
+        return self._v2_title_with_pill(_title, pill_html)
 
     # --- Title render guarantee (item 5) ---
     # Founder spot-check 2026-07-19: 60 chars cut real tasks mid-thought in
@@ -11900,8 +12011,16 @@ class DigestSender:
         # affordance row (2026-06-12 founder screenshot fix): without it the
         # sub-line links and the parent's + Calendar/Edit/Dismiss read as one
         # doubled button row. --line token #E4DCD0, inline for email clients.
-        divider = ('<div style="height:1px;line-height:1px;font-size:0;'
-                   'background:#E4DCD0;margin:10px 0 0 0;">&nbsp;</div>')
+        #
+        # REFRESH: dropped. With the row-level border-bottoms gone, this would
+        # be the ONLY horizontal rule on the page, and it sits MID-item — so a
+        # reader takes it for the item boundary and reads the parent's
+        # + Calendar as belonging to the next item's title. The real boundary
+        # under the refresh is the 36px gap. The doubling this rule was drawn
+        # to fix is handled by that same wider gap.
+        divider = '' if self._is_refresh() else (
+            '<div style="height:1px;line-height:1px;font-size:0;'
+            'background:#E4DCD0;margin:10px 0 0 0;">&nbsp;</div>')
         return f'<div{attr} style="margin-top:8px;">{bullets}{divider}</div>'
 
     def _v2_subline_affordances(self, member: Dict, kind: str = 'action') -> str:
@@ -12367,7 +12486,7 @@ class DigestSender:
                     f'<td style="vertical-align:middle;text-align:left;">{_cal_link_act}</td>'
                     f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
                     '</tr></table>')
-            affordance_wrap_margin = 8 if _act_compressed else 12
+            affordance_wrap_margin = 8 if (_act_compressed or self._is_refresh()) else 12
 
         # ============ Row layout ============
         # Single-column always. Date renders as an eyebrow div above
@@ -12395,13 +12514,25 @@ class DigestSender:
             # serif discipline for every item title.) For dated action rows the
             # date+chips ride the item__top line built below; the per-row date
             # eyebrow is suppressed so it isn't shown twice.
+            # REFRESH: the chip leaves the date line and rides the title line
+            # instead. The date line still goes through _v2_new_item_top (its
+            # exact markup is what digest_safety_gate._DATE_LABEL_RE anchors
+            # on) — it returns '' for an empty label, which is what Today /
+            # Tomorrow rows need.
+            _refresh = self._is_refresh()
             _eyebrow_html = ('' if date_label == 'Ongoing'
-                             else self._v2_new_item_top(date_label, _pill_html))
+                             else self._v2_new_item_top(
+                                 date_label, '' if _refresh else _pill_html))
             # letter-spacing:0 + 60-char soft cap (items 5 + 6).
+            _t_size = '17px' if _refresh else '18px'
+            _t_lh = '1.35' if _refresh else '1.3'
+            _t_weight = '500' if _refresh else '400'
             _title_html = (
-                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:0;">'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:{_t_size};'
+                f'line-height:{_t_lh};color:#1a1a1f;font-weight:{_t_weight};letter-spacing:0;">'
                 f'{_esc(self._v2_new_title_cap(task))}</div>')
+            if _refresh and date_label != 'Ongoing':
+                _title_html = self._v2_title_with_pill(_title_html, _pill_html)
             # Ongoing (On-your-list) rows keep the pill inline with the title
             # (right-aligned chip, no date line) — handled by the ledger render
             # below via _v2_new_todo_title, so restore the inline pill here.
@@ -12420,25 +12551,30 @@ class DigestSender:
                        and getattr(self, '_v2_in_band', False)) else '#E4DCD0')
         # DENSITY TIERS (item 3): a compressed row drops the meta line (sublines,
         # attached-action fold, why subtitle) and tightens padding 18px -> 14px.
+        # REFRESH: rows are separated by whitespace instead of a hairline, so
+        # the padding moves entirely below the row.
+        _refresh_row = self._is_refresh()
         if _act_compressed:
             _meta_block = ''
-            _row_pad = '14px 0'
+            _row_pad = '0 0 28px 0' if _refresh_row else '14px 0'
         else:
             _meta_block = (
                 f'{self._v2_sublines_html(action_dict)}'
                 f'{self._v2_attached_actions_html(action_dict)}'
                 f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}')
-            _row_pad = '18px 0'
+            _row_pad = '0 0 36px 0' if _refresh_row else '18px 0'
         # RENDER CONTRACT markers (digest_lint.py). Two HTML comments emitted
         # identically in BOTH variants so the pre-send lint can detect a row and
         # count its affordance links without pattern-matching the ever-shifting
         # inline styles. Comments render zero pixels; they are source-only. The
         # count is the number of live <a> affordances in this row's action line.
         _dn_acts_n = affordances_html.count('<a ')
+        _row_border_css = ('' if _refresh_row
+                           else f'border-bottom:1px solid {_row_border};')
         return (
             f'<tr{self._v2_src_day_tag(action_dict, "action")}>'
             f'<!--dn-row--><!--dn-acts:{_dn_acts_n}-->'
-            f'<td style="padding:{_row_pad};border-bottom:1px solid {_row_border};'
+            f'<td style="padding:{_row_pad};{_row_border_css}'
             f'vertical-align:top;">'
             f'{_eyebrow_html}'
             f'{_title_html}'
@@ -13509,7 +13645,7 @@ class DigestSender:
                 f'<td style="vertical-align:middle;text-align:left;">{_cal_link}</td>'
                 f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_mute_html_ev}</td>'
                 '</tr></table>')
-            affordance_wrap_margin_ev = 12
+            affordance_wrap_margin_ev = 8 if self._is_refresh() else 12
 
         # ============ Row layout ============
         # Single-column always. Date renders as an eyebrow div above
@@ -13548,11 +13684,23 @@ class DigestSender:
                 _new_time_html = ''
             # letter-spacing:0 + 60-char soft cap (items 5 + 6). The time span is
             # NOT part of the title cap — it's appended after (it's meta, item 5).
+            # REFRESH: the chip leaves the date line and rides the title line.
+            # The date line itself keeps going through _v2_new_item_top —
+            # digest_safety_gate._DATE_LABEL_RE anchors on that exact markup,
+            # and the helper already returns '' for an empty label (Today /
+            # Tomorrow rows), so no hand-rolled substitute is needed.
+            _refresh_ev = self._is_refresh()
+            _t_size_ev = '17px' if _refresh_ev else '18px'
+            _t_lh_ev = '1.35' if _refresh_ev else '1.3'
+            _t_weight_ev = '500' if _refresh_ev else '400'
             _title_html_ev = (
-                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:18px;'
-                f'line-height:1.3;color:#1a1a1f;font-weight:400;letter-spacing:0;">'
+                f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:{_t_size_ev};'
+                f'line-height:{_t_lh_ev};color:#1a1a1f;font-weight:{_t_weight_ev};letter-spacing:0;">'
                 f'{_esc(self._v2_new_title_cap(title))}{_new_time_html}</div>')
-            _eyebrow_html_ev = self._v2_new_item_top(date_label, _pill_html)
+            _eyebrow_html_ev = self._v2_new_item_top(
+                date_label, '' if _refresh_ev else _pill_html)
+            if _refresh_ev:
+                _title_html_ev = self._v2_title_with_pill(_title_html_ev, _pill_html)
         else:
             _title_html_ev = (
                 f'<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
@@ -13563,9 +13711,12 @@ class DigestSender:
         # serif title + the single mute link, and drops every meta line
         # (honoree / why / folds / attached / cluster) so rows 6+ read as a
         # tight ledger. Padding tightens 18px -> 14px. New variant only.
+        # REFRESH: rows are separated by whitespace instead of a hairline, so
+        # the padding moves entirely below the row.
+        _refresh_row_ev = self._is_refresh()
         if _ev_compressed:
             _meta_block = ''
-            _row_pad = '14px 0'
+            _row_pad = '0 0 28px 0' if _refresh_row_ev else '14px 0'
         else:
             _meta_block = (
                 f'{honoree_subtitle_html}'
@@ -13576,16 +13727,18 @@ class DigestSender:
                 f'{fold_sublines_html}'
                 f'{cluster_badge_html}'
                 f'{group_more_html}')
-            _row_pad = '18px 0'
+            _row_pad = '0 0 36px 0' if _refresh_row_ev else '18px 0'
         # RENDER CONTRACT markers (digest_lint.py). Mirror of the action row:
         # <!--dn-row--> starts a rendered item, <!--dn-acts:N--> carries the
         # count of live <a> affordances so R1 (affordance floor) can assert
         # every row keeps at least one. Emitted identically in both variants.
         _dn_acts_n_ev = affordances_html.count('<a ')
+        _row_border_css_ev = ('' if _refresh_row_ev
+                              else 'border-bottom:1px solid #E4DCD0;')
         return (
             f'<tr{self._v2_src_day_tag(event_dict, "event")}>'
             f'<!--dn-row--><!--dn-acts:{_dn_acts_n_ev}-->'
-            f'<td style="padding:{_row_pad};border-bottom:1px solid #E4DCD0;'
+            f'<td style="padding:{_row_pad};{_row_border_css_ev}'
             f'vertical-align:top;">'
             f'{_eyebrow_html_ev}'
             f'{_title_html_ev}'
@@ -18385,8 +18538,9 @@ class DigestSender:
             f"First time we've seen {joined}. "
             f"<a href=\"{self.base_url}/settings\" style=\"color:#4A7AE5;text-decoration:none;\">Flag if these aren't real</a>."
         )
+        _card_bg = '#FFFFFF' if self._is_refresh() else '#FDF8F3'
         return (
-            f'<div style="background:#FDF8F3;border:1px solid #E4DCD0;border-radius:10px;'
+            f'<div style="background:{_card_bg};border:1px solid #E4DCD0;border-radius:10px;'
             f'padding:14px 16px;margin:24px 0 0 0;">'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
             f'color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:6px;">New names</div>'
@@ -19200,8 +19354,9 @@ class DigestSender:
                 f'font-family:Nunito,sans-serif;font-size:13px;">View timeline →</a></div>'
             )
         rows_html = ''.join(rows)
+        _card_bg = '#FFFFFF' if self._is_refresh() else '#FDF8F3'
         return (
-            f'<div style="margin:36px 0 0 0;padding:20px 22px;background:#FDF8F3;'
+            f'<div style="margin:36px 0 0 0;padding:20px 22px;background:{_card_bg};'
             f'border:1px solid #E4DCD0;border-radius:10px;">'
             f'<div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;'
             f'color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin-bottom:10px;">'
@@ -22441,6 +22596,11 @@ class DigestSender:
                     f'    You’re on top of it. Enjoy your {_tod}.</td></tr>\n'
                 )
 
+        # REFRESH: the page goes white. The hidden-preheader text color has to
+        # track the body bg exactly or the preheader stops being invisible.
+        _page_bg = '#FFFFFF' if self._is_refresh() else '#FDF8F3'
+        _logo_margin = '0 0 26px 0' if self._is_refresh() else '0 0 36px 0'
+
         html_out = (
             '<!doctype html>\n<html lang="en"><head>\n'
             '<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n'
@@ -22470,9 +22630,9 @@ class DigestSender:
             # row classes need responsive flipping anymore.\n
             f'{_dn_link_css_rules()}'
             '</style></head>\n'
-            '<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;">\n'
-            f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:#FDF8F3;">{_esc(preheader)}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
-            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;"><tr><td align="center" style="padding:40px 16px;">\n'
+            f'<body style="margin:0;padding:0;background:{_page_bg};font-family:Nunito,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;">\n'
+            f'<div style="display:none;overflow:hidden;line-height:1;max-height:0;max-width:0;opacity:0;font-size:1px;color:{_page_bg};">{_esc(preheader)}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>\n'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{_page_bg};"><tr><td align="center" style="padding:40px 16px;">\n'
             '<table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">\n'
             '<tr><td class="dn-pad" style="padding:0 28px;">\n'
             # Brand-kit Default horizontal lockup, PNG raster.
@@ -22495,7 +22655,7 @@ class DigestSender:
             # the alt text to a silent blank gap instead of showing
             # "DailyNest". That is how the SVG problem went unreported for
             # months.
-            '<div style="margin:0 0 36px 0;">\n'
+            f'<div style="margin:{_logo_margin};">\n'
             '  <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" '
             'alt="DailyNest" width="168" height="44" '
             'style="display:block;width:168px;height:auto;max-width:168px;" />\n'

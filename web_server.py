@@ -31537,6 +31537,7 @@ def admin_render_digest(email):
         'overmerge_guard': 'CONSOLIDATION_OVERMERGE_GUARD',
         'dollar_guard': 'DOLLAR_GUARD_ENABLED',
         'marketing_guard': 'MARKETING_CONTENT_GUARD',
+        'layout_refresh': 'DIGEST_LAYOUT_REFRESH',
     }
     flag_overrides = {}
     for _param, _envk in _OVERRIDE_PARAMS.items():
@@ -34541,11 +34542,15 @@ def admin_send_digest(email):
     # only — the before/after on a real user's bytes without a prod env flip.
     force_enroll = str(request.args.get('force_enrollment_pill') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
+    # ?force_layout_refresh=1 forces DIGEST_LAYOUT_REFRESH ON for THIS send only
+    # — a real preview email of the refreshed layout before any fleet flip.
+    force_refresh = str(request.args.get('force_layout_refresh') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
     # Sync mode: run in the request thread so errors are returned
     if request.args.get('sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -34557,7 +34562,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
@@ -37752,6 +37757,9 @@ _KNOWN_FLAGS = (
     # before trusting 'effective'.
     ('HOME_V4', 'killsw', None),
     ('DIGEST_NEW_LAYOUT', 'killsw', None),
+    # 2026-08 layout refresh on top of the new layout: 17px/500 titles, chip on
+    # the title line, hairlines replaced by whitespace, white page.
+    ('DIGEST_LAYOUT_REFRESH', 'bool', 'DIGEST_NEW_LAYOUT'),
     # scanner
     ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
