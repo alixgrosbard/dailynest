@@ -1814,6 +1814,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          force_unknown_pillless: bool = False,
                          force_todo_surface: bool = False,
                          force_enrollment_pill: bool = False,
+                         force_layout_refresh: bool = False,
                          _inbox_health_failures: list = None):
     """
     Run the digest workflow for a specific multi-user platform user.
@@ -1846,6 +1847,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     for this single render, so a real user's before/after can be read off the
     rendered bytes without flipping the prod env var. Default False = deployed
     behavior.
+
+    force_layout_refresh (admin preview only): force DIGEST_LAYOUT_REFRESH ON for
+    this single render. No-op unless the render variant is 'new'. Default
+    False = deployed behavior.
 
     force_todo_surface (admin preview only): force the TODO_SURFACE gate ON
     for this single run — BOTH the durable open-actions re-load here and the
@@ -4046,6 +4051,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # name the kid from stored enrollment for this single render. Independent
         # of the flags above; default False = deployed behavior.
         sender._force_enrollment_pill = bool(force_enrollment_pill)
+        # DIGEST_LAYOUT_REFRESH preview (&force_layout_refresh=1 on
+        # /admin/send-digest): the refreshed layout in a real inbox before the
+        # fleet flip. No-op on the prod/old variant (the refresh is chained to
+        # the new variant). Default False = deployed behavior.
+        sender._force_layout_refresh = bool(force_layout_refresh)
         # TODO_SURFACE preview: the render-side 'Ongoing' gate also honors the
         # force (main.py's durable re-load above already did).
         sender._force_todo_surface = bool(force_todo_surface)
