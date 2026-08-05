@@ -32772,6 +32772,58 @@ def admin_set_child_school(email):
     }
 
 
+@app.route('/admin/set-grandfathered/<email>')
+def admin_set_grandfathered(email):
+    """Give one customer permanent free access on the founder's say-so.
+    Sets users.grandfathered = 1, which every billing/checkout gate already
+    reads (see `grandfathered` reads across web_server.py: onboarding skips
+    Stripe Checkout, /billing/portal treats the account as paid-up, the
+    trial-ending email excludes grandfathered accounts). No Stripe call is
+    made and none is needed -- a grandfathered account with no
+    stripe_customer_id simply never reaches a paywall.
+
+    Dry-run by default; &execute=1 applies. &clear=1 reverses it (sets back
+    to 0) instead of setting it, for the rare case this was a mistake.
+
+    Usage:
+      /admin/set-grandfathered/becky@x.com?key=$ADMIN_KEY                -> dry run
+      /admin/set-grandfathered/becky@x.com?key=$ADMIN_KEY&execute=1      -> apply
+      /admin/set-grandfathered/becky@x.com?key=$ADMIN_KEY&clear=1&execute=1  -> undo
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    clearing = request.args.get('clear') in ('1', 'true', 'yes', 'on')
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    target = 0 if clearing else 1
+    before = bool(user.get('grandfathered'))
+
+    if not execute:
+        return {
+            'dry_run': True,
+            'user_email': email,
+            'before_grandfathered': before,
+            'would_set_to': bool(target),
+            'note': 'add &execute=1 to apply',
+        }
+
+    db.update_user(user['id'], grandfathered=target)
+    after = db.get_user_by_email(email)
+    return {
+        'status': 'ok',
+        'user_email': email,
+        'before_grandfathered': before,
+        'after_grandfathered': bool(after.get('grandfathered')),
+    }
+
+
 def _grade_ask_kid_rows(user_id: str, children: list, base_url: str,
                         ts: int = None) -> list:
     """Signed 'ask'-mode link rows for each kid MISSING a grade — the
