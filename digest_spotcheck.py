@@ -70,6 +70,259 @@ _DATE_ANCHOR = (
 )
 
 
+# ===================================================== first-digest review
+# Founder directive 2026-08-04: "I want an extra layer of AI quality check
+# before the first Digest goes out - this will set a good foundation." Then
+# expanded the same night: "all the errors in Morgan's first Digest, this AI
+# should catch. ... a list of things to look for and fix: no marketing, no
+# adult events, no dupes, sibling mix up, wrong kid labeling."
+#
+# Same machinery as the nightly review (one call, pinned temperature,
+# _extract_json, TOTAL fail-open) but a FIRST-IMPRESSION rubric anchored on
+# the real errors from that first digest, and each finding carries a proposed
+# DISPOSITION (hide / reattribute / flag_only) so
+# digest_safety_gate.apply_first_digest_fixes can act on it BEFORE the send.
+# Findings come back GATE-READY: layer='pre_send', severity='major' (ALWAYS —
+# clamped; an AI opinion alone must never reach 'catastrophic'),
+# check_id='first_digest_ai_review' (the 'first_digest_' namespace
+# _is_first_digest_hold keys its alert wording on).
+#
+# THE NEVER-GUESS RULE (revised same night — founder felt Family-or-blank-
+# only was too strict): a specific-kid reattribution is allowed ONLY with
+# cited evidence, and the evidence is verified MECHANICALLY before applying
+# (digest_safety_gate._fd_verify_kid_evidence: the cited string must
+# literally appear in the item/source text AND map to exactly ONE kid on the
+# roster, who must be the proposed kid). Enforced three times: the prompt
+# instructs; the parsing here downgrades an evidence-less specific-kid
+# proposal to reattribute-to-Family (the model still concluded the current
+# label is wrong); the applier downgrades any proposal whose evidence fails
+# verification to Family. A blind guess can never land on a specific kid.
+FIRST_DIGEST_RUBRIC = """You are QA-reading a brand-new customer's FIRST-EVER DailyNest digest BEFORE it sends, and you are empowered to fix it.
+DailyNest turns a parent's school/activity emails into one tidy daily digest. This email is the family's first impression of the product, so judge it the way the parent will: does this digest know my family?
+
+You are given (1) the kids on file for this household - names, schools, camps, grades; note that schools go by campus abbreviations in email (e.g. "Carroll Middle School" may appear as CMS, "Johnson Elementary School" as JES), (2) an inventory of the digest's items with each item's SOURCE (the sender and subject line it was extracted from), and (3) the digest exactly as it will read. Reason from each item's source plus the kid profiles - comprehension, not keyword matching. A district-wide eblast is not the same thing as a note from the kid's own teacher.
+
+Catch everything in this list - every one of these is a real error that reached a real family's first digest:
+1. Wrong-campus items from district-wide newsletters - e.g. a "WGES Spirit Shop" event from a district eblast attributed to one kid, when WGES (Walnut Grove Elementary) is a campus none of the family's kids attend. If no kid attends that campus: hide it. If the item is genuinely district-wide: it belongs to the whole family, not one kid.
+2. Wrong-grade items - "PSAT Prep for juniors" attributed to an 8th grader. If it cannot apply to any kid in the family, hide it; if it applies but the labelled kid is wrong, reattribute to Family.
+3. Sibling school mix-ups - elementary-school items (PTO meeting, parent ID, lunch account) labelled with the middle-school kid instead of the elementary kid. You may reattribute to the RIGHT sibling ONLY when the item or its source carries direct evidence naming that kid or that kid's school (e.g. the item says "Johnson Elementary" and exactly one kid on file attends Johnson Elementary) - and you must cite that evidence. Without direct evidence, reattribute to Family.
+4. District-wide items dumped on one kid - "for each student" announcements, district bus passes - labelled as one child's. Reattribute to Family.
+5. Marketing leaks - retail promotions (the Sunglass Hut / Five Below class), store sales, anything commercial presented as a kid item. Hide.
+6. Adult-only events - galas, parents' nights out, PTA socials, fundraiser dinners with no kid involvement. Hide.
+7. Duplicates - the same event or task appearing twice, even with slightly different wording. Hide the redundant copy, keep the more complete one.
+8. Anything else embarrassing or confusing as a first impression - garbled or truncated rows, a digest that says the day is clear when the profiles promise real activity, dates rendered in the past.
+
+For each problem, return a finding with a proposed disposition:
+- action "hide": the item should not appear at all (marketing, adult-only, wrong-campus with no matching kid, the redundant copy of a duplicate). Hidden items are recoverable, never deleted.
+- action "reattribute" with "to": "Family" (belongs to the whole family), "to": "" (no attribution - show the item with no kid label), or "to": a specific kid's name - ONLY with evidence, see the hard rule below.
+- action "flag_only": something is wrong but neither of the above fixes it.
+THE HARD RULE - NEVER GUESS A KID: you may propose reattributing an item to a specific child ONLY when you can cite direct evidence, in the "evidence" field, of exactly the words from the item or its source (title, subject line, or sender) that identify that kid - the kid's own name, or the name of a school that exactly one kid on file attends. The code verifies your evidence mechanically: if the cited words do not literally appear in the item/source, or they do not point to exactly one kid on file, or they point to a different kid than the one you named, your proposal is downgraded to "Family". Inference, vibes, or "probably" are not evidence. When in doubt, use "Family" or "" - a wrong specific kid is far worse than Family.
+
+Only report problems genuinely bad enough to matter; skip nitpicks, tone, and style preferences - a sparse but honest first digest is fine. Do not flag an item showing NO child's name at all (blank, no pill) when nothing in its own text names which kid it's for: DailyNest deliberately leaves the label blank rather than guess wrong - a decided policy, not a bug.
+
+Write each finding's "message" for a busy, non-technical parent (the founder) - plain English, no engineer jargon (no "orphan rows", "null", "render", "DOM"). Say what a reader would notice, e.g. "Mia's items all mention Johnson Elementary, but they're labelled with her middle-school brother."
+
+Return ONLY JSON, no prose:
+{"findings": [{"message": "one plain sentence",
+               "action": "hide|reattribute|flag_only",
+               "to": "Family, empty string, or a specific kid's name (evidence required); only meaningful for reattribute",
+               "evidence": "for a specific-kid reattribute ONLY: the exact words from the item or its source that identify the kid (e.g. the school name); omit otherwise",
+               "kind": "event|action",
+               "title": "the item's title exactly as it appears in the item inventory",
+               "kid": "the kid label currently on the item, if any"}]}
+If the digest looks right for this family's first impression, return {"findings": []}."""
+
+# The founder's budget for this review ("you'll have hours ... it should be
+# as smart as you are"): a richer prompt (item inventory with sources) and
+# room to reason, NOT the nightly review's 1024 cap.
+FIRST_DIGEST_MAX_TOKENS = 4096
+
+_FD_ALLOWED_ACTIONS = ("flag_only", "hide", "reattribute")
+_FD_ALLOWED_REATTRIBUTE_TO = ("Family", "")
+
+
+def _kid_profile_lines(children):
+    """children rows -> plain-text profile block for the first-digest prompt.
+    Defensive: rows are dicts of varying vintage (camp/grade/class_identifier
+    are later migrations, so .get everywhere). Never raises."""
+    lines = []
+    for c in (children or []):
+        try:
+            name = (c.get("name") or "").strip()
+            if not name:
+                continue
+            bits = []
+            for label, key in (("school", "school"), ("camp", "camp"),
+                               ("grade", "grade"),
+                               ("class", "class_identifier")):
+                v = c.get(key)
+                v = str(v).strip() if v is not None else ""
+                if v:
+                    bits.append(f"{label}: {v}")
+            lines.append(f"- {name}" + (f" ({'; '.join(bits)})" if bits
+                                        else " (nothing else on file)"))
+        except Exception:
+            continue
+    return "\n".join(lines) if lines else "(no kid profiles on file)"
+
+
+def _item_source_lines(parsed_data):
+    """One line per digest item: kind, title, current kid label, date, and
+    the SOURCE (sender + subject) it was extracted from — so the reviewer
+    reasons from provenance (a district eblast vs the kid's own teacher),
+    not just the rendered words. Titles here are what the applier matches
+    verdicts back against. Defensive throughout; never raises."""
+    lines = []
+    pd = parsed_data or {}
+
+    def _line(kind, title, it, date_key):
+        src = (it.get("source_sender") or "?")
+        subj = (it.get("source_subject") or it.get("source_subject_full")
+                or "?")
+        return (f'- {kind} "{title}" | kid label: {it.get("child") or "(none)"}'
+                f' | date: {it.get(date_key) or "?"}'
+                f' | from: {src} | subject: {subj}')
+
+    try:
+        for key in ("events", "coming_up"):
+            for it in (pd.get(key) or []):
+                if not isinstance(it, dict):
+                    continue
+                title = (it.get("title") or "").strip()
+                if title:
+                    lines.append(_line("EVENT", title, it, "date"))
+        for it in (pd.get("action_items") or []):
+            if not isinstance(it, dict):
+                continue
+            task = (it.get("task") or "").strip()
+            if task:
+                lines.append(_line("ACTION", task, it, "deadline"))
+        for it in (pd.get("items_to_bring") or []):
+            if not isinstance(it, dict):
+                continue
+            txt = (it.get("item") or "").strip()
+            if txt:
+                lines.append(_line("ACTION", txt, it, "date_needed"))
+    except Exception:
+        pass
+    return "\n".join(lines) if lines else "(no item inventory available)"
+
+
+def review_first_digest(client, digest_text, children, parsed_data=None,
+                        user="", model=REVIEW_MODEL, today=None):
+    """Review a brand-new customer's FIRST digest before it sends.
+    Returns (findings, verdicts, usage) — findings and verdicts are
+    index-aligned (verdicts[i] is the proposed disposition for findings[i]).
+
+    findings: list[Finding], GATE-READY: layer='pre_send',
+    severity='major' (always — clamped so an AI opinion can never hard-hold
+    beyond what majors already do), check_id='first_digest_ai_review'.
+    verdicts: list[dict] {'message','action','to','evidence','kind',
+    'title','kid'} — action in ('flag_only','hide','reattribute'). The
+    NEVER-GUESS enforcement here: a reattribute to a specific kid WITHOUT a
+    cited evidence string is downgraded to 'Family' at parse time (the
+    model still concluded the current label is wrong; Family is the safe
+    landing). A specific-kid proposal WITH evidence is carried through —
+    digest_safety_gate._fd_verify_kid_evidence verifies it mechanically
+    before it can be applied, and downgrades to Family on any failure.
+    usage:    {'input_tokens': int, 'output_tokens': int}.
+
+    ONE model call, no in-line retries (the gate builds the client with
+    max_retries=0). FAILS OPEN: any error (network, timeout, bad JSON)
+    returns ([], [], zero usage) — the review must never block or break a
+    customer's first digest.
+    """
+    zero = {"input_tokens": 0, "output_tokens": 0}
+    anchor = _date_anchor_prefix(today)
+    try:
+        kid_block = _kid_profile_lines(children)
+        item_block = _item_source_lines(parsed_data)
+        create_kwargs = {
+            "model": model,
+            "max_tokens": FIRST_DIGEST_MAX_TOKENS,
+            "messages": [{
+                "role": "user",
+                "content": (f"{anchor}{FIRST_DIGEST_RUBRIC}"
+                            f"\n\n--- KIDS ON FILE ---\n{kid_block}"
+                            f"\n\n--- ITEM INVENTORY (with sources) ---\n{item_block}"
+                            f"\n\n--- DIGEST (rendered text) ---\n{digest_text}"),
+            }],
+        }
+        # Measurement-style call: pinned for reproducible findings, same
+        # rule as the nightly review. Opus-class models reject the kwarg.
+        if _model_accepts_temperature(model):
+            create_kwargs["temperature"] = REVIEW_TEMPERATURE
+        resp = client.messages.create(**create_kwargs)
+    except Exception as e:
+        print(f"[first-digest-review] call failed open for {user or '?'}: {e}")
+        return [], [], zero
+
+    usage = {
+        "input_tokens": int(getattr(getattr(resp, "usage", None), "input_tokens", 0) or 0),
+        "output_tokens": int(getattr(getattr(resp, "usage", None), "output_tokens", 0) or 0),
+    }
+
+    try:
+        text = resp.content[0].text
+        data = _extract_json(text)
+        raw = data.get("findings", []) if isinstance(data, dict) else []
+    except Exception as e:
+        print(f"[first-digest-review] could not parse for {user or '?'}: {e}")
+        return [], [], usage
+
+    findings, verdicts = [], []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        msg = (item.get("message") or "").strip()
+        if not msg:
+            continue
+        action = (item.get("action") or "flag_only").strip().lower()
+        if action not in _FD_ALLOWED_ACTIONS:
+            action = "flag_only"
+        to = (item.get("to") or "").strip()
+        evidence = (item.get("evidence") or "").strip()
+        kind = (item.get("kind") or "").strip().lower()
+        if kind not in ("event", "action"):
+            kind = ""
+        # NEVER-GUESS ENFORCEMENT, first mechanical layer (founder, hard
+        # rule as revised): a specific-kid reattribution is allowed ONLY
+        # with a cited evidence string. Without one it is downgraded to
+        # 'Family' right here — the model still concluded the current label
+        # is wrong, and Family is the safe landing. WITH evidence it is
+        # carried through for _fd_verify_kid_evidence to verify against the
+        # item text and the roster before it can be applied.
+        if (action == "reattribute" and to not in _FD_ALLOWED_REATTRIBUTE_TO
+                and not evidence):
+            print(f"[first-digest-review] never-guess: specific-kid "
+                  f"reattribution ({to!r}) with NO cited evidence "
+                  f"downgraded to Family for {user or '?'}")
+            to = "Family"
+        if action != "reattribute":
+            to, evidence = "", ""
+        bucket, _issue = classify_finding(msg)
+        findings.append(Finding(
+            check_id="first_digest_ai_review",
+            layer="pre_send",
+            # Clamped by construction: whatever severity the model volunteers
+            # (the rubric doesn't even ask for one), these map to the gate's
+            # existing MAJOR tier — hold under strict mode, send+alert
+            # otherwise — and NEVER 'catastrophic'.
+            severity="major",
+            message=msg,
+            user=user,
+            bucket=bucket,
+            can_pre_send=True,
+        ))
+        verdicts.append({
+            "message": msg, "action": action, "to": to,
+            "evidence": evidence, "kind": kind,
+            "title": (item.get("title") or "").strip(),
+            "kid": (item.get("kid") or "").strip(),
+        })
+    return findings, verdicts, usage
+
+
 def _extract_json(text):
     """Pull the JSON object out of a model reply, tolerating ```json fences
     and leading/trailing prose. Raises on no parseable object."""

@@ -39800,6 +39800,90 @@ def admin_back_to_school_verify_coupon():
     return jsonify(out)
 
 
+@app.route('/admin/first-digest/review-bench')
+def admin_first_digest_review_bench():
+    """Run the REAL first-digest AI review (digest_spotcheck.review_first_digest)
+    server-side, where ANTHROPIC_API_KEY lives, against a real account's
+    CURRENT unhidden events/actions. Read-only: builds the digest text and
+    kid roster from the live DB, calls the model once, reports findings +
+    proposed dispositions. Writes nothing, sends nothing, applies no fixes
+    (mirrors /admin/sms/extraction-bench's proof-before-flip pattern, built
+    for the same reason: prove the rubric on real data before either
+    FIRST_DIGEST_AI_REVIEW_ENABLED or FIRST_DIGEST_AI_AUTOFIX_ENABLED ever
+    flips for a real customer).
+
+      /admin/first-digest/review-bench?key=...&user=<email>
+
+    Temporary bench tool for the 2026-08-05 first-digest redesign proving
+    pass — not part of the shipped flag-gated pipeline.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'ok': False, 'error': 'missing_user',
+                'usage': '/admin/first-digest/review-bench?key=...&user=<email>'}
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'ok': False, 'error': 'no_such_user'}
+    uid = user['id']
+    try:
+        children = db.get_user_children(uid) or []
+        events = db.get_week_ahead_events(uid) or []
+        actions = db.get_open_action_items(uid) or []
+    except Exception as e:
+        return {'ok': False, 'error': f'db_read_failed: {e}'}
+
+    lines = []
+    for e in events:
+        kid = e.get('child_name') or e.get('child') or 'Unknown'
+        lines.append(f"[{kid}] {e.get('title', '')} "
+                     f"({e.get('start_time', 'no date')}) "
+                     f"{e.get('description', '')}".strip())
+    for a in actions:
+        kid = a.get('child_name') or a.get('child') or 'Unknown'
+        lines.append(f"[{kid}] {a.get('task', '')} "
+                     f"({a.get('deadline', 'no date')})".strip())
+    digest_text = "\n".join(lines)
+    parsed_data = {
+        'events': [{'title': e.get('title', ''), 'description': e.get('description', ''),
+                    'child_name': e.get('child_name') or e.get('child', ''),
+                    'date': e.get('start_time'),
+                    'source_sender': e.get('source_sender', ''),
+                    'source_subject': e.get('source_subject', '')} for e in events],
+        'action_items': [{'task': a.get('task', ''),
+                          'child_name': a.get('child_name') or a.get('child', ''),
+                          'deadline': a.get('deadline'),
+                          'source_sender': a.get('source_sender', ''),
+                          'source_subject': a.get('source_subject', '')} for a in actions],
+    }
+
+    try:
+        from anthropic import Anthropic
+        import digest_spotcheck
+        client = Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'),
+                           timeout=60.0, max_retries=0)
+        findings, verdicts, usage = digest_spotcheck.review_first_digest(
+            client, digest_text, children, parsed_data=parsed_data, user=email)
+    except Exception as e:
+        return {'ok': False, 'error': f'review_failed: {e}'}
+
+    return jsonify({
+        'ok': True,
+        'user': email,
+        'roster': [{'name': c.get('name'), 'school': c.get('school'),
+                   'camp': c.get('camp'), 'grade': c.get('grade')} for c in children],
+        'item_count': len(events) + len(actions),
+        'usage': usage,
+        'findings': [{'message': f.message, 'severity': f.severity,
+                     'check_id': f.check_id} for f in findings],
+        'verdicts': verdicts,
+    })
+
+
 @app.route('/admin/sms/extraction-bench')
 def admin_sms_extraction_bench():
     """Run the REAL parser over frozen founder screenshots and report
