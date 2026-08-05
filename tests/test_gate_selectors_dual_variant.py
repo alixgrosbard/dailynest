@@ -51,7 +51,14 @@ def _sender(tmp, variant, refresh, monkeypatch):
     # a real fleet flip takes.
     monkeypatch.setenv('DIGEST_LAYOUT_REFRESH', '1' if refresh else '0')
     db = Database(db_path=os.path.join(tmp, 't.db'))
-    uid = db.create_user(f'{variant}@example.com', f'g-{variant}', 'Test Parent')
+    # DIGEST_LAYOUT_REFRESH_ALLOWLIST scoping (2026-08-05): the env var alone
+    # is no longer enough, the user's email must also be allowlisted. Use the
+    # one seeded allowlist email for refresh=True so this still exercises the
+    # real fleet-flip path (env on + allowlisted user) rather than silently
+    # falling back to unrefreshed markup because a fixture email was never
+    # allowlisted.
+    email = 'alixgrosbard@gmail.com' if refresh else f'{variant}@example.com'
+    uid = db.create_user(email, f'g-{variant}', 'Test Parent')
     s = DigestSender(gmail_client=None, base_url='https://dailynest.io',
                      database=db, user_id=uid)
     s._render_variant = variant

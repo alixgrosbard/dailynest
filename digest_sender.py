@@ -1856,13 +1856,39 @@ def new_layout_enabled(user_email=None) -> bool:
         return False
 
 
-def layout_refresh_enabled() -> bool:
-    """Is the layout refresh on? CHAINED to DIGEST_NEW_LAYOUT — callers reach
-    this only from inside a new-variant branch, so an off DIGEST_NEW_LAYOUT
-    already means no refresh. Fail-open to False = the shipped new layout."""
+# Per-user scoping for the layout refresh (2026-08-05). Same shape as
+# LUP_DIGEST_ALLOWLIST_INTENDED / NEW_LAYOUT_ALLOWLIST above: DIGEST_NEW_LAYOUT
+# is already on for 100% of the fleet, so a bare DIGEST_LAYOUT_REFRESH flip
+# would hit every customer's next scheduled send. This allowlist is the LIVE
+# scoping control right now (not a rollback artifact) — it lets the refresh
+# go to the founder's real 7am scheduled send alone first. Widen it by adding
+# emails as the founder approves each one, same incremental friendly-add
+# pattern as the LUP rollout. To go fleet-wide later, follow the
+# LUP_DIGEST_ALLOWLIST precedent: change the gate to ignore membership rather
+# than deleting this constant.
+DIGEST_LAYOUT_REFRESH_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',      # founder
+    'lcfreeman@gmail.com',         # Lauren Freeman
+    'beckykatzdavis@gmail.com',    # Becky Davis
+    'jpkafenbaum@gmail.com',       # Jordan Kafenbaum
+})
+
+
+def layout_refresh_enabled(user_email=None) -> bool:
+    """Is the layout refresh on for this user? CHAINED to DIGEST_NEW_LAYOUT —
+    callers reach this only from inside a new-variant branch, so an off
+    DIGEST_NEW_LAYOUT already means no refresh. Also scoped to
+    DIGEST_LAYOUT_REFRESH_ALLOWLIST: the env var alone is not enough, the
+    email must be allowlisted too. `user_email=None` (nobody threaded it
+    through) fails CLOSED to not-allowlisted — never treated as "allowlist
+    doesn't apply" — so a call site that forgets to pass the email can never
+    accidentally go fleet-wide. Fail-open to False = the shipped new layout
+    (any error here keeps the currently-shipped layout, not the refresh)."""
     try:
-        return (os.environ.get('DIGEST_LAYOUT_REFRESH') or '').strip().lower() \
-            in ('1', 'true', 'yes', 'on')
+        v = (os.environ.get('DIGEST_LAYOUT_REFRESH') or '').strip().lower()
+        if v not in ('1', 'true', 'yes', 'on'):
+            return False
+        return (user_email or '').strip().lower() in DIGEST_LAYOUT_REFRESH_ALLOWLIST
     except Exception:
         return False
 
@@ -6912,9 +6938,18 @@ class DigestSender:
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
         only ever applies on top of the new variant. Default OFF: every
-        refresh branch must leave the shipped bytes untouched when unset."""
+        refresh branch must leave the shipped bytes untouched when unset.
+        Scoped to DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled
+        (2026-08-05), using the user email already resolved once in __init__
+        (self._cached_user_email — no extra DB round-trip per call, and this
+        method is called ~17 times per render). The admin-preview
+        `_force_layout_refresh` override BYPASSES the allowlist entirely on
+        purpose — it's the "preview this to any account regardless of
+        rollout state" mechanism (/admin/send-digest?force_layout_refresh=1)
+        and must keep working on non-allowlisted test accounts."""
         return self._is_new_variant() and (
-            getattr(self, '_force_layout_refresh', False) or layout_refresh_enabled())
+            getattr(self, '_force_layout_refresh', False) or
+            layout_refresh_enabled(getattr(self, '_cached_user_email', '') or ''))
 
     def _v2_did_it_pill(self, action_id: str) -> str:
         """The 'Did it' confirm button for On-your-list to-do rows in the new
