@@ -230,6 +230,37 @@ def _check_household(db, household: dict, now_utc: datetime):
     midnight_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
     since_utc = midnight_local.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S')
 
+    # FIRST DIGEST STILL PENDING (FIRST_DIGEST_ON_SCHEDULE_ENABLED,
+    # 2026-08-04). Under the first-touch redesign a brand-new signup's first
+    # send deliberately waits for her 30-day backfill: the scheduled run
+    # records a gate skip (status='skipped'), and catch-up sends within ~30
+    # minutes of the backfill completing. In that gap there is no success
+    # row today, which would read as a missed digest. Mirror of the existing
+    # intentional-quiet taxonomy: no prior send EVER (no digest_history row)
+    # + an initial_scan job created today = the redesign working, not an
+    # outage. Deliberately narrow — any household with even one prior send
+    # falls through to the normal alert logic, and with the flag OFF this
+    # block is a no-op (byte-identical). Fail-open: any error falls through
+    # and KEEPS the alert.
+    try:
+        import digest_safety_gate as _dsg_fd
+        if _dsg_fd.first_digest_on_schedule_enabled():
+            with db._connection() as _fd_conn:
+                _fd_history = _fd_conn.execute(
+                    "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
+                    (primary_uid,)).fetchone()
+                _fd_backfill = None
+                if not _fd_history:
+                    _fd_backfill = _fd_conn.execute(
+                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                        "AND trigger_source = 'initial_scan' "
+                        "AND created_at >= ? LIMIT 1",
+                        (primary_uid, since_utc)).fetchone()
+            if not _fd_history and _fd_backfill:
+                return {'_skip': 'first_digest_pending'}
+    except Exception:                             # noqa: BLE001 — fail-open
+        pass
+
     sent = db.has_digest_job_since(primary_uid, since_utc, statuses=_SENT_STATUSES)
     if sent is None:
         return {'_skip': 'jobs_query_error'}

@@ -6,9 +6,16 @@ Founder-authorized 2026-06-11 after customers saw broken digests. The
 severity + can_pre_send) is what this module cashes in.
 
 House rules, enforced by construction:
-  - DETERMINISTIC ONLY. Strict firewall: nothing here calls Anthropic, ever.
-    The single gunicorn worker can't afford it and a flaky AI verdict must
-    never decide whether a parent gets her digest.
+  - DETERMINISTIC ONLY on the daily path. Strict firewall: nothing on a
+    regular send calls Anthropic, ever. The single gunicorn worker can't
+    afford it and a flaky AI verdict must never decide whether a parent
+    gets her digest. ONE scoped exception (founder directive 2026-08-04):
+    a user's actual FIRST digest may additionally get one bounded AI
+    quality-review call (check_first_digest_ai_review — flag-gated by
+    FIRST_DIGEST_AI_REVIEW_ENABLED default OFF, one call, max_retries=0,
+    total fail-open to zero findings, findings clamped to the existing
+    MAJOR tier). First digests are rare (new signups only) and the
+    founder asked for exactly this extra layer before the first touch.
   - MILLISECONDS. Pure regex/string work over ~100KB of HTML, with a soft
     200ms deadline — if the budget is blown, remaining checks are skipped
     and the digest sends (fail-open).
@@ -204,23 +211,95 @@ def first_digest_coverage_gate_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
-# Trigger sources that represent a brand-new customer's FIRST digest (the
-# _fire_first_digest_async call sites in web_server.py, plus initial_scan —
-# the same 30-day-backfill pipeline all four run). Mirrors database.py's
-# SLOW_TRIGGERS list (expire_stale_digest_jobs), which groups these exact
-# five sources for the same reason: they're the "first send" pipeline, not
-# a regular daily digest. Kept as its own constant here (not imported —
-# that list is a local var inside a method) so this module has no new
-# coupling to database.py's internals.
-FIRST_DIGEST_TRIGGER_SOURCES = frozenset({
-    'onboarding', 'connect_attach', 'billing_success', 'onboarding_no_card',
-    'initial_scan',
-})
+def first_digest_ai_review_enabled() -> bool:
+    """Kill switch for the first-digest AI quality review (founder
+    directive 2026-08-04: "an extra layer of AI quality check before the
+    first Digest goes out - this will set a good foundation"). Runs
+    digest_spotcheck.review_first_digest — the nightly reviewer's machinery
+    with a first-impression rubric (kid coverage vs profile, sibling/school
+    mix-ups, embarrassing first touch) — inside the pre-send gate, ONLY on
+    a user's actual first digest (same FIRST_DIGEST_SENTINEL scope as the
+    deterministic coverage check; the two flags are fully independent).
+    Findings map to the gate's existing MAJOR tier — hold under strict
+    mode, send+alert otherwise; never a new tier. Default OFF (ships dark,
+    per the convention for anything that can change send behavior for a
+    real customer). Read at call time so a Render flip takes effect on the
+    next first digest, no redeploy; rollback = unset this one env var.
+    FIRST_DIGEST_AI_REVIEW_ENABLED=1/true/yes/on."""
+    v = (os.environ.get('FIRST_DIGEST_AI_REVIEW_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
 
 
-def check_first_digest_camp_coverage(db, user_id, parsed_data):
+def first_digest_ai_autofix_enabled() -> bool:
+    """Sub-flag for the first-digest AI review's AUTO-FIX step (founder
+    directive 2026-08-04, expanded the same night: "I cannot review every
+    single one ... a list of things to look for and fix"). When BOTH this
+    and FIRST_DIGEST_AI_REVIEW_ENABLED are on (the runner in main.py gates
+    on both; /admin/flags registers this one CHAINED to the review flag),
+    the review runs BEFORE the final render (via the sender's documented
+    dry-run render) and its allowed dispositions are APPLIED so the
+    customer's first digest renders post-fix:
+      - hide            -> the recoverable hide (hidden_at +
+                           hidden_reason='first_digest_ai_review' — shows in
+                           the Hidden footer, un-hidable, never deleted)
+      - reattribute     -> child_name set to 'Family', '' (blank), or a
+                           SPECIFIC KID only when the model's cited
+                           evidence passes every mechanical check in
+                           _fd_verify_kid_evidence; any failure downgrades
+                           to Family (never-guess, enforced in the prompt,
+                           the parser, and the applier).
+    Findings whose fix was applied are logged (quality events,
+    kind='auto_fixed') instead of flowing to the gate; flag_only /
+    unappliable findings still flow as MAJORs. Review on + autofix off =
+    findings flow as majors/alerts only, ZERO mutations. Default OFF; read
+    at call time; rollback = unset this one env var."""
+    v = (os.environ.get('FIRST_DIGEST_AI_AUTOFIX_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def first_digest_on_schedule_enabled() -> bool:
+    """FIRST_DIGEST_ON_SCHEDULE_ENABLED — the first-touch redesign (founder
+    directive 2026-08-04, after a new customer's first-ever email was a thin
+    "Your day's clear" digest sent by a watchdog retry race). When ON:
+    - _fire_first_digest_async (web_server.py) runs ONLY the 30-day backfill
+      (one initial_scan job, its own identity) — no instant digest send, no
+      per-source digest_jobs row that a watchdog retry could orphan.
+    - The first REAL digest is the next regularly scheduled one, gated in
+      main.run_digest_for_household on backfill completion ('running' only —
+      a FAILED backfill never holds a send).
+    - scheduler.py's catch-up delivered-check stops counting non-sending jobs
+      (initial_scan, gate-skips) as delivered, so the post-backfill catch-up
+      actually fires.
+    - The signup confirmation email names when the first briefing arrives
+      instead of promising "within the hour".
+    Default OFF = byte-identical instant-send flow. Read at call time so a
+    Render flip needs no redeploy; rollback = unset this one env var.
+    This helper is the single definition — every consumer (web_server, main,
+    scheduler, missed_digest_watchdog, email_service) lazy-imports it."""
+    v = (os.environ.get('FIRST_DIGEST_ON_SCHEDULE_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# Sentinel main.run_digest_for_user threads into the pre-send gate (via the
+# sender's _first_digest_gate_trigger_source attribute) when THIS SEND is the
+# user's first: no prior digest_history row exists (one indexed EXISTS query).
+# Replaced the FIRST_DIGEST_TRIGGER_SOURCES frozenset (2026-08-04): under the
+# first-digest-on-schedule flow the first real send arrives as scheduled/
+# catch_up, so a trigger-source proxy would silently never fire; the true
+# predicate covers both worlds with one definition. The old five-source list
+# survives only as database.py's SLOW_TRIGGERS mirror (stale-job thresholds).
+# Known accepted wrinkle: a quiet start writes no digest_history, so the
+# digest after a quiet start gets one extra coverage check — safe direction.
+FIRST_DIGEST_SENTINEL = 'first_digest'
+
+
+def check_first_digest_camp_coverage(db, user_id, parsed_data, children=None):
     """MAJOR: on a user's FIRST digest ONLY, a kid who HAS a camp/school on
     file but shows ZERO matching ingested content this run.
+
+    ``children``: optionally the already-fetched children rows, so
+    evaluate_and_act's first-digest branch reads the DB once for both this
+    check and the AI review. None (every older caller) = fetch here.
 
     Graduates digest_qa_checks.check_camp_coverage — the check itself is not
     reinvented here, only wired into the pre-send gate for the one scenario
@@ -239,7 +318,8 @@ def check_first_digest_camp_coverage(db, user_id, parsed_data):
     new check can never cost a real customer her first digest.
     """
     try:
-        children = db.get_user_children(user_id) or []
+        if children is None:
+            children = db.get_user_children(user_id) or []
         if not children:
             return []
         pd = parsed_data or {}
@@ -256,6 +336,508 @@ def check_first_digest_camp_coverage(db, user_id, parsed_data):
     except Exception as e:
         print(f'[safety-gate] first-digest coverage check failed open: {e}')
         return []
+
+
+def _build_first_digest_review_client():
+    """Anthropic client for the first-digest AI review, or None (no key /
+    no SDK importable — the check then resolves to zero findings and the
+    send proceeds). max_retries=0: the gate gets exactly ONE model call per
+    first digest, never in-line retries; the timeout bounds how long a hung
+    API can delay one first send (and only a first send — regular sends
+    never reach this). Tests monkeypatch this builder to inject a fake."""
+    api_key = os.environ.get('ANTHROPIC_API_KEY')
+    if not api_key:
+        return None
+    import anthropic
+    return anthropic.Anthropic(api_key=api_key, timeout=60.0, max_retries=0)
+
+
+# In-process hand-off between the PRE-RENDER review+autofix pass (main.py,
+# run_first_digest_review_with_autofix — only when BOTH AI flags are on) and
+# the gate's first-digest branch. The pre-render pass makes THE one model
+# call, applies fixes, and stashes its LEFTOVER findings here; the gate then
+# consumes the stash instead of making a second call. Single gunicorn
+# worker + single process, so a module dict is sufficient; TTL guards a
+# crashed run's stale entry. An ABSENT stash means no pre-render pass ran
+# (autofix off, or it failed before stashing) — the gate then makes its own
+# single call, keeping the hard cap at <=2 calls even in the crash case.
+_FIRST_DIGEST_AI_STASH = {}
+_FIRST_DIGEST_AI_STASH_LOCK = threading.Lock()
+_FIRST_DIGEST_AI_STASH_TTL_SECONDS = 3600.0
+
+
+def stash_first_digest_ai_findings(user_id, findings):
+    """Record the pre-render pass's leftover findings (possibly []) for
+    this user's imminent gate evaluation. Never raises."""
+    try:
+        with _FIRST_DIGEST_AI_STASH_LOCK:
+            _FIRST_DIGEST_AI_STASH[user_id] = (time.time(),
+                                               list(findings or []))
+    except Exception as e:
+        print(f'[first-digest-ai] stash failed (non-fatal): {e}')
+
+
+def consume_first_digest_ai_findings(user_id):
+    """Pop this user's stashed findings. Returns the list ([] counts — it
+    means the pre-render pass ran and found/fixed everything) or None when
+    no fresh stash exists (the gate should make its own call)."""
+    try:
+        with _FIRST_DIGEST_AI_STASH_LOCK:
+            entry = _FIRST_DIGEST_AI_STASH.pop(user_id, None)
+        if not entry:
+            return None
+        ts, findings = entry
+        if time.time() - ts > _FIRST_DIGEST_AI_STASH_TTL_SECONDS:
+            return None
+        return findings
+    except Exception:
+        return None
+
+
+def check_first_digest_ai_review(db, user_id, digest_text, children,
+                                 user_email='', parsed_data=None):
+    """MAJOR: AI first-impression review of a user's FIRST digest ONLY
+    (founder directive 2026-08-04). Delegates the model work to
+    digest_spotcheck.review_first_digest (the nightly reviewer's machinery,
+    the Morgan-anchored first-impression rubric); findings come back
+    gate-ready — severity 'major', check_id 'first_digest_ai_review' (the
+    'first_digest_' namespace, so a hold rides the existing new-signup
+    alert wording).
+
+    When the pre-render review+autofix pass already ran (both AI flags on,
+    see run_first_digest_review_with_autofix), its stashed LEFTOVER
+    findings are consumed here and NO second model call is made. Verdict
+    dispositions are ignored in this path — the gate never mutates
+    anything; auto-fixing happens only in the pre-render pass.
+
+    TOTAL fail-open, by construction: no digest text, no API key, SDK
+    import failure, timeout, malformed JSON, any exception — every path
+    resolves to [] and a logged line, never a blocked send. At most one
+    model call from here (client is built with max_retries=0). Usage is
+    recorded to claude_calls (caller='first_digest_ai_review'), fail-soft.
+
+    Belt-and-braces: severities are re-clamped to 'major' here even though
+    review_first_digest already emits only 'major' — an AI opinion alone
+    must never be able to escalate to 'catastrophic'."""
+    try:
+        pre = consume_first_digest_ai_findings(user_id)
+        if pre is not None:
+            findings = pre
+            print(f'[safety-gate] first-digest AI review: consuming '
+                  f'{len(findings)} pre-computed finding(s) for '
+                  f'{user_email or user_id} (no second model call)')
+        else:
+            text = (digest_text or '').strip()
+            if not text:
+                print('[safety-gate] first-digest AI review skipped: '
+                      'no digest text')
+                return []
+            client = _build_first_digest_review_client()
+            if client is None:
+                print('[safety-gate] first-digest AI review skipped: '
+                      'no API key / client')
+                return []
+            from datetime import datetime as _fd_dt
+            from digest_spotcheck import REVIEW_MODEL, review_first_digest
+            try:
+                today_iso = _fd_dt.now().strftime('%Y-%m-%d')
+            except Exception:
+                today_iso = None
+            findings, _verdicts, usage = review_first_digest(
+                client, text, children, parsed_data=parsed_data,
+                user=user_email, today=today_iso)
+            try:
+                if db is not None and (usage.get('input_tokens')
+                                       or usage.get('output_tokens')):
+                    db.record_claude_call(
+                        'first_digest_ai_review', REVIEW_MODEL,
+                        usage.get('input_tokens', 0),
+                        usage.get('output_tokens', 0), user_id=user_id)
+            except Exception:
+                pass
+        out = []
+        for f in (findings or []):
+            if f.severity != 'major':
+                f = Finding(check_id=f.check_id, layer=f.layer,
+                            severity='major', message=f.message,
+                            user=f.user, bucket=f.bucket,
+                            can_pre_send=f.can_pre_send)
+            out.append(f)
+        if out:
+            print(f'[safety-gate] first-digest AI review flagged '
+                  f'{len(out)} finding(s) for {user_email or user_id}')
+        return out
+    except Exception as e:
+        print(f'[safety-gate] first-digest AI review failed open: {e}')
+        return []
+
+
+# ---------------------------------------------- first-digest AI auto-fix
+
+# The recoverable-hide reason. Shows in the digest's Hidden footer (the
+# get_hidden_items_for_user_since surface excludes only 'marketing_sender'),
+# so an AI hide is visible and un-hidable — never a silent delete.
+FIRST_DIGEST_HIDE_REASON = 'first_digest_ai_review'
+
+_FD_FIX_ACTIONS = ('hide', 'reattribute')
+_FD_REATTRIBUTE_TO = ('Family', '')
+
+
+def _fd_norm_title(s):
+    return ' '.join(re.sub(r'[^a-z0-9 ]+', ' ', (s or '').lower()).split())
+
+
+def _fd_find_item(parsed_data, kind, title, date=None, kid=None):
+    """Locate ONE in-memory digest item by kind + normalized title. Returns
+    (list, index, persisted_id) or (None, None, None) on no match OR ON
+    AMBIGUITY. The persisted id is the pending_events.event_id /
+    action_items.item_id main.py wrote back into parsed_data — without one
+    there is no recoverable row to act on, so the caller downgrades to
+    flag_only.
+
+    AMBIGUITY IS A FAIL, NOT A FIRST-MATCH-WINS (dn-redteam, 2026-08-05): a
+    recurring activity ("Piano Recital") can legitimately appear twice —
+    once today, correctly attributed, once weeks out in `coming_up`,
+    genuinely ambiguous. The original title-only match returned the FIRST
+    hit across pools, so a fix proposed for the ambiguous one could land
+    on and corrupt the correct one instead, while the actually-wrong item
+    stayed untouched — worse than doing nothing. Now: collect every
+    candidate at a match tier (exact title, then containment); if more
+    than one, narrow using `date`/`kid` (the verdict's own cited date and
+    the item's kid label at proposal time, both already in the model's
+    inventory) ONLY if that narrows to exactly one; otherwise return no
+    match at all — the caller's flag_only leftover path is the safe
+    degrade, never a guess between two real rows."""
+    pd = parsed_data or {}
+    if kind == 'event':
+        pools = (('events', 'title', 'event_id', 'date'),
+                 ('coming_up', 'title', 'event_id', 'date'))
+    else:
+        pools = (('action_items', 'task', '_action_id', 'deadline'),
+                 ('items_to_bring', 'item', '_action_id', 'date_needed'))
+    want = _fd_norm_title(title)
+    if len(want) < 4:
+        return None, None, None
+    want_date = _fd_norm_title(date) if date else ''
+    want_kid = (kid or '').strip().lower()
+    for exact in (True, False):
+        candidates = []   # (list, index, persisted_id, item_dict)
+        for key, field, idfield, datefield in pools:
+            for i, it in enumerate(pd.get(key) or []):
+                if not isinstance(it, dict):
+                    continue
+                have = _fd_norm_title(it.get(field))
+                if not have:
+                    continue
+                hit = (have == want) if exact else (want in have
+                                                   or have in want)
+                if hit:
+                    candidates.append((pd.get(key), i, (it.get(idfield) or ''),
+                                      it, datefield))
+        if not candidates:
+            continue
+        if len(candidates) == 1:
+            lst, idx, pid, _it, _df = candidates[0]
+            return lst, idx, pid
+        # Ambiguous at this tier: narrow by date, then by kid label.
+        # coming_up rows carry their date as 'start_time', not 'date'
+        # (dn-redteam, 2026-08-05 — same schema fact digest_sender.py's own
+        # `it.get('date') or it.get('start_time')` fallback exists for),
+        # so the lookup checks both rather than only the pool's nominal
+        # datefield.
+        narrowed = candidates
+        if want_date:
+            by_date = [c for c in narrowed
+                      if _fd_norm_title(
+                          c[3].get(c[4]) or c[3].get('start_time'))
+                      == want_date]
+            if by_date:
+                narrowed = by_date
+        if len(narrowed) > 1 and want_kid:
+            by_kid = [c for c in narrowed
+                     if (c[3].get('child') or '').strip().lower() == want_kid]
+            if by_kid:
+                narrowed = by_kid
+        if len(narrowed) == 1:
+            lst, idx, pid, _it, _df = narrowed[0]
+            return lst, idx, pid
+        return None, None, None   # still ambiguous -> fail safe, no guess
+    return None, None, None
+
+
+_FD_GENERIC_SCHOOL_WORDS = {
+    'school', 'schools', 'academy', 'elementary', 'middle', 'primary',
+    'intermediate', 'junior', 'senior', 'high', 'prep', 'preparatory',
+    'day', 'county', 'city', 'isd', 'district', 'community', 'public',
+    'charter', 'the', 'of', 'and', 'for', 'center', 'centre',
+}
+
+
+def _fd_verify_kid_evidence(item, children, evidence, to):
+    """Mechanically verify a specific-kid reattribution proposal. Returns
+    the kid's CANONICAL roster name when ALL THREE checks pass, else None:
+
+      (a) the cited evidence string literally appears (case-insensitive)
+          in the matched item's own text — title/task/item, description,
+          source_subject(_full), source_sender. The model can only cite
+          what is actually there.
+      (b) the evidence maps to exactly ONE kid on the roster: it matches a
+          kid's school field on a DISTINCTIVE (non-generic) shared word —
+          "Johnson Elementary" matches a school on file as "Johnson
+          Elementary School" because both share "johnson", not because
+          they share the generic word "elementary" — or a kid's own
+          name/nickname (exact, case-insensitive). Two siblings at the same
+          school = ambiguous = fail. Nobody = fail.
+      (c) that one kid IS the kid the model proposed ('to' matches the
+          mapped kid's name or a nickname, case-insensitive) — evidence
+          for kid A can never relabel to kid B.
+
+    Anchor case (founder, 2026-08-04): "Load cash into MySchoolBucks lunch
+    account for Johnson Elementary" labelled Harrison; Cash is the only
+    Johnson Elementary kid on file -> evidence 'Johnson Elementary'
+    verifies (shared distinctive word "johnson") and the item moves to
+    Cash. Note the kid named 'Cash' vs the word 'cash' in the title: check
+    (b) matches the SCHOOL, not the word, and check (c) only compares 'to'
+    against the roster — a name that is also an English word can't be
+    inferred from the title alone.
+
+    WORD-BOUNDARY, NOT SUBSTRING (dn-principal review, 2026-08-05): the
+    original check did raw `in` containment on the whole normalized
+    string, so a generic word shared by many schools ("elementary" alone
+    verifying against ANY elementary school) or an accidental character
+    substring ("art" inside "Martin") could pass with zero real evidence.
+    Both are reproduced in tests/test_first_digest_ai_review.py. Fixed by
+    requiring the evidence and the school name to share at least one
+    token that is NOT in _FD_GENERIC_SCHOOL_WORDS — "johnson" is
+    distinctive, "elementary"/"school"/"middle" are not, and "art" is
+    simply not a token of "martin" once matching is word-level. A
+    residual, accepted risk: a spoofed sender domain engineered to embed
+    a genuinely distinctive word (e.g. a real school's own name) could
+    still pass check (a); that is a much narrower attack than the generic-
+    word gap this closes and is not addressed here.
+
+    Never raises; any error returns None (caller downgrades to Family)."""
+    try:
+        ev = (evidence or '').strip()
+        want = (to or '').strip()
+        if not ev or not want:
+            return None
+        # (a) evidence literally present in the item/source text.
+        hay = ' '.join(str((item or {}).get(k) or '') for k in (
+            'title', 'task', 'item', 'description', 'source_subject',
+            'source_subject_full', 'source_sender'))
+        if ev.lower() not in hay.lower():
+            return None
+        # (b) evidence -> exactly one roster kid, on a DISTINCTIVE shared word.
+        ev_norm = _fd_norm_title(ev)
+        if not ev_norm:
+            return None
+        ev_tokens = set(ev_norm.split())
+        matched = []
+        for c in (children or []):
+            if not isinstance(c, dict):
+                continue
+            name = (c.get('name') or '').strip()
+            if not name:
+                continue
+            school_norm = _fd_norm_title(c.get('school'))
+            school_tokens = set(school_norm.split()) if school_norm else set()
+            nicknames = [str(n).strip().lower()
+                         for n in (c.get('nicknames') or [])
+                         if str(n or '').strip()]
+            distinctive_overlap = (
+                (ev_tokens & school_tokens) - _FD_GENERIC_SCHOOL_WORDS)
+            school_hit = bool(school_tokens) and bool(distinctive_overlap)
+            name_hit = (ev.strip().lower() == name.lower()
+                        or ev.strip().lower() in nicknames)
+            if school_hit or name_hit:
+                matched.append(c)
+        if len(matched) != 1:
+            return None
+        # (c) the mapped kid is the proposed kid.
+        kid = matched[0]
+        kid_name = (kid.get('name') or '').strip()
+        kid_nicks = [str(n).strip().lower()
+                     for n in (kid.get('nicknames') or [])
+                     if str(n or '').strip()]
+        if (want.lower() == kid_name.lower()
+                or want.lower() in kid_nicks):
+            return kid_name
+        return None
+    except Exception as e:
+        print(f'[first-digest-ai] evidence verification failed open: {e}')
+        return None
+
+
+def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
+                             children=None, user_email=''):
+    """Apply the ALLOWED dispositions from a first-digest review to the
+    persisted rows AND the in-memory parsed_data mirror (so the real render
+    that follows is post-fix). Returns (applied_records, leftover_findings).
+
+    Allowed, all recoverable:
+      hide          -> mark_event_hidden / mark_action_hidden with
+                       reason FIRST_DIGEST_HIDE_REASON (Hidden-footer
+                       surface, un-hidable) + drop from parsed_data.
+      reattribute   -> child_name via the same UPDATE the customer
+                       edit-item path uses, + parsed_data mirror. Targets:
+                       'Family', '' (blank), or a SPECIFIC KID — the last
+                       only when _fd_verify_kid_evidence passes all three
+                       mechanical checks against the matched item and the
+                       roster; any verification failure DOWNGRADES the
+                       target to 'Family' (the model still concluded the
+                       current label is wrong) and logs the downgrade.
+    Everything else — flag_only, an unmatched title, a missing persisted
+    id, a failed DB write — lands in leftover_findings and flows to the
+    gate as a MAJOR instead. Per-verdict try/except: one bad verdict never
+    blocks the rest, and this function never raises."""
+    applied, leftover = [], []
+    for f, v in zip(findings or [], verdicts or []):
+        try:
+            action = (v or {}).get('action')
+            kind = (v or {}).get('kind')
+            to = (v or {}).get('to') or ''
+            if action not in _FD_FIX_ACTIONS or kind not in ('event',
+                                                            'action'):
+                leftover.append(f)
+                continue
+            lst, idx, pid = _fd_find_item(
+                parsed_data, kind, v.get('title'),
+                date=v.get('date'), kid=v.get('kid'))
+            if lst is None or not pid:
+                print(f'[first-digest-ai] no matching persisted item for '
+                      f'{v.get("title")!r} ({kind}) — flag only')
+                leftover.append(f)
+                continue
+            if action == 'reattribute' and to not in _FD_REATTRIBUTE_TO:
+                # Specific-kid target: allowed ONLY with verified evidence
+                # (never-guess, the applier's mechanical layer). Verified
+                # against the MATCHED item's own text + the roster; any
+                # failure downgrades to Family, never to the proposed kid.
+                verified = _fd_verify_kid_evidence(
+                    lst[idx], children, (v or {}).get('evidence'), to)
+                if verified:
+                    to = verified   # canonical roster capitalization
+                else:
+                    print(f'[first-digest-ai] never-guess: evidence for '
+                          f'reattribution to {to!r} did not verify '
+                          f'(evidence={ (v or {}).get("evidence")!r}) — '
+                          f'downgraded to Family')
+                    to = 'Family'
+            if action == 'hide':
+                ok = (db.mark_event_hidden(user_id, pid,
+                                           FIRST_DIGEST_HIDE_REASON)
+                      if kind == 'event'
+                      else db.mark_action_hidden(user_id, pid,
+                                                 FIRST_DIGEST_HIDE_REASON))
+                if not ok:
+                    leftover.append(f)
+                    continue
+                lst.pop(idx)
+            else:
+                table, idcol = (('pending_events', 'event_id')
+                                if kind == 'event'
+                                else ('action_items', 'item_id'))
+                with db._connection() as conn:
+                    conn.execute(
+                        f'UPDATE {table} SET child_name = ? '
+                        f'WHERE {idcol} = ? AND user_id = ?',
+                        (to, pid, user_id))
+                    conn.commit()
+                lst[idx]['child'] = to
+            applied.append({
+                'action': (action if action == 'hide'
+                           else ('reattribute_kid' if to not in
+                                 _FD_REATTRIBUTE_TO
+                                 else f"reattribute_"
+                                      f"{'family' if to else 'blank'}")),
+                'kind': kind, 'title': v.get('title') or '', 'to': to,
+                'message': v.get('message') or '',
+            })
+        except Exception as e:
+            print(f'[first-digest-ai] fix failed open '
+                  f'({(v or {}).get("action")}): {e}')
+            leftover.append(f)
+    return applied, leftover
+
+
+def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
+                                         email_count, user_email=''):
+    """PRE-RENDER first-digest AI review + auto-fix. Called by
+    main.run_digest_for_user ONLY when BOTH FIRST_DIGEST_AI_REVIEW_ENABLED
+    and FIRST_DIGEST_AI_AUTOFIX_ENABLED are on AND this send carries the
+    first-digest sentinel. Steps, all fail-open:
+
+      1. render-only preview via the sender's documented dry-run path (no
+         send, no digest_history write) — the model reviews what the
+         customer would actually read;
+      2. THE one model call (digest_spotcheck.review_first_digest) over the
+         rendered text + kid profiles + per-item sources;
+      3. apply_first_digest_fixes mutates the DB rows (recoverably) and the
+         in-memory parsed_data, so the REAL generate_and_send that follows
+         re-renders post-fix (the rerender is the normal render);
+      4. stash the leftover findings for the gate's first-digest branch —
+         it consumes them WITHOUT a second model call.
+
+    Hard cap: this path makes exactly ONE model call; only if this function
+    crashes before stashing does the gate fall back to its own single call
+    (worst case 2, the documented ceiling). Any error leaves parsed_data
+    untouched and stashes nothing. Never raises."""
+    try:
+        preview = sender.generate_and_send(
+            ['first-digest-review@dry-run.internal'], parsed_data,
+            email_count, dry_run=True)
+        text = ((preview or {}).get('text') or '').strip()
+        if not text:
+            print('[first-digest-ai] empty preview text — skipping '
+                  'pre-render review')
+            return
+        children = []
+        try:
+            children = db.get_user_children(user_id) or []
+        except Exception as ce:
+            print(f'[first-digest-ai] children read failed open: {ce}')
+        client = _build_first_digest_review_client()
+        if client is None:
+            print('[first-digest-ai] no API key / client — skipping '
+                  'pre-render review')
+            return
+        from datetime import datetime as _fd_dt
+        from digest_spotcheck import REVIEW_MODEL, review_first_digest
+        try:
+            today_iso = _fd_dt.now().strftime('%Y-%m-%d')
+        except Exception:
+            today_iso = None
+        findings, verdicts, usage = review_first_digest(
+            client, text, children, parsed_data=parsed_data,
+            user=user_email, today=today_iso)
+        try:
+            if usage.get('input_tokens') or usage.get('output_tokens'):
+                db.record_claude_call(
+                    'first_digest_ai_review', REVIEW_MODEL,
+                    usage.get('input_tokens', 0),
+                    usage.get('output_tokens', 0), user_id=user_id)
+        except Exception:
+            pass
+        applied, leftover = apply_first_digest_fixes(
+            db, user_id, findings, verdicts, parsed_data,
+            children=children, user_email=user_email)
+        for rec in applied:
+            try:
+                db.log_quality_event(
+                    user_id=user_id, user_email=user_email,
+                    kind='auto_fixed',
+                    detail=f"first_digest_ai_{rec['action']}")
+            except Exception:
+                pass
+        if applied:
+            print(f'[first-digest-ai] applied {len(applied)} fix(es) for '
+                  f'{user_email or user_id}: '
+                  + ', '.join(f"{r['action']}:{(r['title'] or '')[:40]}"
+                              for r in applied))
+        stash_first_digest_ai_findings(user_id, leftover)
+    except Exception as e:
+        print(f'[first-digest-ai] pre-render review failed open: {e}')
 
 
 def digests_paused() -> bool:
@@ -1041,13 +1623,16 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
 
-    trigger_source (e.g. 'onboarding', 'scheduled', 'catch_up' — the same
-    values digest_jobs.trigger_source carries): used ONLY to scope the
-    first-digest camp/school coverage check (see
-    check_first_digest_camp_coverage) to a user's actual first digest —
+    trigger_source: FIRST_DIGEST_SENTINEL when this send is the user's
+    actual first digest (main.run_digest_for_user sets it from a no-prior-
+    digest_history EXISTS query, only when a first-digest flag is on).
+    Used ONLY to scope the first-digest checks (see
+    check_first_digest_camp_coverage + check_first_digest_ai_review) —
     every other check/severity/hold path in this function is unaffected by
     it and unchanged for a regular daily send. None (the default, and what
-    every other existing caller passes) never runs that check.
+    every other existing caller passes) never runs those checks. The
+    parameter keeps its historical name so no caller signature moves; it
+    no longer carries raw digest_jobs trigger-source values.
 
     Verdicts (all logged with the greppable '[safety-gate]' prefix):
       - PASS            -> send; auto-release any stale open hold (a fresh
@@ -1087,18 +1672,39 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         except Exception as e:
             print(f'[safety-gate] check check_subject_count_mismatch '
                   f'failed open: {e}')
-        # FIRST-DIGEST CAMP/SCHOOL COVERAGE (founder directive 2026-08-03).
-        # Scoped narrowly to a user's actual FIRST digest — never a nightly
-        # gate on a regular send. See FIRST_DIGEST_TRIGGER_SOURCES +
-        # check_first_digest_camp_coverage. Fail-open: any error here never
+        # FIRST-DIGEST CHECKS — scoped by FIRST_DIGEST_SENTINEL to a user's
+        # actual FIRST digest, never a nightly gate on a regular send. Two
+        # INDEPENDENT flags share the scope and one children read:
+        #   - FIRST_DIGEST_COVERAGE_GATE_ENABLED (2026-08-03): deterministic
+        #     camp/school coverage (check_first_digest_camp_coverage).
+        #   - FIRST_DIGEST_AI_REVIEW_ENABLED (2026-08-04): one bounded AI
+        #     first-impression review (check_first_digest_ai_review — the
+        #     module's single, scoped exception to the no-LLM rule).
+        # Both emit only MAJOR findings. Fail-open: any error here never
         # blocks a send.
         try:
-            if (first_digest_coverage_gate_enabled()
-                    and trigger_source in FIRST_DIGEST_TRIGGER_SOURCES):
-                findings.extend(
-                    check_first_digest_camp_coverage(db, user_id, parsed_data))
+            if trigger_source == FIRST_DIGEST_SENTINEL:
+                _fd_cov = first_digest_coverage_gate_enabled()
+                _fd_ai = first_digest_ai_review_enabled()
+                _fd_children = None
+                if _fd_cov or _fd_ai:
+                    try:
+                        _fd_children = db.get_user_children(user_id) or []
+                    except Exception as _fd_ce:
+                        print(f'[safety-gate] first-digest children read '
+                              f'failed open: {_fd_ce}')
+                if _fd_cov:
+                    findings.extend(check_first_digest_camp_coverage(
+                        db, user_id, parsed_data, children=_fd_children))
+                if _fd_ai:
+                    # The already-rendered text body (what the reader sees);
+                    # never a re-render. Fall back to stripping the html.
+                    _fd_text = text_body or _visible_text(html or '')
+                    findings.extend(check_first_digest_ai_review(
+                        db, user_id, _fd_text, _fd_children,
+                        user_email=user_email, parsed_data=parsed_data))
         except Exception as e:
-            print(f'[safety-gate] first-digest coverage wiring failed open: {e}')
+            print(f'[safety-gate] first-digest check wiring failed open: {e}')
         result['findings'] = findings
         catastrophic = [f for f in findings if f.severity == 'catastrophic']
         major = [f for f in findings if f.severity == 'major']

@@ -327,8 +327,31 @@ class MultiUserScheduler:
 
                 expected_last = scheduled_today
 
-                if last_job:
-                    last_time = last_job.get('created_at')
+                # FIRST_DIGEST_ON_SCHEDULE_ENABLED (2026-08-04): the
+                # delivered test below must not count NON-SENDING jobs as
+                # delivered. An initial_scan job never sends a digest, and a
+                # first-send gate skip (status='skipped') is precisely "not
+                # delivered yet" — counting either would eat the recovery
+                # path (6:55pm signup, 7pm gate skip, 7:10 backfill done,
+                # 7:30 catch-up says "up to date", she gets nothing until
+                # tomorrow). When the latest job is non-sending, judge
+                # delivery off the latest SENDING job instead. Flag OFF =
+                # the latest job is used as-is, byte-identical. Fail-open to
+                # the unfiltered job on any error.
+                delivered_job = last_job
+                try:
+                    import digest_safety_gate as _dsg_fd
+                    if (last_job and _dsg_fd.first_digest_on_schedule_enabled()
+                            and (last_job.get('trigger_source') == 'initial_scan'
+                                 or last_job.get('status') == 'skipped')):
+                        delivered_job = self._latest_sending_digest_job(primary_uid)
+                except Exception as fd_err:
+                    print(f"[Scheduler] first-digest delivered-check filter "
+                          f"failed open: {fd_err}")
+                    delivered_job = last_job
+
+                if delivered_job:
+                    last_time = delivered_job.get('created_at')
                     if isinstance(last_time, str):
                         last_time = datetime.fromisoformat(last_time)
                     if last_time.tzinfo is None:
@@ -338,7 +361,7 @@ class MultiUserScheduler:
                     # the customer has the email. Without this, the 409-FYI
                     # reclassification would make catch-up re-render (new idem
                     # key) and send a REAL duplicate digest.
-                    if (last_job.get('status') in ('success', 'duplicate_blocked')
+                    if (delivered_job.get('status') in ('success', 'duplicate_blocked')
                             and last_time >= expected_last):
                         continue  # They're up to date
 
@@ -363,6 +386,28 @@ class MultiUserScheduler:
                 print(f"[Scheduler] Catch-up failed for household {hh_id}: {e}")
                 import traceback
                 traceback.print_exc()
+
+    def _latest_sending_digest_job(self, user_id: str):
+        """The most recent digest_jobs row that represents a SENDING attempt:
+        excludes trigger_source='initial_scan' (the 30-day backfill never
+        sends a digest) and status='skipped' (the first-send readiness gate's
+        marker, main.run_digest_for_household). Used only by the catch-up
+        delivered-check when FIRST_DIGEST_ON_SCHEDULE_ENABLED is on and the
+        unfiltered latest job is one of those non-sending shapes. Kept here
+        (inline SQL) rather than in database.py because it has exactly one
+        caller and deliberately skips get_latest_digest_job's
+        expire_stale_digest_jobs side effect — that sweep already ran when
+        the caller fetched the unfiltered latest job. Returns a dict or None;
+        raises to the caller, which fails open."""
+        import sqlite3 as _sqlite3
+        with self.db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM digest_jobs WHERE user_id = ? "
+                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id,)).fetchone()
+            return dict(row) if row else None
 
     # ----------------------------------------------------------------- #
     # ENTITLEMENT GATE                                                   #

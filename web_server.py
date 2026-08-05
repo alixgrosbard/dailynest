@@ -2888,6 +2888,18 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     Two-phase + async: Phase 1 = 30-day backfill (populates pending_events,
     child_history, kid_profiles so the digest + dashboard are rich); Phase 2 =
     the digest itself. Runs in a daemon thread so the request returns at once.
+
+    FIRST_DIGEST_ON_SCHEDULE_ENABLED (first-touch redesign, 2026-08-04,
+    default OFF): when ON, Phase 2 is GONE — this fires only the backfill,
+    and run_initial_scan_for_user creates its own initial_scan digest_jobs
+    row (one user action = one job identity, so a watchdog retry of an
+    orphaned onboarding/connect_attach/billing_success/onboarding_no_card
+    row can never race a real send — that race sent a real customer a thin
+    "Your day's clear" digest as her first-ever email). The first REAL
+    digest is then the next regularly scheduled one, gated in
+    main.run_digest_for_household on backfill completion. The mailbox
+    guard, the claim, and the founder alert are unchanged; on-schedule mode
+    never releases the claim (there is no send here to fail).
     """
     if not user_id:
         return
@@ -2918,7 +2930,36 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     # Atomic single-fire claim — only one caller per user proceeds.
     if not db.claim_first_digest(user_id):
         return
-    job_id = db.create_digest_job(user_id, trigger_source=source)
+    # First-touch redesign flag, read ONCE here so the sync part and the
+    # thread agree on which world they're in even if the env flips mid-run.
+    try:
+        import digest_safety_gate as _dsg_fd
+        _on_schedule = _dsg_fd.first_digest_on_schedule_enabled()
+    except Exception:
+        _on_schedule = False
+    if _on_schedule:
+        # Loud-warning precedent (CARD_FREE/ENTITLEMENT, onboard_plan): with
+        # the instant send gone, the signup confirmation IS the welcome
+        # email — this flag on while SIGNUP_CONFIRMATION_EMAIL is off means
+        # an OAuth-path customer gets NO immediate email at all. Loud,
+        # per-signup, and deliberately not fatal: blocking the signup would
+        # punish the customer for our config.
+        try:
+            from email_service import signup_confirmation_enabled
+            if not signup_confirmation_enabled():
+                print("[FirstDigest] WARNING: FIRST_DIGEST_ON_SCHEDULE_ENABLED "
+                      "is on but SIGNUP_CONFIRMATION_EMAIL is off — new "
+                      f"customer {user_id} gets no welcome email and no "
+                      "instant digest. Flip SIGNUP_CONFIRMATION_EMAIL.")
+        except Exception as _wc_err:
+            print(f"[FirstDigest] confirmation-flag check failed: {_wc_err!r}")
+        # NO job row here: run_initial_scan_for_user creates its own
+        # initial_scan job (main.py, job_id=None path). Creating one with
+        # trigger_source=source would resurrect the two-identity shape the
+        # watchdog retry race lived in.
+        job_id = None
+    else:
+        job_id = db.create_digest_job(user_id, trigger_source=source)
 
     def _run(app_context, uid, jid):
         with app_context:
@@ -2952,6 +2993,17 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
                     subject=f"30-day backfill failed for {_email}",
                     details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
                 )
+
+            # ON-SCHEDULE MODE (FIRST_DIGEST_ON_SCHEDULE_ENABLED): the
+            # backfill above was the whole job. No instant send — the first
+            # real digest goes out with the next scheduled run once the
+            # readiness gate in main.run_digest_for_household sees the
+            # initial_scan job complete (catch-up covers a same-day miss).
+            if _on_schedule:
+                print(f"[FirstDigest] on-schedule mode: backfill finished "
+                      f"for user={uid}; first digest arrives with the next "
+                      f"scheduled run")
+                return
 
             # Phase 2: the first digest. On a permanent failure release the
             # claim so a later trigger / manual send can re-attempt.
@@ -38097,12 +38149,68 @@ _KNOWN_FLAGS = (
     # First-digest camp/school coverage gate (founder directive 2026-08-03,
     # after a hand audit caught real attribution bugs on two brand-new
     # signups). Default OFF. Graduates digest_qa_checks.check_camp_coverage
-    # into the pre-send gate, ONLY for a user's first digest (trigger_source
-    # in digest_safety_gate.FIRST_DIGEST_TRIGGER_SOURCES). Maps to the gate's
-    # existing MAJOR tier -- no new hold mechanism, so it only actually HOLDS
-    # when DIGEST_GATE_STRICT is also on; otherwise it sends + alerts the
-    # founder like any other major finding. See digest_safety_gate.py.
+    # into the pre-send gate, ONLY for a user's first digest (no prior
+    # digest_history row — see digest_safety_gate.FIRST_DIGEST_SENTINEL;
+    # the old trigger-source proxy was retired 2026-08-04 with the
+    # first-touch redesign). Maps to the gate's existing MAJOR tier -- no
+    # new hold mechanism, so it only actually HOLDS when DIGEST_GATE_STRICT
+    # is also on; otherwise it sends + alerts the founder like any other
+    # major finding. See digest_safety_gate.py.
     ('FIRST_DIGEST_COVERAGE_GATE_ENABLED', 'bool', None),
+    # First-digest AI quality review (founder directive 2026-08-04: "an
+    # extra layer of AI quality check before the first Digest goes out -
+    # this will set a good foundation"). Default OFF. Runs
+    # digest_spotcheck.review_first_digest — the nightly reviewer's
+    # machinery with a first-impression rubric (kid coverage vs profile,
+    # sibling/school mix-ups, embarrassing first touch) — inside the
+    # pre-send gate, ONLY on a user's actual first digest (same
+    # FIRST_DIGEST_SENTINEL scope as the coverage gate above; the two
+    # flags are fully independent, so deliberately NOT chained). Findings
+    # map to the gate's existing MAJOR tier — holds only when
+    # DIGEST_GATE_STRICT is also on, otherwise sends + alerts the founder
+    # with the first-digest review wording. Totally fail-open (no key,
+    # timeout, bad JSON all resolve to zero findings and a normal send);
+    # exactly one bounded model call per first digest (max_retries=0).
+    # See digest_safety_gate.check_first_digest_ai_review.
+    ('FIRST_DIGEST_AI_REVIEW_ENABLED', 'bool', None),
+    # First-digest AI AUTO-FIX (founder, same night: "I cannot review every
+    # single one ... a list of things to look for and fix"). CHAINED to the
+    # review flag — the pre-render pass in main.py requires BOTH, so
+    # effective:false while the review flag is dark is the true state. ON:
+    # the review runs BEFORE the final render (dry-run preview) and its
+    # allowed dispositions are APPLIED so the customer's first digest
+    # renders post-fix: hide = the recoverable hide (Hidden-footer surface,
+    # hidden_reason='first_digest_ai_review', never a delete); reattribute
+    # = child_name -> 'Family', '' (blank), or a SPECIFIC KID only when the
+    # model's cited evidence passes all three mechanical checks in
+    # digest_safety_gate._fd_verify_kid_evidence (evidence literally in the
+    # item/source text; maps to exactly one roster kid by school or
+    # name/nickname; that kid is the proposed one) — any failure downgrades
+    # to Family, so a blind guess can never land on a specific kid.
+    # Applied fixes are logged (quality events kind='auto_fixed'); leftover
+    # findings still flow to the gate as MAJORs. Review on + autofix off =
+    # flag/alert only, ZERO mutations. Still one model call total (the gate
+    # consumes the pre-pass's findings instead of calling again).
+    ('FIRST_DIGEST_AI_AUTOFIX_ENABLED', 'bool',
+     'FIRST_DIGEST_AI_REVIEW_ENABLED'),
+    # FIRST-TOUCH REDESIGN (founder directive 2026-08-04, after a new
+    # signup's first-ever email was a thin digest sent by a watchdog retry
+    # race). Default OFF. When on: connect fires a welcome/confirmation
+    # email instead of an instant digest (_fire_first_digest_async's
+    # backfill-only branch, web_server.py), the 30-day backfill still
+    # starts immediately, and the customer's FIRST REAL digest is their
+    # next regularly scheduled send — held only while that backfill is
+    # still 'running' (main.py's run_digest_for_household readiness gate;
+    # a FAILED backfill never holds a send, no path to zero digests).
+    # scheduler.py's catch-up delivered-check and missed_digest_watchdog.py
+    # both account for the gap this creates between a held scheduled send
+    # and the backfill actually finishing. This flag was briefly reported
+    # here as "reconstructed reader only, behavior not in this tree" after
+    # an accidental git reset --hard wiped the uncommitted work tonight —
+    # that note is now stale: the full behavior was rebuilt from the
+    # original builder's own tool-call history and is covered end to end
+    # by tests/test_first_digest_on_schedule.py (19 passing).
+    ('FIRST_DIGEST_ON_SCHEDULE_ENABLED', 'bool', None),
     ('WEEKLY_NUMBER_BUDGET_MIN', 'int', None),
     # Gates /admin/retro-replay, the READ-ONLY retroactivity report (2026-08-04).
     # Default OFF; off = the route 404s like any unknown admin path. It reports

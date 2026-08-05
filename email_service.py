@@ -1192,6 +1192,19 @@ def signup_confirmation_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def first_digest_on_schedule_enabled() -> bool:
+    """Lazy proxy to the SINGLE definition in digest_safety_gate (the
+    first-touch redesign flag, 2026-08-04). Proxied rather than re-read here
+    so the flag can never mean two things in two modules. Fail-closed to
+    False = the pre-redesign copy, matching the flag's default."""
+    try:
+        from digest_safety_gate import (
+            first_digest_on_schedule_enabled as _canonical)
+        return _canonical()
+    except Exception:
+        return False
+
+
 _WEEKDAY_KEYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 
 
@@ -1368,6 +1381,23 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
         ("It looks back over the last 30 days, so nothing that already "
          "landed gets missed."),
     ]
+    # FIRST_DIGEST_ON_SCHEDULE_ENABLED (first-touch redesign, 2026-08-04):
+    # under the on-schedule flow "within the hour" is a false promise — the
+    # first briefing arrives with the next scheduled run, after her first
+    # month of mail has been pulled together. Outcome-framed on purpose
+    # (repo rule: never describe reading her mail; write the outcome —
+    # no scanning/backfill/engineering vocabulary). `when` comes from
+    # schedule_phrase_for_user via the caller, the same source every other
+    # surface that names her digest time uses, so it cannot drift from the
+    # cron. Flag OFF = the copy above, byte-identical.
+    if first_digest_on_schedule_enabled():
+        lines = [
+            (f"We're pulling together everything from the last month; your "
+             f"first briefing arrives {when}. After that it arrives "
+             f"{arrival} at {time_label}."),
+            ("It looks back over the last 30 days, so nothing that already "
+             "landed gets missed."),
+        ]
     closing_html = (
         'Want it at a different time, or someone else on it too? Both live '
         f'on <a href="{dash}" style="color:#4A7AE5;font-weight:600;'
@@ -3484,10 +3514,20 @@ def build_gmail_connected_email(first_name: str, connected_email: str):
     """
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else 'there'
+    # Time-true second sentence (first-touch redesign, 2026-08-04): under
+    # FIRST_DIGEST_ON_SCHEDULE_ENABLED nothing is "on its way" the minute
+    # she connects — the first briefing arrives at her scheduled time. This
+    # stays a security notice, not a second welcome, so it names no specific
+    # clock time (the signup confirmation owns that). Flag OFF = the
+    # original sentence, byte-identical.
+    if first_digest_on_schedule_enabled():
+        first_briefing_line = "Your first briefing arrives at your scheduled time."
+    else:
+        first_briefing_line = "Your first briefing is on its way."
     paragraphs = [
         f"Hi {safe_first},",
         f"<strong>{connected_email}</strong> is now connected to your DailyNest "
-        "account. Your first briefing is on its way.",
+        f"account. {first_briefing_line}",
         ("If that wasn't you, disconnect it from your settings and email "
          "support@dailynest.io. We'll sort it out."),
     ]
@@ -3501,8 +3541,8 @@ def build_gmail_connected_email(first_name: str, connected_email: str):
     )
     text = (
         f"Hi {safe_first},\n\n"
-        f"{connected_email} is now connected to your DailyNest account. Your "
-        "first briefing is on its way.\n\n"
+        f"{connected_email} is now connected to your DailyNest account. "
+        f"{first_briefing_line}\n\n"
         "If that wasn't you, disconnect it from your settings and email "
         "support@dailynest.io. We'll sort it out.\n\n"
         "https://dailynest.io/dashboard\n\n"

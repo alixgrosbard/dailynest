@@ -4269,7 +4269,7 @@ class Database:
             return False
 
     def claim_first_digest(self, user_id: str) -> bool:
-        """Atomically claim the one-time post-onboarding first digest.
+        """Atomically claim the one-time post-onboarding first-digest fire.
 
         Returns True for exactly ONE caller per user: the UPDATE only matches
         a row whose first_digest_started_at is still NULL, and SQLite executes
@@ -4277,6 +4277,14 @@ class Database:
         double-submit, onboarding+billing overlap) can never both win. Every
         automatic first-digest path must gate on this; a False return means
         someone else already claimed it — skip silently.
+
+        What the claim covers depends on FIRST_DIGEST_ON_SCHEDULE_ENABLED
+        (first-touch redesign, 2026-08-04): flag OFF, it claims one backfill
+        + one founder new-signup alert + one instant first-digest send; flag
+        ON, there is no instant send, so it claims exactly one 30-day
+        backfill + one founder alert (the first real digest then goes out
+        with the next scheduled run, gated on backfill completion in
+        main.run_digest_for_household).
 
         Manual / admin "Send Digest Now" does NOT go through this — it's a
         deliberate re-send and must always be allowed.

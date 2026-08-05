@@ -1807,6 +1807,38 @@ def _maybe_send_reauth_email(db, user_id):
         print(f"[reauth-pause] mark_reauth_email_sent failed (non-fatal): {_me}")
 
 
+def _first_send_gate_sentinel(db, user_id):
+    """FIRST_DIGEST_SENTINEL when this send is the user's actual FIRST digest,
+    else None. The predicate for the first-digest checks — the deterministic
+    coverage gate (FIRST_DIGEST_COVERAGE_GATE_ENABLED) and the AI quality
+    review (FIRST_DIGEST_AI_REVIEW_ENABLED, 2026-08-04), two independent
+    flags that share this one scope. Both default OFF — returns None the
+    moment BOTH flags are off, so dark flags add zero DB work to a regular
+    send.
+
+    Rescoped 2026-08-04 (first-touch redesign): "first digest" is now the
+    TRUE predicate — no prior digest_history row for this user (one indexed
+    EXISTS query, idx_digest_history_user) — instead of the old digest_jobs
+    trigger-source proxy, which would silently never fire once the first
+    real send arrives as scheduled/catch_up under
+    FIRST_DIGEST_ON_SCHEDULE_ENABLED. One definition covers both worlds.
+    Known accepted wrinkle: a quiet start writes no digest_history, so the
+    digest after a quiet start gets one extra coverage check — safe
+    direction (an extra check, never a lost one).
+
+    Raises to the caller on a DB error; the one call site catches and fails
+    open (sentinel unset = a regular send, same as every other caller)."""
+    import digest_safety_gate as _dsg_first
+    if not (_dsg_first.first_digest_coverage_gate_enabled()
+            or _dsg_first.first_digest_ai_review_enabled()):
+        return None
+    with db._connection() as _fd_conn:
+        _fd_seen = _fd_conn.execute(
+            "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
+            (user_id,)).fetchone()
+    return None if _fd_seen else _dsg_first.FIRST_DIGEST_SENTINEL
+
+
 def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          job_id: str = None, force_saturday_recap: bool = False,
                          _preloaded_emails: list = None, render_variant: str = 'prod',
@@ -3994,25 +4026,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
         # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
-        # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Looked up ONLY
-        # when the flag is on, so a dark flag adds zero DB work to every
-        # regular send. Reads trigger_source straight off the digest_jobs
-        # row for this job_id (a single indexed SELECT by primary key) —
-        # deliberately NOT db.get_digest_job(), whose expire_stale_digest_jobs
-        # side effect would run a fleet-wide stale-job sweep on every digest
-        # if called here. Fail-open: any error leaves the gate unable to see
-        # trigger_source, which is the same as every other existing caller.
+        # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Predicate
+        # rescoped 2026-08-04 (first-touch redesign) — see
+        # _first_send_gate_sentinel. Fail-open: any error leaves the
+        # sentinel unset, which is the same as every other existing caller.
         try:
-            import digest_safety_gate as _dsg_first
-            if _dsg_first.first_digest_coverage_gate_enabled() and job_id:
-                with db._connection() as _ts_conn:
-                    _ts_row = _ts_conn.execute(
-                        "SELECT trigger_source FROM digest_jobs WHERE id = ?",
-                        (job_id,)).fetchone()
-                    sender._first_digest_gate_trigger_source = (
-                        _ts_row[0] if _ts_row else None)
+            _fd_sentinel = _first_send_gate_sentinel(db, user_id)
+            if _fd_sentinel:
+                sender._first_digest_gate_trigger_source = _fd_sentinel
         except Exception as _ts_err:
-            print(f"[first-digest-gate] trigger_source lookup skipped "
+            print(f"[first-digest-gate] first-send lookup skipped "
                   f"(non-fatal): {_ts_err}")
         # A/B render variant ('prod' default = byte-identical to deployed).
         # 'new' renames the lower sections (This Week / Coming Up); 'old' is
@@ -4160,6 +4183,33 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     parsed_data['summary'] = ''
         except Exception as _pfg_e:
             print(f"[post-filter-grounding] guard skipped (non-fatal): {_pfg_e}")
+
+        # FIRST-DIGEST AI REVIEW + AUTO-FIX, pre-render pass (founder
+        # directive 2026-08-04, expanded same night: catch + FIX the
+        # Morgan-class first-digest errors — marketing, adult events, dupes,
+        # sibling mix-ups, wrong-kid labels — before the first email a new
+        # customer ever sees). Runs ONLY when this send carries the
+        # first-digest sentinel AND BOTH FIRST_DIGEST_AI_REVIEW_ENABLED and
+        # FIRST_DIGEST_AI_AUTOFIX_ENABLED are on: one dry-run render, ONE
+        # model call, recoverable fixes applied to the DB rows + parsed_data,
+        # leftover findings stashed for the gate (which then makes NO second
+        # call). The real generate_and_send below renders from the mutated
+        # parsed_data — that IS the post-fix rerender. Review flag on with
+        # autofix off = no pre-pass here; the gate does its own single
+        # review call with zero mutations. Fully fail-open: any error leaves
+        # parsed_data untouched and the send proceeds unchanged.
+        try:
+            import digest_safety_gate as _fdai
+            if (getattr(sender, '_first_digest_gate_trigger_source', None)
+                    == _fdai.FIRST_DIGEST_SENTINEL
+                    and _fdai.first_digest_ai_review_enabled()
+                    and _fdai.first_digest_ai_autofix_enabled()):
+                _fdai.run_first_digest_review_with_autofix(
+                    db, user_id, sender, parsed_data, len(emails),
+                    user_email=user_email)
+        except Exception as _fdai_err:
+            print(f"[first-digest-ai] pre-render pass skipped "
+                  f"(non-fatal): {_fdai_err}")
 
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
@@ -4512,6 +4562,56 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         except Exception as _stop_err:
             print(f"[digests-stopped] job mark failed (non-fatal): {_stop_err}")
         return None
+
+    # FIRST-SEND READINESS GATE (FIRST_DIGEST_ON_SCHEDULE_ENABLED, default
+    # OFF, 2026-08-04). Under the first-touch redesign a brand-new customer's
+    # first REAL digest is the next regularly scheduled one — but only once
+    # her 30-day backfill has finished, so it isn't a thin "Your day's clear"
+    # first impression. One seam here, BEFORE the solo shortcut, so scheduled
+    # AND catch_up both route through it (direct run_digest_for_user callers
+    # — admin manual sends — deliberately bypass; that path stays the manual
+    # override). Condition: this household has NO prior digest_history send
+    # AND an initial_scan job for the primary is CURRENTLY status='running'.
+    # 'running', NOT "not yet succeeded", on purpose: a FAILED backfill must
+    # never hold a send (the failure ladder's whole point — the gate holds at
+    # most ~90min past schedule via expire_stale_digest_jobs' 30-min bound +
+    # one retry, then catch-up sends whatever exists). Fail-open: any error
+    # here SENDS. Flag OFF = this block is a no-op, byte-identical.
+    try:
+        import digest_safety_gate as _dn_gate_fd
+        if _dn_gate_fd.first_digest_on_schedule_enabled():
+            _member_ids = [m['id'] for m in members]
+            with db._connection() as _fg_conn:
+                _qmarks = ','.join('?' * len(_member_ids))
+                _has_history = _fg_conn.execute(
+                    f"SELECT 1 FROM digest_history WHERE user_id IN ({_qmarks}) "
+                    f"LIMIT 1", _member_ids).fetchone()
+                _backfill_running = None
+                if not _has_history:
+                    _backfill_running = _fg_conn.execute(
+                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                        "AND trigger_source = 'initial_scan' "
+                        "AND status = 'running' LIMIT 1",
+                        (_stop_owner_uid,)).fetchone()
+            if not _has_history and _backfill_running:
+                if not job_id:
+                    job_id = db.create_digest_job(_stop_owner_uid,
+                                                  trigger_source='direct')
+                print(f"[first-digest-gate] skipping household digest for "
+                      f"household {household_id} (job {job_id}) — first-send "
+                      f"backfill still running; catch-up will send after it "
+                      f"completes")
+                try:
+                    db.complete_digest_job(
+                        job_id, status='skipped',
+                        error='first_digest_backfill_pending')
+                except Exception as _fg_mark_err:
+                    print(f"[first-digest-gate] job mark failed (non-fatal): "
+                          f"{_fg_mark_err}")
+                return None
+    except Exception as _fg_err:
+        print(f"[first-digest-gate] readiness check failed open (sending): "
+              f"{_fg_err}")
 
     # Solo household → shortcut to the legacy per-user path. The household
     # path produces an identical result for a single-member household, but

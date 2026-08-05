@@ -120,7 +120,11 @@ THE HARD RULE - NEVER GUESS A KID: you may propose reattributing an item to a sp
 
 Only report problems genuinely bad enough to matter; skip nitpicks, tone, and style preferences - a sparse but honest first digest is fine. Do not flag an item showing NO child's name at all (blank, no pill) when nothing in its own text names which kid it's for: DailyNest deliberately leaves the label blank rather than guess wrong - a decided policy, not a bug.
 
+Do NOT propose demoting an item's CURRENT kid label to Family just because the item's own text is silent on which kid it's for. Silence is not evidence of a wrong label - the current label may already be correct for a reason you cannot see in the text alone (matched by the sender, or the kid's own registered activity/camp on file, e.g. a "Tennis" class item on a kid whose profile lists Tennis as an activity). Only propose a change when there is a POSITIVE reason to doubt the current label - direct evidence pointing to a DIFFERENT kid, or the item is clearly district-wide/generic. An existing label with no evidence against it should be left alone.
+
 Write each finding's "message" for a busy, non-technical parent (the founder) - plain English, no engineer jargon (no "orphan rows", "null", "render", "DOM"). Say what a reader would notice, e.g. "Mia's items all mention Johnson Elementary, but they're labelled with her middle-school brother."
+
+The item inventory's title alone does not always identify a unique row - a recurring activity (piano, soccer, a weekly club) can legitimately appear twice under different dates, e.g. once today and once weeks out under "coming up", possibly with different (or no) kid attribution each time. ALWAYS also cite that exact item's date/deadline exactly as shown in the inventory ("date:" or "deadline:") in the "date" field, so your finding can be matched back to the SPECIFIC row you mean, not a same-titled one elsewhere in the digest.
 
 Return ONLY JSON, no prose:
 {"findings": [{"message": "one plain sentence",
@@ -129,6 +133,7 @@ Return ONLY JSON, no prose:
                "evidence": "for a specific-kid reattribute ONLY: the exact words from the item or its source that identify the kid (e.g. the school name); omit otherwise",
                "kind": "event|action",
                "title": "the item's title exactly as it appears in the item inventory",
+               "date": "that exact item's date/deadline exactly as shown in the inventory, to disambiguate from a same-titled item elsewhere",
                "kid": "the kid label currently on the item, if any"}]}
 If the digest looks right for this family's first impression, return {"findings": []}."""
 
@@ -159,6 +164,22 @@ def _kid_profile_lines(children):
                 v = str(v).strip() if v is not None else ""
                 if v:
                     bits.append(f"{label}: {v}")
+            # ACTIVITIES (2026-08-05 bench finding): without this, the
+            # reviewer has no way to recognize an item as genuinely a kid's
+            # own — it saw Harrison's real Tennis class with no name/school
+            # in the item text and proposed demoting it to Family, purely
+            # because the text was silent. A registered activity is real
+            # evidence the CURRENT label may already be right.
+            acts = c.get("activities")
+            if isinstance(acts, str):
+                try:
+                    import json as _json
+                    acts = _json.loads(acts)
+                except Exception:
+                    acts = [acts] if acts.strip() else []
+            acts = [str(a).strip() for a in (acts or []) if str(a or "").strip()]
+            if acts:
+                bits.append(f"activities: {', '.join(acts)}")
             lines.append(f"- {name}" + (f" ({'; '.join(bits)})" if bits
                                         else " (nothing else on file)"))
         except Exception:
@@ -179,8 +200,16 @@ def _item_source_lines(parsed_data):
         src = (it.get("source_sender") or "?")
         subj = (it.get("source_subject") or it.get("source_subject_full")
                 or "?")
+        # coming_up rows come straight from db.get_week_ahead_events() and
+        # carry the date as 'start_time', not 'date' (dn-redteam, 2026-08-05
+        # — confirmed against digest_sender.py's own `it.get('date') or
+        # it.get('start_time')` fallback, used everywhere this same row
+        # shape is rendered). Without this fallback the model's inventory
+        # showed "date: ?" for every coming_up item, so its own
+        # disambiguation instruction had nothing real to cite.
+        date_val = it.get(date_key) or it.get("start_time") or "?"
         return (f'- {kind} "{title}" | kid label: {it.get("child") or "(none)"}'
-                f' | date: {it.get(date_key) or "?"}'
+                f' | date: {date_val}'
                 f' | from: {src} | subject: {subj}')
 
     try:
@@ -218,7 +247,12 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
     severity='major' (always — clamped so an AI opinion can never hard-hold
     beyond what majors already do), check_id='first_digest_ai_review'.
     verdicts: list[dict] {'message','action','to','evidence','kind',
-    'title','kid'} — action in ('flag_only','hide','reattribute'). The
+    'title','date','kid'} — action in ('flag_only','hide','reattribute').
+    'date' disambiguates a same-titled item elsewhere in the digest (a
+    recurring activity legitimately appearing twice under different
+    dates) — see digest_safety_gate._fd_find_item, which fails safe (no
+    match at all) rather than guessing between two real rows when title
+    alone is ambiguous and date/kid can't narrow it further. The
     NEVER-GUESS enforcement here: a reattribute to a specific kid WITHOUT a
     cited evidence string is downgraded to 'Family' at parse time (the
     model still concluded the current label is wrong; Family is the safe
@@ -318,6 +352,11 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
             "message": msg, "action": action, "to": to,
             "evidence": evidence, "kind": kind,
             "title": (item.get("title") or "").strip(),
+            # date DISAMBIGUATES a same-titled item elsewhere in the digest
+            # (dn-redteam, 2026-08-05) — see _fd_find_item's ambiguity-fails
+            # design in digest_safety_gate.py. Best-effort; absence just
+            # means the applier can't narrow beyond title/kid.
+            "date": (item.get("date") or "").strip(),
             "kid": (item.get("kid") or "").strip(),
         })
     return findings, verdicts, usage
