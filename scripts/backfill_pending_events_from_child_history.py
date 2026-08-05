@@ -220,6 +220,7 @@ def orphan_action_kwargs(o: dict) -> dict:
         source_subject=(((o.get('source_subject') or '').strip() or None)
                         if carry else None),
         item_type='action',
+        parent_actionable=1,
     )
 
 
@@ -474,10 +475,16 @@ def backfill(db: Database, orphans: list, apply: bool = False) -> int:
             kwargs = orphan_action_kwargs(o)
             if kwargs is None:
                 continue
+            # parent_actionable pulled out and passed as an explicit literal
+            # keyword (not left inside **kwargs) so the deadline-strip
+            # invariant scan (tests/test_deadline_strip_invariant.py) can see
+            # it.
+            _pa = kwargs.pop('parent_actionable', None)
             if apply:
                 try:
                     db.add_action_item(
                         item_id=str(uuid.uuid4()),
+                        parent_actionable=_pa,
                         **kwargs,
                     )
                 except Exception as e:

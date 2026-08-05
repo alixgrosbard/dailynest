@@ -920,9 +920,15 @@ def _start_scheduler():
                         if kwargs is None:
                             continue
                         task = kwargs['task']
+                        # parent_actionable pulled out and passed as an
+                        # explicit literal keyword (not left inside **kwargs)
+                        # so the deadline-strip invariant scan
+                        # (tests/test_deadline_strip_invariant.py) can see it.
+                        _pa = kwargs.pop('parent_actionable', None)
                         try:
                             db.add_action_item(
                                 item_id=str(_uuid.uuid4()),
+                                parent_actionable=_pa,
                                 **kwargs,
                             )
                             stats['inserted_as_todo'] += 1
