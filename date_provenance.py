@@ -208,18 +208,56 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
                     continue
                 # Skip events that carry their OWN provenance: the completeness /
                 # newsletter pass RESOLVES relative dates ("Monday" -> 2026-06-08)
-                # that aren't literally in the body, and a to-do promoted to an
-                # event takes its date from a real deadline. Those are trusted;
-                # the guard only polices the main parser's fabrication risk.
+                # that aren't literally in the body. Those are trusted; the guard
+                # only polices the main parser's fabrication risk.
                 #
-                # Also skip the CAMP-RECOVERY passes (`_recovered_from`: camp_guide
-                # / camp transport / camp_dates) and a theme-day date correction
-                # (`_theme_day_date_recovered`): their date is grounded in FETCHED
-                # guide content / a corroborated guide date, NOT the email body this
-                # guard can see — stripping them would discard a real, grounded camp
-                # date. Required before widening this guard past the founder.
+                # `_promoted_from_todo` is DELIBERATELY NOT exempt (fixed
+                # 2026-08-04, WRONG_DATE anchor). The prior assumption -- "a
+                # to-do promoted to an event takes its date from a real
+                # deadline, so it's trusted" -- was true for the live-parse
+                # promotion (todo_promotion.promote_dated_todos_to_events,
+                # called from claude_parser BEFORE this guard runs) in the
+                # narrow sense that the minted event's gmail_id points at a
+                # real email in the SAME batch, so removing the exemption just
+                # means that event is now checked against its true source
+                # instead of waved through — a genuinely-grounded deadline
+                # still passes date_in_source. It was never true for
+                # scripts/backfill_pending_events_from_child_history.py, which
+                # stamps the same `_promoted_from_todo` marker on events it
+                # mints straight from a child_history row with NO source email
+                # to check (that script writes directly to pending_events via
+                # add_pending_event and never runs through this module at
+                # all, so this exemption did nothing to protect it — see
+                # orphan_event_kwargs' own to-do/event routing fix for the
+                # backfill half of this bug).
+                #
+                # Also skip every deterministic RECOVERY pass — any event
+                # carrying a truthy `_recovered_from` — and a theme-day date
+                # correction (`_theme_day_date_recovered`). Corrected 2026-08-04:
+                # this used to be documented as just the three camp-guide values
+                # (camp_guide / camp_transportation / camp_dates), which
+                # understated what the code actually exempts. `_recovered_from`
+                # is checked for TRUTHINESS, not membership in that list, so it
+                # also covers `first_session` (claude_parser.py ~2864) and
+                # `party_invite` (~2070), both minted onto EVENTS by
+                # deterministically reading the email's own body via
+                # date_reader — bypassing the same truncated-LLM re-check the
+                # camp-guide values bypass, for the same reason: their date is
+                # already grounded in that email, re-checking it would only risk
+                # wrongly re-dropping a real date. (`camp_milestone`, ~4045, is
+                # the same shape but not currently reachable here in practice —
+                # camp-milestone events are minted only when
+                # date_provenance.provenance_enabled() is already True, i.e.
+                # after this guard's gate has already been checked for the
+                # digest run.) `pdf_no_text_pointer` / `portal_post_pointer`
+                # also set `_recovered_from` but are appended to `actions`, not
+                # `events` — this list only ever walks `events` (see
+                # `list_keys`), so those two never reach this check either way.
+                # Grounded in FETCHED guide content or the email's own body, NOT
+                # something this guard can independently verify — stripping any
+                # of them would discard a real, already-grounded date. Required
+                # before widening this guard past the founder.
                 if ev.get('_extracted_via') in ('completeness_pass', 'newsletter_pass') \
-                        or ev.get('_promoted_from_todo') \
                         or ev.get('_recovered_from') \
                         or ev.get('_theme_day_date_recovered'):
                     continue

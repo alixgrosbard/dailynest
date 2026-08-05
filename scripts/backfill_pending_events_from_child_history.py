@@ -51,10 +51,21 @@ On Render shell:
 
 Side effects:
   --dry-run mode: zero writes. Prints what would be inserted.
-  --apply mode: one INSERT (or no-op via dedup) per orphan in
-  pending_events. No deletes, no updates to other tables. No emails
-  sent. add_pending_event's fuzzy dedup means re-running --apply is
-  a safe no-op on already-backfilled rows.
+  --apply mode: one INSERT (or no-op via dedup) per orphan, into
+  pending_events (event) or action_items (to-do) depending on
+  decide_orphan_route. No deletes, no updates to other tables. No
+  emails sent. add_pending_event's / add_action_item's own dedup means
+  re-running --apply is a safe no-op on already-backfilled rows.
+
+BACKFILL_TODO_NOT_EVENT (env, default OFF, read at call time): Cause A
+of the 2026-08-04 WRONG_DATE fix. This script writes directly to
+pending_events, bypassing date_provenance.py's grounding check
+entirely, so an orphan with no source_sender to attribute previously
+became a dated EVENT no one and nothing had verified. ON: an orphan
+with no source_sender is routed to action_items as a to-do (if its
+title reads as an instruction) or skipped entirely (if it doesn't
+confidently read either way) instead of minting a dated event. See
+decide_orphan_route.
 """
 
 import argparse
@@ -107,6 +118,109 @@ def title_parity_enabled() -> bool:
     and no vanished orphan is a possessor mismatch against it.
     """
     return _truthy_env('BACKFILL_TITLE_PARITY')
+
+
+def todo_not_event_enabled() -> bool:
+    """BACKFILL_TODO_NOT_EVENT — default OFF, read at call time.
+
+    Cause A of the WRONG_DATE bug (2026-08-04): this backfill writes
+    pending_events rows DIRECTLY from child_history via
+    add_pending_event, bypassing date_provenance.py entirely (that
+    module only runs inside the live parse pipeline). An orphan
+    child_history row with no source_sender to attribute has nothing
+    for a human OR date_provenance to check the date against, and
+    minting it as a dated EVENT anyway is exactly the fabricated-date
+    shape the founder reported.
+
+    ON: `decide_orphan_route` (below) stops minting a dated EVENT for
+    an orphan with no recoverable source_sender. If the row's own
+    title reads as a to-do/instruction (reusing
+    todo_promotion.carries_parent_action's imperative-verb check —
+    the same deterministic classifier the live pipeline already uses
+    to decide event-vs-task, not a new one), it's written to
+    action_items as a to-do instead. If it can't be told apart
+    confidently either way, nothing is created — silence is the safe
+    direction for a row we can no longer attribute.
+
+    OFF: identical to today — always mints a dated event, regardless
+    of source_sender. Byte-identical output."""
+    return _truthy_env('BACKFILL_TODO_NOT_EVENT')
+
+
+def _orphan_reads_as_todo(o: dict) -> bool:
+    """True when this orphan child_history row's own title reads as a
+    to-do/instruction rather than a description of something that
+    happens. Reuses todo_promotion.carries_parent_action — the SAME
+    deterministic imperative-verb classifier the live parse pipeline
+    already uses to decide whether a row belongs in action_items
+    (todo_promotion.demote_action_events) — rather than inventing a
+    second heuristic here. child_history rows carry no
+    parent_actionable column, so this only ever exercises the
+    title-regex half of that function (a leading imperative like
+    'Return the health form' or 'Submit the permission slip').
+    Fail-open to False (can't confidently classify -> caller skips
+    creating anything, never guesses toward the wrong bucket)."""
+    try:
+        from todo_promotion import carries_parent_action
+        return carries_parent_action({'title': o.get('title')})
+    except Exception:
+        return False
+
+
+def decide_orphan_route(o: dict) -> str:
+    """Route ONE orphan child_history row to 'event', 'action_item', or
+    'skip'. Single source of truth for both callers (this script's
+    backfill() and web_server.py's nightly _backfill_pending_events_tick)
+    so they can't drift on the routing rule the same way they can't
+    drift on the kwarg mapping.
+
+    Gate OFF (BACKFILL_TODO_NOT_EVENT unset): always 'event' —
+    byte-identical to the pre-fix behavior.
+
+    Gate ON:
+      - has a source_sender -> 'event' (unchanged; there's something to
+        attribute the date to, even though this write path still
+        doesn't run it through date_provenance).
+      - no source_sender AND the title reads as a to-do -> 'action_item'
+        (never a dated EVENT with no attribution).
+      - no source_sender AND we can't confidently tell -> 'skip' (create
+        nothing, rather than guess wrong in either direction)."""
+    if not todo_not_event_enabled():
+        return 'event'
+    if (o.get('source_sender') or '').strip():
+        return 'event'
+    if _orphan_reads_as_todo(o):
+        return 'action_item'
+    return 'skip'
+
+
+def orphan_action_kwargs(o: dict) -> dict:
+    """Map one no-source-sender, reads-as-a-todo orphan row to
+    db.add_action_item kwargs. Mirrors orphan_event_kwargs's shape and
+    provenance-carry gating so the two mappers can't drift on
+    anything but the target table. Returns None when the orphan has no
+    usable item_date (same guard as orphan_event_kwargs).
+
+    The to-do's own date becomes its deadline: child_history stores
+    only one date per row and that's what a parent would have needed
+    to act by, which is the honest reading once we've already decided
+    (via decide_orphan_route) that this row reads as an instruction
+    rather than an occurrence."""
+    item_date = (o.get('item_date') or '').strip()
+    if not item_date:
+        return None
+    carry = provenance_carry_enabled()
+    return dict(
+        task=(o.get('title') or '').strip() or 'To do',
+        user_id=o['user_id'],
+        deadline=item_date,
+        urgency='low',
+        child_name=o.get('child_name'),
+        source_email_id=(o.get('source_email_id') or ''),
+        source_subject=(((o.get('source_subject') or '').strip() or None)
+                        if carry else None),
+        item_type='action',
+    )
 
 
 def orphan_event_kwargs(o: dict) -> dict:
@@ -332,20 +446,58 @@ def find_orphans(db: Database, since_date: str, only_user_id: str = None) -> lis
 
 
 def backfill(db: Database, orphans: list, apply: bool = False) -> int:
-    """Insert one pending_events row per orphan via db.add_pending_event.
+    """Insert one row per orphan — a pending_events EVENT via
+    db.add_pending_event, or (BACKFILL_TODO_NOT_EVENT ON, no
+    source_sender, title reads as a to-do) an action_items TO-DO via
+    db.add_action_item instead. decide_orphan_route is the single
+    router; see its docstring. A route of 'skip' creates nothing.
 
-    Routes through add_pending_event (not raw INSERT) so the call goes
-    through the existing fuzzy-dedup + INSERT OR IGNORE + recovery
-    SELECT path. If a sibling row was created between find_orphans and
-    backfill (e.g., by a live digest run), add_pending_event returns
-    the existing event_id and skips the insert — no duplicates.
+    Both insert paths go through the target table's own dedup path
+    (add_pending_event's fuzzy dedup + INSERT OR IGNORE + recovery
+    SELECT; add_action_item's Stage 1/2 dedup), so a sibling row
+    created between find_orphans and backfill (e.g. by a live digest
+    run) is a safe no-op, not a duplicate.
 
-    Returns the count of attempted inserts (which equals the orphan
-    count; "would insert" in dry-run, "did insert (or no-op via dedup)"
-    in apply mode).
+    Returns the count of attempted writes (which equals the number of
+    non-skipped orphans; "would insert" in dry-run, "did insert (or
+    no-op via dedup)" in apply mode).
     """
     n = 0
     for o in orphans:
+        route = decide_orphan_route(o)
+        if route == 'skip':
+            continue
+
+        if route == 'action_item':
+            # Shared mapper — same lockstep discipline as
+            # orphan_event_kwargs (provenance carry, kid inheritance).
+            kwargs = orphan_action_kwargs(o)
+            if kwargs is None:
+                continue
+            if apply:
+                try:
+                    db.add_action_item(
+                        item_id=str(uuid.uuid4()),
+                        **kwargs,
+                    )
+                except Exception as e:
+                    print(
+                        f"  [ERROR] add_action_item raised for "
+                        f"uid={o['user_id'][:8]} date={kwargs['deadline']} "
+                        f"task={kwargs['task']!r}: "
+                        f"exc_type={type(e).__name__} exc={e!r}"
+                    )
+                    continue
+            n += 1
+            print(
+                f"  {'[APPLY-TODO]' if apply else '[DRY-TODO] '} "
+                f"uid={o['user_id'][:8]} date={kwargs['deadline']} "
+                f"kid={(o.get('child_name') or '')!r} "
+                f"task={kwargs['task']!r}"
+            )
+            continue
+
+        # route == 'event' — unchanged path.
         # Shared mapper — keeps this script and the nightly cron in
         # web_server.py in lockstep on every kwarg (provenance carry,
         # kid inheritance, memory_type fallback). Do NOT inline these

@@ -126,10 +126,32 @@ def test_strip_skips_completeness_pass_event():
     assert parsed['events'][0]['date'] == '2026-06-29'   # untouched
 
 
-def test_strip_skips_promoted_todo_event():
+def test_strip_no_longer_skips_promoted_todo_event():
+    """Fixed 2026-08-04 (WRONG_DATE Cause A): `_promoted_from_todo` is no
+    longer its own exemption clause. An ungrounded promoted-todo event is
+    now stripped exactly like any other main-parser event."""
     parsed = {'events': [_far_ungrounded_event(promoted=True)]}
     emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 1
+    assert parsed['events'][0]['date'] == ''
+    assert parsed['events'][0]['_date_stripped'] is True
+    # the marker itself is untouched -- only the exemption is gone
+    assert parsed['events'][0]['_promoted_from_todo'] is True
+
+
+def test_strip_still_keeps_promoted_todo_event_when_actually_grounded():
+    """A promoted-todo event whose deadline genuinely appears in its own
+    source email (the normal live-parse case: the deadline text IS in the
+    body that produced it) still survives -- removing the exemption doesn't
+    mean promoted-todo events always strip, only that they now have to earn
+    their date like everything else."""
+    ev = {'title': 'Return the health form', 'date': '2026-06-29',
+          'source_email_id': 'gQ', '_promoted_from_todo': True}
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gQ', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400',
+               'body': 'Please return the health form by June 29.'}]
     assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['date'] == '2026-06-29'
 
 
 def test_strip_still_strips_main_pass_fabrication():
@@ -168,6 +190,41 @@ def test_strip_skips_camp_guide_recovered_event():
     widening the guard past the founder)."""
     ev = _far_ungrounded_event()
     ev['_recovered_from'] = 'camp_guide'
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['date'] == '2026-06-29'   # untouched
+
+
+def test_strip_skips_first_session_recovered_event():
+    """REGRESSION GUARD (2026-08-04): first_session events are minted with
+    `_recovered_from='first_session'` and remain exempt via the generic
+    truthy `_recovered_from` check -- they were never their own clause, and
+    the `_promoted_from_todo` fix must not touch them."""
+    ev = _far_ungrounded_event()
+    ev['_recovered_from'] = 'first_session'
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['date'] == '2026-06-29'   # untouched
+
+
+def test_strip_skips_party_invite_recovered_event():
+    """REGRESSION GUARD (2026-08-04): party_invite events
+    (`_recovered_from='party_invite'`) remain exempt for the same reason."""
+    ev = _far_ungrounded_event()
+    ev['_recovered_from'] = 'party_invite'
+    parsed = {'events': [ev]}
+    emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
+    assert strip_guessed_dates(parsed, emails) == 0
+    assert parsed['events'][0]['date'] == '2026-06-29'   # untouched
+
+
+def test_strip_skips_camp_milestone_recovered_event():
+    """REGRESSION GUARD (2026-08-04): camp_milestone events
+    (`_recovered_from='camp_milestone'`) remain exempt for the same reason."""
+    ev = _far_ungrounded_event()
+    ev['_recovered_from'] = 'camp_milestone'
     parsed = {'events': [ev]}
     emails = [{'id': 'gC', 'date': 'Thu, 4 Jun 2026 12:00:00 -0400', 'body': RAMAPO}]
     assert strip_guessed_dates(parsed, emails) == 0

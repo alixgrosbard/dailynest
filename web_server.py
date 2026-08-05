@@ -882,14 +882,17 @@ def _start_scheduler():
             if _scripts_dir not in _sys.path:
                 _sys.path.insert(0, _scripts_dir)
             from backfill_pending_events_from_child_history import (
-                find_orphans, orphan_event_kwargs
+                find_orphans, orphan_event_kwargs, orphan_action_kwargs,
+                decide_orphan_route,
             )
 
             started = _dt.now()
             stats = {
                 'orphans_found': 0,
                 'inserted': 0,
+                'inserted_as_todo': 0,
                 'skipped_duplicates': 0,
+                'skipped_no_route': 0,
                 'errors': 0,
             }
             try:
@@ -899,14 +902,38 @@ def _start_scheduler():
                 )
                 stats['orphans_found'] = len(orphans)
                 for o in orphans:
-                    # Shared mapper (same module as find_orphans) keeps
-                    # this cron and the script in lockstep on every
-                    # kwarg — provenance carry (BACKFILL_PROVENANCE_CARRY,
-                    # read at call time inside the mapper), kid
-                    # inheritance, memory_type fallback. Do NOT inline
-                    # the kwargs here again; that inlining is how both
-                    # callers drifted into hardcoding source_sender=None
-                    # after child_history gained the column.
+                    # Shared router (same module as find_orphans) keeps
+                    # this cron and the script in lockstep on both the
+                    # kwarg mapping AND the event-vs-action-item-vs-skip
+                    # decision (BACKFILL_TODO_NOT_EVENT, default OFF —
+                    # unset, this is 'event' for every orphan, byte-
+                    # identical to before). Do NOT inline this logic
+                    # here again; that inlining is how both callers
+                    # drifted into hardcoding source_sender=None after
+                    # child_history gained the column.
+                    route = decide_orphan_route(o)
+                    if route == 'skip':
+                        stats['skipped_no_route'] += 1
+                        continue
+                    if route == 'action_item':
+                        kwargs = orphan_action_kwargs(o)
+                        if kwargs is None:
+                            continue
+                        task = kwargs['task']
+                        try:
+                            db.add_action_item(
+                                item_id=str(_uuid.uuid4()),
+                                **kwargs,
+                            )
+                            stats['inserted_as_todo'] += 1
+                        except Exception as inner:
+                            stats['errors'] += 1
+                            print(
+                                f"[lup-backfill] add_action_item raised for "
+                                f"uid={o['user_id'][:8]} task={task!r}: "
+                                f"exc_type={type(inner).__name__} exc={inner!r}"
+                            )
+                        continue
                     kwargs = orphan_event_kwargs(o)
                     if kwargs is None:
                         continue
@@ -941,7 +968,9 @@ def _start_scheduler():
             print(
                 f"[lup-backfill] orphans_found={stats['orphans_found']} "
                 f"inserted={stats['inserted']} "
+                f"inserted_as_todo={stats['inserted_as_todo']} "
                 f"skipped_duplicates={stats['skipped_duplicates']} "
+                f"skipped_no_route={stats['skipped_no_route']} "
                 f"errors={stats['errors']} "
                 f"run_seconds={run_seconds:.2f}"
             )
@@ -30732,6 +30761,108 @@ def admin_hide_item():
                      ' a real dismissal still refuses)')}
 
 
+@app.route('/admin/review-wrong-date-orphans')
+def admin_review_wrong_date_orphans():
+    """ONE-TIME DATA REVIEW (2026-08-04, WRONG_DATE fix, part 6 — NOT part of
+    the flag-gated code change above; this is the prod cleanup for the 11
+    rows that already exist). Lists (dry-run) / hides (&execute=1)
+    pending_events rows matching Cause A of the bug exactly: minted directly
+    by scripts/backfill_pending_events_from_child_history.py (or its nightly
+    web_server.py cron twin) with `date_authority IS NULL AND source_sender
+    IS NULL` — i.e. a dated EVENT with no source email to ground the date
+    against and no provenance tier ever assigned, because that write path
+    bypasses date_provenance.py entirely.
+
+    Dry-run by default, mirroring /admin/hide-item's shape: shows every
+    candidate row so the founder reviews the list BEFORE anything is hidden.
+    &execute=1 hides them via db.mark_event_hidden (reason
+    'unattributed_date_review') — recoverable via the digest's Hidden
+    footer, never deleted. mark_event_hidden's own WHERE clause refuses any
+    row already dismissed or explicitly user-kept (user_unhidden_at); this
+    endpoint also pre-filters those out of the candidate list so the dry-run
+    count matches what execute will actually touch, and reports them
+    separately as already_touched_skipped so nothing silently vanishes from
+    the accounting.
+
+    This endpoint does not run itself and is not wired to any cron — it is
+    reviewed and executed by hand.
+
+    Usage:
+      /admin/review-wrong-date-orphans?key=...                -> dry run, all users, 45-day window
+      /admin/review-wrong-date-orphans?key=...&days=60         -> widen/narrow the window
+      /admin/review-wrong-date-orphans?key=...&execute=1       -> hide the listed candidates
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        days = int(request.args.get('days') or 45)
+    except (TypeError, ValueError):
+        days = 45
+    days = max(1, min(days, 365))
+
+    db = Database()
+    import sqlite3 as _sq
+    from datetime import datetime as _rdt, timedelta as _rtd
+    cutoff = (_rdt.now() - _rtd(days=days)).isoformat()
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT pe.event_id, pe.user_id, pe.title, pe.start_time,
+                      pe.child_name, pe.created_at, pe.hidden_at,
+                      pe.dismissed_at, u.email
+               FROM pending_events pe
+               JOIN users u ON u.id = pe.user_id
+               WHERE pe.date_authority IS NULL
+                 AND pe.source_sender IS NULL
+                 AND pe.created_at >= ?
+               ORDER BY pe.created_at DESC""",
+            (cutoff,))
+        rows = [dict(r) for r in cur.fetchall()]
+
+    already_touched = [r for r in rows
+                        if r.get('dismissed_at') or r.get('hidden_at')]
+    candidates = [r for r in rows
+                  if not r.get('dismissed_at') and not r.get('hidden_at')]
+
+    if not execute:
+        return {
+            'dry_run': True, 'window_days': days,
+            'candidates_found': len(candidates),
+            'already_touched_skipped': len(already_touched),
+            'rows': candidates,
+            'note': ('add &execute=1 to hide these (recoverable via the '
+                     'digest Hidden footer, never deleted)'),
+        }
+
+    hidden_ct, refused_ct = 0, 0
+    hidden_rows = []
+    for r in candidates:
+        ok = db.mark_event_hidden(
+            r['user_id'], r['event_id'], 'unattributed_date_review')
+        if ok:
+            hidden_ct += 1
+            hidden_rows.append({'event_id': r['event_id'],
+                                 'user': r['email'], 'title': r['title']})
+        else:
+            refused_ct += 1
+    return {
+        'dry_run': False, 'window_days': days,
+        'candidates_found': len(candidates),
+        'already_touched_skipped': len(already_touched),
+        'hidden': hidden_ct, 'refused': refused_ct,
+        'hidden_rows': hidden_rows,
+        'rollback': ("UPDATE pending_events SET hidden_at=NULL, "
+                     "hidden_reason=NULL WHERE hidden_reason="
+                     "'unattributed_date_review' AND user_id=<uid>  "
+                     "-- or use the per-row /admin/unhide-item path"),
+    }
+
+
 @app.route('/admin/preview-mode')
 def admin_preview_mode():
     """PREVIEW MODE control (founder-ordered 2026-07-25). A family in preview
@@ -37374,6 +37505,16 @@ _KNOWN_FLAGS = (
     # is ungated and fleet-wide, so chaining would report "effective: false"
     # for a storage path that still runs.
     ('UNDATED_EVENT_PERSIST', 'bool', None),
+    # CLASS 8 tripwire (date_provenance.demote_implausible_session_dates,
+    # 2026-07-10): a session/camp-START event dated on a WEEKEND is demoted to
+    # undated unless the source explicitly places the start on that weekend
+    # day. Read via os.environ.get (date_provenance._session_weekend_abstain_
+    # enabled) and called live from main.py:2134, but was never added to this
+    # registry, so its production value was unverifiable through /admin/flags
+    # (found 2026-08-04 during the WRONG_DATE investigation). Registration
+    # only — no behavior change. Default OFF, independent of
+    # DATE_PROVENANCE_ENABLED (its own docstring: "rides its own flag").
+    ('SESSION_START_WEEKEND_ABSTAIN', 'bool', None),
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.
