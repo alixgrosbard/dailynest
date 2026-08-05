@@ -1867,7 +1867,10 @@ def new_layout_enabled(user_email=None) -> bool:
 # LUP_DIGEST_ALLOWLIST precedent: change the gate to ignore membership rather
 # than deleting this constant.
 DIGEST_LAYOUT_REFRESH_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',
+    'alixgrosbard@gmail.com',      # founder
+    'lcfreeman@gmail.com',         # Lauren Freeman
+    'beckykatzdavis@gmail.com',    # Becky Davis
+    'jpkafenbaum@gmail.com',       # Jordan Kafenbaum
 })
 
 

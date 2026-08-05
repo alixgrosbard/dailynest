@@ -47,8 +47,13 @@ def _sender(tmp, email, monkeypatch, flag_on):
     return s
 
 
-def test_allowlist_seeded_with_exactly_the_founder():
-    assert DIGEST_LAYOUT_REFRESH_ALLOWLIST == frozenset({'alixgrosbard@gmail.com'})
+def test_allowlist_seeded_with_founder_plus_three_friendlies():
+    assert DIGEST_LAYOUT_REFRESH_ALLOWLIST == frozenset({
+        'alixgrosbard@gmail.com',
+        'lcfreeman@gmail.com',
+        'beckykatzdavis@gmail.com',
+        'jpkafenbaum@gmail.com',
+    })
 
 
 def test_flag_on_allowlisted_email_is_true():
