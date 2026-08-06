@@ -538,6 +538,11 @@ _RETAIL_BRAND_ROOTS = frozenset({
     'cvs.com', 'walgreens.com', 'sephora.com', 'ulta.com', 'bathandbodyworks.com',
     # --- pet / hobby retail ---
     'chewy.com', 'petsmart.com', 'petco.com', 'michaels.com', 'joann.com',
+    # --- bags / backpacks / school-supply DTC brands (pilot finding
+    #     2026-08-06: STATE Bags' "Our biggest Back to School yet" blast,
+    #     sent from send.statebags.com, minted 3 action items straight
+    #     from ad copy -- prices, a waitlist, "act soon if interested") ---
+    'statebags.com',
 })
 
 # HIGH-PRECISION promo SUBJECT tells. Each alternative on its own is a

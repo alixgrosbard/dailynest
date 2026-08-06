@@ -41,6 +41,18 @@ def test_tordre_brand_domain_drops():
     assert marketing_leak_drop('Tordre <hi@tordre.com>', 'New for you') is True
 
 
+def test_state_bags_brand_domain_drops():
+    """Pilot finding 2026-08-06 (tyrrellandmichael@gmail.com, real SMS
+    preview capture): STATE Bags' "Our biggest Back to School yet" blast
+    minted 3 action items straight from ad copy -- prices ($145, $138,
+    $48), a waitlist, "act soon if interested". Sent from
+    send.statebags.com, an ESP subdomain the root match must tolerate."""
+    assert marketing_leak_drop(
+        '"Jacq @ STATE Bags" <info@send.statebags.com>',
+        'Our biggest Back to School yet') is True
+    assert marketing_leak_drop('info@statebags.com', 'New arrivals') is True
+
+
 # ----- promo SUBJECT alone no longer drops (Signal 2 REMOVED 2026-06-28) -----
 # The subject-tell path was removed after an adversarial review: those phrasings
 # ("last day to order", "early bird discount ends", "$50 off ends tonight")
