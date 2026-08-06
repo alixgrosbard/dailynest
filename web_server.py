@@ -37939,15 +37939,16 @@ _KNOWN_FLAGS = (
     # the guard this rides inside, so /admin/flags must not report this
     # 'effective' while the guard is off.
     ('SOLICITATION_GATE_ENABLED', 'bool', 'MARKETING_CONTENT_GUARD'),
-    # Founder directive 2026-08-05: kill every content-guessing subject/hero
-    # lever (open-rate lead, subject voice, v3 empty-state naming, Saturday
-    # recap ladder, mechanical combined fallback, class-newsletter recap
-    # magazine headline) in favor of one fixed, content-free subject + hero
-    # H1 ("Your daily briefing"). Default OFF = byte-identical to today. See
-    # digest_sender._generate_subject_v2, _v2_compose_daily_headline, and
-    # _v2_compose_recap_headline (three early-return branches, all gated on
-    # this). Sunset: permanent product decision, does not retire on a timer.
-    ('STATIC_DIGEST_SUBJECT_ENABLED', 'bool', None),
+    # Founder directive 2026-08-05, scope narrowed 2026-08-06: kill every
+    # content-guessing BODY headline/narrative (hero H1, class-newsletter
+    # recap headline, AI-summary narrative paragraph) in favor of one fixed,
+    # content-free string ("Your daily briefing") / dropped entirely for the
+    # narrative. The SUBJECT LINE IS NOT GATED BY THIS — founder decision
+    # 2026-08-06, subject stays dynamic. Default OFF = byte-identical to
+    # today. See digest_sender._v2_compose_daily_headline,
+    # _v2_compose_recap_headline, _v2_narrative_html. Sunset: permanent
+    # product decision, does not retire on a timer.
+    ('STATIC_DIGEST_BODY_ENABLED', 'bool', None),
     # kill switches (default ON)
     ('SUBJECT_VOICE_ENABLED', 'killsw', None),
     ('HERO_HORIZON_ENABLED', 'killsw', None),

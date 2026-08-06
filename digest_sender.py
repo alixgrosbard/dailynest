@@ -1561,40 +1561,41 @@ _COHERENCE_REVIEW_EMAILS = frozenset({'alixgrosbard@gmail.com'})
 # possible subject error. When the body truth isn't available the count is
 # dropped, never guessed.
 #
-# STATIC DIGEST SUBJECT/HEADLINE (founder directive, 2026-08-05): "remove ...
-# headline and subheadlines that could be gue[ss] that go wrong, like '5 more
-# things today' 'today looks clear' just pick one headline. We don't need
-# another place to make a mistake for no reason." The subject/hero subsystem
-# above (open-rate lead lever, subject voice, v3 empty-state naming, Saturday
-# recap kid ladder, the mechanical combined fallback) all preview specific
-# content (a title, a count, a "clear" claim) that can be WRONG relative to
-# what actually renders — that's the exact incident class ("Your day's clear"
-# shipped on a digest that had content). DEFAULT OFF, read at call time so a
-# Render env-var flip takes effect on the next send with no redeploy. When ON,
-# every digest's subject AND hero H1 collapse to this one fixed, content-free
-# string — covers the daily/tomorrow hero (_v2_compose_daily_headline) AND the
-# "From this week" class-newsletter recap hero (_v2_compose_recap_headline),
-# which renders in the identical H1 slot via a separate composer and would
-# otherwise have silently kept its own AI-paraphrased magazine headline (the
-# per-day Gmail-threading date stamp is still appended by
-# _thread_unique_subject — that's a date, never a guess). Does NOT cover the
+# STATIC DIGEST BODY HEADLINE/NARRATIVE (founder directive, 2026-08-05, scope
+# narrowed 2026-08-06): "remove ... headline and subheadlines that could be
+# gue[ss] that go wrong, like '5 more things today' 'today looks clear' just
+# pick one headline. We don't need another place to make a mistake for no
+# reason." Founder decision 2026-08-06: the SUBJECT line stays dynamic as-is
+# (it's the useful, glanceable open-rate driver and isn't the surface she's
+# worried about) — this only covers the BODY. DEFAULT OFF, read at call time
+# so a Render env-var flip takes effect on the next send with no redeploy.
+# When ON, every guessable body headline/narrative collapses to one fixed,
+# content-free string: the daily/tomorrow hero H1 (_v2_compose_daily_headline,
+# including the Sunday forward-looking override), the "From this week"
+# class-newsletter recap hero (_v2_compose_recap_headline — a separate
+# composer that renders in the identical H1 slot and would otherwise have
+# silently kept its own AI-paraphrased magazine headline), and the warm
 # narrative paragraph under the hero (_v2_narrative_html, driven by the AI
-# summary) or the inbox preheader snippet — both are richer body prose, not a
-# mechanical headline claim, and are a separate decision if wanted later.
-# OFF = byte-identical to today; every existing dynamic subject/hero path
-# below is untouched and still reachable. See _generate_subject_v2,
-# _v2_compose_daily_headline, _v2_compose_recap_headline.
+# summary — dropped entirely rather than replaced, since a fixed sentence
+# repeated under a fixed headline would read strange; the rest of the digest
+# body is unaffected by an empty narrative, same as the existing recap-branch
+# and empty-state precedents). Does NOT cover the subject line or the inbox
+# preheader snippet, which behaves like a second subject line in the mail
+# client's list view rather than body content — a separate decision if
+# wanted later. OFF = byte-identical to today; every existing dynamic path
+# below is untouched and still reachable. See _v2_compose_daily_headline,
+# _v2_compose_recap_headline, _v2_narrative_html.
 # Sunset: permanent product decision, does not retire on a timer. This
 # collapses variable copy to one fixed string by founder choice, not as a
 # rollback shim for a bug — it stays a flag only so it can be turned back on
 # to dynamic per-day copy if that's ever wanted again.
-STATIC_DIGEST_SUBJECT_TEXT = "Your daily briefing"
+STATIC_DIGEST_HEADLINE_TEXT = "Your daily briefing"
 
 
-def _static_digest_subject_enabled() -> bool:
-    """STATIC_DIGEST_SUBJECT_ENABLED, default OFF. Truthy values:
+def _static_digest_body_enabled() -> bool:
+    """STATIC_DIGEST_BODY_ENABLED, default OFF. Truthy values:
     '1'/'true'/'yes'/'on'. Read at call time (no redeploy needed to flip)."""
-    v = (os.environ.get('STATIC_DIGEST_SUBJECT_ENABLED') or '').strip().lower()
+    v = (os.environ.get('STATIC_DIGEST_BODY_ENABLED') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
 
 
@@ -5349,14 +5350,11 @@ class DigestSender:
         to recomputing if that cache isn't present (subject called before
         HTML, or in a unit test).
         """
-        # STATIC DIGEST SUBJECT (founder directive 2026-08-05, default OFF).
-        # Single early branch: short-circuits to the fixed, content-free
-        # subject before ANY of the dynamic lever/voice/state/fallback logic
-        # below runs, so that logic is provably unreachable while this flag
-        # is on. The per-day thread-uniqueness date stamp is still applied by
-        # the caller via _thread_unique_subject — never skip that call site.
-        if _static_digest_subject_enabled():
-            return STATIC_DIGEST_SUBJECT_TEXT
+        # NOTE: STATIC_DIGEST_BODY_ENABLED (2026-08-05, scope narrowed
+        # 2026-08-06) does NOT gate the subject — founder decision: the
+        # subject line stays dynamic. See the comment block above
+        # STATIC_DIGEST_HEADLINE_TEXT for what it does cover (body hero
+        # headline, recap headline, narrative paragraph).
         # OPEN-RATE LEAD LEVER (#open-rate, 2026-06-13). Founder-gated +
         # kill-switchable. When on, the subject LEADS with the single
         # highest-priority item + a count of the rest, instead of the generic
@@ -5627,15 +5625,13 @@ class DigestSender:
         the assembled HTML); a flagged headline only alerts. Fully fail-open:
         any error returns base_subject unchanged.
 
-        STATIC DIGEST SUBJECT/HEADLINE (founder directive 2026-08-05): this
-        AI review exists to catch a subject/headline that PREVIEWS content
-        inaccurately. A static, content-free subject makes no claim to be
-        wrong, so there is nothing for it to review -- and letting it propose
-        a "corrected" (content-naming) subject would reintroduce exactly the
-        guess-that-goes-wrong risk this flag exists to remove. Skip entirely
-        while the flag is on; no model call, no possible mutation."""
-        if _static_digest_subject_enabled():
-            return base_subject
+        STATIC_DIGEST_BODY_ENABLED (2026-08-05, scope narrowed 2026-08-06):
+        subject stays dynamic and gets reviewed as usual. The HEADLINE half
+        of this review is neutralized below when the flag is on -- a fixed,
+        content-free headline makes no claim to be wrong, so a critic verdict
+        against it would be a false alarm (and headline correction is never
+        auto-applied anyway, so a flagged-but-static headline could only ever
+        produce alert noise with no possible fix behind it)."""
         try:
             import radar_critic
         except Exception:
@@ -5687,6 +5683,9 @@ class DigestSender:
             llm_call = None
         review = radar_critic.review_subject_headline(
             base_subject, headline, top_items, llm_call=llm_call)
+        if _static_digest_body_enabled():
+            review['headline_ok'] = True
+            review['suggested_headline'] = None
 
         if review.get('subject_ok') and review.get('headline_ok'):
             return base_subject
@@ -18201,8 +18200,8 @@ class DigestSender:
         # branch below runs, so all of it is provably unreachable while this
         # flag is on. The caller appends the period ("coral_with_period ="
         # ... + '.'"), so this returns the phrase WITHOUT a trailing period.
-        if _static_digest_subject_enabled():
-            return (STATIC_DIGEST_SUBJECT_TEXT, "")
+        if _static_digest_body_enabled():
+            return (STATIC_DIGEST_HEADLINE_TEXT, "")
         from datetime import timedelta as _td_compose
 
         today = self._v2_now_local()
@@ -18387,7 +18386,18 @@ class DigestSender:
         account holder's first name (wrong when sent to a non-account
         recipient) and repeated the structured rows below. Founder
         feedback 2026-05-06: 'long, wrong, and repetitive.'
+
+        STATIC_DIGEST_BODY_ENABLED (2026-08-06): this is the single most
+        guess-prone body surface (it ships parsed_data['summary'], freeform
+        AI text, and already carries three separate guardrails above because
+        it has shipped wrong content before). Dropped entirely rather than
+        replaced with a fixed sentence -- a static line repeated under a
+        static headline every day would read strange, and the rest of the
+        body renders fine with an empty narrative (same as the empty-state
+        and recap-branch paths already do today).
         """
+        if _static_digest_body_enabled():
+            return ''
         # State-driven empty branches override parser summary entirely.
         # Empty digests should read with calm static copy, not LLM
         # variations.
@@ -18742,8 +18752,8 @@ class DigestSender:
         # this week" class-newsletter recap), so it needs its own early
         # return or it would silently keep its AI-paraphrased magazine
         # headline while the daily hero and subject were already static.
-        if _static_digest_subject_enabled():
-            return (STATIC_DIGEST_SUBJECT_TEXT, '')
+        if _static_digest_body_enabled():
+            return (STATIC_DIGEST_HEADLINE_TEXT, '')
         coral_part = (magazine_headline or '').strip()
 
         # Length check on the parser-supplied magazine headline. Cap is
@@ -22369,7 +22379,7 @@ class DigestSender:
             # headline" rule and greeting_html (already set to the static
             # text above) would get overwritten here.
             if (getattr(self, '_is_sunday_send', False)
-                    and not _static_digest_subject_enabled()):
+                    and not _static_digest_body_enabled()):
                 _first = self._v2_first_name() or 'there'
                 greeting_html = (
                     f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'
