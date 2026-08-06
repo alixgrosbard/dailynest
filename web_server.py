@@ -40084,6 +40084,14 @@ def admin_first_digest_review_bench():
 
       /admin/first-digest/review-bench?key=...&user=<email>
 
+    Add &model=claude-opus-4-7 (or any model id) to run the SAME rubric
+    against a different model instead of digest_spotcheck.REVIEW_MODEL's
+    default (claude-sonnet-4-6) — for comparing quality AND cost side by
+    side before picking one for this check specifically. Response includes
+    'model_used' and 'estimated_cost_usd' (Anthropic list pricing, per
+    published $/MTok rates as of this writing) so two calls with different
+    &model= values are directly comparable without pulling claude_calls.
+
     Temporary bench tool for the 2026-08-05 first-digest redesign proving
     pass — not part of the shipped flag-gated pipeline.
     """
@@ -40095,6 +40103,14 @@ def admin_first_digest_review_bench():
     if not email:
         return {'ok': False, 'error': 'missing_user',
                 'usage': '/admin/first-digest/review-bench?key=...&user=<email>'}
+    # $/million tokens, (input, output). Sonnet 4.6 and Opus 4.7 list rates
+    # as of this writing; extend this table before benching any other model
+    # rather than letting an unknown model silently price as $0.
+    _BENCH_MODEL_RATES = {
+        'claude-sonnet-4-6': (3.0, 15.0),
+        'claude-opus-4-7': (15.0, 75.0),
+    }
+    model_arg = (request.args.get('model') or '').strip()
     db = Database()
     user = db.get_user_by_email(email)
     if not user:
@@ -40136,14 +40152,28 @@ def admin_first_digest_review_bench():
         import digest_spotcheck
         client = Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'),
                            timeout=60.0, max_retries=0)
+        review_kwargs = {'parsed_data': parsed_data, 'user': email}
+        if model_arg:
+            review_kwargs['model'] = model_arg
         findings, verdicts, usage = digest_spotcheck.review_first_digest(
-            client, digest_text, children, parsed_data=parsed_data, user=email)
+            client, digest_text, children, **review_kwargs)
     except Exception as e:
         return {'ok': False, 'error': f'review_failed: {e}'}
+
+    model_used = model_arg or digest_spotcheck.REVIEW_MODEL
+    rates = _BENCH_MODEL_RATES.get(model_used)
+    est_cost = None
+    if rates and usage:
+        in_rate, out_rate = rates
+        est_cost = round(
+            usage.get('input_tokens', 0) / 1_000_000 * in_rate
+            + usage.get('output_tokens', 0) / 1_000_000 * out_rate, 4)
 
     return jsonify({
         'ok': True,
         'user': email,
+        'model_used': model_used,
+        'estimated_cost_usd': est_cost,
         'roster': [{'name': c.get('name'), 'school': c.get('school'),
                    'camp': c.get('camp'), 'grade': c.get('grade')} for c in children],
         'item_count': len(events) + len(actions),
