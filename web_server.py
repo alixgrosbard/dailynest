@@ -29299,6 +29299,106 @@ def admin_inspect_emails():
     return jsonify(out)
 
 
+@app.route('/admin/inspect-email-body')
+def admin_inspect_email_body():
+    """READ-ONLY diagnostic: fetch and return the RAW BODY TEXT of one Gmail
+    message, for one user, using that user's own stored OAuth tokens.
+
+    Exists to close the gap /admin/inspect-emails leaves: that endpoint shows
+    classification/extraction OUTCOMES (was it scanned, what got extracted)
+    but never the SOURCE content, so "parser emitted NOTHING" can't be
+    diagnosed without this. Same access pattern main.py/smart_scanner.py use
+    for real scans: TokenManager -> Credentials -> GmailClient(credentials=)
+    -> GmailClient._get_email_details(gmail_id) (format='full', includes any
+    PDF/.ics/.docx/.xlsx/image-OCR text already appended, same as a live
+    scan would see).
+
+    Single-message lookup only. No writes, no re-parse, no re-scan.
+
+    Usage:
+      /admin/inspect-email-body?key=...&user=<email|user_id>&gmail_id=<id>
+      /admin/inspect-email-body?key=...&user=...&gmail_id=...&raw_html=1  (also include raw_html)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    gmail_id = (request.args.get('gmail_id') or '').strip()
+    if not user_arg or not gmail_id:
+        return {'error': 'missing required params: user, gmail_id'}, 400
+    include_raw_html = (request.args.get('raw_html') or '').strip() in ('1', 'true', 'yes')
+
+    db = Database()
+
+    # Resolve user_arg -> user_id (accept either email or raw user_id),
+    # same lookup /admin/inspect-emails uses.
+    user_id = None
+    user_email = None
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
+        row = cur.fetchone()
+        if row:
+            user_id, user_email = row[0], row[1]
+    if not user_id:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+
+    try:
+        token_manager = TokenManager(db)
+        creds = token_manager.get_credentials(user_id)
+    except ValueError as e:
+        # TokenManager raises ValueError for the ordinary "no tokens" /
+        # "revoked, please re-authenticate" cases — that's a 404 (nothing
+        # to fetch), not a server error.
+        return {'error': f'no stored Gmail credentials for {user_email!r}: {e}'}, 404
+    except Exception as e:
+        return {'error': f'could not get credentials for {user_email!r}: {e}'}, 502
+    if not creds:
+        return {'error': f'no stored Gmail credentials for {user_email!r}'}, 404
+
+    try:
+        from gmail_client import GmailClient
+        gmail = GmailClient(credentials=creds)
+        email_data = gmail._get_email_details(gmail_id)
+    except Exception as e:
+        return {'error': f'fetch failed: {type(e).__name__}: {e}'}, 502
+
+    if not email_data:
+        return {'error': f'Gmail returned no message for id {gmail_id!r} '
+                          f'(deleted, wrong user, or a transient API error)'}, 404
+
+    out = {
+        'user_id': user_id,
+        'user_email': user_email,
+        'gmail_id': gmail_id,
+        'subject': email_data.get('subject', ''),
+        'sender': email_data.get('sender', ''),
+        'to': email_data.get('to', ''),
+        'date': email_data.get('date', ''),
+        'body': email_data.get('body', ''),
+        'body_length': len(email_data.get('body') or ''),
+        'snippet': email_data.get('snippet', ''),
+        'has_pdf': email_data.get('has_pdf', False),
+        'has_ics': email_data.get('has_ics', False),
+        'has_docx': email_data.get('has_docx', False),
+        'has_xlsx': email_data.get('has_xlsx', False),
+        'has_image': email_data.get('has_image', False),
+        'pdf_extraction_failed': email_data.get('pdf_extraction_failed', False),
+        'pdf_no_text': email_data.get('pdf_no_text', False),
+    }
+    if include_raw_html:
+        out['raw_html'] = email_data.get('raw_html', '')
+        out['raw_html_length'] = len(out['raw_html'] or '')
+
+    from flask import jsonify
+    return jsonify(out)
+
+
 @app.route('/admin/cohort-audit')
 def admin_cohort_audit():
     """READ-ONLY QA spot-check of a send cohort (by digest_time, e.g. 19:00 =
