@@ -1381,6 +1381,9 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
         ("It looks back over the last 30 days, so nothing that already "
          "landed gets missed."),
     ]
+    headline_lead = "That's everything," if safe_first else "That's everything."
+    headline_em = f"{safe_first}." if safe_first else ''
+    reply_line = None
     # FIRST_DIGEST_ON_SCHEDULE_ENABLED (first-touch redesign, 2026-08-04):
     # under the on-schedule flow "within the hour" is a false promise — the
     # first briefing arrives with the next scheduled run, after her first
@@ -1391,37 +1394,46 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
     # surface that names her digest time uses, so it cannot drift from the
     # cron. Flag OFF = the copy above, byte-identical.
     if first_digest_on_schedule_enabled():
+        # Founder edit, 2026-08-05: plain welcome instead of "that's
+        # everything" (a callback to nothing, on a first email with no
+        # prior context), and the cadence sentence dropped — one clean
+        # line about the first briefing, not two claims about timing.
+        headline_lead = "Welcome to DailyNest."
+        headline_em = ''
         lines = [
-            (f"We're pulling together everything from the last month; your "
-             f"first briefing arrives {when}. After that it arrives "
-             f"{arrival} at {time_label}."),
+            f"Your first briefing arrives {when}.",
             ("It looks back over the last 30 days, so nothing that already "
              "landed gets missed."),
         ]
+        # reply_to is 'hi@dailynest.io' on every send (email_service.
+        # send_email), so this is a real, working invitation, not a
+        # dead-end promise.
+        reply_line = "Reply to this email with any questions."
     closing_html = (
         'Want it at a different time, or someone else on it too? Both live '
         f'on <a href="{dash}" style="color:#4A7AE5;font-weight:600;'
         'text-decoration:none;">your dashboard</a>.')
     closing_text = ("Want it at a different time, or someone else on it too? "
                     f"Both live on your dashboard: {dash}")
+    trailing_html = [closing_html] + ([reply_line] if reply_line else [])
+    trailing_text = [closing_text] + ([reply_line] if reply_line else [])
 
     return {
         'subject': "You're set. First briefing on its way.",
         'html_body': _connect_email_shell(
             eyebrow="You're in",
-            headline_lead=("That's everything," if safe_first
-                           else "That's everything."),
-            headline_em=(f"{safe_first}." if safe_first else ''),
-            paragraphs=lines + [closing_html],
+            headline_lead=headline_lead,
+            headline_em=headline_em,
+            paragraphs=lines + trailing_html,
             cta_label='Open your dashboard',
             cta_url=dash,
             footnote=fine_print,
         ),
         'text_body': (
-            (f"That's everything, {safe_first}.\n\n" if safe_first
-             else "That's everything.\n\n")
+            (f"{headline_lead} {headline_em}\n\n".replace('  ', ' ')
+             if headline_em else f"{headline_lead}\n\n")
             + '\n\n'.join(lines) + '\n\n'
-            + closing_text + '\n\n'
+            + '\n\n'.join(trailing_text) + '\n\n'
             + fine_print + '\n\n'
             "--\n"
             "DailyNest\n"

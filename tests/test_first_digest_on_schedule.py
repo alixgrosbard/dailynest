@@ -568,7 +568,11 @@ class TestWelcomeEmailCopy:
     def test_flag_on_confirmation_names_the_schedule_not_the_hour(
             self, monkeypatch):
         """Spec test 6: the outcome-framed sentence carries the schedule
-        phrase; no engineering vocabulary anywhere."""
+        phrase; no engineering vocabulary anywhere. Founder edit,
+        2026-08-05: plain "Welcome to DailyNest." headline (no callback to
+        a prior message that never happened), one clean sentence naming
+        when the first briefing arrives, and a real reply invitation
+        (reply_to is hi@dailynest.io on every send)."""
         monkeypatch.setenv(FLAG, '1')
         from email_service import build_signup_confirmation_email
         email = build_signup_confirmation_email(
@@ -576,8 +580,9 @@ class TestWelcomeEmailCopy:
         for body in (email['html_body'], email['text_body']):
             assert 'tomorrow at 7 AM' in body
             assert 'within the hour' not in body
-            assert "We're pulling together everything from the last month" \
-                in body
+            assert 'Welcome to DailyNest' in body
+            assert "That's everything" not in body
+            assert 'Reply to this email with any questions' in body
             low = body.lower()
             for word in self._FORBIDDEN:
                 assert word not in low, f'forbidden vocabulary: {word!r}'
