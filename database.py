@@ -413,6 +413,44 @@ def _named_kid_hide_floor_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+# The two provenances written into pending_events/action_items
+# .user_unhidden_source. NULL (a row stamped before that column existed) is
+# read as USER everywhere, so the column is additive and never re-judges
+# history.
+KEEP_SOURCE_USER = 'user'
+KEEP_SOURCE_MACHINE = 'machine'
+
+
+def _keep_source(source) -> str:
+    """Normalise a caller-supplied provenance to one of the two known values.
+    Anything unrecognised is recorded as 'machine' — the conservative direction,
+    because the failure this column exists to stop is a non-parent write being
+    read as a parent's keep."""
+    s = (source or '').strip().lower()
+    return KEEP_SOURCE_USER if s == KEEP_SOURCE_USER else KEEP_SOURCE_MACHINE
+
+
+def _keep_provenance_veto_enabled() -> bool:
+    """Default-OFF flag (KEEP_PROVENANCE_VETO_ENABLED). ON =
+    `get_user_unhidden_topics` — the RECOVERED-VETO for the born-hide pass,
+    which permanently instructs the pipeline never to bury anything resembling
+    those titles again — counts only keeps whose provenance is a real parent
+    (`user_unhidden_source` = 'user' or NULL). A stamp written by an admin bulk
+    sweep ('machine') stops speaking for the parent.
+
+    OFF = today's behaviour exactly: every row with user_unhidden_at set feeds
+    the veto regardless of who wrote it. Because pre-existing rows carry a NULL
+    source and NULL reads as 'user', ON and OFF are also byte-identical on the
+    rows that exist at deploy time; they diverge only as new machine un-hides
+    accumulate.
+
+    Read at call time so a Render env flip lands on the next digest with no
+    redeploy."""
+    import os as _os
+    return (_os.environ.get('KEEP_PROVENANCE_VETO_ENABLED', '') or ''
+            ).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _reason_is_floored(reason: str) -> bool:
     """A hide reason is FLOORED (subject to the named-kid floor) when it is a
     grade/judge/duplicate/critic heuristic. EXCLUDES sender/source-class hides
@@ -2586,6 +2624,29 @@ class Database:
                         print(f"[DB Migration] Added user_unhidden_at column to {table}")
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
+                # KEEP-STAMP PROVENANCE (2026-08-07). user_unhidden_at above is
+                # read as "the parent explicitly chose to keep this" in six
+                # places (mark_*_hidden refuse it, the legal-boilerplate filter
+                # is overridden, DEDUP_RESURRECT_MACHINE_HIDES no-ops,
+                # re-tombstoning is blocked, and get_user_unhidden_topics is the
+                # recovered-veto for the born-hide pass). The problem: BULK
+                # ADMIN UN-HIDE SWEEPS stamp the same column a real parent click
+                # does, so the two are indistinguishable forever — 1,049 events
+                # + 697 actions across 47 accounts were forged that way in three
+                # seconds on 2026-08-03. This column records WHICH wrote it:
+                #   'user'    — a parent tapped Add in the Hidden footer.
+                #   'machine' — an admin sweep / remediation write.
+                # NULL = written before this column existed; treated as 'user'
+                # by every reader, so adding the column changes nothing for the
+                # rows already in the table.
+                try:
+                    cursor.execute(f"SELECT user_unhidden_source FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN user_unhidden_source TEXT")
+                        print(f"[DB Migration] Added user_unhidden_source column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.user_unhidden_source warning: {e}")
                 # DEDUP_RESURRECT_MACHINE_HIDES (2026-07-30 Aug 14 tombstone):
                 # when a dedup hit resurrects a machine-hidden row, the prior
                 # hidden_reason is preserved here for audit. NULL = the row was
@@ -10477,19 +10538,28 @@ class Database:
                 print(f"[DB] mark_action_hidden failed: {e}")
                 return False
 
-    def unhide_event(self, user_id: str, event_id: str) -> bool:
+    def unhide_event(self, user_id: str, event_id: str,
+                     source: str = KEEP_SOURCE_USER) -> bool:
         """Clear hidden_at/reason on an event. Used by the digest's
         Add button so the parent can re-include something the filter
-        wrongly hid."""
+        wrongly hid.
+
+        `source` records WHO recovered it — 'user' (the default: the footer Add
+        button, the only path a real parent can take) or 'machine' (an admin
+        sweep). It is written to user_unhidden_source and changes nothing else;
+        only the born-hide recovered-veto reads it, and only when
+        KEEP_PROVENANCE_VETO_ENABLED is on. Every non-parent caller must pass
+        source='machine' — the point of the column is that a bulk sweep can no
+        longer forge a parent's keep."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE pending_events
                        SET hidden_at = NULL, hidden_reason = NULL,
-                           user_unhidden_at = ?
+                           user_unhidden_at = ?, user_unhidden_source = ?
                        WHERE event_id = ? AND user_id = ?""",
-                    (datetime.now(), event_id, user_id),
+                    (datetime.now(), _keep_source(source), event_id, user_id),
                 )
                 conn.commit()
                 return cursor.rowcount > 0
@@ -10497,16 +10567,19 @@ class Database:
                 print(f"[DB] unhide_event failed: {e}")
                 return False
 
-    def unhide_action(self, user_id: str, item_id: str) -> bool:
+    def unhide_action(self, user_id: str, item_id: str,
+                      source: str = KEEP_SOURCE_USER) -> bool:
+        """Action-side twin of unhide_event, same `source` provenance
+        semantics."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE action_items
                        SET hidden_at = NULL, hidden_reason = NULL,
-                           user_unhidden_at = ?
+                           user_unhidden_at = ?, user_unhidden_source = ?
                        WHERE item_id = ? AND user_id = ?""",
-                    (datetime.now(), item_id, user_id),
+                    (datetime.now(), _keep_source(source), item_id, user_id),
                 )
                 conn.commit()
                 return cursor.rowcount > 0
@@ -10887,11 +10960,12 @@ class Database:
                             continue
                         cur.execute(
                             f"UPDATE {table} SET hidden_at = NULL, "
-                            f"hidden_reason = NULL, user_unhidden_at = ? "
+                            f"hidden_reason = NULL, user_unhidden_at = ?, "
+                            f"user_unhidden_source = ? "
                             f"WHERE {idcol} = ? AND user_id = ? "
                             f"  AND hidden_reason = 'judge_relevance' "
                             f"  AND dismissed_at IS NULL",
-                            (datetime.now(), rid, uid))
+                            (datetime.now(), KEEP_SOURCE_MACHINE, rid, uid))
                         if cur.rowcount > 0:
                             res['unhidden'] += 1
                             res['rows'].append(
@@ -11070,13 +11144,14 @@ class Database:
                             continue
                         cur.execute(
                             "UPDATE action_items SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "hidden_reason = NULL, user_unhidden_at = ?, "
+                            "user_unhidden_source = ? "
                             "WHERE item_id = ? AND user_id = ? "
                             "  AND hidden_reason = 'judge_relevance' "
                             "  AND hidden_at IS NOT NULL "
                             "  AND dismissed_at IS NULL "
                             "  AND (done IS NULL OR done = 0)",
-                            (datetime.now(), rid, uid))
+                            (datetime.now(), KEEP_SOURCE_MACHINE, rid, uid))
                         if cur.rowcount > 0:
                             res['unhidden'] += 1
                             res['rows'].append(
@@ -11138,22 +11213,35 @@ class Database:
         veto for the born-hide pass: never re-bury something the parent pulled
         back. unhide_event/unhide_action NULL both hidden_at AND hidden_reason and
         stamp user_unhidden_at, so we key on user_unhidden_at ONLY (red-team F9).
-        Each carries title + kid + kind. Read-only, fail-safe -> []."""
+        Each carries title + kid + kind. Read-only, fail-safe -> [].
+
+        PROVENANCE (KEEP_PROVENANCE_VETO_ENABLED, default OFF): admin bulk
+        un-hide sweeps stamp the same column the parent's Add button does, so
+        a sweep could forge this veto at scale — 1,049 events + 697 actions
+        across 47 accounts, in three seconds, on 2026-08-03. With the flag ON
+        only a keep whose provenance is 'user' (or NULL, i.e. written before
+        the column existed) counts. OFF = the pre-2026-08-07 behaviour."""
         out = []
+        # A NULL source is a row stamped before the column existed; it keeps
+        # today's meaning so the guard never re-judges history.
+        _prov = (" AND (user_unhidden_source IS NULL OR user_unhidden_source = "
+                 f"'{KEEP_SOURCE_USER}')") if _keep_provenance_veto_enabled() else ""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT title, child_name FROM pending_events
-                       WHERE user_id = ? AND user_unhidden_at IS NOT NULL""",
+                    f"""SELECT title, child_name FROM pending_events
+                        WHERE user_id = ? AND user_unhidden_at IS NOT NULL
+                        {_prov}""",
                     (user_id,))
                 for r in cursor.fetchall():
                     out.append({'title': r['title'], 'kid': r['child_name'],
                                 'kind': 'event'})
                 cursor.execute(
-                    """SELECT task, child_name FROM action_items
-                       WHERE user_id = ? AND user_unhidden_at IS NOT NULL""",
+                    f"""SELECT task, child_name FROM action_items
+                        WHERE user_id = ? AND user_unhidden_at IS NOT NULL
+                        {_prov}""",
                     (user_id,))
                 for r in cursor.fetchall():
                     out.append({'title': r['task'], 'kid': r['child_name'],
@@ -16701,15 +16789,19 @@ class Database:
                     for e in out['events']:
                         conn.execute(
                             "UPDATE pending_events SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "hidden_reason = NULL, user_unhidden_at = ?, "
+                            "user_unhidden_source = ? "
                             "WHERE event_id = ? AND user_id = ?",
-                            (datetime.now(), e['event_id'], e['user_id']))
+                            (datetime.now(), KEEP_SOURCE_MACHINE,
+                             e['event_id'], e['user_id']))
                     for a in out['actions']:
                         conn.execute(
                             "UPDATE action_items SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "hidden_reason = NULL, user_unhidden_at = ?, "
+                            "user_unhidden_source = ? "
                             "WHERE item_id = ? AND user_id = ?",
-                            (datetime.now(), a['item_id'], a['user_id']))
+                            (datetime.now(), KEEP_SOURCE_MACHINE,
+                             a['item_id'], a['user_id']))
                     conn.commit()
         except Exception as e:
             print(f"[DB] camp_unhide_sweep failed: {e}")
