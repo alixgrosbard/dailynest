@@ -16,7 +16,7 @@ instruction never to bury anything resembling those titles again.
 Landed in database.py's SQLite _init_db in the same change; this migration
 mirrors it into the Postgres side so the two backends don't drift.
 
-See migrations/sql/0026_keep_stamp_provenance.sql for the DDL.
+See migrations/sql/0027_keep_stamp_provenance.sql for the DDL.
 
 Numbered 0026, not 0025: `main` already carries
 0025_census_bodies_and_manifest_op_rows. Two revisions sharing an id makes
@@ -25,7 +25,7 @@ and return two heads, so `alembic upgrade head` cannot resolve and the whole
 chain is unusable -- this column would never land on Postgres. Nothing
 outside this file and its .sql pins the number.
 
-Revision ID: 0026
+Revision ID: 0027
 Revises: 0025 (0025_census_bodies_and_manifest_op_rows)
 Create Date: 2026-08-07 00:00:00.000000
 
@@ -38,13 +38,13 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '0026'
-down_revision: Union[str, Sequence[str], None] = '0025'
+revision: str = '0027'
+down_revision: Union[str, Sequence[str], None] = '0026'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0026_keep_stamp_provenance.sql')
+                         '0027_keep_stamp_provenance.sql')
 
 
 def _statements():
