@@ -26,6 +26,129 @@ engines earn their way in by WRAPPING the live one with weeks of proof
 every report and "fixed, don't worry" is banned. docs/CONVERGENCE_PLAN.md
 governs; exit = 95% / WRONG_DATE=0 x4 weeks + usefulness bar.
 
+## UPDATE 2026-08-06 — read this first, then the 08-03 section below
+
+Folds in everything shipped across the overnight session (08-04 night through
+08-06). All 8 items on the 08-03 "Order of work from here" list moved; most
+are fully closed. Verified against live `/admin/flags` state, not memory.
+
+### Shipped and live
+- **B1 Phases 0-1 (the real weekly instrument's foundation).** Every digest
+  send now emits a render manifest with a conservation check (did every row
+  we recorded actually ship, byte for byte); a drop-side disposition ledger
+  records every scanned email's fate, not just captures. `RENDER_MANIFEST_ENABLED`
+  and `SCAN_DISPOSITIONS_ENABLED` are ON, scoped to the 3 consented accounts,
+  actively collecting data right now. **Phase 2 (the grader that turns this
+  into an actual number) is designed but not built** — filed P0 on the
+  Roadmap for a fresh session. Until it lands, `WEEKLY_NUMBER_ENABLED` stays
+  OFF; do not quote a weekly number.
+- **Grade-mismatch fail-open widened** (`GRADE_GUARD_NAMELIST_FULL`, ON) —
+  a kid with no grade on file is no longer invisible to the named-kid
+  fail-open. Closes the class the founder's own kid (chess season) hit.
+- **Comma-jammed kid names in the hero headline, fixed** (`HEADLINE_COMMA_FIX_ENABLED`,
+  ON) — a July 22 fix that never actually merged to main; the regression
+  check that should have caught the loss errored on a bad column name instead
+  of failing, so it sat lost for 13 days while the defect kept firing
+  (~7/week, hit the founder's own digest).
+- **Judge keep-floor for payments + medical appointments**
+  (`JUDGE_KEEPFLOOR_PAYMENT_MEDICAL`, ON) — corpus-verified against 315 real
+  would-hide items: floors exactly the 5-6 wrong ones, zero false re-admits.
+  Closes the only two real failure classes found in the school-cohort judge
+  retest (see below).
+- **The recurring WRONG_DATE camp bug, both root causes fixed.** (1) The
+  nightly backfill script was resurrecting old, unattributable to-do content
+  from `child_history` as fake dated EVENTS with no source to trace — now
+  routes to a plain to-do instead when it can't attribute a source
+  (`BACKFILL_TODO_NOT_EVENT`, built, **not yet flipped**). (2) A real,
+  already-built implausible-date tripwire (`SESSION_START_WEEKEND_ABSTAIN` —
+  catches a camp "first day" landing on a Saturday) existed in code and was
+  wired into the live pipeline but was never registered in `_KNOWN_FLAGS`, so
+  its live state was unverifiable — now registered, now ON. Both specific bad
+  items the founder flagged (Allison Rothbart's, her own) are hidden;
+  ~9 more candidates reviewed by hand, 2 more hidden, rest left alone
+  (real school notices / real deadlines, not the bug).
+- **Live API key removed** from `start_dailynest.sh` (was committed, flagged
+  in a review ~18 days before it was fixed). **The key itself still needs
+  rotation in the Anthropic console** — code fix alone doesn't invalidate it.
+  Git history scrub is a separate, larger call (rewrites history back to the
+  founding commit, would force every other active worktree to resync) —
+  blocked on either founder action or broader tool permission; not done.
+- **Flag sunset-date policy** — every new flag now states what makes it safe
+  to delete, backfilled onto the 7 flags this session shipped. Convention
+  documented in `CLAUDE.md`.
+- **`/admin/set-grandfathered`** — a real support lever that didn't exist
+  before tonight (previously grandfathering required a raw DB write). Used
+  live for two engaged trial signups the founder chose to keep for free
+  rather than chase billing on.
+
+### Measured, not yet flipped
+- **Judge retest on the school-listed cohort** (43 accounts with a school on
+  file, vs 21 without): would-hide rate 15%, down from 60% fleet-wide in the
+  07-30 dry-run. This is what unblocks step 8 below — apply-mode is still
+  correctly gated (`JUDGE_RENDER_SHADOW` stays ON) pending the keep-floor's
+  flip having a week to prove itself and a real decision on when to ramp.
+- **Roster completion split in two, per founder direction**: accounts with a
+  school on file (43, "good") vs without (21, "bad" — mostly pre-July
+  friends signed up before rosters were required). The bad cohort gets a
+  nudge next week; only the good cohort's quality counts toward the exit bar
+  for now.
+
+### Found, filed, not built (Roadmap, with reasoning attached)
+- A judge relevance verdict on one twin (e.g. the action_item version of a
+  bad source email) does not propagate to the sibling row from the same
+  email (e.g. the pending_events twin) — found via a real customer
+  complaint, one live case fixed by hand, class filed P1.
+- A promoted-todo's ACTION twin can still show a wrong date even after its
+  EVENT twin is corrected by the WRONG_DATE fix above — found by red-team
+  during that fix's review, confirmed not to affect either reported case,
+  filed P1 rather than rushed into the same change.
+- Sonnet 5 vs 4.6 parser-quality comparison — full design exists (reuses the
+  calibrated class-audit grader, catches a real self-grading trap where the
+  grader would silently become Sonnet 5 too), two rounds of red-team review.
+  Real cost ~$150-250/run, and no prior baseline data exists to set
+  comparison thresholds from — the first run only establishes a baseline,
+  not a verdict. **Held, founder call, more appetite needed before spending.**
+
+### Killed / declined
+- Faking the weekly number with `pill_census` or nightly-QA data forced into
+  the existing recall math — considered, declined: same failure mode as the
+  retired sim, a proxy wearing the real thing's clothes.
+- A blind "generic instructions aren't events" classifier for the WRONG_DATE
+  bug — rejected in favor of narrowing the actual broken exemption; matches
+  the moratorium.
+
+### Open founder items (nobody else can close these)
+- Rotate the leaked Anthropic key (console action).
+- Decide on the git history scrub, and how.
+- Flip `BACKFILL_TODO_NOT_EVENT` when ready (dark, tested, safe to flip any
+  time — just hasn't been asked for yet).
+- Stop the Chief of Staff briefing cron if still wanted —
+  no tool available to do this from a session; one click:
+  https://dashboard.render.com/cron/crn-d7lvli9j2pic73e4fklg
+
+### Next steps, in order
+
+1. **Build the B1 grader (Phase 2-3).** The single biggest unlock left. The
+   render-manifest data is already accumulating; nothing turns it into a
+   number yet. This is the one thing standing between "no scoreboard" and a
+   real weekly quality read. Multi-day build, needs its own
+   architect/red-team/builder/principal pass, fresh session.
+2. **Let the judge keep-floor prove itself for a week**, then flip apply-mode
+   for the school-listed cohort specifically (not the fleet — the no-school
+   cohort is still shadow-only until its rosters fill).
+3. **Close the two filed-not-built gaps** (judge twin propagation, promoted-
+   todo action-twin dates) — both small, both scoped, both already have a
+   clear next step written down above.
+4. **Founder clears her four open items** above — none of them need
+   engineering time, they're blocked on her alone.
+5. **Nudge the no-school cohort** (21 accounts) per the plan already agreed —
+   then re-run the judge retest against them once rosters fill, same method
+   as the school cohort.
+6. **Revisit the Sonnet 5 comparison** once there's appetite for the real
+   cost — the design is ready, nothing to rebuild, just execute.
+7. **Pay down moratorium debt.** Still owed from Phase 1 (see "Moratorium
+   debt" section below) — untouched this session, still true.
+
 ## UPDATE 2026-08-03 night — read this before the 07-30 section below
 
 Written after the founder said "I worry we keep going off the plan." She was
