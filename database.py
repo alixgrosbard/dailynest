@@ -3634,6 +3634,80 @@ class Database:
                 "ON render_manifests(user_id, local_date)"
             )
 
+            # B1 phase 2a (2026-08-07), two additive columns.
+            #   op_row_count — the renderer's OWN body-true operational row
+            #     count (_v2_rendered_op_row_count), computed by
+            #     _distinct_surviving_row_count after every fold, trim and
+            #     re-render. Persisting it turns "did anybody forget to mark a
+            #     row producer?" into a STANDING AUTOMATIC ASSERTION:
+            #     op_row_count != manifest_row_count means an operational row
+            #     producer exists that nobody stamped. That is how the NEXT
+            #     unmarked producer gets caught without anyone remembering to
+            #     look — schedule-change rows were the last one and they went
+            #     unmarked for the whole of phase 1.
+            #   tray_json — the hidden-items footer's dict as the send saw it.
+            #     The tray is a DB FACT, NOT AN HTML FACT: the footer renders
+            #     ONE collapsed summary line plus a signed link, so the
+            #     individual hidden items are not in the html at all and
+            #     per-item markers would yield exactly zero rows. Stored
+            #     OUTSIDE the conservation ledger — a tray entry is not an
+            #     html row and must never enter R, F, manifest_row_count or
+            #     op_row_count.
+            for _col, _decl in (('op_row_count', 'INTEGER'),
+                                ('tray_json', 'TEXT')):
+                try:
+                    cursor.execute(
+                        f"SELECT {_col} FROM render_manifests LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE render_manifests ADD COLUMN "
+                            f"{_col} {_decl}")
+                        print(f"[DB Migration] Added {_col} column to "
+                              f"render_manifests")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] Warning ({_col}): {e}")
+
+            # census_bodies — B1 phase 2 corpus (2026-08-07). The parser-ready
+            # body of each CAPTURED email, for the accounts in
+            # weekly_number.CONSENTED_ACCOUNTS only, behind
+            # CENSUS_BODY_CAPTURE_ENABLED (default OFF).
+            #
+            # Why stored rather than re-fetched: the parser read a SPECIFIC
+            # byte string and its failure to extract has to be judged against
+            # THAT string. link_fetcher splices live-fetched URL text into the
+            # body at scan time, and a re-fetch can return different bytes (or
+            # a 404) on exactly the camp-guide mail carrying the densest
+            # schedules. Grading different bytes is the mirror error.
+            #
+            # This stores CUSTOMER EMAIL CONTENT at rest, so the guards are
+            # part of the schema contract, not optional: 12,000-char per-row
+            # cap (the parser's own max_body_length), 42-day retention pruned
+            # on the write path, a total byte budget that REFUSES writes
+            # loudly rather than filling the 1 GB Render disk, and
+            # UNIQUE(user_id, gmail_id) so a re-scan replaces rather than
+            # accumulates. Joins render_manifests / scan_dispositions in the
+            # account-deletion cleanup list below.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS census_bodies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    gmail_id TEXT NOT NULL,
+                    captured_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    sent_at TEXT,
+                    subject TEXT,
+                    sender TEXT,
+                    body TEXT,
+                    body_chars INTEGER,
+                    parser_truncated INTEGER DEFAULT 0,
+                    UNIQUE(user_id, gmail_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_census_bodies_user "
+                "ON census_bodies(user_id, captured_at)"
+            )
+
             # detected_camps — INBOX-BASED camp detection (2026-06-13). One row
             # per (user, sender-domain) we've inferred to be a camp the family is
             # ENROLLED in, derived from their own scanner-seen mail
@@ -4496,6 +4570,10 @@ class Database:
         # persists sender/subject) ---
         'render_manifests',
         'scan_dispositions',
+        # --- added 2026-08-07 B1 phase 2a. census_bodies stores the parser-
+        # ready BODY of captured mail, which is the most sensitive thing this
+        # product retains; it must leave with the account. ---
+        'census_bodies',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -16382,9 +16460,15 @@ class Database:
                                manifest_row_count: int = 0,
                                dropped_after_emit: int = 0,
                                untraced_rows: int = 0,
-                               conservation_ok: int = None):
+                               conservation_ok: int = None,
+                               op_row_count: int = None,
+                               tray_json: str = None):
         """One render_manifests row per send attempt (status 'sent' | 'held').
-        Returns the new row id."""
+        Returns the new row id.
+
+        op_row_count / tray_json (B1 phase 2a) both default None so every
+        existing caller and every already-written row keeps its meaning:
+        NULL = "this send predates the column", never 0."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -16392,11 +16476,13 @@ class Database:
                        (user_id, status, digest_history_id, local_date,
                         rows_json, state_json, html_row_count,
                         manifest_row_count, dropped_after_emit,
-                        untraced_rows, conservation_ok)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        untraced_rows, conservation_ok, op_row_count,
+                        tray_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, status, digest_history_id, local_date,
                  rows_json, state_json, html_row_count, manifest_row_count,
-                 dropped_after_emit, untraced_rows, conservation_ok))
+                 dropped_after_emit, untraced_rows, conservation_ok,
+                 op_row_count, tray_json))
             new_id = cursor.lastrowid
             conn.commit()
             return new_id
@@ -16412,12 +16498,118 @@ class Database:
                           rm.digest_history_id, rm.sent_at, rm.local_date,
                           rm.html_row_count, rm.manifest_row_count,
                           rm.dropped_after_emit, rm.untraced_rows,
-                          rm.conservation_ok, rm.status
+                          rm.conservation_ok, rm.op_row_count, rm.status
                      FROM render_manifests rm
                 LEFT JOIN users u ON u.id = rm.user_id
                  ORDER BY rm.id DESC LIMIT ?""",
                 (int(limit),)).fetchall()
         return [dict(r) for r in rows]
+
+    # ---- census_bodies (B1 phase 2a) ----
+
+    # Per-row cap = the parser's own max_body_length. A stored body must never
+    # be LONGER than what the parser read, or the grader judges text
+    # production never saw.
+    CENSUS_BODY_CHARS_CAP = 12000
+    # Retention: 28-day census window + 14 days of grading slack.
+    CENSUS_BODY_RETENTION_DAYS = 42
+    # Total byte budget across ALL users. Above it, writes are REFUSED and
+    # logged loudly rather than quietly filling the 1 GB Render disk. 120 MB
+    # is ~12% of the disk and ~3x the worst-case 42-day projection for the
+    # three consented accounts (~40 MB with page overhead).
+    CENSUS_BODY_BYTES_BUDGET = 120 * 1024 * 1024
+
+    def census_bodies_bytes(self) -> int:
+        """Total stored body bytes. Cheap enough to check on every write
+        batch (one SUM over a table bounded at a few thousand rows)."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM census_bodies"
+                ).fetchone()
+            return int((row or [0])[0] or 0)
+        except Exception:
+            # Fail CLOSED on the budget check: an unreadable size must not
+            # license an unbounded write.
+            return self.CENSUS_BODY_BYTES_BUDGET
+
+    def log_census_bodies_batch(self, rows: List[tuple]) -> int:
+        """B1 phase 2a — store the parser-ready body of captured emails.
+
+        Each row is the positional tuple
+            (user_id, gmail_id, sent_at, subject, sender, body, truncated)
+
+        Three guards, all here so no caller can skip one:
+          1. Per-row cap at CENSUS_BODY_CHARS_CAP.
+          2. Prune older than CENSUS_BODY_RETENTION_DAYS on the write path,
+             same idiom as log_scan_dispositions_batch's 90-day prune.
+          3. Total byte budget — over it the batch is REFUSED with a loud
+             log and 0 returned. Refusing is the correct failure: a full
+             disk takes the whole product down, a missing corpus week only
+             degrades a measurement.
+
+        UPSERT (not append-only, unlike scan_dispositions): the body is the
+        text of ONE email, so a re-scan of the same gmail_id is the same
+        fact, not a second verdict. Returns rows written."""
+        rows = [r for r in (rows or []) if r and r[0] and r[1]]
+        if not rows:
+            return 0
+        used = self.census_bodies_bytes()
+        if used >= self.CENSUS_BODY_BYTES_BUDGET:
+            print(f"[census-bodies] REFUSED {len(rows)} row(s): stored "
+                  f"{used} bytes is at/over the "
+                  f"{self.CENSUS_BODY_BYTES_BUDGET}-byte budget. Nothing "
+                  f"was written. Prune or raise the budget.")
+            return 0
+        prepared = []
+        for (user_id, gmail_id, sent_at, subject, sender, body,
+             truncated) in rows:
+            b = (body or '')[:self.CENSUS_BODY_CHARS_CAP]
+            prepared.append((str(user_id), str(gmail_id),
+                             (sent_at or None), (subject or None),
+                             (sender or None), b, len(b),
+                             1 if truncated else 0))
+        with self._connection() as conn:
+            conn.executemany("""
+                INSERT INTO census_bodies
+                    (user_id, gmail_id, sent_at, subject, sender, body,
+                     body_chars, parser_truncated)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, gmail_id) DO UPDATE SET
+                    captured_at = CURRENT_TIMESTAMP,
+                    sent_at = excluded.sent_at,
+                    subject = excluded.subject,
+                    sender = excluded.sender,
+                    body = excluded.body,
+                    body_chars = excluded.body_chars,
+                    parser_truncated = excluded.parser_truncated
+            """, prepared)
+            conn.execute(
+                "DELETE FROM census_bodies WHERE captured_at < "
+                "datetime('now', ?)",
+                (f'-{int(self.CENSUS_BODY_RETENTION_DAYS)} days',))
+        return len(prepared)
+
+    def get_census_bodies(self, user_id: str, gmail_ids=None) -> Dict:
+        """{gmail_id: row dict} for one user, optionally narrowed to a set of
+        gmail_ids. Read-only; the grader's stored-body side."""
+        ids = [str(g) for g in (gmail_ids or []) if g]
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            if ids:
+                out = {}
+                for i in range(0, len(ids), 400):
+                    chunk = ids[i:i + 400]
+                    q = ('SELECT * FROM census_bodies WHERE user_id = ? '
+                         'AND gmail_id IN (%s)'
+                         % ','.join('?' * len(chunk)))
+                    for r in conn.execute(q, [user_id] + chunk).fetchall():
+                        out[r['gmail_id']] = dict(r)
+                return out
+            rows = conn.execute(
+                'SELECT * FROM census_bodies WHERE user_id = ?',
+                (user_id,)).fetchall()
+        return {r['gmail_id']: dict(r) for r in rows}
 
     def get_dropped_capture_log_since(self, hours: int = 24,
                                       limit: int = 2000) -> List[Dict]:
