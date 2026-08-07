@@ -3659,9 +3659,14 @@ class Database:
                     cursor.execute(
                         f"SELECT {_col} FROM render_manifests LIMIT 1")
                 except sqlite3.OperationalError:
-                    cursor.execute(
-                        f"ALTER TABLE render_manifests ADD COLUMN "
-                        f"{_col} {_decl}")
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE render_manifests ADD COLUMN "
+                            f"{_col} {_decl}")
+                        print(f"[DB Migration] Added {_col} column to "
+                              f"render_manifests")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] Warning ({_col}): {e}")
 
             # census_bodies — B1 phase 2 corpus (2026-08-07). The parser-ready
             # body of each CAPTURED email, for the accounts in

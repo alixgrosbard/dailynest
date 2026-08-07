@@ -17006,6 +17006,7 @@ class DigestSender:
             # path that keeps the original (including the exception path).
             _mf_saved = list(getattr(self, '_manifest_rows', None) or [])
             _mf_saved_id = getattr(self, '_manifest_render_id', None)
+            _mf_saved_tray = getattr(self, '_manifest_tray_items', None)
             try:
                 compact_html = self._generate_html_v2(parsed_data, email_count)
             finally:
@@ -17018,6 +17019,7 @@ class DigestSender:
                       "email — keeping the original render")
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
+                self._manifest_tray_items = _mf_saved_tray
                 return html_out
             if csize > self.FINAL_BYTE_BUDGET:
                 print(f"[v2 compact-mode] still {csize} bytes in compact "
@@ -17031,6 +17033,7 @@ class DigestSender:
             try:
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
+                self._manifest_tray_items = _mf_saved_tray
             except (NameError, UnboundLocalError):
                 pass
             print(f"[v2 compact-mode] re-render failed (non-fatal, keeping "
@@ -17106,6 +17109,7 @@ class DigestSender:
             # See _v2_compact_rerender_if_needed for the full reasoning.
             _mf_saved = list(getattr(self, '_manifest_rows', None) or [])
             _mf_saved_id = getattr(self, '_manifest_render_id', None)
+            _mf_saved_tray = getattr(self, '_manifest_tray_items', None)
             try:
                 hf_html = self._generate_html_v2(parsed_data, email_count)
             finally:
@@ -17127,6 +17131,7 @@ class DigestSender:
                       "— keeping the original render")
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
+                self._manifest_tray_items = _mf_saved_tray
                 return html_out
             if hsize > self.HARD_FIT_CEILING:
                 # Pathological: today/tomorrow rows alone, affordance-free,
@@ -17143,6 +17148,7 @@ class DigestSender:
             try:
                 self._manifest_rows = _mf_saved
                 self._manifest_render_id = _mf_saved_id
+                self._manifest_tray_items = _mf_saved_tray
             except (NameError, UnboundLocalError):
                 pass
             print(f"[v2 hard-fit] re-render failed (non-fatal, keeping "
