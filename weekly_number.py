@@ -553,21 +553,33 @@ def grader_token_usage(started_at, ended_at, db=None):
 # The run
 # ---------------------------------------------------------------------------
 
-HARD_STOP_UTC_HOUR = 7   # 07:00 UTC — the digest-QA grader starts at 07:30.
+# 07:00 UTC. CORRECTED 2026-08-07: this used to read "the digest-QA grader
+# starts at 07:30", which was never true — 07:30 only ever existed in
+# render.yaml (which ships nothing on this project) while the live grader cron
+# ran at 23:45 UTC. What 07:00 actually buys is 30 minutes before the
+# in-process DB backup (web_server.py:1098-1104) and 2 hours before the
+# earliest morning digest send, which is 09:00 UTC (measured 2026-08-07, not
+# the 10:00 this file used to assert). The hour is unchanged; only the
+# justification was wrong.
+HARD_STOP_UTC_HOUR = 7
 
 
 def _default_hard_stop_utc(now_utc=None):
     """Target wall-clock stop for the scheduled Monday slot: 07:00 UTC, which
-    is 30 minutes before the digest-QA grader and 3 hours before the earliest
-    morning digest send. Only applies to a run that STARTS before 07:00 UTC —
-    a deliberate hand-trigger later in the day is bounded by the minute budget
-    alone, not by a stop time that has already passed.
+    is 30 minutes before the in-process DB backup and 2 hours before the
+    earliest morning digest send (09:00 UTC, measured 2026-08-07). Only
+    applies to a run that STARTS before 07:00 UTC — a deliberate hand-trigger
+    later in the day is bounded by the minute budget alone, not by a stop time
+    that has already passed.
 
     NOT A HARD GUARANTEE despite the name: like the minute budget, this is
     checked ONLY BETWEEN accounts in run_weekly_number's loop, so it can skip
     accounts that have not started yet but cannot interrupt one already
-    running. A slow account can still finish well after 07:00 UTC and collide
-    with the 07:30 grader. See render.yaml's weekly-number cron comment."""
+    running. A slow account can still finish well after 07:00 UTC and run into
+    the 07:30 backup, or past 09:00 into the morning sends. It will NOT
+    collide with the digest-QA grader, which targets 02:15 UTC and finishes
+    hours before this cron starts. See render.yaml's weekly-number cron
+    comment."""
     now_utc = now_utc or datetime.utcnow()
     stop = now_utc.replace(hour=HARD_STOP_UTC_HOUR, minute=0, second=0,
                            microsecond=0)
@@ -1129,10 +1141,18 @@ def build_report_email(report, prev_snapshot=None):
         'anchored (sim_september.py:800-812), but the roster is today’s '
         'roster (_seed_shadow_db reads live children), so replaying an archive '
         'window would manufacture WRONG_KID.')
+    # CORRECTED 2026-08-07. This line used to state the quiet band as
+    # 01:00-10:00 UTC. That was never measured, and it is wrong at BOTH ends:
+    # counting every active user's digest_time through their own timezone,
+    # 01:00 UTC carries one send and 09:00 UTC carries one. The counted-empty
+    # band is 02:00-08:00 UTC (23:00 UTC 20 users, 11:00 UTC 26, 12:00 5,
+    # 14:00 5, 10:00 2, one each at 00/01/09/13/16/21). The Monday 05:30 UTC
+    # slot sits inside the corrected band, so the mitigation claim itself
+    # still holds -- only the stated boundaries were false. Single source of
+    # truth for this band is now digest_qa.quiet_window_state.
     foot.append('B7: grading runs in the web process; B7 is not closed. '
-                'Mitigation is the quiet window (Monday 05:30 UTC, between the '
-                'last evening send at 01:00 UTC and the first morning send at '
-                '10:00 UTC).')
+                'Mitigation is the quiet window (Monday 05:30 UTC, inside the '
+                'measured 02:00-08:00 UTC band with no digest sends).')
     foot.append('B5: per-failure-family precision/recall cut not yet computed.')
     foot.append(f'WEEKLY_NUMBER_ACCOUNTS = '
                 f'{env.get("WEEKLY_NUMBER_ACCOUNTS")} (can only narrow the '

@@ -11,6 +11,7 @@ run loop that pulls data and sends mail is the thin glue.
 """
 
 
+import os
 import re
 from datetime import datetime, timedelta
 
@@ -38,6 +39,142 @@ MAX_DIGEST_AGE_HOURS = 36
 # EMAIL SUBJECT itself, not just a body line — a lapsed repair habit (like
 # the ~2026-07-22 one) must be impossible to miss by skimming subjects.
 OVERDUE_REPAIR_DAYS = 7
+
+_TRUTHY = ('1', 'true', 'yes', 'on')
+
+
+def _selfcheck_reporting_fix_enabled():
+    """QA_SELFCHECK_REPORTING_FIX — default OFF, read at call time.
+
+    Gates the three reporting-path repairs to the "System self-checks"
+    section of the nightly QA email (2026-08-07). Verified against the real
+    2026-08-06 send: the section was absent ENTIRELY, and the email led with
+    "Nothing needs you today ... Everything looked right."
+
+      (a) A summary that COULD NOT BE PRODUCED (Notion down, bad
+          NOTION_API_KEY, API change) used to `return None`, which coerced to
+          "0 failing" and dropped the section. Total outage read as all-clear.
+          ON: it renders as its own loud line AND a founder action item.
+      (b) A check that is DEAD (schema rename -> 'no such column: x') used to
+          render identically to one that found 3 genuinely bad rows, because
+          only c['title'] reached the summary. ON: broken and failing are
+          visibly different states, and broken is called out as worse (a
+          check that cannot run has been silently reporting nothing).
+      (c) The list was sliced at _SECTION_CAP with no "...and N more" line,
+          so with 86 checks registered the 11th+ was invisible. ON: it says
+          what it dropped, same idiom as the stale-users block below it.
+
+    All three share ONE flag on purpose: they are one change to one section
+    and a single rollback should cover the whole section.
+
+    OFF is byte-identical (pinned by tests/test_qa_selfcheck_reporting.py,
+    which diffs the actual rendered body in both states).
+
+    SUNSET: this is a pure reporting bug fix, not a product decision. Once
+    it has been ON for 2 clean weeks (i.e. the founder has seen at least one
+    "System self-checks" section render and it matched /admin/regression-
+    checks), delete the flag and both legacy branches — there is no scenario
+    where under-reporting an outage is preferable.
+    """
+    return (os.environ.get('QA_SELFCHECK_REPORTING_FIX') or '').strip().lower() \
+        in _TRUTHY
+
+
+def _quiet_window_guard_enabled():
+    """QA_QUIET_WINDOW_GUARD — default OFF, read at call time.
+
+    Gates the send-window guard on /admin/qa/spot-check (see
+    quiet_window_state). OFF: the endpoint behaves exactly as before and will
+    grade at whatever hour the cron fires.
+
+    SUNSET: retire once the eval work moves off the web worker (convergence
+    plan B7). At that point grading no longer competes with digest sends and
+    the guard, the flag, and quiet_window_state all delete together. Until
+    then this is a standing protection, not a rollout flag.
+    """
+    return (os.environ.get('QA_QUIET_WINDOW_GUARD') or '').strip().lower() \
+        in _TRUTHY
+
+
+# --- The measured quiet window (all times UTC) ---------------------------
+# Founder directive 2026-07-29: until eval moves off the web worker, grading
+# runs ONLY in the gaps between digest send times.
+#
+# MEASURED 2026-08-07, not inherited. Every active user's `digest_time` was
+# converted through that user's own `timezone` to UTC and counted:
+#
+#   23:00 UTC  20 users      11:00 UTC  26 users
+#   12:00 UTC   5 users      14:00 UTC   5 users
+#   10:00 UTC   2 users
+#   00:00, 01:00, 09:00, 13:00, 16:00, 21:00 UTC — 1 user each
+#
+# The genuinely empty band is 02:00-08:00 UTC. weekly_number.py:1133-1135
+# asserts 01:00-10:00 in a COMMENT; that comment is wrong at both ends —
+# 01:00 UTC carries one send and 09:00 UTC carries one send. A window is not
+# quiet because a comment says so, so this is the counted band, not that one.
+QUIET_WINDOW_START_HOUR_UTC = 2
+QUIET_WINDOW_END_HOUR_UTC = 8           # exclusive
+
+# ...with one hole punched in it, for a reason that has nothing to do with
+# digest sends. The in-process SQLite backup runs at exactly 07:30 UTC
+# (web_server.py:1098-1104, CronTrigger(hour=7, minute=30, timezone=utc)) —
+# SAME process, SAME minute, SAME database file that ~8 sequential model
+# calls would be reading through.
+#
+# Honest sizing of that risk: `backup_service.backup_enabled()` is default
+# OFF, and `_snapshot` uses SQLite's ONLINE BACKUP API, which is safe against
+# a concurrent reader. So this is CONTENTION on one gunicorn worker and one
+# database file, not corruption. It is still not a minute to schedule a
+# multi-minute graded run into, and 07:30 is exactly the kind of round number
+# somebody picks by hand, so the guard refuses it by name rather than relying
+# on nobody choosing it. The blackout is wider than the minute itself so a
+# run STARTING just before the backup doesn't overlap it either.
+BACKUP_BLACKOUT_START_UTC = (7, 15)     # inclusive
+BACKUP_BLACKOUT_END_UTC = (7, 50)       # exclusive
+
+
+def quiet_window_state(now_utc=None):
+    """Is NOW inside the window where grading is allowed to START?
+
+    Returns (allowed: bool, reason: str). The reason is always a plain
+    sentence naming the actual clock, so a 200-skip in a cron log explains
+    itself without anyone re-deriving the window.
+
+    START, not duration: this is checked once, at the top of the request, and
+    nothing bounds the run afterwards. A run kicked off near 07:59 can spill
+    past 08:00 into the morning sends. The intended cron target is 02:15 UTC,
+    the BOTTOM of the band, which leaves ~6.75h of spill headroom against the
+    first morning send at 09:00 UTC and is clear of every other cron (LUP
+    03:00, sender-bindings + marketing-learn 04:00, weekly-number Monday
+    05:30-07:00, DB backup 07:30). Scheduling late in the band would be a
+    mistake: it stacks the grader's ~8 sequential model calls onto one
+    gunicorn worker next to another job, and this start check would not stop
+    it. If the cron ever moves late, this needs a deadline, not a start check.
+
+    Pure function of the clock — no env reads, no DB — so the caller owns
+    the flag check and the &force=1 override.
+    """
+    now = now_utc or datetime.utcnow()
+    hhmm = f"{now.hour:02d}:{now.minute:02d}"
+    window = (f"{QUIET_WINDOW_START_HOUR_UTC:02d}:00-"
+              f"{QUIET_WINDOW_END_HOUR_UTC:02d}:00 UTC")
+
+    if not (QUIET_WINDOW_START_HOUR_UTC <= now.hour < QUIET_WINDOW_END_HOUR_UTC):
+        return False, (
+            f"{hhmm} UTC is inside a digest send window. Grading runs on the "
+            f"web worker, so it is only allowed between {window} (the "
+            f"counted-empty band across every active user's digest_time "
+            f"converted to UTC, measured 2026-08-07).")
+
+    if BACKUP_BLACKOUT_START_UTC <= (now.hour, now.minute) < BACKUP_BLACKOUT_END_UTC:
+        bs = f"{BACKUP_BLACKOUT_START_UTC[0]:02d}:{BACKUP_BLACKOUT_START_UTC[1]:02d}"
+        be = f"{BACKUP_BLACKOUT_END_UTC[0]:02d}:{BACKUP_BLACKOUT_END_UTC[1]:02d}"
+        return False, (
+            f"{hhmm} UTC overlaps the in-process SQLite backup (07:30 UTC "
+            f"daily, blacked out {bs}-{be} UTC). Same process, same database "
+            f"file.")
+
+    return True, f"{hhmm} UTC is inside the quiet window ({window})."
 
 
 def _known_silence_reason(u, row, today_str, db=None):
@@ -450,8 +587,74 @@ def digest_health_section(db, today_iso=None):
     return '\n'.join(lines)
 
 
+def _selfcheck_section_lines(regression_summary, reg_failing, reg_error):
+    """The DETAILS-section "System self-checks" block.
+
+    Three states, and the whole point of the 2026-08-07 fix is that they read
+    differently from each other:
+      - COULD NOT RUN (reg_error): we know nothing tonight.
+      - BROKEN (a failing check that carries an error string): the check
+        itself is dead, e.g. a schema rename left it on 'no such column: x'.
+        This is the MORE urgent of the two failure states because a dead
+        check is invisible — it reports nothing forever.
+      - failing (a healthy query that returned a non-zero count): N genuinely
+        bad rows.
+
+    Returns a list of body lines (no trailing blank; the caller adds it).
+    With QA_SELFCHECK_REPORTING_FIX off, this returns exactly the lines the
+    pre-fix code produced.
+    """
+    lines = []
+    fix_on = _selfcheck_reporting_fix_enabled()
+
+    if fix_on and reg_error:
+        lines.append("System self-checks: COULD NOT RUN. We do not know "
+                     "whether anything is broken.")
+        lines.append(f"  reason: {reg_error}")
+        lines.append("  Nothing in this email reflects a system check "
+                     "tonight - the checks never executed.")
+        return lines
+
+    total = (regression_summary or {}).get("total", 0)
+    rows = (regression_summary or {}).get("failing_checks") if fix_on else None
+
+    if rows:
+        broken = [r for r in rows if (r or {}).get("error")]
+        headline = f"System self-checks: {reg_failing} of {total} are failing"
+        if broken:
+            headline += (f", and {len(broken)} of those cannot run at all "
+                         f"(dead check, not a finding).")
+        else:
+            headline += "."
+        lines.append(headline)
+        for r in rows[:_SECTION_CAP]:
+            title = (r or {}).get("title") or "(untitled)"
+            err = (r or {}).get("error")
+            if err:
+                lines.append(f"  - BROKEN, cannot run: {title} - {err}")
+            else:
+                lines.append(f"  - failing ({(r or {}).get('count')}): {title}")
+        extra = len(rows) - _SECTION_CAP
+        if extra > 0:
+            lines.append(f"  ...and {extra} more")
+        return lines
+
+    # Legacy shape: titles only. Reached when the fix is OFF, and also when
+    # it is ON but the caller handed us an old-style summary (no
+    # failing_checks key) — so this path must stay correct either way.
+    lines.append(f"System self-checks: {reg_failing} of {total} are failing.")
+    titles = (regression_summary or {}).get("failing_titles") or []
+    for t in titles[:_SECTION_CAP]:
+        lines.append(f"  - {t}")
+    if fix_on:
+        extra = len(titles) - _SECTION_CAP
+        if extra > 0:
+            lines.append(f"  ...and {extra} more")
+    return lines
+
+
 def _founder_action_items(reg_failing, novel, known, cov, stale_users,
-                          repair_stats):
+                          repair_stats, reg_error=None):
     """The narrow set of things that need ALIX'S OWN judgment tonight, as
     opposed to the routine findings/coverage/staleness/repairs an engineering
     session reads this email and triages without her.
@@ -465,6 +668,12 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
 
       (a) reg_failing > 0 -- a system self-check (Recurrence check) is
           itself broken, i.e. something is actually down.
+      (a2) reg_error -- the self-check system COULD NOT RUN AT ALL, so
+          (a) is unknowable tonight. Only populated when
+          QA_SELFCHECK_REPORTING_FIX is on; before that fix a total outage
+          silently coerced to reg_failing=0 and produced no item at all,
+          which is how "the check system is down" came to read as
+          "everything passed" (see _selfcheck_reporting_fix_enabled).
       (b) any finding (novel, known, or coverage) with
           severity == 'catastrophic'.
       (c) a stale user whose last_sent is None -- never received a single
@@ -493,6 +702,17 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
                 'kind': 'reg_failing',
                 'text': (f"{n} system check{'s are' if n != 1 else ' is'} "
                          "actually broken. Something's down."),
+            })
+    except Exception:                                    # noqa: BLE001
+        pass
+
+    try:
+        if reg_error:
+            items.append({
+                'kind': 'reg_unavailable',
+                'text': ("The system self-checks could not run at all "
+                         "tonight, so we do not know whether anything is "
+                         f"broken. Reason: {reg_error}"),
             })
     except Exception:                                    # noqa: BLE001
         pass
@@ -607,6 +827,12 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     cov = list(coverage_findings or [])
     has_findings = bool(novel or known or cov)
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
+    # "The self-checks could not run" is its own state, never silence. OFF
+    # (the default) leaves reg_error None everywhere, so every downstream
+    # branch below behaves exactly as it did pre-fix.
+    reg_error = None
+    if _selfcheck_reporting_fix_enabled():
+        reg_error = str((regression_summary or {}).get("error") or "").strip() or None
 
     # PROACTIVE RECALL one-liner: fleet-wide count of likely-missed emails
     # (classifier false negatives caught in our own capture_log) + camps with
@@ -634,7 +860,8 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     # Drives BOTH the subject and the top-of-body verdict — a single source
     # so the two never disagree about whether tonight needs her. ---
     founder_items = _founder_action_items(reg_failing, novel, known, cov,
-                                          stale, repair_stats)
+                                          stale, repair_stats,
+                                          reg_error=reg_error)
     n_action = len(founder_items)
 
     # --- Subject ---
@@ -684,7 +911,7 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     lines.append("DETAILS (nothing below needs a reply)")
     lines.append("")
 
-    if (not has_findings and not reg_failing and not stale
+    if (not has_findings and not reg_failing and not reg_error and not stale
             and not recall_alert and not detected_alert):
         # Nothing notable beyond the verdict above — keep the detail section
         # itself minimal (the pre-rewrite "all clear" email's content), not
@@ -801,11 +1028,9 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                          "so we couldn't check those.)")
         lines.append("")
 
-    if reg_failing:
-        total = regression_summary.get("total", 0)
-        lines.append(f"System self-checks: {reg_failing} of {total} are failing.")
-        for t in (regression_summary.get("failing_titles") or [])[:_SECTION_CAP]:
-            lines.append(f"  - {t}")
+    if reg_failing or reg_error:
+        lines += _selfcheck_section_lines(regression_summary, reg_failing,
+                                          reg_error)
         lines.append("")
 
     if stale:
@@ -1244,10 +1469,17 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     # (the stale list IS a finding — "heather hasn't gotten one since May 29").
     # (kids-without-camp alone is not a problem.)
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
+    # A self-check system that could not run AT ALL is itself a reason to
+    # send. Without this, the outage stayed silent on an otherwise clean
+    # night — the exact "no email, so everything must be fine" failure.
+    reg_error = None
+    if _selfcheck_reporting_fix_enabled():
+        reg_error = str((regression_summary or {}).get("error") or "").strip() or None
     has_digest_findings = any(r["findings"] for r in reviewed)
     recall_missed = int((recall_summary or {}).get("likely_missed", 0) or 0)
     detected_gaps = int((detected_camps_summary or {}).get("gaps", 0) or 0)
     should_send = bool(has_digest_findings or coverage or reg_failing
+                       or reg_error
                        or stale_users or recall_missed or detected_gaps)
     sent = False
     if should_send:
