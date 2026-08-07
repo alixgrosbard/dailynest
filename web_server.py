@@ -24693,7 +24693,30 @@ def admin_qa_spot_check():
     ~8 sequential model calls (see the single-worker caveat). Pass &sync=1 to
     run inline and get the summary back (local/manual use).
 
+    QUIET-WINDOW GUARD (2026-08-07, behind QA_QUIET_WINDOW_GUARD, default
+    OFF). Founder directive 2026-07-29: until eval moves off the web worker,
+    grading runs ONLY in the gaps between digest send times. That move was
+    written into render.yaml as `30 7 * * *` and never took effect, because a
+    render.yaml edit ships nothing on this project (Render only reconciles
+    existing services on a Blueprint sync, which is not used here) — the live
+    cron has been firing at 23:45 UTC / 19:45 ET, inside the evening send
+    window, ever since. The guard therefore lives HERE rather than in the
+    yaml: it is self-enforcing regardless of what schedule the cron ends up
+    on. Outside the window it returns a 200 skip and logs the reason.
+    &force=1 bypasses it for on-demand founder/admin runs at any hour (same
+    idiom as /admin/lup/run-aggregator's force bypass), and says so loudly in
+    the log.
+
+    A 200 skip is NOT a success: cron_digest_qa.py reads status=='skipped'
+    and exits 1 so the Render cron goes red. This cron fires once a day at a
+    fixed hour, so a skip always means the schedule and the window disagree,
+    and run_digest_qa is already silent on clean nights — without the red
+    exit, "never graded" and "graded, all clean" look identical from outside.
+    Consequence for whoever flips the flag: hand-edit the Render schedule
+    FIRST, watch one real run land, then set QA_QUIET_WINDOW_GUARD=1.
+
     Usage: /admin/qa/spot-check?key=...   (&sync=1 to block + return summary)
+                                          (&force=1 to ignore the window)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -24702,6 +24725,25 @@ def admin_qa_spot_check():
 
     from datetime import datetime as _dt
     today_iso = _dt.utcnow().strftime('%Y-%m-%d')
+
+    import digest_qa as _dqa
+    _force = request.args.get('force', '').strip().lower() in ('1', 'true', 'yes')
+    if _dqa._quiet_window_guard_enabled():
+        _now = _dt.utcnow()
+        _allowed, _reason = _dqa.quiet_window_state(_now)
+        if _force:
+            print(f"[admin/qa] FORCE: quiet-window guard BYPASSED by "
+                  f"&force=1. {_reason}")
+        elif not _allowed:
+            print(f"[admin/qa] SKIPPED (quiet-window guard): {_reason}")
+            return {
+                'status': 'skipped',
+                'reason': _reason,
+                'now_utc': _now.strftime('%H:%M'),
+                'window_utc': (f"{_dqa.QUIET_WINDOW_START_HOUR_UTC:02d}:00-"
+                               f"{_dqa.QUIET_WINDOW_END_HOUR_UTC:02d}:00"),
+                'override': 'add &force=1 to run anyway',
+            }, 200
 
     def _build_client():
         api_key = os.environ.get('ANTHROPIC_API_KEY')
@@ -24720,18 +24762,43 @@ def admin_qa_spot_check():
 
     def _regression_summary():
         # Bundle the daily system self-checks into the SAME email, so the
-        # founder gets one QA message, not two. Best-effort: if Notion is down
-        # we just omit this section rather than fail the whole run.
+        # founder gets one QA message, not two.
+        #
+        # 2026-08-07: this used to `return None` on ANY exception (Notion
+        # down, bad NOTION_API_KEY, an API change). digest_qa then coerced
+        # that to "0 failing", fired no founder action item, and skipped the
+        # section entirely — a total outage of the check system rendered as
+        # "Nothing needs you today ... Everything looked right." It now
+        # always returns a dict, carrying either the real result or the
+        # reason it could not be produced.
+        #
+        # `failing_checks` carries the per-check ERROR TEXT alongside the
+        # title, so the report can tell a check that is DEAD (schema rename
+        # -> 'no such column: x') from one that found 3 genuinely bad rows.
+        # _run_all_regression_checks already computes both; only the title
+        # used to survive the trip. Bounded so a monster repr can't bloat
+        # the founder email.
+        _ERR_MAX = 300
         try:
             checks, total, failing = _run_all_regression_checks()
             return {
                 'total': total,
                 'failing': failing,
                 'failing_titles': [c['title'] for c in checks if not c['healthy']],
+                'failing_checks': [
+                    {'title': c['title'],
+                     'count': c['count'],
+                     'error': ((c['error'] or '')[:_ERR_MAX] or None)}
+                    for c in checks if not c['healthy']
+                ],
+                'error': None,
             }
         except Exception as e:
-            print(f"[admin/qa] regression summary skipped: {e}")
-            return None
+            msg = f'{type(e).__name__}: {e}'[:_ERR_MAX]
+            print(f"[admin/qa] regression summary UNAVAILABLE (the self-check "
+                  f"system could not run): {msg}")
+            return {'total': None, 'failing': 0, 'failing_titles': [],
+                    'failing_checks': [], 'error': msg}
 
     def _work():
         from digest_qa import run_digest_qa
@@ -38399,6 +38466,38 @@ _KNOWN_FLAGS = (
     #     site, so the flag alone never widens the audience.
     ('RENDER_MANIFEST_ENABLED', 'bool', None),
     ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
+    # Nightly QA reporting path (2026-08-07). Both default OFF, read at call
+    # time, independent of each other (one is what the email says, the other
+    # is when it runs — a rollback of either must not touch the other).
+    #   QA_SELFCHECK_REPORTING_FIX — the "System self-checks" section could
+    #     not distinguish "all checks pass" from "the check system is
+    #     broken". Verified against the real 2026-08-06 send: no section at
+    #     all, and the email led with "Everything looked right." Three holes,
+    #     all in the reporting path, one flag: a summary that COULD NOT BE
+    #     PRODUCED now surfaces as its own line + a founder action item
+    #     instead of coercing to 0-failing silence; per-check error text now
+    #     survives so a DEAD check (schema rename -> 'no such column') reads
+    #     differently from one that found 3 bad rows; and the 10-item slice
+    #     now says "...and N more" (86 checks are registered).
+    #     SUNSET: pure bug fix. Once ON 2 clean weeks with the section
+    #     rendering and matching /admin/regression-checks, delete the flag
+    #     and both legacy branches in digest_qa._selfcheck_section_lines.
+    #   QA_QUIET_WINDOW_GUARD — /admin/qa/spot-check refuses to grade outside
+    #     02:00-08:00 UTC (minus 07:15-07:50, the in-process SQLite backup),
+    #     returning a 200 skip that cron_digest_qa.py turns into exit 1.
+    #     &force=1 bypasses. The band was MEASURED 2026-08-07 off every active
+    #     user's digest_time converted to their own timezone — the 01:00-10:00
+    #     asserted at weekly_number.py:1133-1135 is wrong at both ends (one
+    #     send at 01:00, one at 09:00). Built in the ENDPOINT, not
+    #     render.yaml, because the 2026-07-29 move to the quiet window was
+    #     written into the yaml and never took effect.
+    #     DO NOT FLIP THIS BEFORE the Render cron schedule is hand-edited off
+    #     23:45 UTC: the guard would refuse every nightly run, and the founder
+    #     cannot tell an absent QA email from a clean one.
+    #     SUNSET: retire when eval moves off the web worker (convergence plan
+    #     B7); until then it is a standing protection, not a rollout flag.
+    ('QA_SELFCHECK_REPORTING_FIX', 'bool', None),
+    ('QA_QUIET_WINDOW_GUARD', 'bool', None),
 )
 
 
