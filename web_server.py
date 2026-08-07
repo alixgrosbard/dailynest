@@ -23300,7 +23300,8 @@ def _admin_health_metrics(db) -> dict:
 # API cost). Bucketing logic prioritizes promo codes over UTM —
 # if a user redeemed a coupon, that's the ground-truth referral
 # relationship even if they also clicked through a paid ad first.
-# ==============================================def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
+# =====================================================
+def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
     """Return (bucket_name, sub_source) for a single user.
 
     bucket_name is the canonical source label rendered in the
@@ -39564,7 +39565,8 @@ def internal_error(e):
 # which to keep before writing to pending_events. Net result: the events
 # show up in their next digest's "Coming up this week / Looking ahead"
 # sections without manual transcription.
-# =============================================================@app.route('/upload', methods=['GET', 'POST'])
+# ====================================================================
+@app.route('/upload', methods=['GET', 'POST'])
 @onboarding_required
 def upload_calendar():
     """Upload a school/camp/activity calendar PDF. Form GET, then POST
