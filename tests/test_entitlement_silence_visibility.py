@@ -45,10 +45,15 @@ YESTERDAY = '2026-08-06'
 @pytest.fixture(autouse=True)
 def _flag_off(monkeypatch):
     monkeypatch.delenv('ENTITLEMENT_SILENCE_VISIBILITY', raising=False)
+    monkeypatch.delenv('MORNING_REPORT_ENABLED', raising=False)
 
 
 def _on(monkeypatch):
+    """Both switches the QA half needs. The roll-up half only needs the
+    first; the QA suppression additionally requires that the email carrying
+    the roll-up is really sending (see TestSuppressionRequiresTheRollUp)."""
     monkeypatch.setenv('ENTITLEMENT_SILENCE_VISIBILITY', '1')
+    monkeypatch.setenv('MORNING_REPORT_ENABLED', '1')
 
 
 # --------------------------------------------------------------------------
@@ -59,10 +64,10 @@ class _ReportDB:
     """Only the accessors build_morning_report touches (mirrors the fake in
     tests/test_morning_report.py) plus the three entitlement reads."""
 
-    def __init__(self, events=None, warned=(), history_before=0):
+    def __init__(self, events=None, warned=()):
         self._events = events or []
         self._warned = set(warned)
-        self._history_before = history_before
+        self.evidence_calls = []
 
     # -- morning report core --
     def get_recent_qa_findings(self, hours=30):
@@ -83,10 +88,8 @@ class _ReportDB:
         return [e for e in self._events
                 if e['kind'] in kinds and e['created_at'][:10] in days]
 
-    def count_quality_events_before(self, day_iso, kinds):
-        return self._history_before
-
     def entitlement_warning_evidence(self, user_id, household_id=None):
+        self.evidence_calls.append((user_id, household_id))
         if user_id in self._warned:
             return {'warned': True, 'at': '2026-08-01T09:00:00',
                     'email': user_id}
@@ -119,7 +122,7 @@ class TestFounderRollUp:
             events=[_skip_event('u1', 'becky@example.com'),
                     _skip_event('u2', 'jordan@example.com'),
                     _skip_event('u3', 'rachel@example.com')],
-            warned={'u1'}, history_before=40)
+            warned={'u1'})
         lines = entitlement_gate_lines(entitlement_gate_state(db, today=_date()))
         blob = '\n'.join(lines)
         assert 'DIGESTS WITHHELD (ENTITLEMENT GATE)' in lines[0]
@@ -133,7 +136,7 @@ class TestFounderRollUp:
                                                                monkeypatch):
         _on(monkeypatch)
         db = _ReportDB(events=[_skip_event('u1', 'becky@example.com')],
-                       warned={'u1'}, history_before=40)
+                       warned={'u1'})
         blob = '\n'.join(entitlement_gate_lines(
             entitlement_gate_state(db, today=_date())))
         assert 'becky: withheld, trial expired, warned 2026-08-01' in blob
@@ -141,8 +144,7 @@ class TestFounderRollUp:
 
     def test_interlock_overrides_get_their_own_line(self, monkeypatch):
         _on(monkeypatch)
-        db = _ReportDB(events=[_override_event('u9', 'meg@example.com')],
-                       history_before=40)
+        db = _ReportDB(events=[_override_event('u9', 'meg@example.com')])
         blob = '\n'.join(entitlement_gate_lines(
             entitlement_gate_state(db, today=_date())))
         assert 'Sent anyway (interlock): 1 account' in blob
@@ -154,14 +156,13 @@ class TestFounderRollUp:
         _on(monkeypatch)
         db = _ReportDB(
             events=[_skip_event('u1', 'becky@example.com', day=TODAY),
-                    _skip_event('u1', 'becky@example.com', day=YESTERDAY)],
-            history_before=40)
+                    _skip_event('u1', 'becky@example.com', day=YESTERDAY)])
         state = entitlement_gate_state(db, today=_date())
         assert len(state['skipped']) == 1
 
     def test_a_quiet_day_renders_no_section_at_all(self, monkeypatch):
         _on(monkeypatch)
-        db = _ReportDB(events=[], history_before=40)
+        db = _ReportDB(events=[])
         assert entitlement_gate_lines(entitlement_gate_state(
             db, today=_date())) == []
 
@@ -172,45 +173,118 @@ class TestFounderRollUp:
         db = _ReportDB(
             events=[_skip_event('u1', 'a@e.com', day=YESTERDAY),
                     _skip_event('u2', 'b@e.com', day=TODAY),
-                    _skip_event('u3', 'c@e.com', day='2026-08-04')],
-            history_before=40)
+                    _skip_event('u3', 'c@e.com', day='2026-08-04')])
         state = entitlement_gate_state(db, today=_date())
         assert {e['email'] for e in state['skipped']} == {'a@e.com', 'b@e.com'}
 
     def test_long_lists_collapse(self, monkeypatch):
         _on(monkeypatch)
         db = _ReportDB(events=[_skip_event(f'u{i}', f'p{i}@e.com')
-                               for i in range(20)], history_before=40)
+                               for i in range(20)])
         blob = '\n'.join(entitlement_gate_lines(
             entitlement_gate_state(db, today=_date())))
         assert '...and 5 more.' in blob
 
 
-class TestFirstFireIsLoud:
-    def test_first_fire_takes_the_subject_line(self, monkeypatch, tmp_path):
+class TestTheLoudSignalIsTheDefectNotTheCalendar:
+    """The first draft made the SUBJECT loud on "the first day the gate ever
+    fired". That was wrong twice: off by one (it fired two mornings running,
+    because the count was taken strictly before the window's first day), and
+    already spent (prod holds ~77 skip rows from the incident, so the
+    counter can never be zero again and the loud path was dead on arrival).
+
+    The loud signal is now the CONDITION: a customer cut off with no warning
+    on record. True today, names the actual defect, and self-extinguishing."""
+
+    def _build(self, db, tmp_path):
+        return build_morning_report(
+            db, notion_client=None, today_iso=TODAY,
+            needs_founder_path=str(tmp_path / 'none.md'),
+            repeat_offenders_path=str(tmp_path / 'ro.md'))
+
+    def test_an_unwarned_cutoff_takes_the_subject_line(self, monkeypatch,
+                                                      tmp_path):
         _on(monkeypatch)
         db = _ReportDB(events=[_skip_event('u1', 'becky@e.com'),
-                               _skip_event('u2', 'jordan@e.com')],
-                       history_before=0)
-        subject, _html, text = build_morning_report(
-            db, notion_client=None, today_iso=TODAY,
-            needs_founder_path=str(tmp_path / 'none.md'),
-            repeat_offenders_path=str(tmp_path / 'ro.md'))
-        assert 'FIRST FIRE: entitlement gate withheld 2 digests' in subject
-        assert 'FIRST FIRE - this gate has never stopped a digest' in text
+                               _skip_event('u2', 'jordan@e.com')])
+        subject, _html, text = self._build(db, tmp_path)
+        assert subject == ('Morning QA - 2 customers cut off with no warning '
+                           f'({TODAY})')
+        assert 'DIGESTS WITHHELD (ENTITLEMENT GATE)' in text
 
-    def test_steady_state_is_a_line_not_a_subject(self, monkeypatch, tmp_path):
+    def test_one_unwarned_cutoff_reads_singular(self, monkeypatch, tmp_path):
+        _on(monkeypatch)
+        db = _ReportDB(events=[_skip_event('u1', 'becky@e.com')])
+        subject, _html, text = self._build(db, tmp_path)
+        assert '1 customer cut off with no warning' in subject
+        assert '1 of them was NEVER warned' in text
+
+    def test_a_properly_warned_cutoff_is_a_body_line_not_a_subject(
+            self, monkeypatch, tmp_path):
+        """Policy working. She gets the section, not an alarm."""
         _on(monkeypatch)
         db = _ReportDB(events=[_skip_event('u1', 'becky@e.com')],
-                       history_before=40)
-        subject, _html, text = build_morning_report(
-            db, notion_client=None, today_iso=TODAY,
-            needs_founder_path=str(tmp_path / 'none.md'),
-            repeat_offenders_path=str(tmp_path / 'ro.md'))
-        assert 'FIRST FIRE' not in subject
+                       warned={'u1'})
+        subject, _html, text = self._build(db, tmp_path)
+        assert 'cut off with no warning' not in subject
         assert subject.startswith('Morning QA - all clear')
         assert 'DIGESTS WITHHELD (ENTITLEMENT GATE)' in text
-        assert 'becky' in text
+        assert 'becky: withheld, trial expired, warned' in text
+
+    def test_it_still_fires_when_the_gate_has_a_long_history(self,
+                                                             monkeypatch,
+                                                             tmp_path):
+        """The regression that killed the first design: prod already has ~77
+        of these rows. Age of the problem must not silence the alarm."""
+        _on(monkeypatch)
+        old = [_skip_event(f'o{i}', f'o{i}@e.com', day='2026-08-05')
+               for i in range(11)]
+        db = _ReportDB(events=old + [_skip_event('u1', 'becky@e.com')])
+        subject, _html, _text = self._build(db, tmp_path)
+        assert '1 customer cut off with no warning' in subject
+
+    def test_it_fires_on_two_consecutive_mornings_only_if_still_true(
+            self, monkeypatch, tmp_path):
+        """Day 2 with the same account still unwarned SHOULD still be loud
+        (the defect is still live); day 2 after she was warned should not."""
+        _on(monkeypatch)
+        events = [_skip_event('u1', 'becky@e.com', day=YESTERDAY),
+                  _skip_event('u1', 'becky@e.com', day=TODAY)]
+        assert 'cut off with no warning' in self._build(
+            _ReportDB(events=events), tmp_path)[0]
+        assert 'cut off with no warning' not in self._build(
+            _ReportDB(events=events, warned={'u1'}), tmp_path)[0]
+
+    def test_overrides_alone_never_take_the_subject(self, monkeypatch,
+                                                    tmp_path):
+        """The interlock working is good news, not an alarm."""
+        _on(monkeypatch)
+        db = _ReportDB(events=[_override_event('u9', 'meg@e.com')])
+        subject, _html, text = self._build(db, tmp_path)
+        assert subject.startswith('Morning QA - all clear')
+        assert 'Sent anyway (interlock)' in text
+
+
+class TestOneDefinitionOfWarned:
+    """entitlement.py claims the roll-up and the interlock cannot disagree
+    about who was warned. That claim was FALSE in the first cut: the roll-up
+    called warning_evidence with no household_id, so it read a different row
+    set than the decision it was reporting on."""
+
+    def test_the_roll_up_passes_the_household_the_gate_used(self, monkeypatch):
+        _on(monkeypatch)
+        db = _ReportDB(events=[_skip_event('u1', 'becky@e.com', hh='h_42')])
+        entitlement_gate_state(db, today=_date())
+        assert db.evidence_calls == [('u1', 'h_42')]
+
+    def test_a_detail_with_no_household_degrades_to_the_user_read(self,
+                                                                  monkeypatch):
+        _on(monkeypatch)
+        ev = _skip_event('u1', 'becky@e.com')
+        ev['detail'] = 'reason=not_entitled'      # no household= token
+        db = _ReportDB(events=[ev])
+        entitlement_gate_state(db, today=_date())
+        assert db.evidence_calls == [('u1', None)]
 
 
 class TestReportFailsOpen:
@@ -220,7 +294,7 @@ class TestReportFailsOpen:
         class _Old:
             pass
         assert entitlement_gate_state(_Old(), today=_date()) == {
-            'skipped': [], 'overrides': [], 'first_fire': False}
+            'skipped': [], 'overrides': []}
 
     def test_an_exploding_read_never_blocks_the_email(self, monkeypatch,
                                                       tmp_path):
@@ -243,8 +317,7 @@ class TestReportFailsOpen:
         class _Boom(_ReportDB):
             def entitlement_warning_evidence(self, *a, **k):
                 raise RuntimeError('no column')
-        db = _Boom(events=[_skip_event('u1', 'becky@e.com')],
-                   history_before=40)
+        db = _Boom(events=[_skip_event('u1', 'becky@e.com')])
         blob = '\n'.join(entitlement_gate_lines(
             entitlement_gate_state(db, today=_date())))
         assert 'becky' in blob and 'NEVER WARNED' in blob
@@ -267,9 +340,8 @@ class TestFlagOffIsByteIdentical:
         byte of subject, html or text."""
         loaded = _ReportDB(
             events=[_skip_event('u1', 'becky@e.com'),
-                    _override_event('u2', 'jordan@e.com')],
-            history_before=0)
-        clean = _ReportDB(events=[], history_before=0)
+                    _override_event('u2', 'jordan@e.com')])
+        clean = _ReportDB(events=[])
         assert self._build(loaded, tmp_path) == self._build(clean, tmp_path)
 
     def test_and_the_same_pair_DIFFERS_once_the_flag_is_on(self, monkeypatch,
@@ -280,15 +352,14 @@ class TestFlagOffIsByteIdentical:
         _on(monkeypatch)
         loaded = _ReportDB(
             events=[_skip_event('u1', 'becky@e.com'),
-                    _override_event('u2', 'jordan@e.com')],
-            history_before=0)
-        clean = _ReportDB(events=[], history_before=0)
+                    _override_event('u2', 'jordan@e.com')])
+        clean = _ReportDB(events=[])
         assert self._build(loaded, tmp_path) != self._build(clean, tmp_path)
 
     def test_gate_state_is_empty_with_the_flag_off(self):
         db = _ReportDB(events=[_skip_event('u1', 'becky@e.com')])
         assert entitlement_gate_state(db, today=_date()) == {
-            'skipped': [], 'overrides': [], 'first_fire': False}
+            'skipped': [], 'overrides': []}
 
     @pytest.mark.parametrize('raw,expected', [
         ('1', True), ('true', True), ('ON', True), ('yes', True),
@@ -387,22 +458,65 @@ class TestTheNewQueriesRunAgainstTheRealSchema:
         assert {r['user_id'] for r in rows} == {'u1', 'u2'}
         assert real_db.get_quality_events_for_days([], ['x']) == []
 
-    def test_first_fire_counter(self, real_db):
-        today = datetime.utcnow().strftime('%Y-%m-%d')
-        assert real_db.count_quality_events_before(
-            today, [entitlement.SKIP_KIND]) == 0
-        real_db.log_quality_event(user_id='u1', kind=entitlement.SKIP_KIND)
-        # Written today, so still nothing STRICTLY before today.
-        assert real_db.count_quality_events_before(
-            today, [entitlement.SKIP_KIND]) == 0
-        tomorrow = (datetime.utcnow() + __import__('datetime').timedelta(
-            days=1)).strftime('%Y-%m-%d')
-        assert real_db.count_quality_events_before(
-            tomorrow, [entitlement.SKIP_KIND]) == 1
-
     def test_warning_evidence_shape(self, real_db):
         assert real_db.entitlement_warning_evidence('nobody') == {
             'warned': False, 'at': None, 'email': None}
+
+
+class TestSuppressionRequiresTheRollUpToActuallySend:
+    """The coupling made TRUE rather than asserted in a comment.
+
+    Removing a gated account from the nightly mystery list is only safe
+    because the morning roll-up names it instead. MORNING_REPORT_ENABLED
+    gates that email's SEND, it lives in prod, and until 2026-08-07 it was
+    not in _KNOWN_FLAGS at all — an unverifiable switch that several things
+    now depend on. digest_qa reads it directly, so the suppression cannot
+    outlive the alert."""
+
+    def _db(self):
+        return _QaDB(users=[_gated_user()], digests={'g1': []},
+                     skipped={'g1'})
+
+    def test_visibility_on_but_the_morning_email_dark_keeps_reporting(
+            self, monkeypatch):
+        monkeypatch.setenv('ENTITLEMENT_SILENCE_VISIBILITY', '1')
+        monkeypatch.delenv('MORNING_REPORT_ENABLED', raising=False)
+        summary, body = _qa_run(self._db())
+        assert summary['skipped_stale'] == 1
+        assert 'cutoff' in body.lower()
+
+    def test_morning_email_on_but_visibility_off_keeps_reporting(
+            self, monkeypatch):
+        monkeypatch.setenv('MORNING_REPORT_ENABLED', '1')
+        monkeypatch.delenv('ENTITLEMENT_SILENCE_VISIBILITY', raising=False)
+        assert _qa_run(self._db())[0]['skipped_stale'] == 1
+
+    def test_both_on_suppresses(self, monkeypatch):
+        _on(monkeypatch)
+        assert _qa_run(self._db())[0]['skipped_stale'] == 0
+
+    def test_the_roll_up_is_NOT_held_hostage_to_the_send_flag(self,
+                                                              monkeypatch):
+        """Only the suppression is chained. The roll-up half is harmless on
+        its own — if it renders into an email nobody sends, nothing is lost;
+        holding it back would be the strictly worse direction."""
+        monkeypatch.setenv('ENTITLEMENT_SILENCE_VISIBILITY', '1')
+        monkeypatch.delenv('MORNING_REPORT_ENABLED', raising=False)
+        db = _ReportDB(events=[_skip_event('u1', 'becky@e.com')])
+        assert entitlement_gate_state(db, today=_date())['skipped']
+
+    @pytest.mark.parametrize('raw,expected', [
+        ('1', True), ('true', True), ('YES', True), ('on', True),
+        ('0', False), ('', False), ('y', False), ('enabled', False),
+    ])
+    def test_send_flag_parsing_matches_the_scheduler_tick(self, monkeypatch,
+                                                          raw, expected):
+        """Same vocabulary as web_server._morning_qa_report_tick. 'y' and
+        'enabled' read as OFF in both places, which is the safe direction
+        here (keep reporting)."""
+        from digest_qa import _morning_report_sending
+        monkeypatch.setenv('MORNING_REPORT_ENABLED', raw)
+        assert _morning_report_sending() is expected
 
 
 class TestDigestQaKnowsAboutTheGate:

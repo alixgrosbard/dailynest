@@ -758,7 +758,14 @@ def _send_one_trial_ending(user_row: dict, db: Database, final: bool,
         return 'send_failed'
 
     try:
-        db.mark_trial_ending_email_sent(user['id'], final=final)
+        # card_on_file stamps its OWN column (2026-08-07). Its copy says
+        # "your digest keeps arriving exactly as it has been", which is the
+        # OPPOSITE of a warning, and the two warning columns are now read as
+        # evidence by the entitlement interlock. Sharing a column let a
+        # customer promised continuity, whose subscription later failed, read
+        # as properly-warned and get cut off silently.
+        db.mark_trial_ending_email_sent(
+            user['id'], final=final, courtesy=(variant == 'card_on_file'))
     except Exception as e:
         print(f"[TrialEnding] mark failed for {user.get('email')}: {e}")
     return f'sent_{variant}'

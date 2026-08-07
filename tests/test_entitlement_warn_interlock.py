@@ -106,11 +106,17 @@ def _expired_unwarned(db, email='never.told@example.com'):
 
 
 def _warn(db, uid, final=False):
+    """Stamp a REALISTIC warning: the notice goes out 4 days (or 1 day) ahead
+    of that user's own trial end, never at an arbitrary wall-clock time. The
+    evidence read now bounds the stamp against trial_ends_at, so a helper
+    that stamped 'now' would be testing a state the sender cannot produce."""
     col = ('trial_ending_final_email_sent_at' if final
            else 'trial_ending_email_sent_at')
+    ends = db._parse_naive_dt((db.get_user(uid) or {}).get('trial_ends_at'))
+    when = (ends - timedelta(days=1 if final else 4)) if ends else datetime.now()
     conn = sqlite3.connect(str(db.db_path))
     conn.execute(f"UPDATE users SET {col} = ? WHERE id = ?",
-                 (datetime.now().isoformat(), uid))
+                 (when.isoformat(), uid))
     conn.commit()
     conn.close()
 
@@ -462,6 +468,152 @@ class TestWatchdogStaysConsistent:
 # 7. The evidence predicate itself
 # --------------------------------------------------------------------------
 
+class TestAStampIsNotAutomaticallyEvidence:
+    """The interlock proves an email was SENT, not that it WARNED about THIS
+    cutoff. Three ways a stamp can be present and mean nothing about the
+    lapse in front of us — each one a silent cutoff of the incident's own
+    shape, each closed by narrowing the warned set (= more sending)."""
+
+    def test_the_courtesy_notice_is_not_a_warning(self, db, monkeypatch,
+                                                  _billing_active,
+                                                  _capture_run):
+        """card_on_file copy says "your digest keeps arriving exactly as it
+        has been". A customer promised continuity, whose subscription then
+        fails, must not read as properly warned. It stamps its OWN column."""
+        _enforcement_on(monkeypatch)
+        _interlock_on(monkeypatch)
+        uid, hh = _expired_unwarned(db)
+        conn = sqlite3.connect(str(db.db_path))
+        conn.execute("UPDATE users SET trial_ending_courtesy_sent_at = ? "
+                     "WHERE id = ?", (datetime.now().isoformat(), uid))
+        conn.commit()
+        conn.close()
+        assert entitlement.warning_evidence(db, uid, hh) == (False, None)
+        _scheduler(db)._run_household_digest(hh)
+        assert _capture_run == [hh]                 # still sending
+
+    def test_a_stamp_from_a_different_trial_end_is_not_evidence(self, db,
+                                                                monkeypatch):
+        """trial_ending_email_sent_at is one-shot and never cleared, and
+        deletion_flow can push trial_ends_at out by a year. A stranded
+        year-old stamp must not authorize today's cutoff."""
+        _enforcement_on(monkeypatch)
+        _interlock_on(monkeypatch)
+        uid, hh = _expired_unwarned(db)
+        conn = sqlite3.connect(str(db.db_path))
+        conn.execute("UPDATE users SET trial_ending_email_sent_at = ? "
+                     "WHERE id = ?",
+                     ((datetime.now() - timedelta(days=400)).isoformat(), uid))
+        conn.commit()
+        conn.close()
+        assert entitlement.warning_evidence(db, uid, hh) == (False, None)
+        assert entitlement.should_skip_send(db, uid, household_id=hh) is False
+
+    def test_a_stamp_inside_the_lead_window_IS_evidence(self, db, monkeypatch):
+        """The bound must not swallow the real case: the notice goes out 4
+        days and 1 day before the trial end."""
+        _enforcement_on(monkeypatch)
+        _interlock_on(monkeypatch)
+        uid, hh = _expired_unwarned(db)
+        ends = db._parse_naive_dt(db.get_user(uid)['trial_ends_at'])
+        conn = sqlite3.connect(str(db.db_path))
+        conn.execute("UPDATE users SET trial_ending_email_sent_at = ? "
+                     "WHERE id = ?", ((ends - timedelta(days=4)).isoformat(),
+                                      uid))
+        conn.commit()
+        conn.close()
+        assert entitlement.warning_evidence(db, uid, hh)[0] is True
+        assert entitlement.should_skip_send(db, uid, household_id=hh) is True
+
+    def test_a_cancelled_subscriber_is_not_warned_by_her_trial_stamp(
+            self, db, monkeypatch, _billing_active, _capture_run):
+        """billing.py nulls stripe_subscription_id on cancellation, so a
+        cancelled customer reaches this gate looking exactly like an expired
+        trial. Her trial-ending stamp was never about a cancellation. She
+        keeps receiving until the billing/dunning path handles her."""
+        _enforcement_on(monkeypatch)
+        _interlock_on(monkeypatch)
+        uid, hh = _expired_unwarned(db)
+        ends = db._parse_naive_dt(db.get_user(uid)['trial_ends_at'])
+        conn = sqlite3.connect(str(db.db_path))
+        conn.execute("UPDATE users SET trial_ending_email_sent_at = ?, "
+                     "stripe_customer_id = 'cus_live' WHERE id = ?",
+                     ((ends - timedelta(days=4)).isoformat(), uid))
+        conn.commit()
+        conn.close()
+        assert entitlement.warning_evidence(db, uid, hh) == (False, None)
+        _scheduler(db)._run_household_digest(hh)
+        assert _capture_run == [hh]
+
+    def test_an_unparseable_trial_end_is_not_evidence(self, db):
+        uid, hh = _expired_unwarned(db)
+        conn = sqlite3.connect(str(db.db_path))
+        conn.execute("UPDATE users SET trial_ending_email_sent_at = ?, "
+                     "trial_ends_at = 'whenever' WHERE id = ?",
+                     (datetime.now().isoformat(), uid))
+        conn.commit()
+        conn.close()
+        assert entitlement.warning_evidence(db, uid, hh) == (False, None)
+
+
+class TestTheCourtesyNoticeKeepsItsOwnOneShot:
+    """The new column is not free: the 4-days-out pass is ONE pass that picks
+    its variant at send time, so if the courtesy stamp did not also close the
+    eligibility query she would get that email every hour."""
+
+    def test_a_courtesy_stamp_closes_the_four_day_eligibility(self, db):
+        uid = _mk_user(db, onboarding_complete=1,
+                       trial_ends_at=_iso(3.5),
+                       stripe_customer_id='cus_live',
+                       stripe_subscription_id='sub_live')
+        assert uid in [u['id'] for u in db.get_trial_ending_eligible_users()]
+        db.mark_trial_ending_email_sent(uid, courtesy=True)
+        assert uid not in [u['id'] for u in db.get_trial_ending_eligible_users()]
+
+    def test_the_courtesy_stamp_does_not_land_in_a_warning_column(self, db):
+        uid = _mk_user(db, onboarding_complete=1, trial_ends_at=_iso(3.5))
+        db.mark_trial_ending_email_sent(uid, courtesy=True)
+        row = db.get_user(uid)
+        assert row['trial_ending_courtesy_sent_at']
+        assert row['trial_ending_email_sent_at'] is None
+        assert row['trial_ending_final_email_sent_at'] is None
+
+    def test_a_courtesy_only_user_is_not_eligible_for_the_final_nudge(self, db):
+        uid = _mk_user(db, onboarding_complete=1, trial_ends_at=_iso(0.5),
+                       stripe_customer_id='cus_live',
+                       stripe_subscription_id='sub_live')
+        db.mark_trial_ending_email_sent(uid, courtesy=True)
+        assert uid not in [u['id']
+                           for u in db.get_trial_ending_final_eligible_users()]
+
+    def test_the_real_send_path_routes_card_on_file_to_the_new_column(
+            self, db, monkeypatch):
+        """End to end through drip_scheduler, not just the DB helper."""
+        import drip_scheduler
+        monkeypatch.setattr(
+            drip_scheduler, '_trial_ending_charge_label',
+            lambda sub_id: '$20 a month, billed annually as one payment of $240')
+        uid = _mk_user(db, onboarding_complete=1, trial_ends_at=_iso(3.5),
+                       stripe_customer_id='cus_live',
+                       stripe_subscription_id='sub_live')
+        out = drip_scheduler._send_one_trial_ending(
+            db.get_user(uid), db, final=False, sender=lambda **k: None)
+        assert out == 'sent_card_on_file'
+        row = db.get_user(uid)
+        assert row['trial_ending_courtesy_sent_at']
+        assert row['trial_ending_email_sent_at'] is None
+
+    def test_the_real_send_path_still_stamps_the_warning_for_no_card(self, db):
+        import drip_scheduler
+        uid = _mk_user(db, onboarding_complete=1, trial_ends_at=_iso(3.5))
+        out = drip_scheduler._send_one_trial_ending(
+            db.get_user(uid), db, final=False, sender=lambda **k: None)
+        assert out == 'sent_no_card'
+        row = db.get_user(uid)
+        assert row['trial_ending_email_sent_at']
+        assert row['trial_ending_courtesy_sent_at'] is None
+
+
 class TestWarningEvidence:
     def test_no_notice_is_not_warned(self, db):
         uid, hh = _expired_unwarned(db)
@@ -469,15 +621,12 @@ class TestWarningEvidence:
 
     def test_the_newest_of_the_two_columns_wins(self, db):
         uid, hh = _expired_unwarned(db)
-        conn = sqlite3.connect(str(db.db_path))
-        conn.execute("UPDATE users SET trial_ending_email_sent_at = ?, "
-                     "trial_ending_final_email_sent_at = ? WHERE id = ?",
-                     ('2026-07-01T00:00:00', '2026-07-04T00:00:00', uid))
-        conn.commit()
-        conn.close()
+        _warn(db, uid)                      # 4 days before her trial end
+        _warn(db, uid, final=True)          # 1 day before -> newer
+        ends = db._parse_naive_dt(db.get_user(uid)['trial_ends_at'])
         warned, at = entitlement.warning_evidence(db, uid, hh)
         assert warned is True
-        assert at.startswith('2026-07-04')
+        assert at == (ends - timedelta(days=1)).isoformat()
 
     def test_an_inactive_member_does_not_warn_the_household(self, db):
         primary = _mk_user(db, 'p2@x.com', onboarding_complete=1,

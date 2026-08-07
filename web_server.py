@@ -38580,6 +38580,18 @@ _KNOWN_FLAGS = (
     #     once it is trusted.
     ('ENTITLEMENT_WARN_INTERLOCK', 'bool', 'ENTITLEMENT_ENFORCEMENT_ENABLED'),
     ('ENTITLEMENT_SILENCE_VISIBILITY', 'bool', None),
+    # Gates the SEND of the founder's merged morning QA email
+    # (_morning_qa_report_tick above; the job still assembles and no-ops when
+    # off). Live in prod and unregistered until 2026-08-07 — an unverifiable
+    # flag on the email that several other things now depend on, which is the
+    # exact class this registry exists to end. Registration is reporting only;
+    # no call site changed. It matters beyond reporting because
+    # digest_qa._entitlement_silence_reason now READS it: the nightly report
+    # only stops listing gate-withheld accounts as mysteries while the
+    # morning roll-up that names them is actually sending.
+    #   SUNSET: none — this is the on/off switch for a founder-facing email,
+    #   a permanent operational control, not a rollout flag.
+    ('MORNING_REPORT_ENABLED', 'bool', None),
 )
 
 

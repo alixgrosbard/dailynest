@@ -262,17 +262,39 @@ def _known_silence_reason(u, row, today_str, db=None):
 _ENTITLEMENT_SILENCE_LOOKBACK_DAYS = 7
 
 
+def _morning_report_sending():
+    """MORNING_REPORT_ENABLED — is the founder's daily email actually going
+    out? Same literal read as the scheduler tick in web_server.py; there is
+    no shared helper to reuse and adding one would be a third writer.
+
+    This is a HARD PRECONDITION for the suppression below, not a nicety.
+    Removing a gated account from the nightly mystery list is only safe
+    because the morning roll-up names it instead. If that email is not
+    sending, the suppression would delete the founder's only signal, which
+    is the incident again with fewer steps. Enforcing it here makes the
+    coupling true rather than asserted in a comment. Fail-open (return
+    False) so any doubt keeps the account in the report."""
+    try:
+        v = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
+        return v in ('1', 'true', 'yes', 'on')
+    except Exception:                                 # noqa: BLE001 — fail-open
+        return False
+
+
 def _entitlement_silence_reason(u, today_str, db):
     """'withheld_trial_expired_warned' / '..._not_warned' when the
     entitlement gate is on record as having stopped THIS user's digest
-    recently, else None. Flag-gated (ENTITLEMENT_SILENCE_VISIBILITY) and
-    fully fail-open: any error, missing flag, missing db or missing method
-    returns None, which keeps the account in the report."""
+    recently, else None. Gated on ENTITLEMENT_SILENCE_VISIBILITY *and*
+    MORNING_REPORT_ENABLED (see above) and fully fail-open: any error,
+    either flag off, missing db or missing method returns None, which keeps
+    the account in the report."""
     if db is None or not u.get('id'):
         return None
     try:
         import entitlement
         if not entitlement.silence_visibility_enabled():
+            return None
+        if not _morning_report_sending():
             return None
         since = (datetime.strptime(today_str, '%Y-%m-%d')
                  - timedelta(days=_ENTITLEMENT_SILENCE_LOOKBACK_DAYS)

@@ -89,7 +89,14 @@ def enforcement_enabled() -> bool:
 
 def warn_interlock_enabled() -> bool:
     """THE WARNING INTERLOCK kill switch (ENTITLEMENT_WARN_INTERLOCK), read at
-    call time. Default OFF = today's behavior exactly."""
+    call time. Default OFF = today's behavior exactly.
+
+    Accepted ON values are exactly '1', 'true', 'yes', 'on' (the house idiom).
+    Anything else — 'y', 'enabled', 'ON ' with a stray character — reads as
+    OFF, which means the gate keeps cutting customers off while whoever set
+    it believes the interlock is running. There is no typo-tolerant parse
+    anywhere in this codebase and this is not the place to invent one; the
+    check is `/admin/flags`, where such a value shows as set-but-off."""
     v = (os.environ.get('ENTITLEMENT_WARN_INTERLOCK') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
 
@@ -123,6 +130,14 @@ def warning_evidence(db, user_id: str, household_id=None):
     or any error returns (False, None) = "no evidence", which makes the
     interlock KEEP sending. We would rather send one extra digest to an
     expired trial than cut off a customer who was never told.
+
+    PORTING NOTE FOR database_pg (dual_write.py Phase 3): `database_pg` has
+    no `entitlement_warning_evidence`. On that backend every account would
+    read NEVER WARNED, which with the interlock on turns the entitlement gate
+    into a total no-op — and `record_override_if_applicable` swallows its own
+    exception before writing, so it would send forever with no audit row and
+    no visible reason. The direction is the safe one, but it is a NEW SILENT
+    STATE. Port this method with the Postgres schema, not after it.
     """
     try:
         ev = db.entitlement_warning_evidence(user_id, household_id=household_id)
