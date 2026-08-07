@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from digest_qa_checks import Finding
 from digest_qa import (
     MAX_DIGEST_AGE_HOURS,
+    _known_silence_reason,
     build_qa_report,
     digest_date_label,
     is_recent_digest,
@@ -58,9 +59,25 @@ class _FakeDB:
     def get_open_action_items(self, uid, horizon_days=61):
         return self._actions.get(uid, [])
 
+    def household_is_onboarded(self, household_id):
+        """Minimal stand-in for the real scheduler-readiness gate
+        (database.py:household_is_onboarded): onboarded if any member of
+        the household has BOTH onboarding_complete and a connected inbox
+        (fixtures mark this with '_has_tokens'), or if any member has any
+        prior digest_history row at all."""
+        members = [u for u in self._users if u.get('household_id') == household_id]
+        if any(u.get('onboarding_complete') and u.get('_has_tokens')
+               for u in members):
+            return True
+        return any(self._digests.get(u.get('id')) for u in members)
+
 
 def _users(*emails):
-    return [{"id": f"u{i}", "email": e, "created_at": "2025-01-01 00:00:00"}
+    # onboarding_complete=1: these fixtures represent established test
+    # accounts (the pre-existing behavior these tests pin), not new/stalled
+    # signups -- see TestKnownSilenceReasons below for that case explicitly.
+    return [{"id": f"u{i}", "email": e, "created_at": "2025-01-01 00:00:00",
+             "onboarding_complete": 1}
             for i, e in enumerate(emails, start=1)]
 
 
@@ -226,3 +243,148 @@ class TestBuildQaReportStale:
             kids_without_camp_count=0,
             token_usage={"input_tokens": 0, "output_tokens": 0})
         assert "becky: dupes in Coming up (digest of Jun 10)" in body
+
+
+class TestKnownSilenceReasons:
+    """Founder, 2026-08-06: 'Some of these people haven't received them for
+    a reason.' A silent account isn't automatically an unexplained one --
+    still onboarding, deliberately paused, or in founder-preview mode all
+    explain a missing digest and must never reach the report, action-item
+    or Details.
+
+    The onboarding-readiness check deliberately reuses
+    database.py:household_is_onboarded (the SAME gate the real scheduler
+    uses) rather than a bare onboarding_complete flag -- that flag alone is
+    documented as unreliable on its own, and a connected, fully-onboarded
+    account with zero digests ever is exactly the class of bug this report
+    exists to catch (the Morgan first-digest incident); it must never be
+    silently exempted."""
+
+    TODAY = "2026-06-11"
+
+    def test_paused_user_is_exempt(self):
+        u = {"pause_until": "2026-06-20"}
+        assert _known_silence_reason(u, None, self.TODAY) == "paused"
+
+    def test_pause_resuming_today_is_still_exempt(self):
+        u = {"pause_until": "2026-06-11"}
+        assert _known_silence_reason(u, None, self.TODAY) == "paused"
+
+    def test_pause_that_already_lapsed_is_not_exempt(self):
+        u = {"pause_until": "2026-06-01"}
+        assert _known_silence_reason(u, None, self.TODAY) is None
+
+    def test_previewing_always_is_exempt(self):
+        u = {"preview_until": "always"}
+        assert _known_silence_reason(u, None, self.TODAY) == "previewing"
+
+    def test_previewing_future_date_is_exempt(self):
+        u = {"preview_until": "2026-07-01"}
+        assert _known_silence_reason(u, None, self.TODAY) == "previewing"
+
+    def test_no_db_never_exempts_on_onboarding(self):
+        """Without a db handle there's no way to check real readiness --
+        fail open to 'not exempt' rather than guess."""
+        u = {"household_id": "h1"}
+        assert _known_silence_reason(u, None, self.TODAY) is None
+
+    def test_not_onboarded_household_is_exempt(self):
+        db = _FakeDB(
+            users=[{"id": "u1", "household_id": "h1",
+                    "onboarding_complete": 0}],
+            digests={})
+        u = {"household_id": "h1"}
+        assert (_known_silence_reason(u, None, self.TODAY, db=db)
+                == "not_yet_onboarded")
+
+    def test_onboarded_household_is_not_exempt(self):
+        db = _FakeDB(
+            users=[{"id": "u1", "household_id": "h1",
+                    "onboarding_complete": 1, "_has_tokens": True}],
+            digests={})
+        u = {"household_id": "h1"}
+        assert _known_silence_reason(u, None, self.TODAY, db=db) is None
+
+    def test_onboarding_complete_without_tokens_is_still_exempt(self):
+        """onboarding_complete=1 alone isn't proof of readiness -- a
+        connected Gmail is also required, matching the real scheduler gate."""
+        db = _FakeDB(
+            users=[{"id": "u1", "household_id": "h1",
+                    "onboarding_complete": 1}],  # no _has_tokens
+            digests={})
+        u = {"household_id": "h1"}
+        assert (_known_silence_reason(u, None, self.TODAY, db=db)
+                == "not_yet_onboarded")
+
+    def test_no_household_id_never_exempts(self):
+        """Can't verify readiness without a household -- fail open."""
+        db = _FakeDB(users=[], digests={})
+        u = {}
+        assert _known_silence_reason(u, None, self.TODAY, db=db) is None
+
+    def test_readiness_check_does_not_exempt_a_stale_history(self):
+        """A user who finished onboarding, got digests before, then stalled
+        must still be flagged -- the exemption only covers the never-sent
+        case (row is None), not a real regression."""
+        db = _FakeDB(
+            users=[{"id": "u1", "household_id": "h1",
+                    "onboarding_complete": 0}],
+            digests={})
+        u = {"household_id": "h1"}
+        row = {"sent_at": "2026-05-01 00:00:00"}
+        assert _known_silence_reason(u, row, self.TODAY, db=db) is None
+
+    def test_household_is_onboarded_error_fails_open(self):
+        class _BrokenDB(_FakeDB):
+            def household_is_onboarded(self, household_id):
+                raise RuntimeError("db down")
+
+        db = _BrokenDB(users=[], digests={})
+        u = {"household_id": "h1"}
+        assert _known_silence_reason(u, None, self.TODAY, db=db) is None
+
+    def test_paused_user_omitted_from_report_entirely(self):
+        db = _FakeDB(
+            users=[{"id": "u1", "email": "vacation@e.com",
+                    "created_at": "2025-01-01", "onboarding_complete": 1,
+                    "_has_tokens": True, "household_id": "h1",
+                    "pause_until": "2026-06-20"}],
+            digests={})
+        sent = {}
+        summary = run_digest_qa(
+            db, None, lambda s, b: sent.update(subject=s, body=b),
+            today_iso="2026-06-11", now_utc=NOW)
+        assert summary["skipped_stale"] == 0
+        assert summary["sent"] is False
+        assert sent == {}
+
+    def test_incomplete_onboarding_user_omitted_from_report_entirely(self):
+        db = _FakeDB(
+            users=[{"id": "u1", "email": "midsignup@e.com",
+                    "created_at": "2026-06-10", "onboarding_complete": 0,
+                    "household_id": "h1"}],
+            digests={})
+        sent = {}
+        summary = run_digest_qa(
+            db, None, lambda s, b: sent.update(subject=s, body=b),
+            today_iso="2026-06-11", now_utc=NOW)
+        assert summary["skipped_stale"] == 0
+        assert summary["sent"] is False
+        assert sent == {}
+
+    def test_completed_onboarding_never_sent_still_flagged(self):
+        """The exemption is scoped -- a genuinely broken account (finished
+        onboarding, connected Gmail, still never got a digest) must still
+        surface. This is the Morgan-class incident the report must catch."""
+        db = _FakeDB(
+            users=[{"id": "u1", "email": "broken@e.com",
+                    "created_at": "2025-01-01", "onboarding_complete": 1,
+                    "_has_tokens": True, "household_id": "h1"}],
+            digests={})
+        sent = {}
+        summary = run_digest_qa(
+            db, None, lambda s, b: sent.update(subject=s, body=b),
+            today_iso="2026-06-11", now_utc=NOW)
+        assert summary["skipped_stale"] == 1
+        assert "broken" in sent["body"]
+        assert "never" in sent["body"].lower()

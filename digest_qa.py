@@ -39,6 +39,59 @@ MAX_DIGEST_AGE_HOURS = 36
 # the ~2026-07-22 one) must be impossible to miss by skimming subjects.
 OVERDUE_REPAIR_DAYS = 7
 
+
+def _known_silence_reason(u, row, today_str, db=None):
+    """A user has no recent digest for a KNOWN, expected reason -- not the
+    unexplained silence this report exists to catch. Founder, 2026-08-06:
+    'Some of these people haven't received them for a reason' -- accounts
+    still mid-onboarding, deliberately paused, or in founder-preview mode
+    were being listed as staleness/action items alongside genuine breakage.
+
+    Checked directly off the already-fetched user row (u) -- no extra query
+    for pause/preview -- plus whether they have ANY digest_history row at
+    all (row). Returns a short reason string, or None if this silence is
+    still unexplained and should be reported as usual.
+
+      - paused: users.pause_until is today or later (vacation pause).
+      - previewing: users.preview_until is 'always' or today or later
+        (founder-gated preview mode -- the digest is deliberately withheld).
+      - not_yet_onboarded: no digest EVER (row is None) and
+        db.household_is_onboarded(household_id) is False -- the SAME
+        readiness gate the real scheduler uses (onboarding_complete=1 AND a
+        connected Gmail, OR a prior send under any keying). Deliberately
+        NOT a bare onboarding_complete check: that flag alone is documented
+        as unreliable on its own (database.py:household_is_onboarded --
+        it's only set by the /onboard/schedule POST, so a connected-but-
+        mid-onboarding account, or one served through a non-form path,
+        would be misjudged either direction by checking it in isolation).
+        A CONNECTED, fully-onboarded account with zero digests ever is
+        exactly the class of bug this report exists to catch (the Morgan
+        first-digest incident) and must never be exempted here -- only the
+        genuinely-not-ready-yet case is.
+    """
+    pu = str(u.get('pause_until') or '').strip()
+    if pu and pu[:10] >= today_str:
+        return 'paused'
+    pv = str(u.get('preview_until') or '').strip()
+    if pv and (pv.lower() == 'always' or pv[:10] >= today_str):
+        return 'previewing'
+    if row is None and db is not None:
+        hh = u.get('household_id')
+        # Fail-open to "onboarded" (True) whenever this can't be verified --
+        # no household_id, or a DB error -- so ambiguity never silently
+        # hides a real never-sent signal. Only an AFFIRMATIVE "not ready
+        # yet" answer exempts.
+        onboarded = True
+        if hh:
+            try:
+                onboarded = db.household_is_onboarded(hh)
+            except Exception as e:
+                print(f"[digest_qa] household_is_onboarded check failed "
+                      f"(fail-open, treating as onboarded): {e}")
+        if not onboarded:
+            return 'not_yet_onboarded'
+    return None
+
 # Sonnet 4.6 pricing (per million tokens) for the cost line.
 _PRICE_IN_PER_M = 3.0
 _PRICE_OUT_PER_M = 15.0
@@ -915,6 +968,7 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     # partner whose OWN user_id has no recent digest_history row count as
     # covered when the household primary sent within the window (Fix 2).
     primary_recent_by_hh = {}
+    today_str = now.strftime("%Y-%m-%d")
     for u in users:
         email = (u.get("email") or "").strip()
         if not email:
@@ -930,6 +984,10 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             role = (u.get("role") or "").strip().lower()
             if hh and role == "primary":
                 primary_recent_by_hh[hh] = (email, digest_date_label(sent_at))
+        elif _known_silence_reason(u, row, today_str, db=db):
+            # Expected silence (paused / previewing / still onboarding) --
+            # never lands in the report at all, action item or Details.
+            continue
         else:
             stale_candidates.append(
                 (u, digest_date_label(sent_at) if row else None))
