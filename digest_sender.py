@@ -2048,6 +2048,77 @@ def _quiet_start_email_enabled() -> bool:
         not in ('0', 'false', 'no', 'off')
 
 
+def _rerender_count_restore_enabled() -> bool:
+    """RERENDER_COUNT_RESTORE_ENABLED — default OFF. Restores BOTH body-true
+    survivor ledgers — _v2_rendered_op_rows (the row HTML strings) and
+    _v2_rendered_op_items (the parallel (kind, item) list) — after a DISCARDED
+    tier-4 / tier-5 re-render. One flag for both on purpose: they are a single
+    "what this render actually shipped" state, and a half-rollback that
+    restored one and not the other would be a worse shape than either.
+
+    THE DEFECT. _v2_compact_rerender_if_needed and
+    _v2_hard_fit_rerender_if_needed call _generate_html_v2 RECURSIVELY, and
+    that call RESETS both ledgers to the inner render's. On the
+    keep-the-original branch (`csize >= size` / `hsize >= size`, and the
+    exception path) they return the OUTER html and throw the inner render
+    away — but the ledgers stay the inner render's.
+
+    THE ROW LEDGER IS THE ONE THAT SHIPS A WRONG VALUE TODAY. The survivor
+    scan at the tail of _generate_html_v2 matches the INNER (compact) row
+    strings against the OUTER html. Compact rows drop the why/description
+    line, so almost none of them match and _v2_rendered_op_row_count
+    collapses toward zero while _v2_rendered_count_available stays True.
+    Measured on a 6-row fixture: normal render 6, keep-the-original 2 with
+    schedule changes and 0 without. That exact pair (available=True,
+    count=0) is what _maybe_send_quiet_start reads to decide a first-ever
+    digest is empty, so a first digest carrying real rows could be REPLACED
+    by the "nothing needs you yet" email. The same count also drives the
+    subject's "+N more" and the safety gate's subject_count_mismatch.
+
+    THE ITEM LEDGER IS PROVENANCE-STALE BUT, TODAY, VALUE-IDENTICAL — and
+    that is a measured claim, not an assumed one. Its post-render consumer
+    is _v2_subject_lead -> _v2_rendered_event_ids (HIDE_AUTHORITY_ENABLED,
+    ON in prod), which screens out a subject-lead candidate that never
+    rendered; _v2_subject_voice_candidates and _v2_rendered_today_actions
+    read it too but both run INSIDE the render, before any re-render. On the
+    keep-the-original branch that screen reads the DISCARDED render's list
+    object. Its contents happen to match, because every _v2_compact_mode and
+    _v2_hard_fit_mode gate in this file (the why-subtitle, the sub-line and
+    bullet caps, the affordance cluster, the calendar/dismiss/deadline
+    links) changes row BYTES and none of them changes row SELECTION — so
+    both renders emit the same items in the same order. Checked by
+    execution across both tiers, with and without the real byte budget, at
+    40 and 120 events: identical every time.
+
+    It is restored anyway, under the same flag, for two reasons. It is one
+    survivor state with the row ledger and half-restoring it would leave the
+    two disagreeing about the same render. And the equality above is a
+    property of today's compact mode, not an invariant: the first
+    compact-mode change that drops or caps a ROW rather than a line would
+    silently start feeding the subject-lead screen the wrong render's items,
+    with nothing to catch it.
+
+    ON is NOT byte-identical. The html BODY does not move — it was always the
+    outer render's. What moves on the keep-the-original branch is the
+    SUBJECT LINE's "+N more" count and the quiet-start send decision, both
+    of which stop reading a collapsed count. The item restore moves nothing
+    measurable today (see above) and is a guarantee, not a repair. OFF is
+    byte-identical and decision-identical.
+
+    Same save/restore shape the manifest ledger uses at the same two call
+    sites; deliberately NOT chained to RENDER_MANIFEST_ENABLED, which is a
+    measurement gate scoped to three consented accounts while this is a
+    fleet-wide customer-visible render path. Read at call time.
+
+    SUNSET: pure correctness repair — there is no scenario in which the stale
+    inner-render survivor state is preferable. Retire once it has been ON two
+    clean weeks with no subject_count_mismatch regression: delete the flag and
+    this helper, and make both save/restores unconditional at both sites.
+    """
+    return (os.environ.get('RERENDER_COUNT_RESTORE_ENABLED', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _digest_is_empty(parsed_data) -> bool:
     """True when the post-filter digest carries no renderable items (the four
     lists the 'found N things' counter uses). Fail-closed to False so an
@@ -16919,6 +16990,28 @@ class DigestSender:
             print(f"[v2 compact-mode] {size} bytes after byte-budget tiers "
                   f"1-3 (budget {self.FINAL_BYTE_BUDGET}) — emergency "
                   f"compact re-render")
+            # RERENDER_COUNT_RESTORE_ENABLED (default OFF). The recursive call
+            # below RESETS BOTH survivor ledgers — _v2_rendered_op_rows (the
+            # row HTML strings) and _v2_rendered_op_items (the parallel
+            # (kind, item) list) — to the inner render's. Every path that keeps
+            # the ORIGINAL html (the no-shrink branch below AND the exception
+            # path) must therefore put the OUTER ledgers back, or the survivor
+            # scan at the tail of _generate_html_v2 counts the discarded
+            # compact render's row strings against the outer html and the
+            # count collapses. The two fields restore together on purpose:
+            # they are one survivor state, and half-restoring would leave them
+            # describing different renders. Only the ROW ledger ships a wrong
+            # value today — the item ledger's contents are measurably
+            # identical across the two renders, and restoring it is a
+            # guarantee against a future compact-mode change that drops a ROW.
+            # See _rerender_count_restore_enabled for the full reasoning.
+            _rc_restore = _rerender_count_restore_enabled()
+            _rc_saved_rows = (
+                list(getattr(self, '_v2_rendered_op_rows', None) or [])
+                if _rc_restore else None)
+            _rc_saved_items = (
+                list(getattr(self, '_v2_rendered_op_items', None) or [])
+                if _rc_restore else None)
             self._v2_compact_mode = True
             try:
                 compact_html = self._generate_html_v2(parsed_data, email_count)
@@ -16930,6 +17023,9 @@ class DigestSender:
             if not compact_html or csize >= size:
                 print("[v2 compact-mode] compact pass did not shrink the "
                       "email — keeping the original render")
+                if _rc_restore:
+                    self._v2_rendered_op_rows = _rc_saved_rows
+                    self._v2_rendered_op_items = _rc_saved_items
                 return html_out
             if csize > self.FINAL_BYTE_BUDGET:
                 print(f"[v2 compact-mode] still {csize} bytes in compact "
@@ -16937,6 +17033,12 @@ class DigestSender:
             return compact_html
         except Exception as _cm_e:
             self._v2_compact_mode = False
+            try:
+                if _rc_restore:
+                    self._v2_rendered_op_rows = _rc_saved_rows
+                    self._v2_rendered_op_items = _rc_saved_items
+            except (NameError, UnboundLocalError):
+                pass
             print(f"[v2 compact-mode] re-render failed (non-fatal, keeping "
                   f"original): {_cm_e}")
             return html_out
@@ -17000,6 +17102,16 @@ class DigestSender:
             print(f"[v2 hard-fit] {size} bytes after compact tier 4 "
                   f"(ceiling {self.HARD_FIT_CEILING}) — re-rendering with "
                   f"inline affordances stripped (keep See email per row)")
+            # RERENDER_COUNT_RESTORE_ENABLED (default OFF) — same save/restore
+            # of BOTH survivor ledgers as tier 4. See
+            # _v2_compact_rerender_if_needed for the reasoning.
+            _rc_restore = _rerender_count_restore_enabled()
+            _rc_saved_rows = (
+                list(getattr(self, '_v2_rendered_op_rows', None) or [])
+                if _rc_restore else None)
+            _rc_saved_items = (
+                list(getattr(self, '_v2_rendered_op_items', None) or [])
+                if _rc_restore else None)
             # Hard-fit implies compact: set BOTH so the recursive tail skips
             # tier 4 AND tier 5 (recursion guards), and rows render compact
             # (no descriptions, capped sub-lines) + affordance-stripped.
@@ -17025,6 +17137,9 @@ class DigestSender:
             if not hf_html or hsize >= size:
                 print("[v2 hard-fit] hard-fit pass did not shrink the email "
                       "— keeping the original render")
+                if _rc_restore:
+                    self._v2_rendered_op_rows = _rc_saved_rows
+                    self._v2_rendered_op_items = _rc_saved_items
                 return html_out
             if hsize > self.HARD_FIT_CEILING:
                 # Pathological: today/tomorrow rows alone, affordance-free,
@@ -17038,6 +17153,12 @@ class DigestSender:
             return hf_html
         except Exception as _hf_e:
             self._v2_hard_fit_mode = False
+            try:
+                if _rc_restore:
+                    self._v2_rendered_op_rows = _rc_saved_rows
+                    self._v2_rendered_op_items = _rc_saved_items
+            except (NameError, UnboundLocalError):
+                pass
             print(f"[v2 hard-fit] re-render failed (non-fatal, keeping "
                   f"original): {_hf_e}")
             return html_out
@@ -22886,13 +23007,18 @@ class DigestSender:
         # after every fold AND every byte-budget trim/re-render have settled,
         # but BEFORE the dash chokepoint mutates text nodes (so the recorded
         # row strings still match html_out byte-for-byte). A compact / hard-fit
-        # re-render replaces html_out with its inner render AND overwrites
-        # self._v2_rendered_op_rows with that render's rows (the inner
-        # _generate_html_v2 reset them), so counting survivors of the CURRENT
-        # rows in the CURRENT html_out is correct in the no-rerender and the
-        # rerender cases alike. A row trimmed by the byte budget is absent from
-        # html_out and is correctly NOT counted. Fail-open: any error leaves
-        # _available False so the subject simply drops the count.
+        # re-render overwrites self._v2_rendered_op_rows (and its parallel
+        # _v2_rendered_op_items) with the INNER render's (the recursive
+        # _generate_html_v2 reset them). That pairs correctly with html_out
+        # only when the inner render was TAKEN. On the keep-the-original
+        # branch (and the re-render exception path) html_out is the OUTER
+        # render's while both ledgers are the discarded inner one's, and the
+        # survivor scan below collapses — which is what
+        # RERENDER_COUNT_RESTORE_ENABLED (default OFF) repairs, by restoring
+        # both ledgers inside those two tiers. A row trimmed by the byte
+        # budget is absent from html_out and is correctly NOT counted.
+        # Fail-open: any error leaves _available False so the subject simply
+        # drops the count.
         # Recorded rows are DEDUPED before the survivor scan: the assembler
         # renders some sections more than once across exploratory branches
         # (e.g. a v3 path vs the legacy fallback), so the same row HTML can be

@@ -38030,6 +38030,28 @@ _KNOWN_FLAGS = (
     # ON deliberately: the thing it guards only fires in place of an empty
     # email, so dark would mean the next new customer still gets the blank.
     ('QUIET_START_EMAIL', 'killsw', None),
+    # Default OFF (digest_sender._rerender_count_restore_enabled). The tier-4
+    # compact / tier-5 hard-fit re-render tiers call _generate_html_v2
+    # recursively, which RESETS BOTH survivor ledgers — _v2_rendered_op_rows
+    # AND the parallel _v2_rendered_op_items. On the keep-the-original branch
+    # the outer html was then paired with the DISCARDED inner render's
+    # ledgers. The ROW ledger is the one that ships a wrong value: the
+    # survivor scan counted compact row strings against the outer html,
+    # collapsing _v2_rendered_op_row_count toward zero with
+    # _v2_rendered_count_available still True — exactly the pair
+    # QUIET_START_EMAIL above reads, so a first-ever digest carrying real rows
+    # could be replaced by the quiet-start email. The ITEM ledger (read
+    # post-render by _v2_subject_lead's survivor screen under
+    # HIDE_AUTHORITY_ENABLED) is provenance-stale but measurably
+    # value-identical today, because no compact/hard-fit gate changes row
+    # SELECTION; it is restored under the same flag because the two are one
+    # survivor state and because that equality is today's property, not an
+    # invariant. Deliberately NOT chained to RENDER_MANIFEST_ENABLED
+    # (measurement gate, 3 consented accounts) — this is a fleet-wide
+    # customer-visible render path and must roll back on its own. Sunset:
+    # retire once ON 2 clean weeks with no subject_count_mismatch regression;
+    # then delete the flag and make both restores unconditional.
+    ('RERENDER_COUNT_RESTORE_ENABLED', 'bool', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
     ('TODO_SURFACE', 'killsw', None),
     # surface kill switches (fleet-wide since 2026-07-15; =0 restores old UI).
