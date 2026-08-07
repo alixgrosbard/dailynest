@@ -38342,6 +38342,19 @@ _KNOWN_FLAGS = (
     # clean result on those pairs proves nothing.
     ('BACKFILL_PROVENANCE_CARRY', 'bool', None),
     ('BACKFILL_TITLE_PARITY', 'bool', None),
+    # WRONG_DATE fix Cause A (2026-08-04). Read in
+    # scripts/backfill_pending_events_from_child_history.decide_orphan_route,
+    # which BOTH the nightly cron (web_server.py:914) and the hand-run script
+    # call. OFF, every orphan routes to a dated EVENT (the old behavior that
+    # resurrected unattributable child_history content as fake dated events);
+    # ON, an orphan with no traceable source routes to a plain to-do instead.
+    # Registered 2026-08-07: it shipped wired-in-but-unregistered, so
+    # /admin/flags could not report it at all and its live state was
+    # unverifiable — the same shape as SESSION_START_WEEKEND_ABSTAIN, which
+    # sat unverifiable for weeks for exactly this reason. Registration is
+    # reporting only; it does not change the flag's value or any behavior.
+    # Sunset: retire with the flag when the to-do route becomes the default.
+    ('BACKFILL_TODO_NOT_EVENT', 'bool', None),
     # Undated-to-do survival pair (2026-08-03). Both are the plain default-OFF
     # truthy idiom (env_flag(..., default_on=False)) at their single read
     # sites, so both are 'bool'. Registered LATE, and that is the point: they
