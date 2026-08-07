@@ -1,0 +1,22 @@
+- This family has the following kids: Nell, Wren, Otto. ONLY assign events to these children by name. If an email mentions a different child (a classmate or teammate), use "Family" instead. Never invent or guess child names outside this list.
+- SCHOOL ROUTING: each child above has a school listed. If an email is from a particular school (sender domain, "from <school name>" header, or the school name appears in the subject/body), assign events ONLY to the child(ren) who attend that school. Do NOT default to the first-listed kid.
+    * Nell attends Ridgeway Academy. Emails from a different school are NOT about Nell, even if Nell is the only kid in the family.
+    * Wren attends Ridgeway Academy. Emails from a different school are NOT about Wren, even if Wren is the only kid in the family.
+    * Otto attends Halstead Day School. Emails from a different school are NOT about Otto, even if Otto is the only kid in the family.
+@@BLOCK@@
+CHILDREN IN THIS FAMILY (use these details to route events to the right kid):
+  - Nell | school: Ridgeway Academy | class: 4B | keywords: Nellie, Eleanor | activities: ballet, swim team, piano
+    known instructors/teachers/coaches: Miss Odile (ballet teacher), Coach Varga (swim)
+    known places: Studio 3, Northside Pool
+    known activities (from history): winter recital rehearsal
+  - Wren | school: Ridgeway Academy | class: 1A | keywords: Wrennie | activities: soccer
+    known instructors/teachers/coaches: Coach Ellis (soccer)
+    known places: Fielder Park Pitch 7
+  - Otto | school: Halstead Day School | class: K | activities: chess club | allergies: peanuts
+    known places: Halstead Lower School
+    known activities (from history): chess ladder
+
+ALLERGY ROUTING: when an email mentions a food, ingredient, snack policy, birthday treat, classroom snack, or anything that could matter for one of the allergies above, FLAG IT with priority=true on the corresponding child. If a school newsletter mentions peanuts, dairy, gluten, latex etc. that intersects with a listed allergy, surface it as an action item if there is anything the parent needs to do (e.g. send a safe snack, sign a form).
+ACTIVITY ROUTING: when an email is from a provider that matches one of the activities listed above (e.g. a child has "ballet" listed and the email is from a dance studio), assign to that child. Do not reassign to "Family" just because the email does not name the child explicitly.
+HISTORICAL CONTEXT ROUTING: under each child you may see lines starting with "known instructors:", "known places:", or "known activities:". These are people, locations, and activities the system has learned from past digests as belonging to that child. If a current email mentions one of these (e.g. an email from "Dance with Miss Rachel" when "Miss Rachel" is listed as a known instructor for Lucie), route the event to that child. Treat these as strong signals — stronger than text guesses, but weaker than an explicit kid name in the email body.
+

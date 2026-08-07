@@ -37786,6 +37786,24 @@ _KNOWN_FLAGS = (
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
     ('CAMP_WIDE_KIDS', 'bool', None),
     ('SHARED_CAMP_FANOUT', 'bool', None),
+    # Default OFF (claude_parser._activity_routing_age_bound_enabled). NARROWS
+    # the ACTIVITY ROUTING prompt clause: the match unit becomes the ITEM
+    # instead of the PROVIDER (an org a kid attends also runs teacher
+    # certification, 18+ divisions, member cocktail evenings, late screenings,
+    # galas and adult lectures), the clause's explicit anti-abstention command
+    # is dropped so the model may return "Family", and the ON branch also emits
+    # the per-kid grade roster the clause needs to judge "a child of that
+    # child's age" (the profiles block never emitted an age). Prompt-only, one
+    # line, OFF = byte-identical. NOT free: a row moved from a kid name to
+    # Family becomes eligible for family_filters.apply_family_noise_guard
+    # (FAMILY_NOISE_FILTER, on in prod, recoverable hides) and loses
+    # database._kid_scope_set's sibling-dedup disjointness. DO NOT FLIP on test
+    # green alone — every test is byte-level; a real-model bench must be green
+    # first (SMS_DEDICATED_EXTRACTION_PROMPT precedent). SUNSET: retire once ON
+    # two clean weeks measured on family_noise hide volume + the per-kid
+    # distribution on /admin/digest-audit, then delete the flag and the old
+    # clause together.
+    ('ACTIVITY_ROUTING_AGE_BOUND', 'bool', None),
     # render
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),

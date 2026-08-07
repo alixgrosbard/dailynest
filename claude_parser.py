@@ -497,6 +497,99 @@ def _explicit_name_attribution_enabled() -> bool:
     return env_flag('EXPLICIT_NAME_ATTRIBUTION', default_on=False)
 
 
+def _activity_routing_age_bound_enabled() -> bool:
+    """Default-OFF flag (ACTIVITY_ROUTING_AGE_BOUND). Narrows the ACTIVITY
+    ROUTING clause in the child-assignment prompt block so the match unit is
+    the ITEM, not the PROVIDER, and so the model is allowed to abstain.
+
+    The defect this narrows (measured on a live account 2026-08-06): attribution
+    is an abstention ratchet. Every prior is a positive-only similarity signal —
+    each asks "which kid is this most like?", none can answer "this is not
+    about a child at all" — so the kid with the broadest semantic reach becomes
+    a fixed point and absorbs everything. On that account the middle child held
+    174 live events against 39 and 32 for the two siblings, and the pile
+    included a members' club cocktail evening, a 21:30 film screening, a
+    TEACHER certification course, a session labelled ages 18-23, and an adult
+    investing seminar — all routed to a nine-year-old, and one of them led the
+    day's subject line.
+
+    Two defects in the one clause, both fixed here:
+      (1) The match unit was the PROVIDER. An organisation a child attends
+          also runs teacher training, 18+ divisions, member socials, evening
+          screenings, professional tours, galas and adult lectures — matching
+          the org routed all of it to that child. ON, the provider match is
+          KEPT but bound to the item: assign only when the specific item could
+          plausibly be about a child of that child's age.
+      (2) It carried an explicit ANTI-abstention command ("Do not reassign to
+          'Family' just because the email does not name the child explicitly"),
+          which forbids the exact behaviour the Radar post-mortem concluded we
+          want (docs/DIGEST_QUALITY_PLAYBOOK_2026-06-27.md:196-200 — "abstains
+          to 'Family' when unsure (the conservative rule we want)"). We
+          inherited the judge from Radar and kept the clause that overrides its
+          one good attribution instinct. ON, that command is gone.
+
+    Generalised by signals + context + the model. No org names, no allowlist,
+    no new tier/guard/filter — this NARROWS an existing prompt clause, which is
+    what the rule moratorium permits.
+
+    WHAT A KID-NAME -> FAMILY MOVE ACTUALLY COSTS. An earlier draft of this
+    docstring claimed such a row is "not hidden, not dropped, not deduped away."
+    That was FALSE and is corrected here. Three consumers do ignore the label
+    (membership_org_filter.has_child_specific_hook never reads child_name;
+    NAMED_KID_HIDE_FLOOR reads the TITLE; no judge floor reads the label; the
+    attributed_kid rescue credential was killed before shipping) — but two
+    consumers key on it directly, and this change deliberately enlarges the
+    population that reaches both:
+
+      (a) family_filters.apply_family_noise_guard (defined family_filters.py:
+          1370, immunity gate at :1413) runs ONLY on Family-attributed items —
+          _is_family_attributed (:1047) reads exactly child / child_name, so a
+          kid-named row skips the whole filter today. It is ON in production
+          (FAMILY_NOISE_FILTER) and includes an LLM residue classifier. Its own
+          source comment (:1129-1135) records
+          that it is 89% of the unattributed-vs-attributed hide gap, 671 events
+          across 49 users in 60 days, and that "every over-drop here lands
+          exclusively on the rows the founder said must never disappear." Items
+          this clause re-labels to Family therefore become newly ELIGIBLE to be
+          hidden by it. The hides are recoverable into the Hidden footer, so
+          this is a visibility cost and not the cardinal sin — but it is a real
+          cost and it is the main thing the flip must be measured on.
+      (b) database._kid_scope_set (database.py:40) — add_action_item's
+          exact-twin dedup folds two same-normalized-title, same-deadline items
+          UNLESS both name specific kids with DISJOINT scopes. A generic label
+          yields the empty set, so a row moved to Family loses the disjointness
+          protection two siblings currently rely on and can be folded into a
+          sibling's twin.
+
+    SCOPE LIMIT. The whole change lives inside `if any_activities:`, so it only
+    reaches families where at least one child has a TYPED activity on file. A
+    family with rich historical entities but no typed activities gets nothing
+    from this flag, even though the same defect can occur there. Widening to
+    the historical-only case is a separate change.
+
+    Read at call time so a Render env-var flip takes effect on the next parse
+    with no redeploy. OFF (and unset) = byte-identical prompt.
+
+    DO NOT FLIP ON TEST GREEN ALONE. Every test for this is byte-level, which
+    is correct (the model disagrees with itself at zero code change, so an
+    output assertion proves nothing) — but it also means neither the fix nor
+    the over-abstention risk has been observed even once. Precedent is
+    SMS_DEDICATED_EXTRACTION_PROMPT, flipped only after
+    /admin/sms/extraction-bench ran the REAL model over frozen cases. The
+    equivalent bench for this clause (frozen adult-programming and genuine-kid
+    items from a consenting account, run through the real model with the flag
+    both ways) is approved and must be green first.
+
+    SUNSET: retire once ON two clean weeks measured on the HARM CHANNEL, not
+    the label — i.e. no rise in family_noise hide volume, and the per-kid
+    distribution on /admin/digest-audit (the 174/39/32 split that defines the
+    defect) moving toward even. Then delete this flag and the old clause
+    together; there is no scenario where routing a members' cocktail evening to
+    a nine-year-old is preferable."""
+    from user_config import env_flag
+    return env_flag('ACTIVITY_ROUTING_AGE_BOUND', default_on=False)
+
+
 def _availability_date_semantics_enabled() -> bool:
     """Default-OFF flag (AVAILABILITY_DATE_SEMANTICS). One switch, two layers:
 
@@ -8215,12 +8308,71 @@ Return ONLY the JSON object, no other text."""
                 'parent needs to do (e.g. send a safe snack, sign a form).'
             )
         if any_activities:
-            lines.append(
-                'ACTIVITY ROUTING: when an email is from a provider that matches one of the '
-                'activities listed above (e.g. a child has "ballet" listed and the email is from '
-                'a dance studio), assign to that child. Do not reassign to "Family" just because '
-                'the email does not name the child explicitly.'
-            )
+            # ACTIVITY_ROUTING_AGE_BOUND (default OFF): the ON clause keeps the
+            # provider match but binds it to the ITEM, and drops the
+            # anti-abstention command so the model may return "Family". Both
+            # variants are ONE line in the prompt, so a diff between them
+            # touches only ACTIVITY ROUTING lines. See
+            # _activity_routing_age_bound_enabled for the full rationale.
+            if _activity_routing_age_bound_enabled():
+                # (a) GRADE ROSTER. The clause tells the model to judge whether
+                # an item could be about "a child of that child's age", and the
+                # profiles block above never emits an age — it emits name,
+                # school, class, keywords, activities, allergies. children.
+                # current_grade / children.grade exist and were simply not in
+                # the block, so without this the model could only infer age
+                # from a class code like "4B". Same read order as the
+                # grade-mismatch guard (current_grade, then the legacy INTEGER).
+                # Built INSIDE the ON branch and appended to THIS line, so the
+                # OFF prompt stays byte-identical and the ON diff still touches
+                # nothing but ACTIVITY ROUTING. No grades on file -> the
+                # sentence is omitted rather than guessed.
+                _grade_bits = []
+                for _c in self.known_children:
+                    _nm = (_c.get('name') or '').strip()
+                    if not _nm:
+                        continue
+                    _g = (_c.get('current_grade') or '').strip()
+                    if not _g and _c.get('grade') not in (None, ''):
+                        _g = str(_c.get('grade')).strip()
+                    if _g:
+                        # The legacy column is a bare INTEGER, so "Wren: 1"
+                        # reads as ambiguous; say "grade 1". A TEXT value is
+                        # already self-describing ("4th", "nursery", "pre-k")
+                        # and is passed through untouched.
+                        _grade_bits.append(
+                            f'{_nm}: grade {_g}' if _g.isdigit() else f'{_nm}: {_g}')
+                _grade_sentence = (
+                    ' Grades on file, for judging whether an item\'s audience '
+                    'could include the child: ' + '; '.join(_grade_bits) + '.'
+                ) if _grade_bits else ''
+                lines.append(
+                    'ACTIVITY ROUTING: an email from a provider that matches one of the '
+                    'activities listed above (e.g. a child has "ballet" listed and the email is '
+                    'from a dance studio) tells you about the PROVIDER, not about this particular '
+                    'item. Assign the item to that child only when the item ITSELF could '
+                    'plausibly be about a child of that child\'s age. Providers routinely mail '
+                    'their whole list about programming meant for other audiences: staff or '
+                    'teacher certification and professional training, 18+ / adult / '
+                    'pre-professional divisions, member socials, receptions and cocktail '
+                    'evenings, late-evening screenings and grown-up performances, professional '
+                    'tours, galas and fundraisers, and adult lectures, seminars or classes. Judge '
+                    'each item on its own wording, any stated age or grade range, and its time of '
+                    'day.' + _grade_sentence + ' The "known instructors", "known places" and '
+                    '"known activities" lines under each child are provider-level facts of '
+                    'exactly this kind, so the HISTORICAL CONTEXT ROUTING note below does not '
+                    'override this test: a match there tells you the item came from somewhere '
+                    'that child goes, NOT that this particular item is for that child. When the '
+                    'item is not plausibly about a child, use "Family" rather than a child\'s '
+                    'name.'
+                )
+            else:
+                lines.append(
+                    'ACTIVITY ROUTING: when an email is from a provider that matches one of the '
+                    'activities listed above (e.g. a child has "ballet" listed and the email is from '
+                    'a dance studio), assign to that child. Do not reassign to "Family" just because '
+                    'the email does not name the child explicitly.'
+                )
         if any_historical:
             lines.append(
                 'HISTORICAL CONTEXT ROUTING: under each child you may see lines starting with '
