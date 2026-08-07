@@ -14,7 +14,38 @@ from digest_qa_checks import (
     check_clip_size,
     check_uneven_distribution,
     CLIP_HTML_WARN_BYTES,
+    GMAIL_CLIP_ENCODED_BYTES,
+    GMAIL_CLIP_HTML_BYTES,
+    HARD_FIT_CEILING,
+    FINAL_BYTE_BUDGET,
 )
+
+
+class TestRenderConstantsStayBelowClipLine:
+    """The 2026-08-04 fix derived GMAIL_CLIP_HTML_BYTES correctly but left the
+    RENDER-side trim thresholds (FINAL_BYTE_BUDGET, HARD_FIT_CEILING) as
+    independent hardcoded literals — the same class of bug, just not yet
+    fixed for the renderer. This pins the invariant at the code level so the
+    two families of constants can never drift apart again the way
+    95_000/100_000 drifted from 74_200."""
+
+    def test_ordering_invariant(self):
+        assert FINAL_BYTE_BUDGET < HARD_FIT_CEILING <= GMAIL_CLIP_HTML_BYTES
+
+    def test_final_budget_has_real_headroom_under_hard_fit_ceiling(self):
+        # "Comfortably below", not just barely under — tiers 1-3 should
+        # resolve the overwhelming majority of over-budget digests before
+        # the expensive tier 4/5 last resort ever fires.
+        assert HARD_FIT_CEILING - FINAL_BYTE_BUDGET >= 5_000
+
+    def test_hard_fit_ceiling_derived_from_encoded_limit_not_hardcoded(self):
+        # Guards against someone reintroducing an independent literal:
+        # HARD_FIT_CEILING must always be expressible as
+        # GMAIL_CLIP_ENCODED_BYTES divided by some inflation factor in the
+        # measured 1.34-1.43 range.
+        implied_inflation = GMAIL_CLIP_ENCODED_BYTES / HARD_FIT_CEILING
+        # +0.01 tolerance for int() truncation when deriving the ceiling.
+        assert 1.34 <= implied_inflation <= 1.44
 
 
 class TestClipSize:

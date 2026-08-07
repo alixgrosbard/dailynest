@@ -177,7 +177,14 @@ def test_tier4_row_title_set_identical_before_and_after_compact(tmp, monkeypatch
 def test_tier4_compact_rows_keep_affordances_and_cap_sublines(tmp):
     s = _sender_with_db(tmp)
     _pin_monday_morning(s)
-    parsed, titles = _hold_shaped_parsed(s)
+    # Recalibrated 2026-08-06 for the corrected (lower) FINAL_BYTE_BUDGET /
+    # HARD_FIT_CEILING: the default 11+11-row fixture now overshoots even
+    # the compact re-render past HARD_FIT_CEILING and falls through to tier
+    # 5 (hard-fit), which strips the affordances this test is checking for.
+    # Fewer near-term rows keeps this test isolated to tier 4 (compact-only,
+    # affordances intact) — tier 5's own affordance-stripping is covered by
+    # test_hard_fit_tier5.py.
+    parsed, titles = _hold_shaped_parsed(s, n_today=7, n_tomorrow=7)
     html = s._generate_html_v2(parsed, email_count=22)
     n = len(titles)
     # The standard affordance row survives on every compact row.

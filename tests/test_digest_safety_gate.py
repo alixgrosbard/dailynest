@@ -182,11 +182,17 @@ def test_html_over_102k_is_catastrophic(tmp):
 
 
 def test_html_over_95k_under_102k_is_major(tmp):
+    """Renamed-in-spirit 2026-08-06: MAJOR_BYTES/CATASTROPHIC_BYTES are no
+    longer 95_000/102_000 (see digest_qa_checks.py — those were independent
+    hardcoded literals left over from the raw-vs-encoded unit-mismatch bug).
+    Target the midpoint between the two LIVE thresholds instead of a
+    hardcoded literal, so this test can't drift out of sync with them again."""
     _s, _db, _uid, parsed, html = _healthy_render(tmp)
-    pad = 97_000 - len(html.encode('utf-8'))
+    midpoint = (gate.MAJOR_BYTES + gate.CATASTROPHIC_BYTES) // 2
+    pad = midpoint - len(html.encode('utf-8'))
     fat = html.replace('</body>', '<div>' + ('w' * pad) + '</div></body>')
     size = len(fat.encode('utf-8'))
-    assert 95_000 < size <= 102_000
+    assert gate.MAJOR_BYTES < size <= gate.CATASTROPHIC_BYTES
     findings = gate.run_checks(fat, parsed)
     assert 'size_warn' in _ids(_sev(findings, 'major'))
     assert 'gmail_clip' not in _ids(_sev(findings, 'catastrophic'))

@@ -365,8 +365,9 @@ def test_tier3_trims_farthest_first_and_protects_today_tomorrow():
         trimmable = [tw_row(2, 0), tw_row(3, 0), tw_row(4, 0), tw_row(5, 0)]
         rows = protected + trimmable
         # Sized so trimming the two farthest rows (day 5 + day 4) is enough;
-        # day 2 must survive (farthest-FIRST, not indiscriminate).
-        filler = 'x' * 83000
+        # day 2 must survive (farthest-FIRST, not indiscriminate). Recalibrated
+        # 2026-08-06 for the corrected (lower) FINAL_BYTE_BUDGET.
+        filler = 'x' * 48000
         html = ('<html><body>' + filler
                 + '<table>' + ''.join(r for _, r in rows) + '</table>'
                 + '</body></html>')
@@ -401,7 +402,8 @@ def test_tier3_general_school_rows_are_trimmable():
         gs_tomorrow = (k(1), '<div>gs-tomorrow-protected</div>')
         gs_undated = ('9999', '<div>gs-undated-protected</div>')
         gs_rows = gs_far + [gs_tomorrow, gs_undated]
-        filler = 'x' * 86000
+        # Recalibrated 2026-08-06 for the corrected (lower) FINAL_BYTE_BUDGET.
+        filler = 'x' * 50000
         html = ('<html><body>' + filler
                 + ''.join(r for _, r in gs_rows) + '</body></html>')
         out = s._v2_enforce_final_byte_budget(html, [], gs_rows=gs_rows)
@@ -455,8 +457,9 @@ def test_camp_reserve_keeps_camp_start_date_visible():
         generics = [(k(30 - 2 * i), f'<tr><td>generic-far-{i} {pad}</td></tr>',
                      None) for i in range(5)]   # days 30,28,26,24,22
         la_rows = [camp] + generics
-        # Size so trimming ~2 rows fits.
-        filler = 'x' * 84000
+        # Size so trimming ~2 rows fits. Recalibrated 2026-08-06 for the
+        # corrected (lower) FINAL_BYTE_BUDGET.
+        filler = 'x' * 45000
         html = ('<html><body>' + filler + '<table>'
                 + ''.join(r for _, r, _ in la_rows) + '</table></body></html>')
         out = s._v2_enforce_final_byte_budget(html, la_rows)
@@ -486,7 +489,8 @@ def test_camp_reserve_only_protects_two_per_camp():
         # 8 far-future rows, ALL the same camp. Only the soonest 2 are reserved.
         la_rows = [(k(20 + i), f'<tr><td>camp-themeday-{i} {pad}</td></tr>',
                     'vega.com') for i in range(8)]
-        filler = 'x' * 84000
+        # Recalibrated 2026-08-06 for the corrected (lower) FINAL_BYTE_BUDGET.
+        filler = 'x' * 40000
         html = ('<html><body>' + filler + '<table>'
                 + ''.join(r for _, r, _ in la_rows) + '</table></body></html>')
         out = s._v2_enforce_final_byte_budget(html, la_rows)
@@ -518,7 +522,8 @@ def test_camp_reserve_releases_when_nothing_else_left_to_trim():
         # Two camp rows only (both reserved), but together far over budget.
         la_rows = [(k(20), f'<tr><td>camp-only-0 {pad}</td></tr>', 'vega.com'),
                    (k(25), f'<tr><td>camp-only-1 {pad}</td></tr>', 'vega.com')]
-        filler = 'x' * 92000
+        # Recalibrated 2026-08-06 for the corrected (lower) FINAL_BYTE_BUDGET.
+        filler = 'x' * 50000
         html = ('<html><body>' + filler + '<table>'
                 + ''.join(r for _, r, _ in la_rows) + '</table></body></html>')
         out = s._v2_enforce_final_byte_budget(html, la_rows)
@@ -614,7 +619,8 @@ def test_byte_budget_tolerates_legacy_two_tuple_la_rows():
         pad = 'q' * 3000
         la_rows = [(k(30 - 2 * i), f'<tr><td>legacy-far-{i} {pad}</td></tr>')
                    for i in range(5)]
-        filler = 'x' * 84000
+        # Recalibrated 2026-08-06 for the corrected (lower) FINAL_BYTE_BUDGET.
+        filler = 'x' * 48000
         html = ('<html><body>' + filler + '<table>'
                 + ''.join(r for _, r in la_rows) + '</table></body></html>')
         out = s._v2_enforce_final_byte_budget(html, la_rows)

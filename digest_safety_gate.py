@@ -65,9 +65,15 @@ from digest_qa_checks import (   # the graduation seam's shared shape
 # ceiling either, i.e. the whole never-clip ladder ran out of moves.
 #
 # Repointed to the shared constants 2026-08-04 (they were hardcoded 102_000 /
-# 95_000 here). Measured-zero behavioral delta: across 283 real digests the
-# largest observed render is 94,518 bytes, under every threshold on both sides
-# of the change.
+# 95_000 here). That repoint measured zero behavioral delta against the
+# 95_000/100_000 values then in force (largest of 283 real digests observed
+# was 94,518 bytes). 2026-08-06: HARD_FIT_CEILING/FINAL_BYTE_BUDGET moved
+# again (100_000/95_000 -> 71_608/61_608 -- the render-side trim ladder was
+# still using the OLD, unit-mismatched ceiling and never engaged for digests
+# that clip Gmail but stay under 95_000, e.g. a real 86,009-byte digest).
+# The "94,518 fits everywhere" claim above no longer holds at these lower
+# values -- a render that size now correctly reads as MAJOR/CATASTROPHIC
+# through this gate, which is the fix working, not a regression.
 CATASTROPHIC_BYTES = HARD_FIT_CEILING
 MAJOR_BYTES = FINAL_BYTE_BUDGET
 

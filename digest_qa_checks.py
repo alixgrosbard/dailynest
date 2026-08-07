@@ -42,8 +42,36 @@ CLIP_HTML_WARN_BYTES = GMAIL_CLIP_HTML_BYTES
 # guarantees. These are content decisions, not health-check numbers — the
 # safety gate's size tiers key off them so the gate measures the renderer's own
 # contract rather than a Gmail number it was never really testing.
-FINAL_BYTE_BUDGET = 95_000           # digest_sender's final byte-budget pass
-HARD_FIT_CEILING = 100_000           # digest_sender's tier-5 hard-fit ceiling
+#
+# Both used to be independent hardcoded literals (95_000 / 100_000) left over
+# from the SAME raw-vs-encoded unit mismatch fixed above for
+# GMAIL_CLIP_HTML_BYTES — 100_000 was picked as "margin under Gmail's 102KB"
+# by comparing a raw-HTML count directly against the ENCODED limit. Because
+# nothing linked them to GMAIL_CLIP_HTML_BYTES they drifted out of sync with
+# it: a digest landing between 74_200 (the real clip line) and 95_000 (where
+# the trim ladder used to start) shipped completely untrimmed and still got
+# clipped by Gmail — becky's 86,009-byte digest on 2026-08-05 is exactly that
+# gap. Deriving both from GMAIL_CLIP_ENCODED_BYTES closes the gap and makes
+# the drift structurally impossible to repeat (see
+# tests/test_digest_qa_checks.py::TestRenderConstantsStayBelowClipLine).
+#
+# HARD_FIT_CEILING must be the TRUE worst-case-safe raw ceiling, not the
+# midpoint one. GMAIL_CLIP_HTML_BYTES (74_200) already divides by the
+# midpoint inflation (1.38) for the detection/measurement side. The
+# renderer's hard ceiling has to hold even at the WORST observed inflation
+# (1.43) — more inflation per raw byte means FEWER raw bytes fit before the
+# on-wire size hits Gmail's limit — so it divides by the high end instead.
+CLIP_ENCODING_INFLATION_WORST_CASE = 1.43   # measured 2026-08-03 high end
+
+# The TRUE hard ceiling for the renderer's last-resort tier-5 hard-fit pass.
+# Tier 5 asserts its own result <= this, so it must sit AT or BELOW the real
+# no-clip line (GMAIL_CLIP_HTML_BYTES) — never above it.
+HARD_FIT_CEILING = int(GMAIL_CLIP_ENCODED_BYTES / CLIP_ENCODING_INFLATION_WORST_CASE)
+
+# The renderer's normal (tiers 1-3) soft-trim target: comfortably below
+# HARD_FIT_CEILING so the cheap soft-trim resolves the overwhelming majority
+# of over-budget digests before the expensive tier 4/5 last-resort ever fires.
+FINAL_BYTE_BUDGET = HARD_FIT_CEILING - 10_000
 
 # One kid holding this share or more of the household's items, while a sibling
 # gets zero, is the mis-attribution signature.
